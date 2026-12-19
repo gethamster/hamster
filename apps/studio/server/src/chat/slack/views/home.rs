@@ -902,10 +902,10 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
             }
         }
     }
-    // Needs you: acknowledge, mark all seen, approve or request changes.
-    let action_ts = word(&action["action_ts"]).unwrap_or("0");
+    // Needs you: acknowledge one message, or mark all that Home lists seen.
     let value = word(&action["value"]).unwrap_or("");
-    if inbox::act(state, &grant, clicked, selected, value, action_ts).await? {
+    let hidden = snoozed(install.id, user);
+    if inbox::act(state, &grant, clicked, selected, value, &hidden).await? {
         cache::evict_actor(install.id, person.actor);
         cache::evict_project(install.id, project.id);
     }

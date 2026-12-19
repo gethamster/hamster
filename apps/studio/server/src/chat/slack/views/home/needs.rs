@@ -26,11 +26,9 @@ fn link(url: &str, text: &str) -> String {
 
 /// The one label a group's buttons carry. A teammate message with no thread is an FYI.
 fn label(row: &Row) -> &'static str {
-    match (Group::of(row.kind), &row.primary) {
-        (_, Some(Primary::GotIt)) => "Got it",
-        (Group::Decisions, _) => "Decide",
-        (Group::Reviews, _) => "Review",
-        (Group::Messages, _) => "Reply",
+    match &row.primary {
+        Some(Primary::GotIt) => "Got it",
+        _ => Group::of(row.kind).button(),
     }
 }
 
@@ -116,7 +114,8 @@ fn context(row: &Row, art: &Art, now: chrono::DateTime<chrono::Utc>) -> Value {
     json!({"type":"context","elements":elements})
 }
 
-/// One row in two blocks: the title with its one button, then the quiet line.
+/// One row in three blocks: the title with its one button, the quiet line, then the menu on
+/// its own line, because a section holds one accessory and a context block none.
 pub(super) fn row(
     row: &Row,
     art: &Art,
@@ -319,6 +318,52 @@ mod tests {
             100,
         );
         assert!(texts(&open).contains("Title i:c"));
+    }
+
+    #[test]
+    fn each_button_label_names_what_it_opens() {
+        let thread = at(Kind::Thread, "t:1", 2, Primary::Review);
+        assert_eq!(
+            (
+                label(&thread),
+                button(&thread, Uuid::nil())["action_id"].clone()
+            ),
+            ("Review", json!(REVIEW))
+        );
+        let question = at(Kind::Question, "q:1", 2, Primary::Link("Answer"));
+        let answer = button(&question, Uuid::nil());
+        assert_eq!(
+            (label(&question), answer["url"].clone()),
+            ("Answer", json!("https://h/q:1"))
+        );
+        let headers = |rows: &[Row]| -> Vec<String> {
+            list(
+                rows,
+                false,
+                &Art::default(),
+                Utc::now(),
+                Uuid::nil(),
+                "none",
+                false,
+                100,
+            )
+            .iter()
+            .filter(|b| b["type"] == "header")
+            .map(|b| b["text"]["text"].as_str().unwrap().to_owned())
+            .collect()
+        };
+        let mut rows = sample();
+        rows.extend([thread, question]);
+        assert_eq!(
+            headers(&rows),
+            [
+                "Decisions · 1",
+                "Questions · 1",
+                "Reviews · 1",
+                "Threads · 1",
+                "Messages · 2"
+            ]
+        );
     }
 
     #[test]

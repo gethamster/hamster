@@ -749,6 +749,7 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     .bind(&draft.recipients)
     .execute(&mut *conn)
     .await?;
+    answer_earlier(conn, grant, id, &draft).await?;
     if let Some(thread) = draft.thread {
         use crate::thread_conversation::{self as conversation, Reason, Subject};
         conversation::record(
@@ -785,6 +786,33 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
         .await?;
     }
     receipt(conn, grant, id, &draft.recipients, false).await
+}
+
+/// Writing to a teammate answers what they sent you before in the same project, on the same
+/// thread, or, with no thread, directly: those move from pending to replied in the same
+/// transaction, so every surface (Hamster, MCP, Slack Home, notifications) agrees.
+async fn answer_earlier(
+    conn: &mut PgConnection,
+    grant: &Grant,
+    sent: Uuid,
+    draft: &Draft<'_>,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE team_message_recipients r SET state='replied',responded_at=now()
+         FROM team_messages t
+         WHERE t.id=r.message_id AND r.recipient_id=$2 AND r.state='pending' AND t.id<>$5
+           AND t.org_id=$1 AND t.project_id=$6 AND t.sender_id=ANY($3)
+           AND t.thread_id IS NOT DISTINCT FROM $4",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(&draft.recipients)
+    .bind(draft.thread)
+    .bind(sent)
+    .bind(draft.project_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// A thread message's words, for the thread's conversation: `None` for a message that names

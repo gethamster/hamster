@@ -141,6 +141,13 @@ enum Request {
         project: Uuid,
         message: Uuid,
     },
+    /// Approve & merge, or Request changes, confirmed from Home at the head it showed.
+    ReviewChange {
+        project: Uuid,
+        change: String,
+        head: String,
+        approve: bool,
+    },
     CloseIncident {
         project: Uuid,
         incident: Uuid,
@@ -614,6 +621,7 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         }
         Request::CloseIncident { .. } => flexpane::close_incident_fields(values),
         Request::MessageReply { .. } => home::inbox::fields(values),
+        Request::ReviewChange { .. } => Ok(json!({})),
     };
     let fields = match fields {
         Ok(fields) => fields,
@@ -675,6 +683,7 @@ pub(crate) async fn submit(
         | Request::ThreadComment { project, .. }
         | Request::MentionReply { project, .. }
         | Request::MessageReply { project, .. }
+        | Request::ReviewChange { project, .. }
         | Request::CloseIncident { project, .. } => *project,
         // Only a cloud build is queued; a local send finished when the modal was submitted.
         Request::SendPrototypeLocal { project, .. } if fields["destination"] == "cloud" => *project,
@@ -736,6 +745,17 @@ pub(crate) async fn submit(
         }
         Request::MessageReply { message, .. } => {
             home::inbox::submit(state, install, event_id, &grant, user, message, fields).await
+        }
+        Request::ReviewChange {
+            change,
+            head,
+            approve,
+            ..
+        } => {
+            home::inbox::review_submit(
+                state, install, event_id, &grant, user, &change, &head, approve,
+            )
+            .await
         }
         Request::CloseIncident { incident, .. } => {
             flexpane::submit_close_incident(

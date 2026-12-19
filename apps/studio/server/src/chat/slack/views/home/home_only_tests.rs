@@ -428,19 +428,66 @@ async fn postgres_needs_you_messages_preview_hide_old_and_clear() -> anyhow::Res
         assert!(find(old).expect("old row kept for Show").older, "older than 14 days is folded");
         assert!(needs.iter().position(|r| r.key == format!("i:{fyi}")) < needs.iter().position(|r| r.key == format!("i:{on_thread}")), "newest first");
 
-        // Bob writes to Ana later: her earlier message counts as answered. Cara's stay.
-        message(&state, &bob, &ana, "Done, looks good").await?;
+        // Bob writes to Ana without a thread: her message on the thread still waits.
+        message(&state, &bob, &ana, "Unrelated").await?;
+        let state_of = |id: Uuid| {
+            let pool = pool.clone();
+            let bob = bob.actor_id;
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(bob).bind(id).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!(state_of(on_thread).await?, "pending");
+        // On the same thread it is answered, in Studio itself: the inbox reads it as replied.
+        crate::team_messages::execute(&state, &bob, "messages.send", &json!({
+            "operationId": "answer-on-thread", "body": "Done, looks good",
+            "memberId": ana.actor_id, "threadId": checkout})).await?;
+        assert_eq!(state_of(on_thread).await?, "replied");
+        let inbox = crate::team_messages::execute(&state, &bob, "messages.list", &json!({"state": "pending"})).await?;
+        assert!(!inbox.to_string().contains(&on_thread.to_string()), "Hamster's inbox agrees");
         let needs = rows(bob.clone()).await?;
         assert!(!needs.iter().any(|r| r.key == format!("i:{on_thread}")));
         assert_eq!(needs.iter().filter(|r| r.key.starts_with("i:")).count(), 2);
+        // A direct message to Cara answers only what Cara sent him directly.
+        let later = message(&state, &cara, &bob, "One more FYI").await?;
+        message(&state, &bob, &cara, "Thanks").await?;
+        assert_eq!((state_of(fyi).await?, state_of(old).await?, state_of(later).await?),
+            ("replied".into(), "replied".into(), "replied".into()));
+        Ok(())
+    })
+    .await
+}
 
-        // Mark all seen acknowledges every pending message: the folded one, and the one his later
-        // message already answered, so nothing stays pending for him.
-        assert_eq!(super::inbox::mark_all_seen(&state, &bob).await?, 3);
-        assert!(!rows(bob.clone()).await?.iter().any(|r| r.key.starts_with("i:")));
-        let states: Vec<String> = sqlx::query_scalar("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=ANY($2) ORDER BY state")
-            .bind(bob.actor_id).bind(vec![on_thread, fyi, old]).fetch_all(&pool).await?;
-        assert_eq!(states, ["acknowledged", "acknowledged", "acknowledged"]);
+/// Mark all seen marks exactly what Needs you lists: not a snoozed row, not one already
+/// answered, and its count is the confirm's count.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_mark_all_seen_marks_only_what_home_lists() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_mark_all_seen", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        // Answered on the server before the click: Home does not list it, so it is not marked.
+        let answered = message(&state, &ana, &bob, "Answered").await?;
+        message(&state, &bob, &ana, "Got it").await?;
+        let shown = message(&state, &ana, &bob, "Shown").await?;
+        let snoozed = message(&state, &ana, &bob, "Snoozed").await?;
+        let listed = data::read(&state, &bob).await?.snapshot.needs.iter().filter(|r| r.key.starts_with("i:")).count();
+        let skip: std::collections::HashSet<String> = [format!("i:{snoozed}")].into();
+        let seen = super::inbox::mark_all_seen(&state, &bob, &skip).await?;
+        assert_eq!(seen, listed - 1, "the confirm counted the rows Home lists, less the snoozed one");
+        let state_of = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(bob.actor_id).bind(id).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!(state_of(shown).await?, "acknowledged");
+        assert_eq!(state_of(snoozed).await?, "pending");
+        assert_eq!(state_of(answered).await?, "replied");
         Ok(())
     })
     .await

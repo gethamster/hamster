@@ -311,17 +311,20 @@ const MESSAGES: i64 = 100;
 
 /// Teammates' messages that wait for the member, from every project of the organization they can
 /// read: a message is for its member, not a project. Home is the member's own view, so a row
-/// shows the first line of what was written to them. A message counts as answered once the
-/// member has written to its sender again, and one older than [`DAYS`] is folded.
-async fn messages(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult<Vec<Row>> {
+/// shows the first line of what was written to them. Studio marks a message replied when the
+/// member writes back to its sender, so a pending one still waits; one older than [`DAYS`] is
+/// folded. Mark all seen reads this same list.
+pub(super) async fn messages(
+    pool: &sqlx::PgPool,
+    origin: &str,
+    grant: &Grant,
+) -> AppResult<Vec<Row>> {
     use sqlx::Row as _;
     let waiting = sqlx::query(
         "WITH waiting AS MATERIALIZED (
             SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version
             FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id
             WHERE r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
-              AND NOT EXISTS(SELECT 1 FROM team_messages a JOIN team_message_recipients ar ON ar.message_id=a.id
-                WHERE a.org_id=t.org_id AND a.sender_id=$2 AND ar.recipient_id=t.sender_id AND a.created_at>t.created_at)
         ) SELECT w.id,w.thread_id,w.created_at,w.body,w.body_sealed,w.key_version,u.id AS sender,u.name,wt.title
           FROM waiting w JOIN users u ON u.id=w.sender_id LEFT JOIN workspace_threads wt ON wt.id=w.thread_id
           WHERE w.project_id IN (
@@ -406,6 +409,18 @@ fn moved(thread: &Value) -> Option<DateTime<Utc>> {
     .into_iter()
     .flatten()
     .max()
+}
+
+/// Whether the thread waits only on decisions Needs you already lists.
+fn waits_on(thread: &Value, documents: &HashSet<Uuid>) -> bool {
+    let waiting = &thread["teamWork"]["attention"]["waitingFor"];
+    waiting["kind"] == "knowledge_acceptance"
+        && waiting["documentIds"].as_array().is_some_and(|ids| {
+            !ids.is_empty()
+                && ids
+                    .iter()
+                    .all(|id| uuid(id).is_some_and(|id| documents.contains(&id)))
+        })
 }
 
 fn closed(thread: &Value) -> bool {
@@ -519,6 +534,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
 
     let mut needs = Vec::new();
     let mut covered = HashSet::new();
+    let mut documents = HashSet::new();
     for item in decisions["mine"]["items"].as_array().into_iter().flatten() {
         let Some(title) = word(&item["title"]) else {
             continue;
@@ -544,6 +560,9 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
                 row.facts.push("you can't decide this one".to_owned());
             }
             row.primary = Some(Primary::Decide);
+            // The decision's thread waits on the same answer: one row, not two.
+            covered.extend(uuid(&item["threadId"]).or_else(|| uuid(&item["thread"]["threadId"])));
+            documents.insert(doc);
             needs.push(row);
         } else if item["kind"] == "question" && item["state"] == "pending" {
             let prompt = title.lines().next().unwrap_or(title);
@@ -569,9 +588,10 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
                     super::super::cut(word(&t["title"]).unwrap_or("a thread"), 60)
                 ));
             } else {
-                row.facts.push("from Chief".to_owned());
+                row.facts.push("from Hamster".to_owned());
             }
             row.primary = Some(Primary::Link("Answer"));
+            covered.extend(thread);
             needs.push(row);
         }
     }
@@ -627,7 +647,11 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         let Some(id) = uuid(&thread["id"]) else {
             continue;
         };
-        if thread["state"] != "Needs you" || closed(thread) || covered.contains(&id) {
+        if thread["state"] != "Needs you"
+            || closed(thread)
+            || covered.contains(&id)
+            || waits_on(thread, &documents)
+        {
             continue;
         }
         if let Some(mut row) = thread_row(origin, thread, Kind::Thread) {
@@ -827,6 +851,23 @@ mod tests {
             .filter_map(|t| Some((uuid(&t["id"])?, t["joinedLocally"].as_bool()?)))
             .collect();
         assert_eq!(personal_out, vec![(shared, true), (old_personal, false)]);
+    }
+
+    #[test]
+    fn a_thread_waiting_only_on_a_listed_decision_is_not_listed_again() {
+        let doc = Uuid::new_v4();
+        let waiting = |ids: Vec<Uuid>| {
+            json!({"teamWork":{"attention":{"waitingFor":
+            {"kind":"knowledge_acceptance","documentIds":ids}}}})
+        };
+        let listed: HashSet<Uuid> = [doc].into();
+        assert!(waits_on(&waiting(vec![doc]), &listed));
+        assert!(
+            !waits_on(&waiting(vec![doc, Uuid::new_v4()]), &listed),
+            "another decision still waits"
+        );
+        assert!(!waits_on(&waiting(vec![]), &listed));
+        assert!(!waits_on(&json!({}), &listed));
     }
 
     #[test]

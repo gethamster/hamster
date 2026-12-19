@@ -27,16 +27,26 @@ pub(super) enum Primary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Group {
     Decisions,
+    Questions,
     Reviews,
+    Threads,
     Messages,
 }
 
 impl Group {
-    pub(super) const ALL: [Group; 3] = [Group::Decisions, Group::Reviews, Group::Messages];
+    pub(super) const ALL: [Group; 5] = [
+        Group::Decisions,
+        Group::Questions,
+        Group::Reviews,
+        Group::Threads,
+        Group::Messages,
+    ];
 
     pub(super) fn of(kind: Kind) -> Self {
         match kind {
+            Kind::Question => Self::Questions,
             Kind::Change => Self::Reviews,
+            Kind::Thread => Self::Threads,
             Kind::Message => Self::Messages,
             _ => Self::Decisions,
         }
@@ -45,8 +55,20 @@ impl Group {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Decisions => "Decisions",
+            Self::Questions => "Questions",
             Self::Reviews => "Reviews",
+            Self::Threads => "Threads",
             Self::Messages => "Messages",
+        }
+    }
+
+    /// The one label a group's buttons carry, naming what the button opens.
+    pub(super) fn button(self) -> &'static str {
+        match self {
+            Self::Decisions => "Decide",
+            Self::Questions => "Answer",
+            Self::Reviews | Self::Threads => "Review",
+            Self::Messages => "Reply",
         }
     }
 }

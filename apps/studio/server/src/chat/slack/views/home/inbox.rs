@@ -2,7 +2,7 @@
 //! request changes from a review's menu, and the View and Reply forms, so the member can read
 //! and answer an item without leaving Slack.
 use super::super::{
-    AppState, Fields, Form, Install, Member, Request, cut, grant, id, input, modal, notice, plain,
+    AppState, Fields, Form, Install, Member, Request, grant, id, input, modal, notice, plain,
     receipt, word,
 };
 use super::blocks::{ROW, escape};
@@ -26,6 +26,23 @@ fn mrkdwn(text: &str) -> Value {
     json!({"type":"mrkdwn","text":system_secret_redact::redact_secrets(text),"verbatim":true})
 }
 
+/// Slack text of at most `max` characters: escaped first, then cut on a character boundary
+/// and never inside an entity such as `&amp;`, so the escape cannot push it past the limit.
+pub(super) fn escaped_within(text: &str, max: usize) -> String {
+    let escaped = escape(text);
+    if escaped.chars().count() <= max {
+        return escaped;
+    }
+    let mut out: String = escaped.chars().take(max.saturating_sub(1)).collect();
+    if let Some(amp) = out.rfind('&')
+        && !out[amp..].contains(';')
+    {
+        out.truncate(amp);
+    }
+    out.push('…');
+    out
+}
+
 fn message_id(key: &str) -> Option<Uuid> {
     key.strip_prefix("i:")?.parse().ok()
 }
@@ -42,7 +59,9 @@ pub(in crate::chat::slack::views) fn opens_form(action: &str, raw: &Value) -> bo
     action == REPLY
         || (action == ROW && {
             let picked = choice(raw);
-            picked.starts_with("view:") || picked.starts_with("reply:")
+            ["view:", "reply:", "approve:", "reject:"]
+                .iter()
+                .any(|verb| picked.starts_with(verb))
         })
 }
 
@@ -55,40 +74,44 @@ async fn acknowledge(state: &AppState, grant: &Grant, message: Uuid) -> AppResul
     }
 }
 
-/// Acknowledges every message that waits for the member and that they can still read.
-pub(super) async fn mark_all_seen(state: &AppState, grant: &Grant) -> AppResult<usize> {
-    let pending: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT r.message_id FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id
-         WHERE r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1 ORDER BY t.created_at",
+/// Acknowledges exactly the messages Needs you lists: the same read and filters as Home, minus
+/// rows the member snoozed, so the confirm's count matches and no hidden message is marked.
+pub(super) async fn mark_all_seen(
+    state: &AppState,
+    grant: &Grant,
+    snoozed: &std::collections::HashSet<String>,
+) -> AppResult<usize> {
+    let shown: Vec<Uuid> = super::data::messages(&state.pool, state.config.origin(), grant)
+        .await?
+        .iter()
+        .filter(|row| !snoozed.contains(&row.key))
+        .filter_map(|row| message_id(&row.key))
+        .collect();
+    let seen = sqlx::query(
+        "UPDATE team_message_recipients SET state='acknowledged',responded_at=now(),acknowledged_connection=$3
+         WHERE message_id=ANY($1) AND recipient_id=$2 AND state='pending'",
     )
-    .bind(grant.org_id)
+    .bind(&shown)
     .bind(grant.actor_id)
-    .fetch_all(&state.pool)
-    .await?;
-    let mut seen = 0;
-    for message in pending {
-        let args =
-            json!({"operationId": format!("slack-home-seen-{message}"), "messageId": message});
-        match crate::team_messages::execute(state, grant, "messages.respond", &args).await {
-            Ok(_) => seen += 1,
-            Err(AppError::NotFound) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(seen)
+    .bind(grant.id)
+    .execute(&state.pool)
+    .await?
+    .rows_affected();
+    Ok(seen as usize)
 }
 
-/// Runs what a Needs you click asks for. Returns whether it changed anything.
+/// Runs what a Needs you click asks for. Returns whether it changed anything. Approve and
+/// Request changes open a confirm form instead (see [`form`]).
 pub(super) async fn act(
     state: &AppState,
     grant: &Grant,
     clicked: &str,
     selected: &str,
     value: &str,
-    action_ts: &str,
+    snoozed: &std::collections::HashSet<String>,
 ) -> AppResult<bool> {
     if clicked == SEEN {
-        let seen = mark_all_seen(state, grant).await?;
+        let seen = mark_all_seen(state, grant, snoozed).await?;
         tracing::info!(seen, "Slack Home marked all messages seen");
         return Ok(true);
     }
@@ -101,33 +124,89 @@ pub(super) async fn act(
         acknowledge(state, grant, message).await?;
         return Ok(true);
     }
-    if clicked != ROW {
-        return Ok(false);
-    }
-    for (verb, capability) in [("approve", "changes.approve"), ("reject", "changes.reject")] {
-        let Some((head, change)) = selected
-            .strip_prefix(&format!("{verb}:"))
-            .and_then(|rest| rest.split_once(":c:"))
-        else {
-            continue;
-        };
-        let args = json!({"changeId": change, "headSha": head,
-            "operationId": format!("slack-home-{verb}-{change}-{action_ts}")});
-        match worker::run(state, grant, capability, args).await {
-            Ok(_) => {}
-            // A newer push or a settled change: Home redraws with what is current.
-            Err(
-                error @ (AppError::Conflict(_)
-                | AppError::ConflictWithRecovery { .. }
-                | AppError::Invalid(_)),
-            ) => {
-                tracing::info!(%error, verb, "Slack Home review action refused");
-            }
-            Err(error) => return Err(error),
-        }
-        return Ok(true);
-    }
     Ok(false)
+}
+
+/// The menu's Approve & merge or Request changes: what it acts on, and nothing until submit.
+pub(super) fn review_modal(form: Form, approve: bool, title: &str, url: &str) -> AppResult<Value> {
+    let (heading, submit, said) = if approve {
+        (
+            "Approve & merge",
+            "Approve & merge",
+            "This approves the change and merges it.",
+        )
+    } else {
+        (
+            "Request changes",
+            "Request changes",
+            "This sends the change back to its author for changes.",
+        )
+    };
+    let blocks = vec![
+        json!({"type":"section","text":mrkdwn(&format!("*<{url}|{}>*", escaped_within(title, 300)))}),
+        json!({"type":"context","elements":[mrkdwn(said)]}),
+    ];
+    modal(form, heading, submit, blocks)
+}
+
+/// What the member reads after the confirm form: done, or why not, with the change's link.
+pub(super) fn review_outcome(
+    result: &AppResult<Value>,
+    approve: bool,
+    url: &str,
+) -> Option<(String, bool)> {
+    let done = if approve {
+        "Approved and merged"
+    } else {
+        "Sent back for changes"
+    };
+    let verb = if approve { "merge" } else { "send back" };
+    Some(match result {
+        Ok(_) => (format!("{done}: {url}"), true),
+        Err(AppError::Conflict(reason) | AppError::Invalid(reason)) => (
+            format!("Hamster couldn't {verb} this change: {reason} Open it to see why: {url}"),
+            false,
+        ),
+        Err(AppError::ConflictWithRecovery { message, .. }) => (
+            format!("Hamster couldn't {verb} this change: {message} Open it to see why: {url}"),
+            false,
+        ),
+        Err(AppError::Forbidden | AppError::NotFound) => (
+            format!("Hamster couldn't {verb} this change. Check your access: {url}"),
+            false,
+        ),
+        Err(_) => return None,
+    })
+}
+
+/// Approves or sends back the change at the head Home showed, then tells the member.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::chat::slack::views) async fn review_submit(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    grant: &Grant,
+    user: &str,
+    change: &str,
+    head: &str,
+    approve: bool,
+) -> AppResult<bool> {
+    let capability = if approve {
+        "changes.approve"
+    } else {
+        "changes.reject"
+    };
+    let args = json!({"changeId": change, "headSha": head,
+        "operationId": format!("slack-home-review-{event_id}")});
+    let result = worker::run(state, grant, capability, args).await;
+    let url = links::change(state.config.origin(), grant.project_id, change);
+    let Some((said, done)) = review_outcome(&result, approve, &url) else {
+        return result.map(|_| false);
+    };
+    receipt(state, install, event_id, grant, user, &said, done).await?;
+    super::cache::evict_project(install.id, grant.project_id);
+    super::refresh::changed(state, grant.id).await;
+    Ok(true)
 }
 
 /// The full message with its thread and a reply box. Empty, the submit marks it seen.
@@ -146,12 +225,15 @@ pub(super) fn message_modal(
     let body = word(&message["body"]).unwrap_or("");
     let mut blocks = vec![
         json!({"type":"context","elements":[mrkdwn(&format!("*{}*{sent}", escape(from)))]}),
-        json!({"type":"section","text":mrkdwn(&escape(&cut(body, 2900)))}),
+        json!({"type":"section","text":mrkdwn(&escaped_within(body, 2900))}),
     ];
     if let Some((title, url)) = thread {
+        // Slack allows 100 blocks: keep room for the thread line, the divider and the reply box.
+        let mut recent = recent;
+        recent.truncate(100usize.saturating_sub(blocks.len() + 3));
         blocks.push(json!({"type":"divider"}));
         blocks.push(json!({"type":"context","elements":[mrkdwn(&format!(
-            "On <{url}|{}>", escape(&cut(title, 150))))]}));
+            "On <{url}|{}>", escaped_within(title, 150)))]}));
         blocks.extend(recent);
     }
     let fyi = thread.is_none();
@@ -162,14 +244,13 @@ pub(super) fn message_modal(
         true,
     ));
     let submit = if fyi { "Got it" } else { "Reply" };
-    let mut view = modal(form, "Message", submit, blocks)?;
-    view["blocks"].as_array_mut().map(|b| b.truncate(100));
-    Ok(view)
+    modal(form, "Message", submit, blocks)
 }
 
 /// A mention or a loop-in with its thread, answered by a comment on the thread.
 fn mention_modal(
     form: Form,
+    verb: &str,
     from: &str,
     said: &str,
     title: &str,
@@ -177,11 +258,13 @@ fn mention_modal(
     recent: Vec<Value>,
 ) -> AppResult<Value> {
     let mut blocks = vec![
-        json!({"type":"context","elements":[mrkdwn(&format!("*{}* mentioned you on <{url}|{}>",
-            escape(from), escape(&cut(title, 150))))]}),
-        json!({"type":"section","text":mrkdwn(&escape(&cut(said, 2900)))}),
+        json!({"type":"context","elements":[mrkdwn(&format!("*{}* {verb} on <{url}|{}>",
+            escape(from), escaped_within(title, 150)))]}),
+        json!({"type":"section","text":mrkdwn(&escaped_within(said, 2900))}),
     ];
     if !recent.is_empty() {
+        let mut recent = recent;
+        recent.truncate(100usize.saturating_sub(blocks.len() + 2));
         blocks.push(json!({"type":"divider"}));
         blocks.extend(recent);
     }
@@ -253,6 +336,30 @@ pub(in crate::chat::slack::views) async fn form(
         .unwrap_or_default();
     let project = id(&previous["project"]).ok_or(AppError::Forbidden)?;
     let picked = choice(raw);
+    // Approve & merge or Request changes: "approve:<head>:c:<change>". Nothing merges here.
+    for (verb, approve) in [("approve:", true), ("reject:", false)] {
+        let Some((head, change)) = picked.strip_prefix(verb).and_then(|r| r.split_once(":c:"))
+        else {
+            continue;
+        };
+        let grant = grant(state, install.id, user, project, person.connection).await?;
+        let detail =
+            crate::source::change_for_actor(state, grant.actor_id, grant.org_id, project, change)
+                .await?;
+        let title = word(&detail["title"]).unwrap_or("This change");
+        let url = links::change(state.config.origin(), project, change);
+        let form = Form {
+            user: user.to_owned(),
+            connection: person.connection,
+            request: Request::ReviewChange {
+                project,
+                change: change.to_owned(),
+                head: head.to_owned(),
+                approve,
+            },
+        };
+        return review_modal(form, approve, title, &url);
+    }
     let key = picked
         .strip_prefix("view:")
         .or_else(|| picked.strip_prefix("reply:"))
@@ -319,8 +426,9 @@ pub(in crate::chat::slack::views) async fn form(
                     Utc::now(),
                 )
             } else {
-                let found: Option<(Uuid, String, String, Option<String>, Option<String>)> = sqlx::query_as(
-                    "SELECT e.thread_id,t.title,u.name,e.body,e.data->>'reason' FROM thread_activity e
+                type Found = (Uuid, String, String, String, Option<String>, Option<String>);
+                let found: Option<Found> = sqlx::query_as(
+                    "SELECT e.thread_id,t.title,u.name,e.kind,e.body,e.data->>'reason' FROM thread_activity e
                      JOIN workspace_threads t ON t.id=e.thread_id JOIN users u ON u.id=e.actor_id
                      WHERE e.id=$1 AND e.org_id=$2 AND $3=ANY(e.addressed)",
                 )
@@ -329,7 +437,7 @@ pub(in crate::chat::slack::views) async fn form(
                 .bind(grant.actor_id)
                 .fetch_optional(&state.pool)
                 .await?;
-                let (thread, title, from, body, reason) = found.ok_or(AppError::NotFound)?;
+                let (thread, title, from, entry, body, reason) = found.ok_or(AppError::NotFound)?;
                 state
                     .authz
                     .check(grant.actor_id, grant.org_id, thread, "read")
@@ -339,8 +447,14 @@ pub(in crate::chat::slack::views) async fn form(
                     .unwrap_or_default();
                 let url = links::thread(state.config.origin(), &thread.to_string());
                 let said = body.or(reason).unwrap_or_default();
+                let verb = if entry == "comment" {
+                    "mentioned you"
+                } else {
+                    "looped you in"
+                };
                 mention_modal(
                     form(Request::ThreadComment { project, thread }),
+                    verb,
                     &from,
                     &said,
                     &title,
@@ -399,6 +513,116 @@ mod tests {
         let fyi = message_modal(form(), &message, None, Vec::new(), now).unwrap();
         assert_eq!(fyi["submit"]["text"], "Got it");
         assert!(!fyi.to_string().contains("On <"));
+    }
+
+    #[test]
+    fn escaped_text_stays_under_the_limit_and_never_splits_an_entity() {
+        let body = "&<>".repeat(2000);
+        let text = escaped_within(&body, 2900);
+        assert!(text.chars().count() <= 2900, "{}", text.chars().count());
+        let kept = text.trim_end_matches('…');
+        assert!(
+            kept.ends_with("&gt;") || kept.ends_with("&lt;") || kept.ends_with("&amp;"),
+            "{}",
+            &kept[kept.len() - 10..]
+        );
+        assert_eq!(escaped_within("a < b", 2900), "a &lt; b");
+        let view =
+            message_modal(form(), &json!({"body": body}), None, Vec::new(), Utc::now()).unwrap();
+        assert!(
+            view["blocks"][1]["text"]["text"]
+                .as_str()
+                .unwrap()
+                .chars()
+                .count()
+                <= 3000
+        );
+    }
+
+    #[test]
+    fn many_thread_lines_leave_room_for_the_reply_box() {
+        let line = json!({"type":"context","elements":[mrkdwn("line")]});
+        let view = message_modal(
+            form(),
+            &json!({"body":"Hi"}),
+            Some(("T", "https://h/t")),
+            vec![line; 150],
+            Utc::now(),
+        )
+        .unwrap();
+        let blocks = view["blocks"].as_array().unwrap();
+        assert!(blocks.len() <= 100, "{}", blocks.len());
+        assert_eq!(
+            blocks.last().unwrap()["block_id"],
+            "text",
+            "the reply box is kept"
+        );
+    }
+
+    #[test]
+    fn approve_from_the_menu_opens_a_confirm_and_a_refusal_says_why_with_a_link() {
+        let click = json!({"actions":[{"action_id":ROW,"selected_option":{"value":"approve:abc:c:submission:1"}}]});
+        assert!(opens_form(ROW, &click), "the menu never merges by itself");
+        let reject = json!({"actions":[{"action_id":ROW,"selected_option":{"value":"reject:abc:c:submission:1"}}]});
+        assert!(opens_form(ROW, &reject));
+        let review = Form {
+            user: "U1".into(),
+            connection: Uuid::nil(),
+            request: Request::ReviewChange {
+                project: Uuid::nil(),
+                change: "submission:1".into(),
+                head: "abc".into(),
+                approve: true,
+            },
+        };
+        let view = review_modal(review, true, "Greet <the> reviewer", "https://h/c/1").unwrap();
+        assert_eq!(view["submit"]["text"], "Approve & merge");
+        assert!(
+            view.to_string()
+                .contains("<https://h/c/1|Greet &lt;the&gt; reviewer>")
+        );
+        let (said, done) = review_outcome(
+            &Err(AppError::Conflict("A newer commit was pushed.".into())),
+            true,
+            "https://h/c/1",
+        )
+        .unwrap();
+        assert!(!done);
+        assert!(
+            said.contains("couldn't merge")
+                && said.contains("A newer commit was pushed.")
+                && said.ends_with("https://h/c/1"),
+            "{said}"
+        );
+        let (said, done) = review_outcome(&Ok(json!({})), false, "https://h/c/1").unwrap();
+        assert!(done && said.starts_with("Sent back for changes"));
+        assert!(
+            review_outcome(&Err(AppError::from(anyhow::anyhow!("db"))), true, "u").is_none(),
+            "retried, not reported"
+        );
+    }
+
+    #[test]
+    fn a_loop_in_does_not_read_as_a_mention() {
+        let form = Form {
+            user: "U1".into(),
+            connection: Uuid::nil(),
+            request: Request::ThreadComment {
+                project: Uuid::nil(),
+                thread: Uuid::nil(),
+            },
+        };
+        let view = mention_modal(
+            form,
+            "looped you in",
+            "Max",
+            "You know the tax rules",
+            "T",
+            "https://h/t",
+            Vec::new(),
+        )
+        .unwrap();
+        assert!(view.to_string().contains("*Max* looped you in on"));
     }
 
     #[test]
