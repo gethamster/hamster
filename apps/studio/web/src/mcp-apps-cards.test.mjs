@@ -35,6 +35,17 @@ test("on the old tool list, show_message still draws the message card when its r
   assert.equal(card.yourState, "pending");
 });
 
+test("a sender's access request settled by its grant reads Access given, not Got it", () => {
+  const to = [
+    { memberId: "b", name: "Bo", state: "acknowledged", respondedAt: null, accessGiven: true },
+    { memberId: "c", name: "Cy", state: "acknowledged", respondedAt: null, connectionId: "k" },
+  ];
+  const result = ok({ kind: "message", messageId: "m1", from: { memberId: "a", name: "Ana" }, to, body: "Can I approve?", replyTo: null, sentAt: "2026-11-04T00:00:00Z", yourState: "", replies: [], untrusted: ["from", "to", "body", "replies"] });
+  const card = cardModel("message", result);
+  assert.deepEqual(card.recipients.map(person => person.accessGiven), [true, false]);
+  assert.equal(CARD_WORDS.accessGiven, "Access given");
+});
+
 test("a cancelled capture stays cancelled in its card and model context", () => {
   const result = ok({ invocationId: DOC, status: "cancelled", published: [{ documentId: OTHER, studioUrl: docUrl(OTHER) }] });
   const card = cardModel("capture", result);

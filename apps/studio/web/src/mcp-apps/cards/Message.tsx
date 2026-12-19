@@ -96,7 +96,7 @@ function Replies({ replies }: { replies: MessageBody[] }) {
 function Recipients({ card }: { card: MessageCard }) {
   return <Section label={CARD_WORDS.recipients}>
     <ul className="mcp-apps-list">{card.recipients.map(person => <li key={person.memberId || person.name} dir="auto">
-      {person.name} <StatusPill>{CARD_WORDS.recipientStates[person.state]}</StatusPill>
+      {person.name} <StatusPill>{person.accessGiven ? CARD_WORDS.accessGiven : CARD_WORDS.recipientStates[person.state]}</StatusPill>
     </li>)}</ul>
   </Section>;
 }

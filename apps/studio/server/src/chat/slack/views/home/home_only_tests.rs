@@ -615,9 +615,21 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         let reviewer = give("Reviewer").await?;
         assert!(row_of(asked).await?.is_none(), "granting approve clears it");
         assert_eq!(state_of(asked).await?, "acknowledged");
+        // Vic's sent box says the access was given, not that Ana saw it.
+        let sent_to = |id: Uuid| {
+            let (state, vic) = (state.clone(), vic.clone());
+            async move {
+                let read = crate::team_messages::execute(&state, &vic, "messages.get", &json!({"messageId": id})).await?;
+                anyhow::Ok(read["to"][0].clone())
+            }
+        };
+        let to = sent_to(asked).await?;
+        assert_eq!((to["state"].as_str(), to["accessGiven"].as_bool()), (Some("acknowledged"), Some(true)), "{to}");
         // A later revoke does not bring it back.
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(reviewer).execute(&pool).await?;
         assert!(row_of(asked).await?.is_none(), "a revoke after the grant leaves it handled");
+        let to = sent_to(asked).await?;
+        assert!(to.get("accessGiven").is_none(), "no longer held, so not claimed as given: {to}");
 
         // Dismiss clears an access request that was never granted.
         let other = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
@@ -627,13 +639,20 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
             "operationId": "dismiss", "messageId": other})).await?;
         assert!(row_of(other).await?.is_none(), "Dismiss clears it");
+        let to = sent_to(other).await?;
+        assert!(to.get("accessGiven").is_none() && to["connectionId"].is_string(), "a dismissed request is seen, not given: {to}");
 
         // The inbox settles a granted request too: Vic gets merge rights, and Ana's agent no
         // longer lists the request as pending.
         let merge = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
             "operationId": "ask-merge-2", "body": "Merge rights?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
         let merge: Uuid = merge["messageId"].as_str().expect("id").parse()?;
+        // The session-start count does not count a request whose access was given.
+        crate::team_messages::delivery::tell(&pool, &ana).await?;
+        let merge_late = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-merge-3", "body": "Merge rights, again?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
         let merger = give("Contributor").await?;
+        assert_eq!(crate::team_messages::delivery::tell(&pool, &ana).await?.count, 0, "{merge_late}");
         let inbox = crate::team_messages::execute(&state, &ana, "messages.list", &json!({"state": "pending"})).await?;
         assert!(!inbox.to_string().contains(&merge.to_string()), "{inbox}");
         assert_eq!(state_of(merge).await?, "acknowledged");
@@ -647,6 +666,66 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
             .bind(ana.org_id).bind(vic.actor_id).execute(&pool).await?;
         assert!(row_of(left).await?.is_none(), "a former member's request leaves Needs you");
+        Ok(())
+    })
+    .await
+}
+
+/// With every pool connection busy, Home's message read skips the settle step instead of
+/// waiting for a connection: it still lists what waits, hides the granted request, and the
+/// next read with a free connection marks it seen.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_home_skips_settling_when_no_connection_is_free() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_settle_busy", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, ana.org_id).await?;
+        let vic = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Vic')").bind(vic).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(ana.org_id).bind(vic).execute(&pool).await?;
+        let give = |role: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',false FROM authz_roles WHERE org_id=$2 AND name=$5")
+                    .bind(Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(vic).bind(role)
+                    .execute(&pool).await?;
+                anyhow::Ok(())
+            }
+        };
+        give("Viewer").await?;
+        let vic = Grant { id: Uuid::new_v4(), actor_id: vic, ..ana.clone() };
+        let sent = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-busy", "body": "Can I approve?", "memberId": ana.actor_id, "access": "approve"})).await?;
+        let asked: Uuid = sent["messageId"].as_str().expect("id").parse()?;
+        let plain = message(&state, &vic, &ana, "Still here").await?;
+        give("Reviewer").await?;
+        let state_of = || async {
+            sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                .bind(ana.actor_id).bind(asked).fetch_one(&pool).await
+        };
+
+        // Hold every connection; free one shortly after Home starts reading.
+        let mut held = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            held.push(pool.acquire().await?);
+        }
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let rows = data::messages(&pool, state.config.origin(), &ana).await?;
+        release.await?;
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "Home did not wait for the settle step: {:?}", started.elapsed());
+        let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+        assert!(keys.contains(&format!("i:{plain}").as_str()), "{keys:?}");
+        assert!(!keys.contains(&format!("i:{asked}").as_str()), "the granted request is hidden: {keys:?}");
+        assert_eq!(state_of().await?, "pending", "the busy read skipped the settle step");
+
+        data::messages(&pool, state.config.origin(), &ana).await?;
+        assert_eq!(state_of().await?, "acknowledged", "a read with a free connection settles it");
         Ok(())
     })
     .await
