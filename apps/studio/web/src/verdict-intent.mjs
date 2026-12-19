@@ -109,3 +109,28 @@ export function handoff(change, reportIndex, indices, draft) {
     JSON.stringify(record)
   ].filter(Boolean).join('\n');
 }
+
+// A value returned by the program under test cannot request or excuse a rerun.
+// Use the recorded check state and actions for this exact revision.
+export function checkGuidance(change, retry) {
+  const v = change.verdict;
+  if (!v || change.latestChangeId || ['merged', 'closed', 'rejected'].includes(change.state)) return '';
+  if (v.verdict === 'error' || v.verdict === 'needs_evidence') {
+    if (retry) return 'Request fresh evidence for this revision.';
+    if (v.verdict === 'error') return change.threadId
+      ? 'Ask Chief to investigate the check before you rely on this result.'
+      : 'Inspect the check and its evidence before continuing.';
+    return '';
+  }
+  if (v.verdict !== 'passed' || (Array.isArray(v.actions) && v.actions.includes('try_again')) || v.merge?.allowed === false
+      || !change.baseSha || !change.headSha || change.headSha === change.baseSha
+      || v.contract?.historical || v.run?.out_of_date || v.run?.commit !== change.headSha
+      || v.run?.current_commit !== change.headSha) return '';
+  if (!Array.isArray(v.obligations) || !v.obligations.length || !v.obligations.every(o => o?.status === 'passed')) return '';
+  const reports = v.behavior;
+  if (!Array.isArray(reports) || !reports.some(r => r?.changed > 0)
+      || !reports.every(r => r?.subjects?.[0] === change.baseSha && r.subjects[1] === change.headSha
+        && !r.limit_reached && r.unresolved?.length === 0 && Array.isArray(r.differences)
+        && r.differences.length === r.changed && r.changed + r.unchanged === r.compared)) return '';
+  return 'No rerun needed.';
+}

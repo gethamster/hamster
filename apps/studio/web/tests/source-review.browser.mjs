@@ -276,7 +276,8 @@ try {
   await panel.getByRole('button',{name:'View evidence'}).click();
   await panel.getByText('The accepted Verdict conflicts with a failed requirement.',{exact:true}).waitFor();
   assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
-  assert.doesNotMatch(await panel.innerText(),/run verdict again/i);
+  await panel.getByRole('region',{name:'Verdict contract'}).getByText('Ask Chief to investigate the check before you rely on this result.').waitFor();
+  assert.doesNotMatch(await panel.innerText(),/run verdict again|No rerun needed/i);
   change = {...change, checks:[{...judged, mandatory:true, decision:'reject'}], verdict:{verdict:'failed', actions:[]}};
   await page.goto(`${base}tests/managed-releases.html?evidence&case=mandatory#releases?project=project-1&change=submission%3Aunknown`);
   await panel.getByText('Verdict: Failed',{exact:true}).waitFor();
@@ -364,11 +365,15 @@ try {
   }));
   differences.unshift({...differences[0],input:{process:'Exit code missing'}});
   change={...available,id:'submission:unknown',state:'pending',checks:[pinned],verdict:{...available.verdict,
-    verdict:'passed',behavior:[{subjects:[available.baseSha,available.headSha],compared:257,changed:256,
+    verdict:'passed',obligations:[{status:'passed'}],behavior:[{subjects:[available.baseSha,available.headSha],compared:257,changed:256,
     unchanged:1,unresolved:[],differences,proposals:differences.map((_,example_index)=>({example_index}))}]}};
   const sentBefore= requests.length;
   await page.goto(evidenceLink('rule-test'));
   await panel.getByText('1 of 1 passed',{exact:true}).waitFor();
+  await panel.getByRole('region',{name:'Verdict contract'}).getByText('No rerun needed.',{exact:true}).waitFor();
+  assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
+  await comparison.getByRole('columnheader',{name:'New response'}).waitFor();
+  await comparison.getByRole('cell',{name:'Invalid report',exact:true}).waitFor();
   await comparison.getByText('Failed (exit 1–255)',{exact:true}).waitFor();
   await panel.getByText('Awaiting approval',{exact:true}).first().waitFor();
   await panel.getByText('Checks passed',{exact:true}).first().waitFor();

@@ -1,6 +1,6 @@
 // MCP Apps card models: each card tool's structuredContent, shaped for the view in src/mcp-apps.
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
-import { wording } from "./verdict-intent.mjs";
+import { checkGuidance, wording } from "./verdict-intent.mjs";
 import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
@@ -722,6 +722,8 @@ function verdictPanel(data, studioOrigin) {
       summary = [summary, detail, changed, missing, report.limit_reached && "Some inputs were not tested."].filter(Boolean).join(" ");
     }
   }
+  const guidance = checkGuidance(data, !!evidence && actions.includes("try_again"));
+  if (guidance) summary = [summary, guidance].filter(Boolean).join(" ");
   if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits].filter(Boolean).join(" ");
   return {
     state, label: fixingNow ? words.inProgress : state === "failed" && status.next === "needs_you" ? words.needsYou : labels[state],

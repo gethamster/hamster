@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { firstCheck, handoff, wording, describe } from './verdict-intent.mjs';
+import { checkGuidance, firstCheck, handoff, wording, describe } from './verdict-intent.mjs';
 
 const empty = {input:{connection:''},before:{account:'none'},after:{account:'team'}};
 const failed = {input:{process:'No exit code'},before:{status:'Passed'},after:{status:'Invalid report'}};
@@ -43,4 +43,24 @@ test('selection is scoped to the reviewed revisions and an edited response overr
   assert.doesNotMatch(selected,/connection/);
   const oneOff=handoff(change,0,[0],{...draft,scope:'change',future:false});
   assert.doesNotMatch(oneOff,/standing guarantee|"decision":/);
+});
+
+
+test('only current, complete checks warrant a no-rerun message, regardless of the app response',()=>{
+  const change={threadId:'t',state:'pending',baseSha:'a',headSha:'b'};
+  const complete={subjects:['a','b'],compared:1,changed:1,unchanged:0,differences:[failed],unresolved:[]};
+  const passed={verdict:'passed',obligations:[{status:'passed'}],run:{commit:'b',current_commit:'b'},behavior:[complete]};
+  const advice=(v,canRetry=false)=>checkGuidance({...change,verdict:{...passed,...v}},canRetry);
+  assert.equal(advice({}),'No rerun needed.');
+  assert.equal(advice({behavior:[{...complete,differences:[empty]}]}),'No rerun needed.');
+  for(const v of [
+    {verdict:'failed'}, {run:{commit:'a',current_commit:'b'}}, {contract:{historical:true}},
+    {actions:['try_again']}, {merge:{allowed:false}}, {obligations:[]},
+    {obligations:[{status:'passed'},{status:'failed',mandatory:false}]},
+    ...[{limit_reached:true},{subjects:['c','b']},{unresolved:[{}]},{compared:0}].map(part=>({behavior:[{...complete,...part}]}))
+  ]) assert.equal(advice(v),'');
+  assert.match(advice({verdict:'error'}),/investigate/);
+  assert.match(advice({verdict:'error'},true),/fresh evidence/);
+  assert.equal(advice({verdict:'needs_evidence'}),'');
+  assert.match(advice({verdict:'needs_evidence'},true),/fresh evidence/);
 });

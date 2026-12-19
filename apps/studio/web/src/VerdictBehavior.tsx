@@ -110,7 +110,7 @@ function Rule({ change, project, reportIndex, editable, group, explainRule }: Co
       : explainRule && <Explanation input={explanationInput(change.title,rows)} fallback={fallback} />}
     {!brief && <Table className="w-full table-fixed text-xs" surface="plain" aria-label="Observed results">
       <TableHeader><TableRow>
-        {[key ? labelFor(key) : 'Input','Before','Now'].map((heading,i)=>
+        {[key ? labelFor(key) : 'Input','Previous response','New response'].map((heading,i)=>
           <TableHead key={i} className="px-1 py-1 text-left text-xs whitespace-normal wrap-anywhere">{heading}</TableHead>)}
       </TableRow></TableHeader>
       <TableBody><TableRow>

@@ -1,4 +1,4 @@
-import { firstCheck } from './verdict-intent.mjs';
+import { checkGuidance, firstCheck } from './verdict-intent.mjs';
 import { VerdictBehavior, currentReports } from './VerdictBehavior';
 import { useState } from 'react';
 import { BookOpen, Circle, CircleAlert, CircleCheck, CircleX, FileText, Gavel, LockKeyhole, MessageCircle, Scale } from 'lucide-react';
@@ -131,9 +131,12 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
   const showBehavior = !stale && !history && ['Passed','Failed','Merged with failures','Insufficient evidence','Needs evidence'].includes(label);
   const reports = showBehavior ? currentReports(change) : [];
   const propose = showBehavior && revise && change.verdict?.actions?.includes('revise_contract');
+  const guidance = !stale && !history && !prompt && (label !== 'Passed' || obligations.every(c=>result(c)==='Passed'))
+    ? checkGuidance(change,retry) : '';
   if (onOpen) return <section className="grid min-w-0 gap-3 px-2" aria-label="Verdict">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
       <span className="inline-flex items-center gap-1.5"><ResultIcon label={label} />Verdict: {label}</span>
+      {guidance && <span>{guidance}</span>}
       {screenshots > 0 && <span className="inline-flex items-center gap-1.5"><CircleCheck size={14} aria-hidden className="text-success" />Screenshots: {screenshots}</span>}
       <Button size="sm" variant="outline" className="ml-auto max-sm:min-h-11" onClick={onOpen}>View evidence</Button>
     </div>
@@ -157,6 +160,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     : label === 'Unavailable' && first.refreshFailure ? first.refreshFailure
     : label === 'Unavailable' ? (first.missingToolchain || first.verdictStatus === 'not_installed' ? "Verdict isn't installed on this instance." : 'The Verdict service is unavailable.')
     : null;
+  const showTime = checkedAt && Number.isFinite(checkedAt.getTime()) && !description;
   const lockText = chief ? "Chief wrote this contract. The thread can't change it." : 'This contract is frozen.';
   return <>
   <Card size="sm" className="min-w-0 px-3" role="region" aria-label="Verdict contract">
@@ -176,6 +180,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     </div>
     {prompt && (prompt.kind === 'refresh' ? retry : editable) && <VerdictRequest key={JSON.stringify([change.id,change.headSha,prompt.kind])} project={project} change={change} {...prompt} close={() => setRequest(null)} />}
     {description && <p className="text-xs text-muted-foreground">{description}</p>}
+    {guidance && label!=='Passed' && <p className="text-sm">{guidance}</p>}
     {history && first.previousDecision && <p className="text-xs text-muted-foreground">Previous result: {first.previousDecision}.</p>}
     {!!obligations.length && <>
       {!reports.length && !history && obligations.length>1 && <Dots checks={obligations} />}
@@ -187,7 +192,12 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
           ask={editable && !prompt && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name, requirementId: c.requirementId }) : undefined} />)}
         {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}{!all && !!hiddenLimits && priority && <span> · {hiddenLimits} with limits</span>}</button>}
-        {checkedAt && Number.isFinite(checkedAt.getTime()) && !description && <p className="border-t pt-2.5 text-xs text-muted-foreground">{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
+        {(showTime || (guidance && label === 'Passed')) &&
+          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t pt-2.5 text-xs text-muted-foreground">
+            {showTime &&
+              <p>{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
+            {guidance && label === 'Passed' && <span className="font-medium text-foreground">{guidance}</span>}
+          </div>}
       </div>
     </>}
     {!stale && !obligations.length && first.output && <details className="min-w-0 text-xs"><summary className="cursor-pointer">Open evidence</summary><Findings check={first} suffix="" /></details>}
