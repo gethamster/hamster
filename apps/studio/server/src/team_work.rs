@@ -1267,6 +1267,8 @@ async fn admit_external(
         None
     };
     let mut tx = state.pool.begin().await?;
+    // A delegate call whose chat claim lapsed writes no start: the call that took it decides.
+    delegate_claim::fence(&mut tx).await?;
     state
         .authz
         .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, permission)
@@ -3337,7 +3339,11 @@ pub(crate) async fn delegate(
         }
         None => None,
     };
-    let receipt = Box::pin(claimed(state, context, args, gate, &before, renamed, named)).await;
+    let decide = Box::pin(claimed(state, context, args, gate, &before, renamed, named));
+    let receipt = match &claim {
+        Some(claim) => claim.fenced(decide).await,
+        None => decide.await,
+    };
     if let Some(claim) = claim
         && let Err(error) = claim.release().await
     {
@@ -3896,6 +3902,7 @@ async fn delegate_thread(
         }
     }
     let mut tx = state.pool.begin().await?;
+    delegate_claim::fence(&mut tx).await?;
     let bound = sqlx::query(
         "UPDATE team_work SET scope_binding=$2,coding_agent=$3 WHERE thread_id=$1 AND scope_binding IS NULL",
     )
@@ -4613,6 +4620,7 @@ async fn record_origin(
 ) -> AppResult<Value> {
     // Serialize concurrent record-only calls so they cannot both record the origin.
     let mut tx = state.pool.begin().await?;
+    delegate_claim::fence(&mut tx).await?;
     sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
         .bind(thread)
         .fetch_one(&mut *tx)

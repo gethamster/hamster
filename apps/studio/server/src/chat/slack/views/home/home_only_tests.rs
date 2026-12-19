@@ -538,16 +538,24 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         let vic = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Vic')").bind(vic).execute(&pool).await?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(ana.org_id).bind(vic).execute(&pool).await?;
-        let give = |role: &'static str| {
+        let give_in = |project: Uuid, role: &'static str| {
             let pool = pool.clone();
             async move {
+                let id = Uuid::new_v4();
                 sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',false FROM authz_roles WHERE org_id=$2 AND name=$5")
-                    .bind(Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(vic).bind(role)
+                    .bind(id).bind(ana.org_id).bind(project).bind(vic).bind(role)
                     .execute(&pool).await?;
-                anyhow::Ok(())
+                anyhow::Ok(id)
             }
         };
+        let give = |role: &'static str| give_in(ana.project_id, role);
         give("Viewer").await?;
+        // Another project of the organization, where Vic will hold approve.
+        let other_project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other','other')")
+            .bind(other_project).bind(ana.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(other_project).bind(ana.org_id).bind(ana.actor_id).execute(&pool).await?;
         let vic = Grant { id: Uuid::new_v4(), actor_id: vic, ..ana.clone() };
         sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Vic',$5,now()+interval '1 hour')")
             .bind(vic.id).bind(vic.actor_id).bind(vic.org_id).bind(vic.project_id).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
@@ -597,11 +605,19 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         assert_eq!((state_of(asked).await?, state_of(plain).await?), ("pending".into(), "replied".into()));
         assert!(row_of(asked).await?.is_some(), "a reply leaves the access request in Needs you");
 
-        // Access for another action does not clear it; the asked-for access does.
+        // Access for another action, or in another project, does not clear it.
         give("Editor").await?;
         assert!(row_of(asked).await?.is_some(), "Editor does not grant approve");
-        give("Reviewer").await?;
+        give_in(other_project, "Reviewer").await?;
+        assert!(row_of(asked).await?.is_some(), "approve in another project does not clear it");
+        assert_eq!(state_of(asked).await?, "pending");
+        // The asked-for access clears it, and marks it seen on every surface.
+        let reviewer = give("Reviewer").await?;
         assert!(row_of(asked).await?.is_none(), "granting approve clears it");
+        assert_eq!(state_of(asked).await?, "acknowledged");
+        // A later revoke does not bring it back.
+        sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(reviewer).execute(&pool).await?;
+        assert!(row_of(asked).await?.is_none(), "a revoke after the grant leaves it handled");
 
         // Dismiss clears an access request that was never granted.
         let other = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
@@ -611,6 +627,17 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
             "operationId": "dismiss", "messageId": other})).await?;
         assert!(row_of(other).await?.is_none(), "Dismiss clears it");
+
+        // The inbox settles a granted request too: Vic gets merge rights, and Ana's agent no
+        // longer lists the request as pending.
+        let merge = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-merge-2", "body": "Merge rights?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
+        let merge: Uuid = merge["messageId"].as_str().expect("id").parse()?;
+        let merger = give("Contributor").await?;
+        let inbox = crate::team_messages::execute(&state, &ana, "messages.list", &json!({"state": "pending"})).await?;
+        assert!(!inbox.to_string().contains(&merge.to_string()), "{inbox}");
+        assert_eq!(state_of(merge).await?, "acknowledged");
+        sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(merger).execute(&pool).await?;
 
         // A request from someone who left the organization has nobody left to grant.
         let left = crate::team_messages::execute(&state, &vic, "messages.send", &json!({

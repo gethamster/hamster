@@ -137,7 +137,46 @@ async fn renew_once(
 const RELEASE: &str = "UPDATE backend_operations SET state='complete',lease_until=NULL,updated_at=now() \
     WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND request_hash=$4 AND state='dispatching'";
 
+tokio::task_local! {
+    /// The claim the running delegate decision holds: (org, actor, operation, token).
+    static HELD: (Uuid, Uuid, String, String);
+}
+
+/// Inside a delegate decision's write transaction: refuses the write when this call's claim is
+/// no longer its own (the lease lapsed and another call took the chat), so two calls never both
+/// decide. It locks the claim row until the write commits, so no other call takes it meanwhile.
+/// Outside a delegate decision it does nothing.
+pub(crate) async fn fence(conn: &mut sqlx::PgConnection) -> AppResult<()> {
+    let Ok((org, actor, operation, token)) = HELD.try_with(Clone::clone) else {
+        return Ok(());
+    };
+    let held: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 \
+         AND request_hash=$4 AND state='dispatching' AND lease_until>now() FOR SHARE",
+    )
+    .bind(org)
+    .bind(actor)
+    .bind(&operation)
+    .bind(&token)
+    .fetch_optional(&mut *conn)
+    .await?;
+    if held.is_some() {
+        return Ok(());
+    }
+    tracing::warn!(%operation, "delegate claim lapsed before its decision was written; nothing written");
+    Err(AppError::Unavailable(
+        "Hamster is still opening the thread for an earlier message in this chat. Try again in a minute.".into(),
+    ))
+}
+
 impl Claim {
+    /// Runs the decision with this claim as its fence (see [`fence`]).
+    pub(super) async fn fenced<F: std::future::Future>(&self, decide: F) -> F::Output {
+        let (org, actor, operation) = self.key.clone();
+        let token = self.token.clone().unwrap_or_default();
+        HELD.scope((org, actor, operation, token), decide).await
+    }
+
     /// Renews the lease now, as the running call does every [`RENEW`]; `false` when another
     /// call took the chat over.
     #[cfg(test)]

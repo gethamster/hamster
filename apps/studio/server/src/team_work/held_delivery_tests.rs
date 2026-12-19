@@ -738,6 +738,13 @@ async fn lapse(pool: PgPool, url: String) -> anyhow::Result<()> {
     let before = lease(pool.clone()).await?.flatten().expect("claimed");
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(first.renew_now().await?, "the holder renews its own claim");
+    first.fenced(async {
+        let mut tx = pool.begin().await?;
+        delegate_claim::fence(&mut tx).await?;
+        tx.rollback().await?;
+        anyhow::Ok(())
+    })
+    .await?;
     let after = lease(pool.clone()).await?.flatten().expect("still claimed");
     assert!(after > before, "renewal moves the lease on");
     // The first call stalls past its lease.
@@ -752,6 +759,18 @@ async fn lapse(pool: PgPool, url: String) -> anyhow::Result<()> {
     )
     .await??;
     assert!(!first.renew_now().await?, "a lapsed claim does not renew over the new one");
+    // The lapsed call's decision write is refused; the new holder's goes through.
+    let write = |pool: PgPool| async move {
+        let mut tx = pool.begin().await?;
+        let fenced = delegate_claim::fence(&mut tx).await;
+        tx.rollback().await?;
+        anyhow::Ok(fenced)
+    };
+    match first.fenced(write(pool.clone())).await? {
+        Err(AppError::Unavailable(message)) => assert!(message.contains("Try again"), "{message}"),
+        other => panic!("a lapsed claim must not write its decision: {other:?}"),
+    }
+    second.fenced(write(pool.clone())).await??;
     first.release().await?;
     assert!(
         lease(pool.clone()).await?.flatten().is_some(),

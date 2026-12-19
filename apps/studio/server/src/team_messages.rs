@@ -927,7 +927,36 @@ pub(crate) fn body_matches_query(body: &str, q: &str) -> bool {
 
 /// The member's received messages (`box=inbox`, the default) or sent ones, newest first, from
 /// every project of the organization they can still read.
+fn sent_box(input: &List) -> bool {
+    input.mailbox.as_deref() == Some("sent")
+}
+
+/// Marks seen each access request waiting for `recipient` whose sender now holds the access it
+/// asked for in its project, so every surface agrees it is handled and a later revoke does not
+/// bring it back. Needs you and the inbox run it before they read.
+pub(crate) async fn settle_granted(
+    conn: &mut PgConnection,
+    org: Uuid,
+    recipient: Uuid,
+) -> AppResult<u64> {
+    Ok(sqlx::query(
+        "UPDATE team_message_recipients r SET state='acknowledged',responded_at=now()
+         FROM team_messages t
+         WHERE t.id=r.message_id AND r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
+           AND t.kind<>'message'
+           AND authz_permission_valid($1,t.sender_id,t.project_id,split_part(t.kind,':',2),false,ARRAY[]::uuid[])",
+    )
+    .bind(org)
+    .bind(recipient)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected())
+}
+
 async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<Value> {
+    if !sent_box(&input) {
+        settle_granted(conn, grant.org_id, grant.actor_id).await?;
+    }
     let sent = match input.mailbox.as_deref() {
         None | Some("inbox") => false,
         Some("sent") => true,

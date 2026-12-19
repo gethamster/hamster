@@ -323,6 +323,12 @@ pub(super) async fn messages(
     grant: &Grant,
 ) -> AppResult<Vec<Row>> {
     use sqlx::Row as _;
+    // A granted access request is marked seen here; the filter below stays as a fallback.
+    if let Err(error) =
+        crate::team_messages::settle_granted(&mut *pool.acquire().await?, grant.org_id, grant.actor_id).await
+    {
+        tracing::warn!(%error, "Slack Home could not mark granted access requests seen");
+    }
     let waiting = sqlx::query(
         "WITH waiting AS MATERIALIZED (
             SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version,t.kind
