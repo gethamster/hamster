@@ -1037,7 +1037,8 @@ async fn summaries_batch(
     }
     let rows = sqlx::query(
         "SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,\
-                p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids,t.kind \
+                p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids,t.kind,\
+                COALESCE(t.kind<>'message' AND authz_permission_valid(t.org_id,t.sender_id,t.project_id,split_part(t.kind,':',2),false,ARRAY[]::uuid[]),false) AS access_held \
          FROM team_messages t \
          JOIN users s ON s.id=t.sender_id \
          JOIN projects p ON p.id=t.project_id \
@@ -1086,7 +1087,7 @@ async fn summaries_batch(
         if sender != grant.actor_id && yours.is_none() {
             continue;
         }
-        let access_request = row.get::<String, _>("kind") != PLAIN;
+        let access_held: bool = row.get("access_held");
         let to: Vec<Value> = recipients
             .iter()
             .map(|r| {
@@ -1096,7 +1097,7 @@ async fn summaries_batch(
                     &r.get::<String, _>("state"),
                     r.get("responded_at"),
                     r.get("acknowledged_connection"),
-                    access_request,
+                    access_held,
                 )
             })
             .collect();
@@ -1141,16 +1142,18 @@ async fn summaries_batch(
 }
 
 /// One recipient as a message read shows them. `connection` is set only when that
-/// connection acknowledged the message. Every acknowledgement a recipient makes records its
-/// connection, so an access request acknowledged without one was settled by the grant it asked
-/// for: `accessGiven` tells the sender so, and the recipient never opened it.
+/// connection acknowledged the message. `access_held`: the message is an access request and its
+/// sender holds that access now. Such a request acknowledged with no connection was settled by
+/// the grant (every acknowledgement a recipient makes records its connection), and
+/// `accessGiven` tells the sender so. The connection also reads empty once it is deleted, or on
+/// a row acknowledged before connections were recorded; the held access keeps the flag true there.
 pub(crate) fn recipient_json(
     member_id: Uuid,
     name: &str,
     state: &str,
     responded_at: Option<DateTime<Utc>>,
     connection: Option<Uuid>,
-    access_request: bool,
+    access_held: bool,
 ) -> Value {
     let mut recipient = json!({
         "memberId": member_id,
@@ -1160,7 +1163,7 @@ pub(crate) fn recipient_json(
     });
     match connection {
         Some(connection) => recipient["connectionId"] = json!(connection),
-        None if access_request && state == "acknowledged" => recipient["accessGiven"] = json!(true),
+        None if access_held && state == "acknowledged" => recipient["accessGiven"] = json!(true),
         None => {}
     }
     recipient

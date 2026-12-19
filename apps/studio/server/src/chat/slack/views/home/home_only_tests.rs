@@ -628,6 +628,8 @@ async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Res
         // A later revoke does not bring it back.
         sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(reviewer).execute(&pool).await?;
         assert!(row_of(asked).await?.is_none(), "a revoke after the grant leaves it handled");
+        let to = sent_to(asked).await?;
+        assert!(to.get("accessGiven").is_none(), "no longer held, so not claimed as given: {to}");
 
         // Dismiss clears an access request that was never granted.
         let other = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
