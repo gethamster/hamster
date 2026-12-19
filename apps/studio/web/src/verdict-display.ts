@@ -23,14 +23,13 @@ export function verdictDisplay(change: ReleaseChange, stale: boolean) {
   const projected: Record<string, string> = { passed: 'Passed', failed: 'Failed', merged_with_failures: 'Merged with failures', out_of_date: 'Out of date', error: 'Error', unavailable: 'Unavailable', no_contract: 'No contract', needs_evidence: 'Needs evidence', running: 'Running', not_run: 'Not run' };
   const status = stale ? 'Out of date' : projected[change.verdict?.verdict ?? ''] ?? (first ? result(first) : 'Not run');
   const enforce = checks.some(c => c.verdictMode === 'enforce');
-  const failed = checks.filter(c => c.state === 'failed').length;
   const fixes = !stale && change.state !== 'merged' ? checks.filter(c => result(c) === 'Fixing').length : 0;
   const label = status === 'Failed' || status === 'Fixing'
     ? change.state === 'merged' && !enforce ? 'Merged with failures' : 'Failed'
     : status;
-  const footer = label === 'Failed' ? fixes ? 'In progress' : 'Needs you' : label;
+  const footer = label === 'Failed' && fixes ? 'In progress' : label;
   const blocked = stale ? enforce : change.verdict?.merge?.allowed === false || (change.verdict?.merge?.allowed == null && enforce && label !== 'Passed');
   const history = first?.verdictStatus === 'stale_head' ? first.previousObligations : undefined;
   const obligations = history?.length ? history : checks.filter(c => c.verdictId != null || c.explanation || c.evidence?.length);
-  return { first, label, history: !!history?.length, enforce, obligations, fixes, failed, footer, blocked };
+  return { first, label, history: !!history?.length, enforce, obligations, fixes, footer, blocked };
 }

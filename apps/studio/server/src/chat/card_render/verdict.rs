@@ -29,7 +29,6 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
     let state = status["verdict"].as_str()?;
     let fixing = status["counts"]["fixing"].as_u64().unwrap_or(0);
     let needs = status["counts"]["needs_evidence"].as_u64().unwrap_or(0);
-    let failed = status["counts"]["failed"].as_u64().unwrap_or(0);
     let mut summary = mrkdwn_inline(non_empty_str(&status["summary"]).unwrap_or_default(), 340);
     let (icon, label) = match state {
         "passed" => {
@@ -68,15 +67,6 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
             (":large_yellow_circle:", "Out of date")
         }
         "merged_with_failures" => (":large_purple_circle:", "Merged"),
-        "failed" if status["next"] == "needs_you" => {
-            if failed > 0 {
-                let suffix = if failed == 1 { "" } else { "s" };
-                summary = format!(
-                    "The thread couldn't make {failed} obligation{suffix} pass. Chief needs your call."
-                );
-            }
-            (":warning:", "Needs you")
-        }
         "failed" if fixing > 0 => {
             let suffix = if fixing == 1 { "" } else { "s" };
             summary = format!("Chief is fixing {fixing} obligation{suffix}");
@@ -90,7 +80,7 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
         "needs_evidence" => (":warning:", "Needs evidence"),
         _ => return None,
     };
-    if enforce && status["merge"]["allowed"] == false && status["next"] != "needs_you" {
+    if enforce && status["merge"]["allowed"] == false {
         summary.push_str(match state {
             "out_of_date" => " Merge waits for a fresh verdict.",
             "error" | "unavailable" | "no_contract" => " Merge waits for a clean verdict.",
@@ -231,6 +221,17 @@ mod tests {
             "headSha":"affe009c", "checks":checks});
         change["verdict"] = studio_core::verdict::status(&change, "thread").unwrap();
         change
+    }
+
+    #[test]
+    fn failed_verdict_does_not_imply_a_request_for_the_reader() {
+        let status = json!({
+            "verdict":"failed", "next":"needs_you", "counts":{"failed":1},
+            "summary":"One check failed.", "mode":{"setting":"enforce"}, "merge":{"allowed":false}
+        });
+        let (label, text) = heading(&status).unwrap();
+        assert_eq!(label, "Failed");
+        assert!(text.contains("One check failed. Merge waits for the contract to pass."));
     }
 
     #[test]

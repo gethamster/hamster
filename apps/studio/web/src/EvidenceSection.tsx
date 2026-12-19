@@ -85,10 +85,13 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
   const rows = evidenceRows(listing.media);
   const older = screenshots && listing.media.find(item => takenAt(item.attachment, headSha));
   const previous = older && takenAt(older.attachment, headSha);
-  return <section aria-label="Evidence" data-media={framed || undefined}
-    className={framed ? 'grid min-w-0 gap-3 rounded-xl border p-3' : 'grid min-w-0 gap-3'}>
+  const current = screenshots && headSha && !previous && listing.media.every(item => item.attachment.headSha);
+  const strip = framed && screenshots && listing.media.length === 3;
+  return <section aria-label="Evidence"
+    className={framed ? '@container grid min-w-0 gap-3 rounded-xl border p-3' : 'grid min-w-0 gap-3'}>
     <header className="flex flex-wrap items-center justify-between gap-3">
       <SectionTitle>{screenshots ? 'Screenshots' : 'Evidence'}</SectionTitle>
+      {current && <span className="text-xs text-muted-foreground">Attached to this revision</span>}
       {screenshots && previous && <span className="text-xs text-warning">Out of date</span>}
       {listing.canAdd && !adding && <Button variant="outline" size="sm" onClick={() => setAdding(true)}><ImagePlus />Add evidence</Button>}
     </header>
@@ -96,16 +99,19 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {adding && <AddEvidence onCancel={() => setAdding(false)} onAdd={async (file, caption, side) => { await onAdd(file, caption, side); setAdding(false); }} />}
     {!listing.media.length && !adding && !error && <p className="m-0 text-sm text-muted-foreground">{of === 'build' ? 'No evidence yet. Add a screenshot or a short recording of this build working.' : 'No evidence yet. Add a screenshot or a short recording of the change working.'}</p>}
-    {rows.map(row => <div key={row[0].attachment.id} data-pair={row.length > 1 || undefined} className={`grid items-start gap-3 ${screenshots ? 'grid-cols-2' : row.length > 1 ? 'grid-cols-2 sm:grid-cols-[repeat(2,minmax(0,--spacing(80)))]' : 'grid-cols-[minmax(0,--spacing(163))]'}`}>
+    <div className={strip ? 'grid grid-cols-2 items-start gap-3 @md:grid-cols-3' : 'contents'}>
+    {rows.map(row => <div key={row[0].attachment.id} data-pair={row.length > 1 || undefined} className={strip ? 'contents' : `grid items-start gap-3 ${screenshots ? 'grid-cols-2' : row.length > 1 ? 'grid-cols-2 sm:grid-cols-[repeat(2,minmax(0,--spacing(80)))]' : 'grid-cols-[minmax(0,--spacing(163))]'}`}>
       {row.map(({ media, attachment }) => {
         const links = linksFor(media);
         const taken = takenAt(attachment, headSha);
+        const side = attachment.side === 'before' ? 'Before' : attachment.side === 'after' ? 'After' : '';
+        const imageName = screenshots && side ? `${side} · ${media.caption}` : media.caption;
         return <figure key={attachment.id} className="m-0 flex min-w-0 flex-col gap-1.5">
           {media.kind === 'html'
             ? <HtmlFrame src={links.src} title={media.caption} onExpand={() => setOpen({ src: links.src, name: media.caption, kind: 'html' })} />
             : media.kind === 'video'
             ? <video controls preload="metadata" playsInline src={videoPreviewSrc(links.src, links.still)} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
-            : <button type="button" aria-label={`Open ${media.caption}`} onClick={() => setOpen({ src: links.src, name: media.caption })}
+            : <button type="button" aria-label={`Open ${imageName}`} onClick={() => setOpen({ src: links.src, name: imageName })}
               onKeyDown={event => {
                 // The phone drawer can still have focus while the viewer opens.
                 if (event.key === 'Escape' && open) {
@@ -114,18 +120,19 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
                 }
               }}
               className="block w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong">
-              <img src={links.still ?? links.src} alt={media.caption} loading="lazy" className={screenshots ? `block aspect-8/5 w-full object-cover object-top ${taken ? 'opacity-60' : ''}` : 'block h-auto max-h-100 w-full object-cover object-top'} />
+              <img src={links.still ?? links.src} alt={media.caption} loading="lazy" className={screenshots ? `block aspect-8/5 w-full object-contain ${taken ? 'opacity-60' : ''}` : 'block h-auto max-h-100 w-full object-cover object-top'} />
             </button>}
           <figcaption className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground wrap-anywhere">
-            {attachment.side && <span className="font-medium text-foreground">{attachment.side === 'before' ? 'Before' : 'After'}</span>}
+            {side && <span className="font-medium text-foreground">{side}</span>}
             {media.kind === 'video' && <Play size={12} aria-label="Video" />}
             <span dir="auto">{media.caption}</span>
-            {media.kind === 'image' && <span>{!attachment.headSha || !headSha ? 'Unbound' : taken ? 'Previous' : 'Current'}</span>}
+            {media.kind === 'image' && !current && <span>{!attachment.headSha || !headSha ? 'Unbound' : taken ? 'Previous' : 'Current'}</span>}
             {taken && (!screenshots || taken !== previous) && <span>taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
           </figcaption>
         </figure>;
       })}
     </div>)}
+    </div>
     <ImageLightbox image={open} onClose={() => setOpen(null)} />
   </section>;
 }

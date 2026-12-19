@@ -22,7 +22,7 @@ import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { EvidenceSection } from './EvidenceSection';
 import { EvidenceCheckNotice } from './EvidenceCheckNotice';
-import { VerdictEvidence, VerdictMode } from './VerdictEvidence';
+import { VerdictEvidence } from './VerdictEvidence';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { PRODUCT_NAME } from './product-name.mjs';
@@ -354,11 +354,10 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         </div>}
         </div>
         <div hidden={section !== 'evidence'} className="@container grid min-w-0 gap-4 [&[hidden]]:hidden">
-          {verdict && <h2 className="text-sm font-medium">Release evidence</h2>}
+          {verdict && <h2 className="sr-only">Release evidence</h2>}
           <EvidenceCheckNotice check={detail.evidenceCheck} />
           {verdict ? <VerdictEvidence deepLink key={detail.id + detail.headSha} change={detail} project={projectId}
             screenshots={screenshots} stale={stale}>{media}</VerdictEvidence> : media}
-          {verdict && <VerdictMode project={projectId} enforce={verdict.verdictMode === 'enforce'} />}
         </div>
         <div hidden={section !== 'diff'} className="grid gap-4 [&[hidden]]:hidden">
         <ChangeReviewFacts change={detail} />

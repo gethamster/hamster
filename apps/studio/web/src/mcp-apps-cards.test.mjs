@@ -541,7 +541,7 @@ test("Verdict uses the selected repository without granting its review step, and
   assert.equal(stale.change, null);
   assert.equal(changeAct(stale), "");
   const blocked = view({ verdict: "failed", next: "needs_you", mode: { setting: "enforce" }, merge: { allowed: false } });
-  assert.equal(blocked.verdict.label, "Needs you");
+  assert.equal(blocked.verdict.label, "Failed");
   assert.match(blocked.verdict.summary, /Merge waits/);
   assert.equal(blocked.verdict.mode, "Verdict is set to enforce.");
   assert.equal(blocked.verdict.retryUrl, "");

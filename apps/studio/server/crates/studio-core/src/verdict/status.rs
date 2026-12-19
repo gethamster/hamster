@@ -257,8 +257,6 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
     let fixing = counts["fixing"].as_u64().unwrap_or(0);
     let next = if fixing > 0 && verdict == "failed" {
         Some("chief_sent_back")
-    } else if verdict == "failed" {
-        Some("needs_you")
     } else {
         None
     };
@@ -350,11 +348,6 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
 pub fn text(status: &Value) -> String {
     let mut lines = vec![status["summary"].as_str().unwrap_or_default().to_owned()];
     for report in status["behavior"].as_array().into_iter().flatten() {
-        if let Some(groups) = report["review_groups"].as_array() {
-            let count = groups.len();
-            let noun = if count == 1 { "rule" } else { "rules" };
-            lines.push(format!("{count} {noun} to review. The verdict applies to the contract checks."));
-        }
         lines.push(format!(
             "Behavior: {} changed, {} unchanged, {} unresolved.",
             report["changed"],
@@ -398,6 +391,16 @@ pub fn text(status: &Value) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn grouping_observations_does_not_assign_review_work() {
+        let summary = text(&json!({"summary":"All checks passed.", "behavior":[{
+            "changed":2, "unchanged":0, "unresolved":[],
+            "review_groups":[{"example_indices":[0,1]}]
+        }]}));
+        assert!(summary.contains("2 changed, 0 unchanged, 0 unresolved"));
+        assert!(!summary.contains("to review"));
+    }
+
+    #[test]
     fn orders_checks_without_conflating_failure_with_active_repair() {
         let mut change = json!({"threadId":"t","checks":[{"name":"build","state":"passed","contractHash":"abc","reportOnly":true,"output":"private"},{"name":"one","state":"failed","reportOnly":true,"explanation":"first"},{"name":"two","state":"pending","reportOnly":true,"explanation":"second","obligationState":"undecided"},{"name":"ci","state":"failed"}]});
         let read = |c: &Value| status(c, "thread").unwrap();
@@ -406,7 +409,7 @@ mod tests {
             initial["summary"],
             "1 of 3 obligations failed. 1 needs evidence."
         );
-        assert_eq!(initial["next"], "needs_you");
+        assert!(initial["next"].is_null());
         assert_eq!(initial["obligations"][0]["name"], "one");
         assert!(!initial.to_string().contains("private"));
         assert!(!initial["contract"]["written_by"].is_string());

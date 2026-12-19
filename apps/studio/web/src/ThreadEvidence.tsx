@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button } from './components/ui/button';
 import { LoadingPulse } from './components/LoadingPulse';
 import { EvidenceSection } from './EvidenceSection';
-import { VerdictEvidence, VerdictMode } from './VerdictEvidence';
+import { VerdictEvidence } from './VerdictEvidence';
 import { changeTarget } from './evidence.mjs';
 import { loadChange, type ReleaseChange } from './release-changes';
 import type { ThreadDetail } from './thread-shapes';
@@ -44,7 +44,6 @@ export function ThreadEvidence({ thread }: { thread: ThreadDetail }) {
       : id && change?.id !== id ? <LoadingPulse label="Loading evidence…" /> : <>
       {change && verdict ? <VerdictEvidence key={change.id + change.headSha} change={change} project={projectId}
         screenshots={0} stale={stale}>{media}</VerdictEvidence> : media}
-      {verdict && <VerdictMode project={projectId} enforce={verdict.verdictMode === 'enforce'} />}
     </>}
   </section>;
 }

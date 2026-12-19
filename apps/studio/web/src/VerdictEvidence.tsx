@@ -37,7 +37,7 @@ export function VerdictFooter({ change, stale }: { change: ReleaseChange; stale:
     <span className="text-xs text-muted-foreground">{change.checks.every(check => result(check) === 'Passed') ? 'Checks passed' : 'Verdict passed'}</span>
   </span>;
   const tone = ['Running', 'In progress', 'Out of date', 'Not run'].includes(footer) ? 'waiting' : 'attention';
-  return <StatusPill tone={tone}>{footer}</StatusPill>;
+  return <StatusPill tone={tone}>{footer === 'Failed' ? 'Checks failed' : footer}</StatusPill>;
 }
 
 function ResultIcon({ label }: { label: string }) {
@@ -46,9 +46,9 @@ function ResultIcon({ label }: { label: string }) {
   return <Icon aria-hidden size={14} className={color(label)} />;
 }
 
-export function VerdictMode({ project, enforce }: { project: string; enforce: boolean }) {
+function VerdictMode({ project, enforce }: { project: string; enforce: boolean }) {
   return <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-    {enforce ? <span title="This release can't merge until the contract passes.">Verdict is set to enforce.</span> : 'Verdict is set to report-only.'}
+    {enforce ? 'The contract must pass before this change can merge.' : 'Verdict checks do not block a merge.'}
     <a className={link} href={`#settings/projects/${encodeURIComponent(project)}/variables`}>Manage in Verdict settings</a>
   </p>;
 }
@@ -111,7 +111,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
 }) {
   const query = new URLSearchParams(deepLink ? window.location.search : '');
   const focus = query.get('obligation');
-  const { first, label, obligations, enforce, fixes, history } = verdictDisplay(change, stale);
+  const { first, label, obligations, enforce, blocked, fixes, history } = verdictDisplay(change, stale);
   const selected = obligations.find(c => c.requirementId === focus);
   const [all, setAll] = useState(!!selected);
   const [showLock, setShowLock] = useState(false);
@@ -133,6 +133,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
   const propose = showBehavior && revise && change.verdict?.actions?.includes('revise_contract');
   const guidance = !stale && !history && !prompt && (label !== 'Passed' || obligations.every(c=>result(c)==='Passed'))
     ? checkGuidance(change,retry) : '';
+  const mode = <VerdictMode project={project} enforce={enforce || blocked} />;
   if (onOpen) return <section className="grid min-w-0 gap-3 px-2" aria-label="Verdict">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
       <span className="inline-flex items-center gap-1.5"><ResultIcon label={label} />Verdict: {label}</span>
@@ -141,14 +142,17 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
       <Button size="sm" variant="outline" className="ml-auto max-sm:min-h-11" onClick={onOpen}>View evidence</Button>
     </div>
     {showBehavior && <VerdictBehavior change={change} project={project} compact />}
-    <VerdictMode project={project} enforce={enforce} />
+    {mode}
   </section>;
   const attention = obligations.filter(c => result(c) !== 'Passed');
   const preview = attention.length || history ? attention : obligations.filter(c => c.limitations);
   const priority: Check | undefined = !history && !attention.length && label === 'Passed' ? firstCheck(obligations,reports) : undefined;
-  const visible = all ? obligations : priority ? [priority] : preview.slice(0,3);
+  const showBoth = label === 'Failed' && obligations.length <= 2 && !history;
+  const visible = all || showBoth ? obligations : priority ? [priority] : preview.slice(0,3);
   const hiddenLimits = obligations.filter(c=>c.limitations && !visible.includes(c)).length;
-  const countLabel = label !== 'Passed' || !obligations.length ? label
+  const failures = obligations.filter(c => result(c) === 'Failed').length;
+  const countLabel = label === 'Failed' && !fixes && failures > 0 ? `${failures} of ${obligations.length} failed`
+    : label !== 'Passed' || !obligations.length ? label
     : !attention.length ? `${obligations.length} of ${obligations.length} passed`
     : attention.every(c=>c.mandatory===false) ? 'Required checks passed' : label;
   const checkedAt = first.checkedAt && new Date(first.checkedAt);
@@ -174,7 +178,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
       </Popover>}
       <div className="ml-auto flex items-center gap-2.5 text-xs">
         {retry && !prompt && <button type="button" title="Chief checks the change through Verdict again." className={link} onClick={() => setRequest({ kind: 'refresh' })}>Try again</button>}
-        <span className={label === 'Passed' ? 'font-medium text-foreground' : label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{countLabel}</span>
+        <span className={label === 'Passed' ? 'font-medium text-foreground' : color(label)}>{countLabel}</span>
       </div>
     </div>
     {prompt && (prompt.kind === 'refresh' ? retry : editable) && <VerdictRequest key={JSON.stringify([change.id,change.headSha,prompt.kind])} project={project} change={change} {...prompt} close={() => setRequest(null)} />}
@@ -182,7 +186,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
     {guidance && label!=='Passed' && <p className="text-sm">{guidance}</p>}
     {history && first.previousDecision && <p className="text-xs text-muted-foreground">Previous result: {first.previousDecision}.</p>}
     {!!obligations.length && <>
-      {!reports.length && !history && obligations.length>1 && <Dots checks={obligations} />}
+      {!reports.length && !history && obligations.length>3 && <Dots checks={obligations} />}
       <div className="min-w-0">
         {visible.map((c, i) => history ? <div key={i} className="flex min-h-9 items-center gap-2 border-t py-2 opacity-60">
           <span className={`inline-flex items-center gap-1.5 text-xs ${color(result(c))}`}><ResultIcon label={result(c)} />{result(c)}</span>
@@ -190,7 +194,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
         </div> : <Obligation key={c.requirementId ?? `${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
           ask={editable && !prompt && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name, requirementId: c.requirementId }) : undefined} />)}
-        {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}{!all && !!hiddenLimits && priority && <span> · {hiddenLimits} with limits</span>}</button>}
+        {(!showBoth && (all || visible.length < obligations.length)) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}{!all && !!hiddenLimits && priority && <span> · {hiddenLimits} with limits</span>}</button>}
         {(showTime || (guidance && label === 'Passed')) &&
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t pt-2.5 text-xs text-muted-foreground">
             {showTime &&
@@ -202,10 +206,11 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
     {!stale && !obligations.length && first.output && <details className="min-w-0 text-xs"><summary className="cursor-pointer">Open evidence</summary><Findings check={first} suffix="" /></details>}
   </Card>;
   return <>
-    <div className="grid min-w-0 items-start gap-3 p-0.5 @xl:has-[>[data-media]]:grid-cols-2">
-      {checks}
+    <div className="grid min-w-0 gap-4 p-0.5">
       {children}
+      {checks}
     </div>
     {reports.length>0 && <VerdictBehavior change={change} project={project} editable={!!propose && !prompt} />}
+    {mode}
   </>;
 }

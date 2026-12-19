@@ -4,7 +4,7 @@ import { complete } from './verdict-language.mjs';
 import type { ReleaseChange } from './release-changes';
 import { Input } from './components/ui/input';
 import { IntentEditor, useIntent } from './VerdictIntent';
-import { describe, labelFor, show, wording } from './verdict-intent.mjs';
+import { describe, fieldOf, labelFor, show, wording } from './verdict-intent.mjs';
 import { Button } from './components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 
@@ -173,26 +173,49 @@ function comparisonCount(report: BehaviorReport) {
   return report.changed+' of '+report.compared+' examples changed';
 }
 
+// A short read-only comparison can show each input once. Keep separate review
+// controls for proposals, even when several results would fit in one table.
+function resultColumns(report: BehaviorReport, groups: Group[], editable: boolean) {
+  const rows = report.differences;
+  if (rows.length < 2 || rows.length > pageSize || groups.length < 2
+      || (editable && groups.some(g => g.canReview))) return;
+  const input = fieldOf(rows.map(row => row.input));
+  const output = fieldOf(rows.flatMap(row => [row.before, row.after]));
+  if (input && output) return {input, output};
+}
+
 function Observations(props: Context) {
   const [all, setAll] = useState(false);
   const report=props.change.verdict!.behavior![props.reportIndex];
   const {unresolved}=report;
   const groups: Group[]=groupsFor(report);
+  const columns = resultColumns(report, groups, props.editable);
+  const showCount = !columns || report.changed !== report.compared || report.changed !== report.differences.length;
   return <section className="grid min-w-0 gap-3 px-1 py-2" aria-label="Observed behavior">
     <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
-      <h3 className="text-sm font-medium">What changed</h3>
-      <span className="text-xs text-muted-foreground">{comparisonCount(report)}</span>
+      <h3 className="text-sm font-medium wrap-anywhere">{columns ? labelFor(columns.output) : 'What changed'}</h3>
+      {showCount && <span className="text-xs text-muted-foreground">{comparisonCount(report)}</span>}
     </div>
-    <div className="grid min-w-0">
+    {columns ? <Table className="w-full table-fixed" surface="plain" aria-label={labelFor(columns.output)}>
+      <TableHeader><TableRow>
+        {[labelFor(columns.input),'Before','Now'].map((title,i)=>
+          <TableHead key={i} className="px-1 py-1 text-left text-xs whitespace-normal wrap-anywhere">{title}</TableHead>)}
+      </TableRow></TableHeader>
+      <TableBody>{report.differences.map((row,i)=>
+        <TableRow key={i}>
+          {[show(row.input,columns.input),show(row.before,columns.output),show(row.after,columns.output)].map((value,j)=>
+            <TableCell key={j} className="px-1 py-2 align-top text-sm whitespace-pre-wrap wrap-anywhere"><bdi>{value}</bdi></TableCell>)}
+        </TableRow>)}</TableBody>
+    </Table> : <div className="grid min-w-0">
       {(all?groups:groups.slice(0,3)).map((group,i)=>
         <Rule key={group.indices[0]} {...props} group={group} explainRule={i<3} />)}
-    </div>
+    </div>}
     {report.limit_reached && <p className="text-xs text-muted-foreground">The input limit stopped the comparison. Some cases remain untested.</p>}
     {!!unresolved.length && <div className="grid gap-1 text-xs wrap-anywhere">
       <h4 className="font-medium">{unresolved.length} {unresolved.length===1?'example needs':'examples need'} another run</h4>
       {(all ? unresolved : unresolved.slice(0,3)).map((row,i)=><p key={i}><bdi>{describe(row.input)}</bdi> · {reasons[row.reason]}</p>)}
     </div>}
-    {(groups.length>3 || unresolved.length>3) && <Button size="sm" variant="ghost" className="justify-self-start" aria-expanded={all} onClick={()=>setAll(!all)}>{all?'Show fewer results':'Show all results'}</Button>}
+    {((!columns && groups.length>3) || unresolved.length>3) && <Button size="sm" variant="ghost" className="justify-self-start" aria-expanded={all} onClick={()=>setAll(!all)}>{all?'Show fewer results':'Show all results'}</Button>}
   </section>;
 }
 
@@ -207,13 +230,16 @@ export function VerdictBehavior({change,project,editable=false,compact=false}: {
 }) {
   const reports=currentReports(change);
   if (compact) return <>{reports.map((report,i)=>{
-    const group=groupsFor(report)[0];
+    const groups=groupsFor(report);
+    const columns=resultColumns(report,groups,editable);
+    const group=groups[0];
     const rows=group?.indices.map((j:number)=>report.differences[j]);
     const info=rows && wording(rows);
-    const sentence=rows?.length===1 && info.field ? info.summary
+    const sentence=columns ? null : rows?.length===1 && info.field ? info.summary
       : rows?.length===report.changed && info?.field ? labelFor(info.field)+' changed from “'+info.prior+'” to “'+info.current+'”.' : null;
     return <div className="grid gap-1" key={i}>
-      <span className="text-xs text-muted-foreground">{comparisonCount(report)}{report.unresolved.length?' · '+report.unresolved.length+' unresolved':''}</span>
+      <span className="text-xs text-muted-foreground">{columns && report.changed === report.compared && report.differences.length === report.changed
+        ? labelFor(columns.output)+' changed for '+report.changed+' inputs' : comparisonCount(report)}{report.unresolved.length?' · '+report.unresolved.length+' unresolved':''}</span>
       {sentence && sentence.length<180 && <p className="text-sm wrap-anywhere">{sentence}</p>}
     </div>;
   })}</>;

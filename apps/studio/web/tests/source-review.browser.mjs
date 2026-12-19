@@ -278,9 +278,12 @@ try {
   assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
   await panel.getByRole('region',{name:'Verdict contract'}).getByText('Ask Chief to investigate the check before you rely on this result.').waitFor();
   assert.doesNotMatch(await panel.innerText(),/run verdict again|No rerun needed/i);
-  change = {...change, checks:[{...judged, mandatory:true, decision:'reject'}], verdict:{verdict:'failed', actions:[]}};
+  change = {...change, checks:[{...judged, mandatory:true, decision:'reject'}], verdict:{verdict:'failed', next:'needs_you', actions:[]}};
   await page.goto(`${base}tests/managed-releases.html?evidence&case=mandatory#releases?project=project-1&change=submission%3Aunknown`);
   await panel.getByText('Verdict: Failed',{exact:true}).waitFor();
+  await panel.getByText('Checks failed',{exact:true}).first().waitFor();
+  assert.doesNotMatch(await panel.innerText(),/Needs you|needs your call/);
+  assert.match(await panel.innerText(),/Verdict checks do not block a merge\./);
   // Duplicate display names resolve through the scoped requirement id.
   const duplicate = id => ({...pinnedForDuplicate, name:'documented', displayName:'Documented', requirementId:`requirement-${id}`, explanation:`Claim ${id}`});
   const pinnedForDuplicate = {...available.checks[1], evidence:[]};
@@ -433,7 +436,14 @@ try {
   assert.ok(message.includes('"connection":""'));
   // Use a real submission shape so this exercises the same media lookup as Releases.
   const mediaChange='submission:416825a2-ec69-4699-bfc8-88ded21b8912';
-  change={...change,id:mediaChange};
+  change={...change,id:mediaChange,verdict:{...change.verdict,actions:[],behavior:[{
+    subjects:[change.baseSha,change.headSha],compared:2,changed:2,unchanged:0,unresolved:[],
+    differences:[
+      {input:{Screen:'Desktop'},before:{'Screenshot position':'Beside the checks'},after:{'Screenshot position':'Above the checks'}},
+      {input:{Screen:'Phone'},before:{'Screenshot position':'Below the checks'},after:{'Screenshot position':'Above the checks'}}
+    ]
+  }]}};
+
   const image=await panel.screenshot({animations:'disabled'});
   const media=['before','after','unbound'].map((id,i)=>({
     media:{id,caption:'Screen '+id,kind:'image',mediaType:'image/png'},
@@ -453,14 +463,18 @@ try {
   const [checksBox, galleryBox, behaviorBox]=await Promise.all([
     panel.getByRole('region',{name:'Verdict contract'}),gallery,comparison
   ].map(el=>el.boundingBox()));
-  if (page.viewportSize().width>1000) {
-    assert.ok(Math.abs(checksBox.y-galleryBox.y)<3 && checksBox.x+checksBox.width<=galleryBox.x);
-    assert.ok(behaviorBox.width >= checksBox.width+galleryBox.width);
-  } else {
-    assert.ok(checksBox.y+checksBox.height<=galleryBox.y);
+  assert.ok(galleryBox.y+galleryBox.height<=checksBox.y);
+  assert.ok(checksBox.y+checksBox.height<=behaviorBox.y);
+  for (const box of [checksBox,behaviorBox]) {
+    assert.ok(Math.abs(box.x-galleryBox.x)<=3 && Math.abs(box.width-galleryBox.width)<=6);
   }
-  assert.ok(behaviorBox.y>=Math.max(checksBox.y+checksBox.height,galleryBox.y+galleryBox.height));
-  await gallery.getByRole('button',{name:'Open Screen before'}).click();
+  const table=comparison.getByRole('table',{name:'Screenshot position'});
+  assert.equal(await comparison.getByRole('table').count(),1);
+  assert.deepEqual(await table.getByRole('columnheader').allTextContents(),['Screen','Before','Now']);
+  assert.deepEqual(await table.getByRole('cell').allTextContents(),
+    ['Desktop','Beside the checks','Above the checks','Phone','Below the checks','Above the checks']);
+  assert.doesNotMatch(await comparison.innerText(),/changed from|examples changed/);
+  await gallery.getByRole('button',{name:'Open Before · Screen before'}).click();
   const enlarged=page.locator('img[src$="/api/v1/media/before"]');
   await enlarged.waitFor();
   await page.keyboard.press('Escape');

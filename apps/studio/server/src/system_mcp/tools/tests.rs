@@ -353,7 +353,7 @@ fn verdict_reads_keep_structured_json_first_and_describe_each_change_once() {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["text"], result["structuredContent"].to_string());
         let text = blocks[1]["text"].as_str().unwrap();
-        assert!(text.contains("Cart\nNeeds you") && text.contains("Build    Exit 1"));
+        assert!(text.contains("Cart\nFailed") && text.contains("Build    Exit 1"));
         assert!(text.contains("PASSED (1)") && text.contains("report-only"));
     }
 }
