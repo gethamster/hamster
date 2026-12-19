@@ -311,6 +311,7 @@ async fn show(
     }
     let stored = channel(&state.pool, install_id).await?;
     let overrides = project_channel_overrides(&state.pool, install_id).await?;
+    let mut token_refused = false;
     let mut unique_channels = Vec::new();
     let mut seen_channels = HashSet::new();
     if let Some(id) = stored.as_ref()
@@ -349,8 +350,9 @@ async fn show(
                 AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
             };
             let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
-            let notices = notices_res?;
-            let (options, options_error) = match channels_res {
+            // A refused token marks the install, and Settings says so once on the install row.
+            // Any other Slack refusal shows once, in plain words, and the saved channels still show.
+            let (options, failed) = match channels_res {
                 Ok(channels) => (
                     json!(
                         channels
@@ -360,9 +362,17 @@ async fn show(
                     ),
                     None,
                 ),
-                Err(error) => (json!([]), Some(error.to_string())),
+                Err(error) => (json!([]), Some(error)),
             };
-            (options, options_error, notices)
+            let (notices, notices_failed) = match notices_res {
+                Ok(notices) => (notices, None),
+                Err(error) => (HashMap::new(), Some(error)),
+            };
+            let (failed, refused) =
+                thread_list::channel_read_failures(&state, &install, failed, notices_failed)
+                    .await?;
+            token_refused = refused;
+            (options, failed, notices)
         }
         None => (json!([]), None, HashMap::new()),
     };
@@ -403,8 +413,15 @@ async fn show(
         "unlinked": unlinked,
         "projectChannels": project_channels,
     });
-    if let Some(error) = options_error {
+    if token_refused {
+        // Settings reloads the install row, which then shows the reconnect warning.
+        body["tokenRefused"] = json!(true);
+    }
+    if let Some((error, action)) = options_error {
         body["optionsError"] = json!(error);
+        if let Some(action) = action {
+            body["optionsAction"] = json!(action);
+        }
     }
     if let Some(problem) = problem {
         body["problem"] = json!(problem);
@@ -499,7 +516,7 @@ async fn set(
             return Err(AppError::NotFound);
         };
         for channel_id in &channels_to_validate {
-            thread_list::validate_slack_list_channel(&install, channel_id).await?;
+            thread_list::validate_slack_list_channel(&state.pool, &install, channel_id).await?;
         }
         Some(install)
     } else {
