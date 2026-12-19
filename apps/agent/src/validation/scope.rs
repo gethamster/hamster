@@ -150,9 +150,8 @@ pub(super) async fn execute(
     )
     .await
     {
-        record.output_tail = report_tail(&format!(
-            "Verdict could not validate the accepted scope. {error:#}"
-        ));
+        record.output_tail = failure_tail(&record.output_tail, &error);
+        record.verdict_payload = None;
         record.environment["verdictTrusted"] = json!(false);
     }
     if record.revisions != observed(workspace, directory) {
@@ -169,6 +168,34 @@ pub(super) async fn execute(
     record.finished_at = now();
     store(root, &record)?;
     Ok(record)
+}
+
+fn failure_tail(stderr: &str, error: &anyhow::Error) -> String {
+    // Keep the CLI diagnostic and the reason we refused the result in the bounded log.
+    let detail = format!(
+        "{}\nVerdict could not validate the accepted scope. {error:#}",
+        stderr.trim_end()
+    );
+    report_tail(&crate::redaction::text(detail.trim_start()))
+}
+
+fn task_judgment(code: Option<i32>, stdout: &str) -> anyhow::Result<Value> {
+    match code {
+        Some(0..=2) => {}
+        Some(code) => bail!("Verdict stopped with exit code {code} before it gave a judgment."),
+        None => bail!("The Verdict process stopped without an exit code."),
+    }
+    ensure!(!stdout.trim().is_empty(), "Verdict returned no judgment.");
+    let judgment: Value = serde_json::from_str(stdout)
+        .map_err(|_| anyhow::anyhow!("Verdict returned an unreadable judgment."))?;
+    ensure!(
+        judgment["artifact_digest"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+            && judgment["decision"].is_string(),
+        "The judgment lacks a decision or a file digest."
+    );
+    Ok(judgment)
 }
 
 async fn judge(
@@ -268,9 +295,10 @@ async fn judge(
         bail!("Verdict output was incomplete")
     };
     record.output_tail = report_tail(&stderr);
-    if !verdict_hash_matches(&stderr, Some(scope)) {
-        return Ok(());
-    }
+    ensure!(
+        verdict_hash_matches(&stderr, Some(scope)),
+        "Verdict did not confirm the accepted scope."
+    );
     // Preserve the attestation even when progress lines outgrow the output tail.
     if !verdict_hash_matches(&record.output_tail, Some(scope)) {
         let source = stderr
@@ -297,7 +325,7 @@ async fn judge(
         staged.persist(&frozen_path)?;
         record.output_tail = report_tail(&format!("{}\n{}", stdout.trim(), record.output_tail));
     } else {
-        let verdict: Value = serde_json::from_str(&stdout).context("Missing task judgment")?;
+        let verdict = task_judgment(record.exit_code, &stdout)?;
         let reports = read_reports(&database)
             .await
             .context("Missing task evidence")?;
@@ -345,6 +373,36 @@ async fn checkpoint(database: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_run_keeps_diagnostic_without_a_judgment() {
+        let diagnostic = "Verdict could not record the result. The disk is full.";
+        let stderr = format!(
+            "{}\nopenshell:resolve:env:example\n{diagnostic}\n",
+            "進".repeat(OUTPUT_TAIL)
+        );
+        let error = task_judgment(Some(3), "").unwrap_err();
+        let tail = failure_tail(&stderr, &error);
+        assert!(tail.contains(diagnostic));
+        assert!(tail.contains("exit code 3"));
+        assert!(!tail.contains("openshell:resolve:"));
+        assert!(!tail.contains("EOF"));
+        assert!(tail.len() <= OUTPUT_BYTES);
+        assert!(tail.chars().count() <= OUTPUT_TAIL);
+    }
+
+    #[test]
+    fn invalid_output_cannot_create_a_trusted_judgment() {
+        let accept = r#"{"decision":"accept","artifact_digest":"sha256:example"}"#;
+        for code in [None, Some(3), Some(137)] {
+            assert!(task_judgment(code, accept).is_err());
+        }
+        for code in 0..=2 {
+            for bad in ["", "   ", "{", "null", "{}", r#"{"decision":"accept"}"#] {
+                assert!(task_judgment(Some(code), bad).is_err());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn checkpoint_preserves_committed_wal_pages_in_the_snapshot() -> anyhow::Result<()> {

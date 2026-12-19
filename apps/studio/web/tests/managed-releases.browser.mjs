@@ -34,7 +34,7 @@ await page.route('**/projects/*/media?**', route => reply(route, {media:[],canAd
 await page.route('**/api/v1/organizations/org-1/projects/*/build-connection', route => reply(route, {connectionId:null,connections:[]}));
 await page.route('**/auth/session', route=>reply(route,{
  user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture',canManageOrganization:true}],
- projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'},{id:'project-3',orgId:'org-1',name:'New project'}],
+ projects:[{id:'project-1',orgId:'org-1',name:'First project'},{id:'project-2',orgId:'org-1',name:'Second project'},{id:'project-3',orgId:'org-1',name:'Third project'}],
 }));
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/releases**', route=>{
  const path=new URL(route.request().url()).pathname;
@@ -153,7 +153,7 @@ try{
  assert.equal(await page.getByText('Build passed',{exact:true}).count(),0);
  await page.getByRole('button',{name:'Open navigation',exact:true}).click();
  await page.getByRole('combobox',{name:'Project',exact:true}).click();
- await page.getByRole('option',{name:'New project',exact:true}).click();
+ await page.getByRole('option',{name:'Third project',exact:true}).click();
  await page.getByRole('navigation',{name:'Releases',exact:true}).getByRole('button',{name:'Releases',exact:true}).click();
  await page.getByRole('tab',{name:'Builds',exact:true}).click();
  await page.getByText('example/component · main',{exact:true}).waitFor();
