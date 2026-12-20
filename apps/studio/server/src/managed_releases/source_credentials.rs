@@ -2,7 +2,7 @@
 use super::*;
 use axum::http::{HeaderMap, header};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha384};
 use subtle::ConstantTimeEq;
 
 #[derive(Deserialize)]
@@ -131,7 +131,7 @@ pub(crate) async fn authorize_source_service(
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(AppError::Unauthorized)?;
     let equal = |expected: &str| {
-        bool::from(Sha256::digest(supplied.as_bytes()).ct_eq(&Sha256::digest(expected.as_bytes())))
+        bool::from(Sha384::digest(supplied.as_bytes()).ct_eq(&Sha384::digest(expected.as_bytes())))
     };
     if preparation && client::preparation_token().as_deref().is_some_and(equal) {
         scope.preparation = true;

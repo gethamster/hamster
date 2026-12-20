@@ -15,6 +15,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-build-runner-sessions": {
+      "summary": "Studio authenticates a registered Mac with a fresh P-384 challenge, fences old sessions and reads heartbeats. The private managed runner-health projection reports release-approved Macs only in the authenticated project.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-knowledge-maintenance": {
       "summary": "Studio can reconcile supabuild.replaces_passages in accepted knowledge and returns an optional visible successor on historical document reads. Existing knowledge writers and readers retain their ordinary revision and acceptance operations.",
       "provider": "studio",
