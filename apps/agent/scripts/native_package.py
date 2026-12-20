@@ -502,6 +502,13 @@ def stage_root(directory):
         yield root
 
 
+def archive_member(member):
+    # Hosted build volumes propagate setgid to new directories. Never ship it.
+    if member.isdir():
+        member.mode &= ~stat.S_ISGID
+    return member
+
+
 def build(args):
     require(valid_execution({"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                             "modelProvider": args.model_provider, "modelId": args.model_id,
@@ -615,7 +622,7 @@ def build(args):
         archive = out / (stage.name + ".tar.gz")
         require(not archive.exists(), "Refuse to replace an existing package")
         with tarfile.open(archive, "w:gz") as tar:
-            tar.add(stage, arcname=stage.name)
+            tar.add(stage, arcname=stage.name, filter=archive_member)
         checksum = digest(archive)
         archive.with_suffix(archive.suffix + ".sha256").write_text(checksum + "  " + archive.name + "\n")
         print(json.dumps({"archive": str(archive), "sha256": checksum,

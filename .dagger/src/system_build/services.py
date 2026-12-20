@@ -148,7 +148,9 @@ def tenant_image_output(source, platform, variables, *, source_commit=None, sour
     archive = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
                .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends pigz && rm -rf /var/lib/apt/lists/*'])
                .with_directory('/payload', native).with_workdir('/payload')
-               .with_exec(['sh', '-ec', 'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | pigz -n > /native.tar.gz'])
+               # Hosted volumes propagate setgid to directories. The importer rejects special bits.
+               .with_exec(['sh', '-ec', 'find . -type d -perm -2000 -exec chmod g-s {} + && '
+                                        'tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf - . | pigz -n > /native.tar.gz'])
                .file('/native.tar.gz'))
     output = (dag.directory().with_file(component + '.oci.tar', image.as_tarball())
               .with_file(component + '-native-' + platform.replace('/', '-') + '.tar.gz', archive)
