@@ -873,6 +873,7 @@ CREATE TABLE public.backend_operations (
     state text NOT NULL,
     lease_until timestamp with time zone,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT backend_operations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'unknown'::text, 'complete'::text, 'rejected'::text])))
 );
 
@@ -1294,6 +1295,7 @@ CREATE TABLE public.chat_links (
     revoked_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     dm_prompts boolean DEFAULT true NOT NULL,
+    dm_project_id uuid,
     CONSTRAINT chat_links_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
 );
 
@@ -4364,6 +4366,7 @@ CREATE TABLE public.team_messages (
     digest_version bigint DEFAULT 0 NOT NULL,
     thread_id uuid,
     media_ids uuid[],
+    kind text DEFAULT 'message'::text NOT NULL,
     CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))

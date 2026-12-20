@@ -1114,6 +1114,17 @@ fn capability_error(
     let message = body
         .and_then(|body| body.get("error").and_then(Value::as_str).map(str::to_owned))
         .unwrap_or_else(|| "Capability was denied or unavailable".to_owned());
+    // Studio's `recovery` is the person's next step, often with a link to the page that fixes
+    // it. Without it the model invents a reason and drops the link.
+    let message = match body
+        .and_then(|body| body.get("recovery")?.as_str())
+        .filter(|recovery| !recovery.trim().is_empty())
+    {
+        Some(recovery) => format!(
+            "{message} Tell the person this refusal as written and give this next step unchanged, keeping its link; give no other reason: {recovery}"
+        ),
+        None => message,
+    };
     let admission = matches!(capability, "budget.policy" | "budget.reserve");
     let code = if wait::unreached_reply(status.as_u16(), body) {
         Some(wait::UNREACHED_CODE.to_owned())
@@ -1239,6 +1250,24 @@ mod capability_result_tests {
         assert_eq!(error.message, "no");
         let ok = capability_result("team.get", StatusCode::OK, br#"{"ok":true}"#).unwrap();
         assert_eq!(ok["ok"], true);
+    }
+
+    /// Studio's `recovery` (the next step, with its link) reaches the model with the refusal,
+    /// so the person gets the refusal and the link, not a reason the model invents.
+    #[test]
+    fn a_refusal_keeps_its_recovery_and_link_for_the_model() {
+        let body = br#"{"error":"Hamster cannot open this thread in knowledge: you cannot open threads in knowledge. No thread was opened.","recovery":"Ask an admin of knowledge for access on [its access page](http://studio.test/#settings/projects/p/access)."}"#;
+        let error = capability_result("team.delegate", StatusCode::CONFLICT, body)
+            .unwrap_err()
+            .downcast::<CapabilityError>()
+            .unwrap();
+        let text = error.to_string();
+        assert!(text.contains("No thread was opened."), "{text}");
+        assert!(
+            text.contains("[its access page](http://studio.test/#settings/projects/p/access)"),
+            "{text}"
+        );
+        assert!(text.contains("unchanged"), "{text}");
     }
 
     #[test]

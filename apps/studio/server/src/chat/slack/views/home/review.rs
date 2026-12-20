@@ -244,7 +244,7 @@ where
 }
 
 /// The thread's last few messages, newest last, as context lines.
-async fn events(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
+pub(super) async fn events(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
     let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
         "SELECT * FROM (SELECT u.name, m.text, m.created_at FROM workspace_messages m JOIN users u ON u.id=m.author_id
           WHERE m.thread_id=$1 ORDER BY m.created_at DESC, m.id DESC LIMIT $2) recent ORDER BY created_at",

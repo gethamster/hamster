@@ -28,6 +28,7 @@ import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
 import {
   MISSING_CHANNEL_LABEL,
+  SAVED_CHANNEL_LABEL,
   applyProjectOverrideChange,
   buildChannelRoutingOverrides,
   encodeEffectiveProjectChoice,
@@ -88,7 +89,9 @@ function ChannelRoutingSection({
   queryKey,
   data,
   queryError,
+  blocked,
   onSavingChange,
+  onSaveFailed,
 }: {
   kind: ChannelRoutingKind;
   orgId: string;
@@ -98,10 +101,17 @@ function ChannelRoutingSection({
   refreshing: boolean;
   queryKey: readonly unknown[];
   data: ChatThreadList | undefined;
+  /** This section's own read failed (not a Slack refusal). It shows here only. */
   queryError: unknown;
+  /** Slack refused. The card shows why once; every section keeps its saved choice, read only. */
+  blocked: boolean;
   onSavingChange: (saving: boolean) => void;
+  /** A save failed: Slack may have refused the token, which the install row then shows. */
+  onSaveFailed: () => void;
 }) {
   const queryClient = useQueryClient();
+  const loadError = queryError ? userMessage(queryError) : '';
+  const readOnly = blocked || !!queryError;
   const isAlignment = kind === 'alignment-channel';
   const [channel, setChannel] = useState(() => data?.channel ?? '');
   const [saved, setSaved] = useState(() => data?.channel ?? '');
@@ -145,7 +155,6 @@ function ChannelRoutingSection({
   }, [data]);
 
   const options = data ? (data.options ?? []) : null;
-  const optionsError = queryError ? userMessage(queryError) : (data?.optionsError ?? '');
   const problem = data?.problem ?? '';
   const unlinked = data?.unlinked ?? 0;
   const projectMeta = useMemo(() => {
@@ -202,6 +211,7 @@ function ChannelRoutingSection({
       setChannel(previousChannel);
       setProjectDrafts(previousProjects);
       setSaveError({ field: fieldKey, message: userMessage(err) });
+      onSaveFailed();
     } finally {
       savingRef.current = false;
       if (alive.current) {
@@ -221,7 +231,7 @@ function ChannelRoutingSection({
   }
   for (const id of referencedIds) {
     if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
-    extras.push({ id, name: names.current.get(id) || MISSING_CHANNEL_LABEL });
+    extras.push({ id, name: names.current.get(id) || (readOnly ? SAVED_CHANNEL_LABEL : MISSING_CHANNEL_LABEL) });
   }
   const allChannels = [...extras, ...listed];
   const invite = appName && appName !== 'the app'
@@ -250,7 +260,7 @@ function ChannelRoutingSection({
         <a className="underline underline-offset-4" href="#settings/projects">Create a project in {PRODUCT_NAME}</a>
         {isAlignment ? ' before turning on an alignment channel.' : ' before turning on two-way sync.'}
       </span>}
-      {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
+      {loadError && <span role="alert" className="mt-1 block text-destructive">{loadError}</span>}
       {saveError?.field === 'default' && <span role="alert" className="mt-1 block text-destructive">{saveError.message}</span>}
       {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
       {!problem && unlinked > 0 && <span className="mt-1 block">
@@ -262,7 +272,7 @@ function ChannelRoutingSection({
               ? '1 unlinked member can read but not comment — mention the app to link.'
               : `${unlinked} unlinked members can read but not comment — mention the app to link.`)}
       </span>}
-      {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
+      {!readOnly && options !== null && options.length === 0 && <span className="mt-1 block">
         Invite the app to a private channel with {invite}, then Refresh channels.
       </span>}
     </>} control={<div className="flex flex-wrap items-center gap-2">
@@ -270,7 +280,7 @@ function ChannelRoutingSection({
       <NativeSelect
         id={selectId}
         value={channel}
-        disabled={busy || isSaving || refreshing || (projects.length === 0 && !saved)}
+        disabled={readOnly || busy || isSaving || refreshing || (projects.length === 0 && !saved)}
         onChange={event => {
           const nextChannel = event.target.value.trim();
           if (nextChannel === savedRef.current) return;
@@ -313,7 +323,7 @@ function ChannelRoutingSection({
                     id={`${projectSelectIdPrefix}-${project.id}`}
                     aria-label={isAlignment ? `${project.name} alignment channel` : `${project.name} channel`}
                     value={encodeEffectiveProjectChoice(draft, channel)}
-                    disabled={busy || isSaving || refreshing}
+                    disabled={readOnly || busy || isSaving || refreshing}
                     onChange={event => {
                       const nextProjects = applyProjectOverrideChange(
                         savedProjectsRef.current,
@@ -343,13 +353,26 @@ function ChannelRoutingSection({
   </section>;
 }
 
-function SlackChannelRouting({ orgId, appName, projects, busy, onTokenRefused }: {
+/** Links "OAuth & Permissions" in `text` to that page of the Slack app's settings. */
+function linkOAuthPermissions(text: string, appId?: string | null) {
+  const label = 'OAuth & Permissions';
+  const at = text.indexOf(label);
+  if (at < 0) return text;
+  const href = appId ? `${SLACK_APPS}/${encodeURIComponent(appId)}/oauth` : SLACK_APPS;
+  return <>{text.slice(0, at)}<a className="underline" href={href} target="_blank" rel="noreferrer">{label}</a>{text.slice(at + label.length)}</>;
+}
+
+function SlackChannelRouting({ orgId, appName, appId, projects, busy, onTokenRefused, onUpdate }: {
   orgId: string;
   appName: string;
+  /** The Slack app's ID, when known: a missing permission links to its OAuth & Permissions page. */
+  appId?: string | null;
   projects: { id: string; name: string }[];
   busy: boolean;
   /** Slack refused the bot token while listing channels: the install row then shows the warning. */
   onTokenRefused: () => void;
+  /** Opens the Update the Slack app form, for a permission only a newer manifest adds. */
+  onUpdate: () => void;
 }) {
   const queryClient = useQueryClient();
   const threadListQueryKey = useMemo(() => slackThreadListQueryKey(orgId), [orgId]);
@@ -384,6 +407,12 @@ function SlackChannelRouting({ orgId, appName, projects, busy, onTokenRefused }:
   }, []);
 
   const anySaving = savingCount > 0;
+  // Both sections read the same Slack connection, so a refusal shows once for the card.
+  // A read that failed for another reason shows in its own section only.
+  const refused = [threadListQuery.data, alignmentQuery.data].find(data => data?.optionsError);
+  const blocked = !!refused;
+  const problem = refreshError || (refused?.optionsError ?? '');
+  const action = refreshError ? undefined : refused?.optionsAction;
 
   const refreshAll = () => {
     if (refreshing || anySaving || busy) return;
@@ -419,9 +448,10 @@ function SlackChannelRouting({ orgId, appName, projects, busy, onTokenRefused }:
       label="Channel routing"
       description={<>
         Choose which private Slack channels receive thread syncs and team-wide decision cards.
-        {refreshError && <span role="alert" className="mt-1 block text-destructive">{refreshError}</span>}
+        {problem && <span role="alert" className="mt-1 block text-destructive">{action === 'permissions' ? linkOAuthPermissions(problem, appId) : problem}</span>}
       </>}
-      control={
+      control={<div className="flex flex-wrap items-center gap-2">
+        {action === 'update' && <Button size="sm" type="button" disabled={busy} onClick={onUpdate}>Update the Slack app</Button>}
         <Button
           size="sm"
           type="button"
@@ -432,7 +462,7 @@ function SlackChannelRouting({ orgId, appName, projects, busy, onTokenRefused }:
         >
           Refresh channels
         </Button>
-      }
+      </div>}
     />
     <ChannelRoutingSection
       key={`thread-list:${orgId}`}
@@ -445,7 +475,9 @@ function SlackChannelRouting({ orgId, appName, projects, busy, onTokenRefused }:
       queryKey={threadListQueryKey}
       data={threadListQuery.data}
       queryError={threadListQuery.error}
+      blocked={blocked}
       onSavingChange={handleSavingChange}
+      onSaveFailed={onTokenRefused}
     />
     <ChannelRoutingSection
       key={`alignment:${orgId}`}
@@ -458,7 +490,9 @@ function SlackChannelRouting({ orgId, appName, projects, busy, onTokenRefused }:
       queryKey={alignmentQueryKey}
       data={alignmentQuery.data}
       queryError={alignmentQuery.error}
+      blocked={blocked}
       onSavingChange={handleSavingChange}
+      onSaveFailed={onTokenRefused}
     />
   </DividedList>;
 }
@@ -707,12 +741,16 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         meta={refused ? <span role="alert" className="text-destructive">Slack no longer accepts this app. <a className="underline" href={install.reinstallUrl ?? SLACK_APPS} target="_blank" rel="noreferrer">Reinstall it in Slack</a>, then choose <b>Replace credentials</b>.</span> : reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<>{refused && !mode && <Button size="sm" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>}<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button></>}
         panel={manageForm}>
-        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && (install.projectId || projects.length > 0) && install.linkedPeople === 0)))) && <div className="grid gap-3">
+        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && projects.length > 0 && install.linkedPeople === 0)))) && <div className="grid gap-3">
           {mode === 'manage' && <div className="flex flex-wrap gap-2">
             {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
           </div>}
+          {mode === 'manage' && install.appId && <span className="text-xs text-muted-foreground">
+            Slack app ID{' '}
+            <a href={`${SLACK_APPS}/${encodeURIComponent(install.appId)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-foreground underline underline-offset-4">{install.appId}<ExternalLink size={12} aria-hidden="true" /></a>
+          </span>}
           {advanced}
           {install.updateAvailable && !mode && !pending && !updateConsent && <div role="status" className="grid gap-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
@@ -725,7 +763,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
           {!reachable && !refused && !mode && <div role="status" className="grid gap-2 text-sm">
             <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
           </div>}
-          {reachable && !refused && (install.projectId || projects.length > 0) && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
+          {reachable && !refused && projects.length > 0 && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
             <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
             <CopyCode text={`/invite @${appName}`} what="Command" />
           </div>}
@@ -733,6 +771,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </DetailRow>
       {pendingRow}
     </DividedList>
-    {!refused && <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} onTokenRefused={reload} />}
+    {!refused && <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} appId={install.appId} projects={projects} busy={busy} onTokenRefused={reload} onUpdate={() => open('update')} />}
   </div>);
 }

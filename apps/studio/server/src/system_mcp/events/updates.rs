@@ -337,7 +337,7 @@ async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult
 async fn slack(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult<Option<(String, bool)>> {
     let row: Option<(Option<String>, bool)> = sqlx::query_as(
         "SELECT i.workspace_name,EXISTS(SELECT 1 FROM chat_links l WHERE l.install_id=i.id AND l.actor_id=$2 AND l.revoked_at IS NULL) \
-         FROM chat_installs i WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL AND i.project_id IS NOT NULL \
+         FROM chat_installs i WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL \
          ORDER BY i.created_at DESC LIMIT 1",
     )
     .bind(org)
@@ -350,7 +350,7 @@ async fn slack(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult<Option
 /// Whether the organization's Slack app can send direct messages, for the offer.
 pub(crate) async fn slack_available(pool: &sqlx::PgPool, org: Uuid) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM chat_installs WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL AND project_id IS NOT NULL)",
+        "SELECT EXISTS(SELECT 1 FROM chat_installs WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL)",
     )
     .bind(org)
     .fetch_one(pool)
@@ -727,7 +727,7 @@ async fn put_profile(
         let link: Option<(Uuid, String)> = sqlx::query_as(
             "SELECT i.id,l.external_user_id FROM chat_installs i \
              JOIN chat_links l ON l.install_id=i.id AND l.actor_id=$2 AND l.revoked_at IS NULL \
-             WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL AND i.project_id IS NOT NULL \
+             WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL \
              ORDER BY l.created_at DESC LIMIT 1",
         )
         .bind(org)

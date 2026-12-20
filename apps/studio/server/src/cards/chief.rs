@@ -107,7 +107,8 @@ fn thread_state_tone(state: &str) -> (String, &'static str) {
         "waiting" | "blocked" | "needs_input" | "paused" => ("Waiting".into(), "attention"),
         "done" | "completed" | "merged" => ("Done".into(), "success"),
         "failed" | "error" => ("Failed".into(), "danger"),
-        "not_started" | "not started" => ("Not started".into(), "neutral"),
+        // A record thread has no work: say so plainly, never "Active".
+        "not_started" | "not started" | "record" => ("Not started".into(), "neutral"),
         "idle" => ("Idle".into(), "neutral"),
         "closed" | "stopped" | "cancelled" => ("Closed".into(), "neutral"),
         other if !other.is_empty() => {
@@ -988,6 +989,28 @@ pub fn sanitize_projected_card(parsed_kind: CardKind, declared: &Value) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_record_receipt_names_its_thread_and_project_and_says_not_started() {
+        let thread_id = Uuid::new_v4();
+        let card = descriptor_for_capability(
+            "team.delegate",
+            &json!({"threadId": thread_id, "state": "record", "startDelivery": false,
+                "title": "Fix false reusable invite code refusals after three claims",
+                "project": {"id": Uuid::new_v4(), "name": "Platform"},
+                "delivery": {"started": false, "reason": "risky", "offer": true}}),
+            ORIGIN,
+            None,
+        )
+        .expect("thread descriptor");
+        assert_eq!(
+            card.title,
+            "Fix false reusable invite code refusals after three claims"
+        );
+        assert_eq!(card.status.as_ref().unwrap().label, "Not started");
+        assert_eq!(card.data["projectName"], "Platform");
+        assert_ne!(card.summary, "Thread status: Record.");
+    }
     use crate::system_mcp::mcp_apps;
 
     const ORIGIN: &str = "https://foundry.tryhamster.com";

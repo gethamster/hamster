@@ -79,6 +79,10 @@ async fn serve() -> anyhow::Result<()> {
     .await?;
     studio::db_watch::start(connect, pool.clone());
     studio_db::migrate(&pool).await?;
+    // The same start step as `studio` serve: earlier Slack `/hamster project` choices.
+    if let Err(error) = studio::chat::command::carry_over_dm_projects(&pool).await {
+        eprintln!("Carrying earlier Slack /hamster project choices pending: {error}");
+    }
     studio::variables::start_app_secrets(&pool);
     // Defaults retain the original fixture ports; a new candidate selects its own.
     let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());

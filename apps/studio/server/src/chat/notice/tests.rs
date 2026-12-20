@@ -518,7 +518,6 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         provider: Provider::Slack,
         app_user_id: "UBOT".into(),
         token: "xoxb-test".into(),
-        project_id: None,
         app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
         managed: true,
     };
@@ -718,7 +717,6 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             provider: Provider::Slack,
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
-            project_id: None,
             app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
             managed: true,
         };

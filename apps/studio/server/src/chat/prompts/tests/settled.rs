@@ -10,7 +10,6 @@ fn installed(install: Uuid) -> crate::chat::Install {
         provider: crate::chat::Provider::Slack,
         app_user_id: "UBOT".into(),
         token: String::new(),
-        project_id: None,
         app_version: 5,
         managed: true,
     }

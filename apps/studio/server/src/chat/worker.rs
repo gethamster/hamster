@@ -593,18 +593,8 @@ pub(super) async fn list_comment(
     .fetch_optional(&state.pool)
     .await?
     .flatten();
-    let Some(project) = thread_project.or(install.project_id) else {
-        tell(
-            install,
-            message,
-            &format!(
-                "{} is not set up for a project yet. Ask an admin of this instance to choose one in {} under {}.",
-                install.provider.label(),
-                studio_core::PRODUCT_NAME,
-                crate::system_mcp::links::SettingsPage::OrganizationAgents.label(),
-            ),
-        )
-        .await?;
+    let Some(project) = thread_project else {
+        tell(install, message, &format!("This thread is no longer in {PRODUCT_NAME}.")).await?;
         return Ok(true);
     };
     let Some((_, grant)) =
@@ -2525,17 +2515,19 @@ pub(super) async fn route_chief_turn(
                 .await;
         // The normal router still applies explicit project names and current
         // read permissions. A project switch starts a fresh conversation.
-        let home_hint = assistant_ctx
+        // The ongoing direct-message conversation's project. The member's grant project is not a
+        // default: a Slack install and its links have no project of their own.
+        let conversation_project = assistant_ctx
             .as_ref()
             .and_then(|ctx| ctx.project_id)
-            .or_else(|| recent_dm.as_ref().and_then(|turn| turn.project_id))
-            .or(Some(active.home_project_id));
+            .or_else(|| recent_dm.as_ref().and_then(|turn| turn.project_id));
         match super::project_routing::resolve_for_message(
             state,
             install,
             active.actor_id,
             active.org_id,
-            home_hint,
+            active.link,
+            conversation_project,
             external,
             message,
         )
@@ -2547,6 +2539,15 @@ pub(super) async fn route_chief_turn(
                     install,
                     message,
                     "You cannot read the project mapped to this channel. Ask an admin of this instance for access.",
+                )
+                .await?;
+                return Ok(false);
+            }
+            super::project_routing::RouteOutcome::AskProject(names) => {
+                tell(
+                    install,
+                    message,
+                    &super::project_routing::ask_project_text(&names, message.direct),
                 )
                 .await?;
                 return Ok(false);
@@ -7325,7 +7326,6 @@ pub(in crate::chat) mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: crate::chat::slack::MANIFEST_VERSION,
                 managed: true,
             };
@@ -7443,7 +7443,6 @@ pub(in crate::chat) mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: None,
                 app_version: crate::chat::slack::MANIFEST_VERSION,
                 managed: true,
             };
@@ -7799,7 +7798,6 @@ pub(in crate::chat) mod tests {
             provider: crate::chat::Provider::Slack,
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
-            project_id: Some(Uuid::new_v4()),
             app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
             managed: true,
         };
@@ -8033,7 +8031,6 @@ pub(in crate::chat) mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(project),
                 app_version: super::super::slack::MANIFEST_VERSION,
                 managed: true,
             };
@@ -8307,7 +8304,6 @@ pub(in crate::chat) mod tests {
                     provider: crate::chat::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION,
                     managed: true,
                 };
@@ -8657,7 +8653,6 @@ pub(in crate::chat) mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UBOT".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(project),
                 app_version: super::super::slack::MANIFEST_VERSION,
                 managed: true,
             };
@@ -8858,7 +8853,6 @@ pub(in crate::chat) mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UAPP".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(owner.project_id),
                 app_version: 0,
                 managed: true,
             };
@@ -9437,7 +9431,6 @@ pub(in crate::chat) mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UAPP".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(owner.project_id),
                 app_version: 1,
                 managed: true,
             };
@@ -9602,7 +9595,6 @@ pub(in crate::chat) mod tests {
                 provider: crate::chat::Provider::Slack,
                 app_user_id: "UAPP".into(),
                 token: "xoxb-test".into(),
-                project_id: Some(owner.project_id),
                 app_version: 1,
                 managed: true,
             };
@@ -11396,6 +11388,8 @@ pub(in crate::chat) mod tests {
 
 #[cfg(test)]
 mod followup_tests;
+#[cfg(test)]
+mod post_once_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod slack_fixture;

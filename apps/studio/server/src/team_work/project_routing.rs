@@ -11,13 +11,32 @@ use std::collections::BTreeSet;
 
 pub(crate) enum Resolution {
     Ready(AppState, ExecutionContext),
-    Clarify(Value),
+    /// Routing could not settle the project (`choose` logs why). It names its best guess
+    /// (routed like `Ready`) and the other equally likely project when there is exactly one.
+    /// No delivery starts on a guess; the thread opens there and the person can change it.
+    Unsure {
+        state: AppState,
+        context: ExecutionContext,
+        alternates: Vec<Uuid>,
+    },
 }
 
 pub(crate) async fn resolve(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
+) -> AppResult<Resolution> {
+    resolve_with(state, context, args, false).await
+}
+
+/// [`resolve`], where `renamed` lets a project the member names (`projectId`) replace the
+/// project of this chat's thread: only for a record opened in routing's best guess
+/// (`project_unsure`), which `project_move` then moves.
+pub(crate) async fn resolve_with(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+    renamed: bool,
 ) -> AppResult<Resolution> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let home = context.project_id.ok_or(AppError::Forbidden)?;
@@ -30,10 +49,8 @@ pub(crate) async fn resolve(
         return Err(AppError::Forbidden);
     }
     let existing = super::started_by(&state.pool, context.organization_id, conversation).await?;
-    // Record threads have no code to route. A replay must retain the original thread's project.
-    if existing.is_empty() && args["startDelivery"] == false {
-        return Ok(Resolution::Ready(state.clone(), context.clone()));
-    }
+    // Every thread, record-only included, opens in the project holding the code, so a later
+    // Build starts there. A replay keeps the original thread's project (below).
     // Keep resource ceilings. Only a verified chat link can extend its connection's project
     // coverage, just as Slack ingress does; ordinary agent connections retain their consent.
     let broad = AppState {
@@ -130,7 +147,10 @@ pub(crate) async fn resolve(
         if !candidates.iter().any(|candidate| candidate.id == requested) {
             return Err(AppError::NotFound);
         }
-        if !separate && let Some(thread) = existing.first() {
+        if !separate
+            && !renamed
+            && let Some(thread) = existing.first()
+        {
             sqlx::query_scalar::<_, Uuid>(
                 "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2",
             )
@@ -173,9 +193,33 @@ pub(crate) async fn resolve(
         match tracing::info_span!("delivery_project", %conversation, organization = %context.organization_id)
             .in_scope(|| choose(home, &brief, &candidates, &repositories, &answers)) {
             Ok(project) => project,
-            Err(receipt) => return Ok(Resolution::Clarify(receipt)),
+            Err(_) => {
+                let (guess, alternates) =
+                    best_guess(home, &brief, &candidates, &repositories, &answers)
+                        .ok_or(AppError::Forbidden)?;
+                let (state, context) =
+                    routed_to(state, context, broad, chat, &candidates, guess).await?;
+                return Ok(Resolution::Unsure {
+                    state,
+                    context,
+                    alternates,
+                });
+            }
         }
     };
+    let (state, routed) = routed_to(state, context, broad, chat, &candidates, project).await?;
+    // The grant and write permissions are checked again by delegate_thread and its owning APIs.
+    Ok(Resolution::Ready(state, routed))
+}
+
+async fn routed_to(
+    state: &AppState,
+    context: &ExecutionContext,
+    broad: AppState,
+    chat: bool,
+    candidates: &[ProjectCandidate],
+    project: Uuid,
+) -> AppResult<(AppState, ExecutionContext)> {
     if !candidates.iter().any(|candidate| candidate.id == project) {
         return Err(AppError::Forbidden);
     }
@@ -186,8 +230,51 @@ pub(crate) async fn resolve(
     let mut routed = context.clone();
     routed.project_id = Some(project);
     routed.resource_id = Some(project);
-    // The grant and write permissions are checked again by delegate_thread and its owning APIs.
-    Ok(Resolution::Ready(broad, routed))
+    Ok((broad, routed))
+}
+
+/// The project routing would pick when it cannot settle one: of the projects holding every
+/// required repository, the one the brief names, else home, else the first; with none, home,
+/// else the first project. When exactly two hold them, the other is the alternate.
+fn best_guess(
+    home: Uuid,
+    brief: &str,
+    candidates: &[ProjectCandidate],
+    repositories: &[String],
+    answers: &Answers,
+) -> Option<(Uuid, Vec<Uuid>)> {
+    let required: Vec<_> = repositories
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            matches!(answers.get(&format!("r{index}")), Some(Answer::YesNo(p)) if *p >= 0.8)
+        })
+        .map(|(_, repository)| repository)
+        .collect();
+    let eligible: Vec<Uuid> = candidates
+        .iter()
+        .filter(|candidate| {
+            !required.is_empty()
+                && required
+                    .iter()
+                    .all(|name| candidate.repositories.iter().any(|repo| repo == *name))
+        })
+        .map(|candidate| candidate.id)
+        .collect();
+    let named = explicit_project_override(brief, candidates).map(|index| candidates[index].id);
+    let in_candidates = |id: Uuid| candidates.iter().any(|candidate| candidate.id == id);
+    let guess = named
+        .filter(|id| eligible.contains(id))
+        .or_else(|| eligible.contains(&home).then_some(home))
+        .or_else(|| eligible.first().copied())
+        .or_else(|| named.filter(|id| in_candidates(*id)))
+        .or_else(|| in_candidates(home).then_some(home))
+        .or_else(|| candidates.first().map(|candidate| candidate.id))?;
+    let alternates = match eligible.as_slice() {
+        [a, b] => vec![if *a == guess { *b } else { *a }],
+        _ => Vec::new(),
+    };
+    Some((guess, alternates))
 }
 
 /// Chief may follow its own delivery in the project selected at admission. Other

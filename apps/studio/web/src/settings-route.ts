@@ -34,6 +34,37 @@ export function settingsTabFromHash(hash = window.location.hash): SettingsTab | 
   return tab === "connections" || tab === "models" ? tab : null;
 }
 
+// The person a project's Access link asks to give access to (`?member=<id>`), so Add access opens with them chosen.
+export function settingsMemberFromHash(hash = window.location.hash): string | null {
+  if (settingsPageFromHash(hash) !== "access" || !settingsProjectFromHash(hash)) return null;
+  const member = new URLSearchParams(hash.slice(hash.indexOf("?") + 1)).get("member");
+  return member && /^[0-9a-f-]{36}$/i.test(member) ? member : null;
+}
+
+// The app rewrites settings links once it opens them, so the person a link names is kept here
+// from the moment it arrives, for the project it names, until Add access is used or closed or
+// Settings is left.
+let askedMember: { project: string; member: string } | null = null;
+function rememberSettingsMember() {
+  const member = settingsMemberFromHash();
+  const project = settingsProjectFromHash();
+  if (member && project) askedMember = { project, member };
+  // Leaving Settings ends the link's visit: Access opened later starts as usual.
+  else if (settingsPageFromHash() === null) askedMember = null;
+}
+if (typeof window !== "undefined") {
+  rememberSettingsMember();
+  window.addEventListener("hashchange", rememberSettingsMember);
+}
+
+export function settingsMemberFor(project: string): string | null {
+  return askedMember?.project === project ? askedMember.member : null;
+}
+
+export function clearSettingsMember() {
+  askedMember = null;
+}
+
 // Hash of the page beneath the open panel. One panel per app, so module state is enough.
 let beneathHash = "";
 let pendingLinkReturn: string | null = null;
