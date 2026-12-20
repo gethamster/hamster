@@ -25,6 +25,7 @@ try {
   assert.equal(await approve.isDisabled(), true);
   await page.getByText(view.code).waitFor();
   await page.getByText(view.fingerprint).waitFor();
+  if (process.env.RUNNER_BEFORE) await page.screenshot({ path: process.env.RUNNER_BEFORE, fullPage: true });
   await page.getByRole('checkbox', { name: 'Application', exact: true }).click();
   assert.equal(await approve.isDisabled(), true);
   const release = page.getByRole('checkbox', { name: 'Allow release builds for Application' });
@@ -35,6 +36,7 @@ try {
   if (process.env.RUNNER_SCREENSHOT) await page.screenshot({ path: process.env.RUNNER_SCREENSHOT, fullPage: true });
   await approve.click();
   await page.getByText('Mac approved').waitFor();
+  if (process.env.RUNNER_AFTER) await page.screenshot({ path: process.env.RUNNER_AFTER, fullPage: true });
   await page.reload();
   await page.getByRole('button', { name: 'Deny' }).click();
   await page.getByText('Registration denied').waitFor();

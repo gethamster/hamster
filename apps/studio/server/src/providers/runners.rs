@@ -13,6 +13,7 @@ pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/build-runners/register", post(start))
         .route_layer(axum::middleware::from_fn(crate::auth::registration_limit))
+        .route("/api/v1/build-runners/install.rs", get(installer))
         .route(
             "/api/v1/build-runners/register/{id}",
             get(status).post(prove),
@@ -22,6 +23,19 @@ pub(super) fn router() -> Router<AppState> {
             get(view).post(decide),
         )
         .layer(DefaultBodyLimit::max(65536))
+}
+
+async fn installer() -> impl axum::response::IntoResponse {
+    const INSTALLER: &str = include_str!(concat!(env!("OUT_DIR"), "/hamster-install.rs"));
+    let digest = hex::encode(Sha384::digest(INSTALLER));
+    (
+        [
+            ("content-type", "text/plain; charset=utf-8".to_owned()),
+            ("cache-control", "no-store".to_owned()),
+            ("x-content-sha384", digest),
+        ],
+        INSTALLER,
+    )
 }
 
 fn closed() -> AppError {
