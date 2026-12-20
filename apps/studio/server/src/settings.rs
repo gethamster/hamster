@@ -18,9 +18,16 @@ use uuid::Uuid;
 
 mod pages;
 
+pub(crate) use pages::{OWN_ACCESS, covers_organization};
+
 pub(crate) const SEARCH: &str = "settings.search";
 pub(crate) const READ: &str = "settings.read";
 pub(crate) const UPDATE: &str = "settings.update";
+
+/// A change answered with the page as needing the person's recent sign-in: nothing changed.
+pub(crate) fn needs_sign_in(answer: &serde_json::Value) -> bool {
+    answer["state"] == "needs_person" && answer["reason"] == pages::SIGN_IN
+}
 pub(crate) const OPERATIONS: &[&str] = &[SEARCH, READ, UPDATE];
 
 pub(crate) fn audit_subject(
@@ -37,55 +44,8 @@ pub(crate) fn definitions() -> impl Iterator<Item = &'static Definition> {
     crate::auth::identity_admin::SETTINGS
         .iter()
         .chain(crate::web_research::settings::definitions())
-        .chain([
-            &crate::variables::rows::VARIABLES,
-            &PERSONAL_AGENTS,
-            &crate::knowledge_files::DREAMING_SETTING,
-        ])
-        .chain(test_definitions())
+        .chain([&crate::variables::rows::VARIABLES])
 }
-
-#[cfg(test)]
-fn test_definitions() -> &'static [Definition] {
-    tests::DEFINITIONS
-}
-
-#[cfg(not(test))]
-fn test_definitions() -> &'static [Definition] {
-    &[]
-}
-
-const PERSONAL_AGENTS: Definition = Definition {
-    key: "agents/connections",
-    scope: studio_identity::settings::Scope::Personal,
-    page: "agents",
-    label: "Agent connections",
-    search_words: &[
-        "agents",
-        "my agents",
-        "connected clients",
-        "agent project reach",
-        "last used",
-    ],
-    entries: Entries::One {
-        kind: crate::agent_access::SETTINGS_CONNECTION_KIND,
-        visibility: studio_identity::settings::Visibility::Hidden,
-        resolve: |state, caller| {
-            Box::pin(async move {
-                let Authority::Agent(grant) = caller.authority else {
-                    return Ok(Resolution::Refused);
-                };
-                Ok(Resolution::NeedsPerson {
-                    value: crate::agent_access::settings_connections(state, grant).await?,
-                    reason: "Project names are limited to this connection’s access. Manage connections in signed-in Studio.",
-                    url: crate::system_mcp::links::SettingsPage::PersonalAgents
-                        .url(state.config.origin()),
-                })
-            })
-        },
-        change: None,
-    },
-};
 
 fn words(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|ch: char| !ch.is_alphanumeric())
@@ -118,6 +78,8 @@ pub async fn search(
 ) -> AppResult<Vec<serde_json::Value>> {
     caller.recheck(state).await?;
     let words: Vec<_> = words(query).collect();
+    // No words lists every page in the scope the person can open.
+    let every = words.is_empty();
     let mut matches = Vec::new();
     for definition in definitions() {
         if definition.scope != caller.target.scope() {
@@ -125,19 +87,23 @@ pub async fn search(
         }
         let score = score(definition.label, definition.search_words, &words);
         match &definition.entries {
-            Entries::One { .. } if score > 0 => {
+            Entries::One { .. } if score > 0 || every => {
                 if let Some(entry) = definition.entry(state, caller).await? {
                     matches.push((score, serde_json::json!(entry)));
                 }
             }
             Entries::One { .. } => {}
             Entries::Rows(rows) => {
-                for row in (rows.list)(state, caller).await? {
+                let listed = (rows.list)(state, caller).await?;
+                if listed.is_empty() && (score > 0 || every) && (rows.opens)(state, caller).await? {
+                    matches.push((score, empty_rows(state, caller, definition)));
+                }
+                for row in listed {
                     let rank = score
                         + self::words(&row.label)
                             .filter(|word| words.contains(word))
                             .count();
-                    if rank > 0 {
+                    if rank > 0 || every {
                         matches.push((rank, serde_json::json!(row_entry(definition, row)?)));
                     }
                 }
@@ -146,7 +112,7 @@ pub async fn search(
     }
     for page in pages::PAGES {
         let score = score(page.label, page.search_words, &words);
-        if page.scope != caller.target.scope() || score == 0 {
+        if page.scope != caller.target.scope() || (score == 0 && !every) {
             continue;
         }
         if let Some(entry) = pages::found(state, caller, page).await? {
@@ -161,6 +127,13 @@ pub async fn read(state: &AppState, caller: Caller<'_>, key: &str) -> AppResult<
     caller.recheck(state).await?;
     if let Some(page) = pages::find(caller, key) {
         return pages::read(state, caller, page).await;
+    }
+    if let Some(definition) = definitions().find(|definition| {
+        definition.scope == caller.target.scope()
+            && definition.key == key
+            && matches!(definition.entries, Entries::Rows(_))
+    }) {
+        return rows_page(state, caller, definition).await;
     }
     let (definition, row) = definition(caller, key)?;
     let entry = match (&definition.entries, row) {
@@ -186,7 +159,7 @@ pub async fn update(
     expected: Option<&str>,
 ) -> AppResult<serde_json::Value> {
     caller.recheck(state).await?;
-    if let Some(changed) = pages::update(state, caller, key, value).await {
+    if let Some(changed) = pages::update(state, caller, key, value, expected).await {
         return changed;
     }
     let (setting, removal) = key
@@ -278,6 +251,59 @@ fn definition<'a>(
         .ok_or(AppError::NotFound)
 }
 
+/// A rows page read by its own key: its rows as search lists them, or while it has none, the
+/// entry search finds for it.
+async fn rows_page(
+    state: &AppState,
+    caller: Caller<'_>,
+    definition: &Definition,
+) -> AppResult<serde_json::Value> {
+    let Entries::Rows(rows) = &definition.entries else {
+        return Err(AppError::NotFound);
+    };
+    let listed = (rows.list)(state, caller).await?;
+    if listed.is_empty() {
+        return if (rows.opens)(state, caller).await? {
+            Ok(empty_rows(state, caller, definition))
+        } else {
+            Err(AppError::NotFound)
+        };
+    }
+    let items = listed
+        .into_iter()
+        .map(|row| row_entry(definition, row).map(|entry| serde_json::json!(entry)))
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(serde_json::json!({
+        "key": definition.key,
+        "scope": definition.scope,
+        "label": definition.label,
+        "items": items,
+    }))
+}
+
+/// A rows page with nothing saved yet, so search still finds it.
+fn empty_rows(state: &AppState, caller: Caller<'_>, definition: &Definition) -> serde_json::Value {
+    let origin = state.config.origin().trim_end_matches('/');
+    let url = match caller.target {
+        Target::Project(project) => {
+            format!("{origin}/#settings/projects/{project}/{}", definition.page)
+        }
+        _ => crate::system_mcp::links::settings(origin, None),
+    };
+    let reason = match &definition.entries {
+        Entries::Rows(rows) => rows.empty,
+        _ => "",
+    };
+    serde_json::json!({
+        "key": definition.key,
+        "scope": definition.scope,
+        "label": definition.label,
+        "state": "needs_person",
+        "reason": reason,
+        "url": url,
+    })
+}
+
 fn row_entry(definition: &Definition, row: Row) -> AppResult<Entry> {
     let value = match &row.availability {
         Availability::Readable { value }
@@ -337,7 +363,6 @@ fn form(kind: ValueKind, value: Option<InputValue>) -> AppResult<studio_identity
                             .len()
                             == values.len()
                 }
-                (ValueKind::Boolean, InputValue::Boolean(_)) => true,
                 _ => false,
             };
             if !valid {

@@ -345,6 +345,20 @@ mod tests {
                 "ifNoneMatch hit must read only the manifest (1 call), never document objects"
             );
 
+            // A new Chief follows project changes. The first read seeds a pre-upgrade head;
+            // the next needs neither a manifest, a document, nor an inventory of visible IDs.
+            let cold = super::super::execute_with_storage(
+                &state,&reader_grant,"knowledge.read",&json!({"changes": {}}),&storage,
+            ).await?;
+            assert_eq!(cold["files"].as_array().unwrap().len(),2);
+            super::super::storage::test_reset_read_counts();
+            let warm = super::super::execute_with_storage(
+                &state,&reader_grant,"knowledge.read",&json!({"changes":{"version":cold["version"],"id":Uuid::max()}}),&storage,
+            ).await?;
+            assert_eq!(warm["files"],json!([]));
+            assert!(warm.get("fileIds").is_none());
+            assert_eq!(super::super::storage::test_read_counts().0,0);
+
             // 2. Mismatched ifNoneMatch returns normal page 1 with files and reads both documents.
             super::super::storage::test_reset_read_counts();
             let miss = super::super::execute_with_storage(
@@ -362,6 +376,26 @@ mod tests {
                 miss_read_calls, 3,
                 "mismatched ifNoneMatch reads manifest (1) + both documents (2)"
             );
+
+            // The access.inheritance write bumps policy even when no file was published.
+            sqlx::query(r#"INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'document',$4,'{"format":"okf"}')"#)
+                .bind(doc_a).bind(org).bind(project).bind(owner).execute(&pool).await?;
+            let mut policy=crate::intelligence::browser_context(&state,reader,org,None).await?.policy_revision;
+            for private in [true,false] {
+                let mut tx=pool.begin().await?;
+                sqlx::query("UPDATE resources SET private=$2,version=version+1 WHERE id=$1").bind(doc_a).bind(private).execute(&mut *tx).await?;
+                crate::authz::Authorization::bump_in_tx(&mut tx,org,owner,doc_a,"access.inheritance",json!({"private":private})).await?;
+                tx.commit().await?;
+                let ctx=crate::intelligence::browser_context(&state,reader,org,None).await?;
+                assert!(ctx.policy_revision>policy);
+                policy=ctx.policy_revision;
+                let page=super::super::execute_with_storage(&state,&reader_grant,"knowledge.read",&json!({"changes": {}}),&storage).await?;
+                assert_eq!(page["version"],cold["version"]);
+                assert_eq!(page["policyRevision"],policy);
+                assert_eq!(page.to_string().contains(&doc_a.to_string()),!private);
+                let check=super::super::execute_with_storage(&state,&reader_grant,"knowledge.read",&json!({"visible":[doc_a]}),&storage).await?;
+                assert_eq!(check["visible"].as_array().unwrap().contains(&json!(doc_a)),!private);
+            }
 
             // 3. Revoked read permission returns 403 Forbidden even when ifNoneMatch matches head.
             sqlx::query("DELETE FROM authz_grants WHERE id=$1")

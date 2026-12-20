@@ -57,6 +57,7 @@ pub mod card_render;
 pub mod channel_context;
 pub mod channels;
 pub mod command;
+pub mod comment_receipt;
 pub mod decision_view;
 pub mod feedback;
 pub mod ingress;
@@ -386,6 +387,14 @@ impl Provider {
     fn verify_url(self, workspace_id: &str, app_id: &str) -> Option<String> {
         match self {
             Provider::Slack => Some(slack::verify_url(workspace_id, app_id)),
+        }
+    }
+
+    /// Where an admin installs the app in the provider again, to get a new token. An app the
+    /// admin made by hand (no `app_id`) gets the provider's list of apps.
+    fn reinstall_url(self, app_id: Option<&str>) -> String {
+        match self {
+            Provider::Slack => slack::reinstall_url(app_id),
         }
     }
 
@@ -930,6 +939,50 @@ impl Provider {
         }
     }
 
+    /// [`Self::escape`], except that a Markdown link to a page of this Studio (`origin`, from a
+    /// Studio URL) stays a link, such as the Source settings link Studio adds to a delivery
+    /// question. Any other link stays inert text.
+    pub fn escape_keeping_studio_links(self, text: &str, origin: Option<&str>) -> String {
+        static LINK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r"\[([^\[\]\n]{1,200})\]\((https?://[^\s()<>|]+)\)")
+                .expect("valid regex")
+        });
+        let origin = origin.and_then(crate::system_mcp::links::validated_origin);
+        let ours = |url: &str| {
+            origin.is_some_and(|origin| {
+                url.strip_prefix(origin)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '#', '?']))
+            })
+        };
+        let mut out = String::with_capacity(text.len());
+        let mut last = 0;
+        for link in LINK.captures_iter(text) {
+            let (whole, label, url) = (&link[0], &link[1], &link[2]);
+            if !ours(url) {
+                continue;
+            }
+            let at = link.get(0).map_or(0, |m| m.start());
+            out.push_str(&self.escape(&text[last..at]));
+            match self {
+                Provider::Slack => out.push_str(&format!(
+                    "<{url}|{}>",
+                    self.escape(&label.replace('|', "/"))
+                )),
+            }
+            last = at + whole.len();
+        }
+        out.push_str(&self.escape(&text[last..]));
+        out
+    }
+
+    /// The origin (`scheme://host[:port]`) of a Studio URL, for [`Self::escape_keeping_studio_links`].
+    pub fn studio_origin(url: &str) -> Option<String> {
+        url::Url::parse(url)
+            .ok()
+            .map(|url| url.origin().ascii_serialization())
+            .filter(|origin| origin != "null")
+    }
+
     /// A time of day (unix seconds) that each reader sees in their own time zone.
     pub fn time(self, unix: i64) -> String {
         match self {
@@ -993,7 +1046,6 @@ pub(crate) struct Install {
     pub provider: Provider,
     pub app_user_id: String,
     pub token: String,
-    pub project_id: Option<Uuid>,
     /// The manifest version of an app Studio made; 0 for one made by hand.
     pub app_version: i64,
     /// Whether Hamster created and manages this app (`app_id IS NOT NULL`).
@@ -1021,7 +1073,7 @@ pub(crate) async fn is_conversation_member(
 }
 
 pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Install>> {
-    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,project_id,coalesce(app_version,0)::bigint AS app_version,app_id IS NOT NULL AS managed FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+    let Some(row) = sqlx::query("SELECT provider,app_user_id,token_reference,coalesce(app_version,0)::bigint AS app_version,app_id IS NOT NULL AS managed FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
         .bind(id)
         .fetch_optional(&state.pool)
         .await?
@@ -1039,7 +1091,6 @@ pub(crate) async fn install(state: &AppState, id: Uuid) -> AppResult<Option<Inst
             .get::<Option<String>, _>("app_user_id")
             .unwrap_or_default(),
         token: crate::variables::secret_store::read(id, &reference).await?,
-        project_id: row.get("project_id"),
         app_version: row.get("app_version"),
         managed: row.get("managed"),
     }))
@@ -1109,7 +1160,9 @@ pub(crate) fn app_label(origin: &str) -> String {
 
 pub(crate) fn public_origin(state: &AppState) -> String {
     studio_core::env::var("STUDIO_CHAT_PUBLIC_ORIGIN")
-        .unwrap_or_else(|_| state.config.origin().to_owned())
+        .ok()
+        .filter(|origin| !origin.trim().is_empty())
+        .unwrap_or_else(|| state.config.origin().to_owned())
         .trim_end_matches('/')
         .to_owned()
 }
@@ -1132,6 +1185,27 @@ pub fn router() -> axum::Router<AppState> {
 #[cfg(test)]
 mod tests {
     use super::{Message, Named, Provider, app_label, app_name, named};
+
+    #[test]
+    fn a_studio_link_in_card_text_stays_a_slack_link_and_others_stay_inert() {
+        let origin = Provider::studio_origin("https://acme.example/threads/1").unwrap();
+        assert_eq!(origin, "https://acme.example");
+        let text = "Push a commit, or fix it in [the project's Source settings](https://acme.example/#settings/projects/p/source). See [this](https://evil.example/x) & <@U1>.";
+        assert_eq!(
+            Provider::Slack.escape_keeping_studio_links(text, Some(&origin)),
+            "Push a commit, or fix it in <https://acme.example/#settings/projects/p/source|the project's Source settings>. See [this](https://evil.example/x) &amp; &lt;@U1&gt;."
+        );
+        // A look-alike host is not this Studio, and no origin links nothing.
+        let lookalike = "[x](https://acme.example.evil/a)";
+        assert_eq!(
+            Provider::Slack.escape_keeping_studio_links(lookalike, Some(&origin)),
+            lookalike
+        );
+        assert_eq!(
+            Provider::Slack.escape_keeping_studio_links(text, None),
+            Provider::Slack.escape(text)
+        );
+    }
 
     #[test]
     fn the_app_name_capitalizes_the_instance_word_only_for_display() {

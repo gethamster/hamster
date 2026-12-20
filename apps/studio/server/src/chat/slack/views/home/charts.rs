@@ -184,7 +184,7 @@ impl Kind {
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Decision => "Decision",
-            Self::Change => "Change",
+            Self::Change => "Code change",
             Self::Question => "Question",
             Self::Build => "Building",
             Self::Shipped => "Shipped",

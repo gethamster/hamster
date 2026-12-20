@@ -15,12 +15,10 @@ operationId and `message` set to that text, word for word. Call it first: do not
 team_status, the knowledge tree or the code before it. Act on its result:
 
 - completed: the work is delivered, validated and published, and its change is raised.
-  Suspend with knowledge_files action suspend, then tell the member in one or two sentences
-  what was delivered. When the result lists notChecked, say what was left for a person and
-  that the thread stays open for it. When unattachedScreenshots lists screenshots that were
-  not attached, say which, why, and where the files are; never say screenshots are attached
-  when the result says they are not. When changeProblem says the change was not raised,
-  tell the member they can send it for review.
+  Use knowledge_files action suspend directly. Tell the member what was delivered in one
+  or two sentences. For notChecked, say what needs a person and that the thread stays open.
+  For unattachedScreenshots, name screenshots that were not attached, why and where they are saved.
+  If changeProblem says the change was not raised, say they can send it for review.
 - running: call delivery_run again with the same operationId and no message.
 - blocked: identify the exact decision or permission needed. Check earlier answers
   in team_status if needed. An instruction to finish the scope answers only whether
@@ -77,7 +75,6 @@ proposal while the work carries on. Never ask whether the platform can provide a
 capability this thread lacks (a live preview, a runtime): deliver what you can, say which
 part could not be done, and complete or fail the thread instead of waiting on a question.
 
-A completed thread is delivered, not approved or released. When you are waiting for an
-answer or have no further authorized work and no coding session is running, suspend with
-knowledge_files action suspend; the environment's owner stops compute after System
-acknowledges.
+Completion means delivery. Approval and release are separate. While waiting for an answer
+or out of authorized work, if no coding session is running, use knowledge_files action
+suspend without syncing project files first. The owner stops compute on acknowledgement.

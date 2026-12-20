@@ -14,7 +14,6 @@ import { ConfirmInline } from './components/ConfirmInline';
 import { sendOnboardingEvent } from './onboarding-beacon';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { cachedSettings, rememberSettings, settingsKey } from './settings-cache';
-import { ProjectPicker } from './components/ProjectPicker';
 import { StatusPill } from './components/StatusPill';
 import { CopyValue } from './components/CopyValue';
 import { EvidenceDialog } from './components/EvidenceDialog';
@@ -23,11 +22,13 @@ import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
 import { apiSession } from './api';
+import { PRODUCT_NAME } from './product-name.mjs';
 import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignmentChannel, loadChatThreadList, resumeChatApp, saveChatAlignmentChannel, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListMode } from './chat';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
 import {
   MISSING_CHANNEL_LABEL,
+  SAVED_CHANNEL_LABEL,
   applyProjectOverrideChange,
   buildChannelRoutingOverrides,
   encodeEffectiveProjectChoice,
@@ -88,7 +89,9 @@ function ChannelRoutingSection({
   queryKey,
   data,
   queryError,
+  blocked,
   onSavingChange,
+  onSaveFailed,
 }: {
   kind: ChannelRoutingKind;
   orgId: string;
@@ -98,10 +101,17 @@ function ChannelRoutingSection({
   refreshing: boolean;
   queryKey: readonly unknown[];
   data: ChatThreadList | undefined;
+  /** This section's own read failed (not a Slack refusal). It shows here only. */
   queryError: unknown;
+  /** Slack refused. The card shows why once; every section keeps its saved choice, read only. */
+  blocked: boolean;
   onSavingChange: (saving: boolean) => void;
+  /** A save failed: Slack may have refused the token, which the install row then shows. */
+  onSaveFailed: () => void;
 }) {
   const queryClient = useQueryClient();
+  const loadError = queryError ? userMessage(queryError) : '';
+  const readOnly = blocked || !!queryError;
   const isAlignment = kind === 'alignment-channel';
   const [channel, setChannel] = useState(() => data?.channel ?? '');
   const [saved, setSaved] = useState(() => data?.channel ?? '');
@@ -145,7 +155,6 @@ function ChannelRoutingSection({
   }, [data]);
 
   const options = data ? (data.options ?? []) : null;
-  const optionsError = queryError ? userMessage(queryError) : (data?.optionsError ?? '');
   const problem = data?.problem ?? '';
   const unlinked = data?.unlinked ?? 0;
   const projectMeta = useMemo(() => {
@@ -202,6 +211,7 @@ function ChannelRoutingSection({
       setChannel(previousChannel);
       setProjectDrafts(previousProjects);
       setSaveError({ field: fieldKey, message: userMessage(err) });
+      onSaveFailed();
     } finally {
       savingRef.current = false;
       if (alive.current) {
@@ -221,7 +231,7 @@ function ChannelRoutingSection({
   }
   for (const id of referencedIds) {
     if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
-    extras.push({ id, name: names.current.get(id) || MISSING_CHANNEL_LABEL });
+    extras.push({ id, name: names.current.get(id) || (readOnly ? SAVED_CHANNEL_LABEL : MISSING_CHANNEL_LABEL) });
   }
   const allChannels = [...extras, ...listed];
   const invite = appName && appName !== 'the app'
@@ -247,11 +257,10 @@ function ChannelRoutingSection({
             ? 'Sync all projects with a private channel by default. Slack replies post as comments.'
             : 'Sync threads with a private channel. Slack replies post as comments.')}
       {projects.length === 0 && <span className="mt-1 block">
-        {isAlignment
-          ? 'Create a project in Hamster before turning on an alignment channel.'
-          : 'Create a project in Hamster before turning on two-way sync.'}
+        <a className="underline underline-offset-4" href="#settings/projects">Create a project in {PRODUCT_NAME}</a>
+        {isAlignment ? ' before turning on an alignment channel.' : ' before turning on two-way sync.'}
       </span>}
-      {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
+      {loadError && <span role="alert" className="mt-1 block text-destructive">{loadError}</span>}
       {saveError?.field === 'default' && <span role="alert" className="mt-1 block text-destructive">{saveError.message}</span>}
       {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
       {!problem && unlinked > 0 && <span className="mt-1 block">
@@ -263,7 +272,7 @@ function ChannelRoutingSection({
               ? '1 unlinked member can read but not comment — mention the app to link.'
               : `${unlinked} unlinked members can read but not comment — mention the app to link.`)}
       </span>}
-      {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
+      {!readOnly && options !== null && options.length === 0 && <span className="mt-1 block">
         Invite the app to a private channel with {invite}, then Refresh channels.
       </span>}
     </>} control={<div className="flex flex-wrap items-center gap-2">
@@ -271,7 +280,7 @@ function ChannelRoutingSection({
       <NativeSelect
         id={selectId}
         value={channel}
-        disabled={busy || isSaving || refreshing || (projects.length === 0 && !saved)}
+        disabled={readOnly || busy || isSaving || refreshing || (projects.length === 0 && !saved)}
         onChange={event => {
           const nextChannel = event.target.value.trim();
           if (nextChannel === savedRef.current) return;
@@ -314,7 +323,7 @@ function ChannelRoutingSection({
                     id={`${projectSelectIdPrefix}-${project.id}`}
                     aria-label={isAlignment ? `${project.name} alignment channel` : `${project.name} channel`}
                     value={encodeEffectiveProjectChoice(draft, channel)}
-                    disabled={busy || isSaving || refreshing}
+                    disabled={readOnly || busy || isSaving || refreshing}
                     onChange={event => {
                       const nextProjects = applyProjectOverrideChange(
                         savedProjectsRef.current,
@@ -344,11 +353,26 @@ function ChannelRoutingSection({
   </section>;
 }
 
-function SlackChannelRouting({ orgId, appName, projects, busy }: {
+/** Links "OAuth & Permissions" in `text` to that page of the Slack app's settings. */
+function linkOAuthPermissions(text: string, appId?: string | null) {
+  const label = 'OAuth & Permissions';
+  const at = text.indexOf(label);
+  if (at < 0) return text;
+  const href = appId ? `${SLACK_APPS}/${encodeURIComponent(appId)}/oauth` : SLACK_APPS;
+  return <>{text.slice(0, at)}<a className="underline" href={href} target="_blank" rel="noreferrer">{label}</a>{text.slice(at + label.length)}</>;
+}
+
+function SlackChannelRouting({ orgId, appName, appId, projects, busy, onTokenRefused, onUpdate }: {
   orgId: string;
   appName: string;
+  /** The Slack app's ID, when known: a missing permission links to its OAuth & Permissions page. */
+  appId?: string | null;
   projects: { id: string; name: string }[];
   busy: boolean;
+  /** Slack refused the bot token while listing channels: the install row then shows the warning. */
+  onTokenRefused: () => void;
+  /** Opens the Update the Slack app form, for a permission only a newer manifest adds. */
+  onUpdate: () => void;
 }) {
   const queryClient = useQueryClient();
   const threadListQueryKey = useMemo(() => slackThreadListQueryKey(orgId), [orgId]);
@@ -366,6 +390,9 @@ function SlackChannelRouting({ orgId, appName, projects, busy }: {
     retry: false,
   });
 
+  const tokenRefused = !!threadListQuery.data?.tokenRefused || !!alignmentQuery.data?.tokenRefused;
+  useEffect(() => { if (tokenRefused) onTokenRefused(); }, [tokenRefused, onTokenRefused]);
+
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState('');
   const [savingCount, setSavingCount] = useState(0);
@@ -380,6 +407,12 @@ function SlackChannelRouting({ orgId, appName, projects, busy }: {
   }, []);
 
   const anySaving = savingCount > 0;
+  // Both sections read the same Slack connection, so a refusal shows once for the card.
+  // A read that failed for another reason shows in its own section only.
+  const refused = [threadListQuery.data, alignmentQuery.data].find(data => data?.optionsError);
+  const blocked = !!refused;
+  const problem = refreshError || (refused?.optionsError ?? '');
+  const action = refreshError ? undefined : refused?.optionsAction;
 
   const refreshAll = () => {
     if (refreshing || anySaving || busy) return;
@@ -415,9 +448,10 @@ function SlackChannelRouting({ orgId, appName, projects, busy }: {
       label="Channel routing"
       description={<>
         Choose which private Slack channels receive thread syncs and team-wide decision cards.
-        {refreshError && <span role="alert" className="mt-1 block text-destructive">{refreshError}</span>}
+        {problem && <span role="alert" className="mt-1 block text-destructive">{action === 'permissions' ? linkOAuthPermissions(problem, appId) : problem}</span>}
       </>}
-      control={
+      control={<div className="flex flex-wrap items-center gap-2">
+        {action === 'update' && <Button size="sm" type="button" disabled={busy} onClick={onUpdate}>Update the Slack app</Button>}
         <Button
           size="sm"
           type="button"
@@ -428,7 +462,7 @@ function SlackChannelRouting({ orgId, appName, projects, busy }: {
         >
           Refresh channels
         </Button>
-      }
+      </div>}
     />
     <ChannelRoutingSection
       key={`thread-list:${orgId}`}
@@ -441,7 +475,9 @@ function SlackChannelRouting({ orgId, appName, projects, busy }: {
       queryKey={threadListQueryKey}
       data={threadListQuery.data}
       queryError={threadListQuery.error}
+      blocked={blocked}
       onSavingChange={handleSavingChange}
+      onSaveFailed={onTokenRefused}
     />
     <ChannelRoutingSection
       key={`alignment:${orgId}`}
@@ -454,7 +490,9 @@ function SlackChannelRouting({ orgId, appName, projects, busy }: {
       queryKey={alignmentQueryKey}
       data={alignmentQuery.data}
       queryError={alignmentQuery.error}
+      blocked={blocked}
       onSavingChange={handleSavingChange}
+      onSaveFailed={onTokenRefused}
     />
   </DividedList>;
 }
@@ -472,8 +510,16 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const [updateConsent, setUpdateConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
   const mounted = useRef(true);
+  // The provider's redirect sets `chatInstall=unverified` when Slack sent back an install Hamster did not start.
+  // `chatInstall=stale`: a consent link that expired or was already used, so nothing changed.
+  const [installNote] = useState(() => new URLSearchParams(window.location.search).get('chatInstall'));
+  useEffect(() => {
+    if (!installNote) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('chatInstall');
+    window.history.replaceState(window.history.state, '', url);
+  }, [installNote]);
   useEffect(() => { rememberSettings(cacheKey, settings); }, [cacheKey, settings]);
 
   const load = useCallback((signal?: AbortSignal) => loadChat<{ manifest: unknown }>(orgId, 'slack', signal)
@@ -510,7 +556,13 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   }
   const open = (next: Mode) => { setError(''); setMode(next); };
 
-  const section = (children: ReactNode) => <SettingsSection label="Slack">{children}</SettingsSection>;
+  const finishHere = settings?.install ? <>choose <b>Manage</b>, then <b>Replace credentials</b></> : <>choose <b>Connect</b></>;
+  const unverifiedNote = installNote === 'unverified' ? <p role="status" className="m-0 text-sm">
+    The install started in Slack, so Hamster did not save it. To finish it, {finishHere} here.
+  </p> : installNote === 'stale' ? <p role="status" className="m-0 text-sm">
+    That Slack link is no longer valid, so nothing changed.{settings?.install ? null : <> To connect Slack, choose <b>Connect</b> here.</>}
+  </p> : null;
+  const section = (children: ReactNode) => <SettingsSection label="Slack">{unverifiedNote ? <div className="grid gap-3">{unverifiedNote}{children}</div> : children}</SettingsSection>;
   if (!settings && loadError) return section(<div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><span>{loadError}</span>{retryable && <Button size="sm" variant="secondary" onClick={() => { setLoadError(''); void load(); }}>Try again</Button>}</div>);
   if (!settings) return <SettingsSkeleton label="Loading Slack settings" />;
   // An answer without the app's setup (an older or broken server) shows a message, never a crash.
@@ -525,7 +577,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
     const flow = authorizeInPopup(
-      startChatApp(orgId, 'slack', token, projectId || projects[0]?.id || undefined).then(({ authorizeUrl }) => authorizeUrl),
+      startChatApp(orgId, 'slack', token).then(({ authorizeUrl }) => authorizeUrl),
       () => { void load(); },
     );
     void act(async () => { await flow; });
@@ -617,16 +669,15 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   // The two steps that get an app config token; the guided form adds the Slack step after them.
   const tokenSteps = <>
     <li>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, find <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b>.</li>
-    <li>Copy the <b>Access Token</b>, not the Refresh Token. Paste it below. Hamster uses it once and keeps nothing.</li>
+    <li>Copy the <b>Access Token</b>, not the Refresh Token. Paste it below. {PRODUCT_NAME} uses it once and keeps nothing.</li>
   </>;
   const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
 
   const guided = !settings.available ? <div className="grid gap-3">{unavailable}</div> : <div className="grid gap-4">
-    <p className="m-0 text-sm">Hamster makes the Slack app for you. You need an app config token.</p>
+    <p className="m-0 text-sm">{PRODUCT_NAME} makes the Slack app for you. You need an app config token.</p>
     <ol className={stepsClass}>{tokenSteps}<li>Choose <b>Continue to Slack</b>, then <b>Allow</b>.</li></ol>
     <form className={formClass} aria-label="Make the Slack app" aria-describedby={error ? formErrorId : undefined} onSubmit={start}>
       {tokenField}
-      {projects.length > 1 && <Field label="Project"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
       {formError}
       <SettingsActions busy={busy} disabled={!settings.available} busyLabel="Making the app…" submitLabel="Continue to Slack" onCancel={() => open(null)} />
     </form>
@@ -642,7 +693,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   if (!install) return section(<DividedList card>
     {pendingRow || <DetailRow icon={<SlackGlyph size={16} />} title="Not connected"
-      meta={settings.available ? 'People ask Hamster from Slack and answer its questions there.' : unavailable}
+      meta={settings.available ? `People ask ${PRODUCT_NAME} from Slack and answer its questions there.` : unavailable}
       actions={!mode && settings.available && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{settings.available ? manual : unavailable}</div> : null} />}
   </DividedList>);
@@ -656,12 +707,12 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const updateNotes = install.updateAvailable && install.updateNotes.length > 0
     ? <ul className="m-0 list-disc pl-5 text-sm text-muted-foreground">{install.updateNotes.map(note => <li key={note}>{note}</li>)}</ul>
     : install.updateAvailable
-      ? <p className="m-0 text-sm text-muted-foreground">Slack scopes and event settings stay in sync with Hamster.</p>
+      ? <p className="m-0 text-sm text-muted-foreground">Slack scopes and event settings stay in sync with {PRODUCT_NAME}.</p>
       : null;
   const updateVersion = install.updateAvailable
     ? <p className="m-0 text-sm">App version {install.appVersion} → {install.manifestVersion}.</p>
     : null;
-  const manageForm = mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span>{updateVersion}{updateNotes}<p className="m-0 text-sm text-muted-foreground">Hamster needs a short-lived Slack app configuration token to push the new manifest. Your thread list channel and linked people stay as they are.</p><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
+  const manageForm = mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span>{updateVersion}{updateNotes}<p className="m-0 text-sm text-muted-foreground">{PRODUCT_NAME} needs a short-lived Slack app configuration token to push the new manifest. Your thread list channel and linked people stay as they are.</p><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
       <form className={formClass} aria-label="Update the Slack app" aria-describedby={error ? formErrorId : undefined} onSubmit={update}>{tokenField}{formError}
         <SettingsActions busy={busy} busyLabel="Updating…" submitLabel="Update" onCancel={() => open('manage')} />
       </form></div>
@@ -674,9 +725,11 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.
   const reachable = !!install.verifiedAt || !!install.verifyUrl;
+  // Slack refuses the bot token: one warning replaces the healthy row, the hints and Channel routing.
+  const refused = !!install.tokenRefused;
   return section(<div className="grid gap-3">
     <DividedList card>
-      <DetailRow icon={<SlackGlyph size={16} />} title={reachable
+      <DetailRow icon={<SlackGlyph size={16} />} title={reachable && !refused
           ? <span className="flex w-full min-w-0 items-center gap-x-2">
               <span className="min-w-0 truncate">{workspaceName}</span>
               <span className="inline-flex shrink-0 items-center gap-1 font-normal whitespace-nowrap text-muted-foreground">
@@ -685,15 +738,19 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
               </span>
             </span>
           : workspaceName}
-        meta={reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
-        actions={<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
+        meta={refused ? <span role="alert" className="text-destructive">Slack no longer accepts this app. <a className="underline" href={install.reinstallUrl ?? SLACK_APPS} target="_blank" rel="noreferrer">Reinstall it in Slack</a>, then choose <b>Replace credentials</b>.</span> : reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
+        actions={<>{refused && !mode && <Button size="sm" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>}<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button></>}
         panel={manageForm}>
-        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || !reachable || (reachable && (install.projectId || projects.length > 0) && install.linkedPeople === 0)))) && <div className="grid gap-3">
+        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && projects.length > 0 && install.linkedPeople === 0)))) && <div className="grid gap-3">
           {mode === 'manage' && <div className="flex flex-wrap gap-2">
             {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
           </div>}
+          {mode === 'manage' && install.appId && <span className="text-xs text-muted-foreground">
+            Slack app ID{' '}
+            <a href={`${SLACK_APPS}/${encodeURIComponent(install.appId)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-foreground underline underline-offset-4">{install.appId}<ExternalLink size={12} aria-hidden="true" /></a>
+          </span>}
           {advanced}
           {install.updateAvailable && !mode && !pending && !updateConsent && <div role="status" className="grid gap-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
@@ -703,10 +760,10 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             </div>
             {updateNotes}
           </div>}
-          {!reachable && !mode && <div role="status" className="grid gap-2 text-sm">
+          {!reachable && !refused && !mode && <div role="status" className="grid gap-2 text-sm">
             <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
           </div>}
-          {reachable && (install.projectId || projects.length > 0) && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
+          {reachable && !refused && projects.length > 0 && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
             <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
             <CopyCode text={`/invite @${appName}`} what="Command" />
           </div>}
@@ -714,6 +771,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </DetailRow>
       {pendingRow}
     </DividedList>
-    <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} projects={projects} busy={busy} />
+    {!refused && <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} appId={install.appId} projects={projects} busy={busy} onTokenRefused={reload} onUpdate={() => open('update')} />}
   </div>);
 }

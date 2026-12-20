@@ -1074,7 +1074,6 @@ async fn postgres_a_reply_under_a_grouped_card_takes_every_message_on_it() -> an
             provider: crate::chat::Provider::Slack,
             app_user_id: "UBOT".into(),
             token: String::new(),
-            project_id: None,
             app_version: 5,
             managed: true,
         };

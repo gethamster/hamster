@@ -46,7 +46,7 @@ export type CaptureCard = {
 };
 export type MessageState = "pending" | "replied" | "acknowledged";
 export type MessagePerson = { memberId: string; name: string };
-export type MessageBody = { messageId: string; from: MessagePerson; recipients: (MessagePerson & { state: MessageState; respondedAt: string })[]; body: string; replyTo: string; sentAt: string };
+export type MessageBody = { messageId: string; from: MessagePerson; recipients: (MessagePerson & { state: MessageState; respondedAt: string; accessGiven: boolean })[]; body: string; replyTo: string; sentAt: string };
 /** `yourState` is empty when the viewer is the sender. */
 export type MessageCard = MessageBody & { kind: "message"; yourState: MessageState | ""; replies: MessageBody[] };
 export type ThreadQuestion = { id: string; question: string; answer: string };
@@ -247,6 +247,7 @@ export function changeStep(change: SourceChange | null): { act: "" | "submit" | 
 export function changeAct(card: ThreadCard): "" | "submit" | "approve";
 export function threadActionPlan(card: ThreadCard): ThreadAction[];
 export function threadMeta(card: ThreadCard): string;
+export function proseParts(value: unknown, studioUrl: unknown): { text: string; href?: string }[];
 export function changesMerged(card: ThreadCard): boolean;
 export function changesSaidMerged(card: ThreadCard): boolean;
 export function threadNote(card: ThreadCard): string;
@@ -278,7 +279,7 @@ export type PersonChip = { verb: string; actor: string; date: string; channel: s
 type ByAction<T> = Record<"accept" | "reject", T>;
 export const CARD_WORDS: {
   messageFrom: (name: string) => string; messageReplyFrom: (name: string) => string; messageSent: string;
-  messageStates: Record<"pending" | "replied" | "acknowledged", string>; recipientStates: Record<"pending" | "replied" | "acknowledged", string>;
+  messageStates: Record<"pending" | "replied" | "acknowledged", string>; recipientStates: Record<"pending" | "replied" | "acknowledged", string>; accessGiven: string;
   gotIt: string; gettingIt: string; reply: string; replying: string; replyPlaceholder: string; sendReply: string; replyInChat: string; replies: string; recipients: string; notRecorded: string;
   questionWaiting: string; questionAnswered: string; answerPlaceholder: string; sendAnswer: string; sendingAnswer: string; answerRecorded: string;
   openIncident: string; openThread: string; impact: string;

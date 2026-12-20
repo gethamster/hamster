@@ -710,7 +710,14 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
-        for key in ["canReview", "heldReason", "baseBranch", "requestedById"] {
+        for key in [
+            "canReview",
+            "heldReason",
+            "baseBranch",
+            "requestedById",
+            "requestedBy",
+            "repository",
+        ] {
             if !change[key].is_null() {
                 carried_change[key] = change[key].clone();
             }
@@ -718,11 +725,20 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
         if change["forReviewer"] == true {
             carried_change["forReviewer"] = json!(true);
         }
-        if !spanning_changes(status).is_empty() && change["repository"].is_string() {
-            carried_change["repository"] = change["repository"].clone();
+        // The evidence label Studio computed on this read, so the reviewer's card shows it.
+        // The check is recomputed on every read; the head comparison only skips a check
+        // stamped for another head.
+        let check = &change["evidenceCheck"];
+        if check["state"] != "notRequired"
+            && check["headSha"] == change["headSha"]
+            && let Some(label) = check["label"].as_str().filter(|label| !label.is_empty())
+        {
+            carried_change["evidence"] = json!(label);
         }
-        let titled =
-            carried_change["title"].is_string() || carried_change["description"].is_string();
+        // Titles, descriptions, people's names and repository names are written by people.
+        let titled = ["title", "description", "requestedBy", "repository"]
+            .iter()
+            .any(|key| carried_change[*key].is_string());
         data["sourceChange"] = carried_change;
         if titled {
             push_untrusted(&mut data, "sourceChange");
@@ -2404,7 +2420,7 @@ mod tests {
             vec![sent("held", "submission:two", "acme/two")]
         );
         assert!(events(Some(&pending), &pending).is_empty());
-        // One change of one repository sends what it did: once, without a repository.
+        // One change of one repository sends what it did once, naming its repository.
         let mut single = delivered(Some(("merged", true)));
         single["sourceChanges"] = json!([single["sourceChange"].clone()]);
         let mut named = single.clone();
@@ -2415,10 +2431,15 @@ mod tests {
                 (
                     "completed",
                     String::new(),
-                    Value::Null,
+                    json!("acme/one"),
                     json!("submission:s")
                 ),
-                ("merged", String::new(), Value::Null, json!("submission:s"))
+                (
+                    "merged",
+                    String::new(),
+                    json!("acme/one"),
+                    json!("submission:s")
+                )
             ]
         );
     }
@@ -2679,6 +2700,21 @@ mod tests {
                 .get("sourceChange")
                 .is_none()
         );
+        // The evidence label read with the change reaches the reviewer's card; a check stamped
+        // for another head, or one that needs no evidence, does not.
+        let mut evidenced = delivered(Some(("pending", true)));
+        evidenced["sourceChange"]["evidenceCheck"] =
+            json!({"state":"attached","label":"Evidence attached","headSha":"a"});
+        let data = thread_payload("submitted", &evidenced);
+        assert_eq!(data["sourceChange"]["evidence"], "Evidence attached");
+        for check in [
+            json!({"state":"attached","label":"Evidence attached","headSha":"old"}),
+            json!({"state":"notRequired","label":"No evidence needed","headSha":"a"}),
+        ] {
+            evidenced["sourceChange"]["evidenceCheck"] = check;
+            let data = thread_payload("submitted", &evidenced);
+            assert!(data["sourceChange"].get("evidence").is_none(), "{data}");
+        }
     }
 
     /// A completed thread's notice names what it left to review: the pull request, or the

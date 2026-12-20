@@ -271,7 +271,7 @@ impl Review {
             };
             let mut actions = Vec::new();
             if self.approve {
-                actions.push(button(APPROVE, "Approve", Some(ButtonStyle::Primary)));
+                actions.push(button(APPROVE, "Approve and merge", Some(ButtonStyle::Primary)));
             }
             actions.push(button(REQUEST, "Request changes", None));
             body.push(CardChild::Actions { children: actions });
@@ -1437,7 +1437,6 @@ mod tests {
             provider: crate::chat::Provider::Slack,
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
-            project_id: None,
             app_version: slack::MANIFEST_VERSION_ACTIONS,
             managed: true,
         };

@@ -25,3 +25,13 @@ test("settingsTabFromHash parses ?tab=models and ?tab=connections from Settings 
   assert.equal(settingsTabFromHash("#thread=123?tab=models"), null);
   assert.equal(settingsTabFromHash(""), null);
 });
+
+test("settingsMemberFromHash reads the person an Access link names", async () => {
+  const { settingsMemberFromHash } = await loadSettingsRoute();
+  const id = "0b9e1f2a-3c4d-4e5f-8a9b-0c1d2e3f4a5b";
+
+  assert.equal(settingsMemberFromHash(`#settings/projects/p1/access?member=${id}`), id);
+  assert.equal(settingsMemberFromHash("#settings/projects/p1/access"), null);
+  assert.equal(settingsMemberFromHash(`#settings/projects/p1/source?member=${id}`), null);
+  assert.equal(settingsMemberFromHash("#settings/projects/p1/access?member=nobody"), null);
+});

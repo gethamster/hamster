@@ -717,7 +717,6 @@ mod tests {
 
             let install = Install {
                 id: install_id,
-                project_id: Some(project),
                 provider: super::super::Provider::Slack,
                 app_user_id: "UBOT".into(),
                 app_version: super::super::slack::MANIFEST_VERSION,

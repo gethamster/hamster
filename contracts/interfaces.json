@@ -94,9 +94,9 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, /eve/v1/info, /eve/v1/connections with assertion headers; all levels accept cancellation. L3: turn.failed data.failure. L4: ES384 proofs on P384 keys. L5: compatible endpoint selections. L6: signed knowledge review. L7: a call still rate limited after the agent's wait fails with personFacingReason model_provider_rate_limited or team_model_calls_full.",
+      "summary": "Studio calls /eve/v1/session, info, connections with assertion headers; all levels cancel. L3: turn.failed data.failure. L4: ES384 proofs on P384 keys. L5: compatible endpoint selections. L6: signed knowledge review. L7: a call still rate limited after the wait fails with model_provider_rate_limited or team_model_calls_full. L8: signed speaker_id; tools act as the speaker. From L8 the agent reports its agent-harness serves on GET /version; an agent without it is older than L8, so Studio sends a participant's turn only to an agent reporting 8 and studio speaks stays 6.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 7},
+      "serves": {"min": 4, "max": 8},
       "consumers": {
         "studio": {"speaks": 6}
       }
@@ -182,9 +182,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Studio native ops and model auth through L36, incl. project routing and knowledge triggers. L37 isolated Chief knowledge review, L38 knowledge.read page.ifNoneMatch, L39 team.comment milestone, L40 projects.search since/mergedAt, L41 team.delegate readOnly, verdictMode, scope freeze, judgment receipts, L42 team.source.list choose, L43 conversation.readers, L44 collaboration.decisions detail, q.",
+      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys. L47 team.delegate gate and receipt delivery.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 44},
+      "serves": {"min": 30, "max": 47},
       "consumers": {
         "agent": {"speaks": 40}
       }

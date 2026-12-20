@@ -85,6 +85,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}", get(changes::detail_http))
         .route("/api/v1/admin/organizations/{org}/releases/changes/{id}/project", get(changes::project_of))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/review", post(changes::review))
+        .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/verdict-refresh", post(changes::refresh_verdict))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/approve", post(changes::approve))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/releases/changes/{id}/reject", post(changes::reject))
         .route("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/imports/{commit}", get(imports::review))

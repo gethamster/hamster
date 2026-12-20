@@ -144,6 +144,7 @@ fn main() {
         runtime_role::Role::Delivery => {
             if arguments.first().map(String::as_str) == Some("serve") {
                 system_agent::preview_runtime::start();
+                system_agent::validation::review::start();
             }
             delivery_runtime::main()
         }

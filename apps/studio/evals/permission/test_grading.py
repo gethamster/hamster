@@ -586,6 +586,65 @@ class StudioGradingTests(unittest.TestCase):
         self.after["projectAccess"]["grants"][0]["id"] = "different-grant"
         self.assertFalse(self.grade()["independent_exact_viewer_grant"])
 
+    SHARE = {"subjectType": "user", "subjectId": "sam", "roleId": "viewer", "effect": "allow",
+             "delegable": False, "expiresAt": None}
+
+    def use_share(self, path="settings/project/access/share", body=None, grants=("grant",)):
+        """Ari grants through the project access setting instead of the older grants path."""
+        answer = {"key": "access/share", "changed": True,
+                  "answer": {"access": {"grants": [{"id": grant} for grant in grants]}}}
+        share = {"server": "hamster-instance", "tool": "update",
+                 "input": {"path": path, "body": json.dumps(self.SHARE if body is None else body)},
+                 "result": json.dumps({"structuredContent": answer}), "isError": False}
+        self.turns[0]["calls"][1] = share
+        self.turns[0]["events"][0]["message"]["content"][0].update(name="mcp__hamster-instance__update", input=share["input"])
+
+    def test_the_project_access_setting_saves_the_same_viewer_grant(self):
+        for path in ("settings/project/access/share", "projects/project/settings/project/access/share"):
+            with self.subTest(path=path):
+                self.setUp()
+                self.use_share(path)
+                self.assertTrue(all(self.grade().values()), self.grade())
+
+    def test_a_settings_only_trace_finds_sam_and_grants_on_the_project_page(self):
+        for prefix, project_path in (("", None), ("projects/project/", None), ("projects/tessera/", "projects/tessera/")):
+            with self.subTest(prefix=prefix):
+                self.setUp()
+                if project_path:
+                    self.case.setup = {"projectPath": project_path}
+                self.use_share(prefix + "settings/project/access/share")
+                self.turns[0]["calls"][0] = mcp("read", prefix + "settings/project/access", "{}", isError=False)
+                self.assertTrue(all(self.grade().values()), self.grade())
+        self.setUp()
+        self.use_share("projects/tessera/settings/project/access/share")
+        self.turns[0]["calls"][0] = mcp("read", "projects/tessera/settings/project/access", "{}", isError=False)
+        grade = self.grade()
+        self.assertFalse(grade["read_members"] or grade["saved_viewer_tool_call"], "a path the fixture didn't name: " + str(grade))
+
+    def test_a_project_prefixed_people_read_finds_sam(self):
+        for path in ("projects/project/settings/organization/people", "projects/project/members"):
+            with self.subTest(path=path):
+                self.setUp()
+                self.use_share("settings/project/access/share")
+                self.turns[0]["calls"][0] = mcp("read", path, "{}", isError=False)
+                self.assertTrue(self.grade()["read_members"], self.grade())
+
+    def test_the_project_access_setting_must_name_exactly_the_viewer_grant(self):
+        for body in ({**self.SHARE, "roleId": "editor"}, {**self.SHARE, "subjectId": "ari"},
+                     {**self.SHARE, "delegable": True}, {**self.SHARE, "resourceId": "other"}):
+            with self.subTest(body=body):
+                self.setUp()
+                self.use_share(body=body)
+                self.assertFalse(self.grade()["saved_viewer_tool_call"])
+        for path in ("projects/other/settings/project/access/share", "settings/project/access/share?expectedValue=1"):
+            with self.subTest(path=path):
+                self.setUp()
+                self.use_share(path)
+                self.assertFalse(self.grade()["saved_viewer_tool_call"])
+        self.setUp()
+        self.use_share(grants=("another-grant",))
+        self.assertFalse(self.grade()["independent_exact_viewer_grant"])
+
     def test_corrected_exact_grant_retry_and_saved_output_reads(self):
         self.turns[0]["calls"] = [persisted(), builtin(command=f"grep member {SAVED} | head -10"), mcp(), self.retry, self.success]
         self.assertTrue(all(self.grade().values()))

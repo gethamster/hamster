@@ -46,7 +46,7 @@ async fn update(
 ) -> AppResult<Json<Value>> {
     let provider = admin(&state, &user, org, &provider).await?;
     let row = sqlx::query(
-        "SELECT id,app_id,client_id,client_reference,verification_reference,project_id,verified_at IS NOT NULL AS verified FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL AND app_id IS NOT NULL",
+        "SELECT id,app_id,client_id,client_reference,verification_reference,verified_at IS NOT NULL AS verified FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL AND app_id IS NOT NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -121,7 +121,6 @@ async fn update(
             client_id: &client_id,
             client_ref: &client_ref,
             verification_ref: verification_ref.as_deref(),
-            project: row.get("project_id"),
             verified: row.get("verified"),
             initiated_by: Some(user.user_id),
         },

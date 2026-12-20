@@ -100,6 +100,8 @@ pub(crate) fn backoff_secs(attempts: i32) -> i64 {
 /// Concurrency limit for Settings channel notice lookups.
 const CHANNEL_NOTICE_CONCURRENCY: usize = 5;
 
+/// The one-time intro of an alignment channel.
+pub(crate) const ALIGNMENT_INTRO: &str = "alignment";
 const FIRST_ATTACH_MESSAGE: &str = "This channel receives team-wide decision proposals from Hamster. Discuss in the thread, mention @Hamster to ask, or click Accept / Reject.";
 
 /// Deterministic routing classification for a knowledge proposal's deciders.
@@ -180,9 +182,12 @@ pub fn router() -> Router<AppState> {
     )
 }
 
+/// Saves send `channel` every time, `null` to turn it off, so a form that leaves it out or
+/// misnames a field is refused instead of clearing the channel.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ChannelInput {
+    #[serde(deserialize_with = "Option::deserialize")]
     channel: Option<String>,
     #[serde(default)]
     project_channels: Option<Vec<ProjectChannelInput>>,
@@ -306,6 +311,7 @@ async fn show(
     }
     let stored = channel(&state.pool, install_id).await?;
     let overrides = project_channel_overrides(&state.pool, install_id).await?;
+    let mut token_refused = false;
     let mut unique_channels = Vec::new();
     let mut seen_channels = HashSet::new();
     if let Some(id) = stored.as_ref()
@@ -344,8 +350,9 @@ async fn show(
                 AppResult::Ok(pairs.into_iter().collect::<HashMap<_, _>>())
             };
             let (channels_res, notices_res) = tokio::join!(channels_fut, notices_fut);
-            let notices = notices_res?;
-            let (options, options_error) = match channels_res {
+            // A refused token marks the install, and Settings says so once on the install row.
+            // Any other Slack refusal shows once, in plain words, and the saved channels still show.
+            let (options, failed) = match channels_res {
                 Ok(channels) => (
                     json!(
                         channels
@@ -355,9 +362,17 @@ async fn show(
                     ),
                     None,
                 ),
-                Err(error) => (json!([]), Some(error.to_string())),
+                Err(error) => (json!([]), Some(error)),
             };
-            (options, options_error, notices)
+            let (notices, notices_failed) = match notices_res {
+                Ok(notices) => (notices, None),
+                Err(error) => (HashMap::new(), Some(error)),
+            };
+            let (failed, refused) =
+                thread_list::channel_read_failures(&state, &install, failed, notices_failed)
+                    .await?;
+            token_refused = refused;
+            (options, failed, notices)
         }
         None => (json!([]), None, HashMap::new()),
     };
@@ -398,8 +413,15 @@ async fn show(
         "unlinked": unlinked,
         "projectChannels": project_channels,
     });
-    if let Some(error) = options_error {
+    if token_refused {
+        // Settings reloads the install row, which then shows the reconnect warning.
+        body["tokenRefused"] = json!(true);
+    }
+    if let Some((error, action)) = options_error {
         body["optionsError"] = json!(error);
+        if let Some(action) = action {
+            body["optionsAction"] = json!(action);
+        }
     }
     if let Some(problem) = problem {
         body["problem"] = json!(problem);
@@ -494,7 +516,7 @@ async fn set(
             return Err(AppError::NotFound);
         };
         for channel_id in &channels_to_validate {
-            thread_list::validate_slack_list_channel(&install, channel_id).await?;
+            thread_list::validate_slack_list_channel(&state.pool, &install, channel_id).await?;
         }
         Some(install)
     } else {
@@ -533,8 +555,14 @@ async fn set(
     if let Some(install) = &install {
         for channel_id in &channels_to_validate {
             if !previous_channels.contains(channel_id) {
-                let _ =
-                    slack::api::post(&install.token, channel_id, None, FIRST_ATTACH_MESSAGE).await;
+                thread_list::post_channel_intro(
+                    &state.pool,
+                    install,
+                    ALIGNMENT_INTRO,
+                    channel_id,
+                    FIRST_ATTACH_MESSAGE,
+                )
+                .await;
             }
         }
     }
@@ -958,8 +986,8 @@ fn build_card_detail(
     revises: bool,
 ) -> Value {
     let mut context = match proposer_name.map(str::trim).filter(|n| !n.is_empty()) {
-        Some(name) => format!("Team decision · proposed by {name}"),
-        None => "Team decision".to_owned(),
+        Some(name) => format!("For the team · proposed by {name}"),
+        None => "For the team".to_owned(),
     };
     if let Some(project) = project_name.map(str::trim).filter(|n| !n.is_empty()) {
         context.push_str(&format!(" · {project}"));
@@ -3294,7 +3322,6 @@ g2
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: 8,
                     managed: true,
                 };

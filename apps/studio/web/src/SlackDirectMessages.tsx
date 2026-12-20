@@ -3,12 +3,12 @@ import { SettingsRow } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { StatusRegion } from './components/StatusRegion';
 import { chooseSlackDirectMessages, loadSlackDirectMessages, type SlackDirectMessages as State } from './chat';
-import { askProjectText, directMessagesHelp, HOME_ONLY, slackNotificationLevels } from './slack-direct-messages.mjs';
+import { directMessagesHelp, HOME_ONLY, slackNotificationLevels } from './slack-direct-messages.mjs';
 import { levelMeaning, NotificationLevel, type NotificationLevelInfo, type NotificationProfile } from './NotificationLevel';
 import { userMessage } from './api-errors.mjs';
 
 /** The member's own Slack notification profile: the setting `/hamster dm off|on` writes. Hidden when the organization has no Slack app that sends direct messages. */
-export function SlackDirectMessages({ orgId, levels, projectName, onChanged }: { orgId: string; levels?: NotificationLevelInfo[]; projectName?: string | null; onChanged?: () => void }) {
+export function SlackDirectMessages({ orgId, levels, onChanged }: { orgId: string; levels?: NotificationLevelInfo[]; onChanged?: () => void }) {
   const [state, setState] = useState<State | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
@@ -39,11 +39,8 @@ export function SlackDirectMessages({ orgId, levels, projectName, onChanged }: {
   const profile = state.profile ?? 'balanced';
   const slackLevels = slackNotificationLevels(levels);
   const meaning = state.linked ? levelMeaning(slackLevels, profile) : directMessagesHelp(state);
-  const askProject = state.projectName || projectName || '';
-  const project = askProjectText(askProject);
   const description = <>
     {meaning && <span className="block">{meaning}</span>}
-    {project && <span className="block">Asks run in {askProject}. An admin changes that project in <a className="underline underline-offset-2" href="#settings/organization-agents">Organization → Agents</a>.</span>}
   </>;
   return <DividedList card>
     <SettingsRow label="Slack direct messages" description={description} htmlFor={`slack-direct-messages-${orgId}`}

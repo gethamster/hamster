@@ -4,7 +4,7 @@ mod decision;
 mod flexpane;
 mod home;
 mod mention;
-pub(in crate::chat) mod prototype_handoff;
+pub(crate) mod prototype_handoff;
 pub(in crate::chat) mod question;
 pub(in crate::chat) mod share;
 mod shortcut;
@@ -135,6 +135,18 @@ enum Request {
     MentionReply {
         project: Uuid,
         prompt: Uuid,
+    },
+    /// A reply to a teammate message from Home, or none to mark it seen.
+    MessageReply {
+        project: Uuid,
+        message: Uuid,
+    },
+    /// Approve & merge, or Request changes, confirmed from Home at the head it showed.
+    ReviewChange {
+        project: Uuid,
+        change: String,
+        head: String,
+        approve: bool,
     },
     CloseIncident {
         project: Uuid,
@@ -309,6 +321,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
             | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
     ) && !share::is_share_action(action)
         && !prototype_handoff::is_send_local_action(action)
+        && !home::inbox::opens_form(action, raw)
     {
         home::publish(state, &install, user, event).await?;
         tracing::info!(
@@ -379,11 +392,13 @@ struct Member {
     org: Uuid,
     connection: Uuid,
     project: Uuid,
+    /// The member's own direct-message project (`/hamster project` or Home), if they chose one.
+    dm_project: Option<Uuid>,
 }
 
 async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppResult<Member> {
-    let (actor,org,connection,project) = sqlx::query_as(
-        "SELECT l.actor_id,c.org_id,c.id,c.project_id FROM chat_links l
+    let (actor,org,connection,project,dm_project) = sqlx::query_as(
+        "SELECT l.actor_id,c.org_id,c.id,c.project_id,l.dm_project_id FROM chat_links l
          JOIN chat_installs i ON i.id=l.install_id AND i.revoked_at IS NULL AND i.workspace_id=$3
          JOIN agent_connections c ON c.id=l.connection_id AND c.actor_id=l.actor_id AND c.org_id=i.org_id
          WHERE i.id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL
@@ -394,6 +409,7 @@ async fn member(state: &AppState, install: Uuid, user: &str, team: &str) -> AppR
         org,
         connection,
         project,
+        dm_project,
     })
 }
 
@@ -467,6 +483,8 @@ async fn load(
         flexpane::close_incident_form(state, install, user, &person, raw).await
     } else if matches!(action, GLOBAL | MESSAGE) {
         shortcut::form(state, install, user, &person, raw).await
+    } else if home::inbox::opens_form(action, raw) {
+        home::inbox::form(state, install, user, &person, raw).await
     } else if action == home::REVIEW {
         home::review::form(state, install, user, &person, raw).await
     } else {
@@ -602,6 +620,8 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
             flexpane::comment_fields(values)
         }
         Request::CloseIncident { .. } => flexpane::close_incident_fields(values),
+        Request::MessageReply { .. } => home::inbox::fields(values),
+        Request::ReviewChange { .. } => Ok(json!({})),
     };
     let fields = match fields {
         Ok(fields) => fields,
@@ -662,6 +682,8 @@ pub(crate) async fn submit(
         Request::Decide { project, .. }
         | Request::ThreadComment { project, .. }
         | Request::MentionReply { project, .. }
+        | Request::MessageReply { project, .. }
+        | Request::ReviewChange { project, .. }
         | Request::CloseIncident { project, .. } => *project,
         // Only a cloud build is queued; a local send finished when the modal was submitted.
         Request::SendPrototypeLocal { project, .. } if fields["destination"] == "cloud" => *project,
@@ -720,6 +742,20 @@ pub(crate) async fn submit(
         }
         Request::MentionReply { prompt, .. } => {
             mention::submit(state, install, event_id, &grant, user, prompt, fields).await
+        }
+        Request::MessageReply { message, .. } => {
+            home::inbox::submit(state, install, event_id, &grant, user, message, fields).await
+        }
+        Request::ReviewChange {
+            change,
+            head,
+            approve,
+            ..
+        } => {
+            home::inbox::review_submit(
+                state, install, event_id, &grant, user, &change, &head, approve,
+            )
+            .await
         }
         Request::CloseIncident { incident, .. } => {
             flexpane::submit_close_incident(

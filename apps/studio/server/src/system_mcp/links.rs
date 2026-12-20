@@ -59,6 +59,7 @@ pub(crate) enum SettingsPage {
     PersonalAgents,
     PersonalInference,
     PersonalSource,
+    PersonalSecurity,
     InstanceAlerts,
     InstanceInference,
     InstanceSource,
@@ -85,6 +86,7 @@ impl SettingsPage {
             Self::PersonalAgents => "#settings/agents",
             Self::PersonalInference => "#settings/personal-inference",
             Self::PersonalSource => "#settings/personal-source",
+            Self::PersonalSecurity => "#settings/security",
             Self::InstanceAlerts => "#settings/alerts",
             Self::InstanceInference => "#settings/instance-inference",
             Self::InstanceSource => "#settings/instance-source",
@@ -111,6 +113,7 @@ impl SettingsPage {
             Self::PersonalAgents => "Settings → Personal → Agents",
             Self::PersonalInference => "Settings → Personal → Inference",
             Self::PersonalSource => "Settings → Personal → Source",
+            Self::PersonalSecurity => "Settings → Personal → Security",
             Self::InstanceAlerts => "Settings → Instance → Alerts",
             Self::InstanceInference => "Settings → Instance → Inference",
             Self::InstanceSource => "Settings → Instance → Source",
@@ -149,9 +152,12 @@ impl SettingsPage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectSettingsPage {
     Source,
+    Delivery,
     Dependencies,
+    Build,
     Knowledge,
     Variables,
+    Telemetry,
     Access,
 }
 
@@ -159,9 +165,12 @@ impl ProjectSettingsPage {
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::Source => "source",
+            Self::Delivery => "delivery",
             Self::Dependencies => "dependencies",
+            Self::Build => "build",
             Self::Knowledge => "knowledge",
             Self::Variables => "variables",
+            Self::Telemetry => "telemetry",
             Self::Access => "access",
         }
     }
@@ -468,7 +477,7 @@ fn linkify_plain_settings(plain: &str, origin: &str, out: &mut String) {
     out.push_str(&plain[last..]);
 }
 
-fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
+fn linkify_inline_markdown(chunk: &str, plain: &dyn Fn(&str, &mut String), out: &mut String) {
     let bytes = chunk.as_bytes();
     let mut i = 0;
     let mut plain_start = 0;
@@ -476,7 +485,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
         match bytes[i] {
             b'`' => {
                 if let Some(end) = find_inline_code_end(bytes, i) {
-                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    plain(&chunk[plain_start..i], out);
                     out.push_str(&chunk[i..end]);
                     i = end;
                     plain_start = end;
@@ -486,7 +495,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
             }
             b'[' => {
                 if let Some(end) = find_markdown_link_end(bytes, i) {
-                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    plain(&chunk[plain_start..i], out);
                     out.push_str(&chunk[i..end]);
                     i = end;
                     plain_start = end;
@@ -496,7 +505,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
             }
             b'<' => {
                 if let Some(end) = find_autolink_end(chunk, i) {
-                    linkify_plain_settings(&chunk[plain_start..i], origin, out);
+                    plain(&chunk[plain_start..i], out);
                     out.push_str(&chunk[i..end]);
                     i = end;
                     plain_start = end;
@@ -507,7 +516,7 @@ fn linkify_inline_markdown(chunk: &str, origin: &str, out: &mut String) {
             _ => i += 1,
         }
     }
-    linkify_plain_settings(&chunk[plain_start..], origin, out);
+    plain(&chunk[plain_start..], out);
 }
 
 /// Deterministically hyperlinks bare canonical `Settings → ...` breadcrumb paths in Markdown prose
@@ -518,6 +527,14 @@ pub fn linkify_settings(text: &str, origin: &str) -> String {
     let Some(origin) = validated_origin(origin) else {
         return text.to_owned();
     };
+    map_plain_markdown(text, &|plain, out| {
+        linkify_plain_settings(plain, origin, out)
+    })
+}
+
+/// Rewrites only the plain prose of Markdown `text` with `plain`: fenced code blocks, inline code
+/// spans, existing Markdown links and autolinks pass through unchanged, so a link never nests.
+fn map_plain_markdown(text: &str, plain: &dyn Fn(&str, &mut String)) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -533,7 +550,7 @@ pub fn linkify_settings(text: &str, origin: &str) -> String {
             }
         } else if let Some(opened) = parse_fence_open(stripped) {
             if !plain_buf.is_empty() {
-                linkify_inline_markdown(&plain_buf, origin, &mut out);
+                linkify_inline_markdown(&plain_buf, plain, &mut out);
                 plain_buf.clear();
             }
             out.push_str(line);
@@ -543,9 +560,55 @@ pub fn linkify_settings(text: &str, origin: &str) -> String {
         }
     }
     if !plain_buf.is_empty() {
-        linkify_inline_markdown(&plain_buf, origin, &mut out);
+        linkify_inline_markdown(&plain_buf, plain, &mut out);
     }
     out
+}
+
+/// How a delivery question names the project's Source settings page: "the project's Source
+/// settings" in any case, or a bare "Source settings" that [`names_the_page`] accepts. The
+/// sandbox knows no Studio address, so Studio links these words where it knows the thread's
+/// project, whether the model kept the sandbox's sentence word for word or put it in its own words.
+static SOURCE_SETTINGS_WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?i:the project['’]s source settings)\b|\bSource settings\b")
+        .expect("valid regex")
+});
+
+/// Whether a [`SOURCE_SETTINGS_WORDS`] match names the project's page. A bare "Source settings"
+/// does only straight after "in" or "open" ("in Source settings", "Open Source settings"): after
+/// a possessive ("the instance's"), an article ("the Source settings of GitHub") or a breadcrumb
+/// arrow it names another page.
+fn names_the_page(before: &str, found: &str) -> bool {
+    if !found.starts_with("Source") {
+        return true;
+    }
+    let previous = before.trim_end().rsplit(char::is_whitespace).next().unwrap_or("");
+    before.ends_with(' ')
+        && (previous.eq_ignore_ascii_case("in") || previous.eq_ignore_ascii_case("open"))
+}
+
+/// [`linkify_settings`] for a delivery question, which may also link the one project-scoped
+/// page the sandbox names: [`SOURCE_SETTINGS_WORDS`] becomes a link to `project`'s Source
+/// settings. Settings breadcrumbs ("Settings → Instance → Source") are linked first and keep their
+/// own pages. Words already inside a link, or in code, are left as they are.
+pub(crate) fn linkify_delivery_question(text: &str, origin: &str, project: Uuid) -> String {
+    let Some(base) = validated_origin(origin) else {
+        return text.to_owned();
+    };
+    let url = crate::source::readiness::settings_url(base, project);
+    let with_breadcrumbs = linkify_settings(text, base);
+    map_plain_markdown(&with_breadcrumbs, &|plain, out| {
+        let mut last = 0;
+        for found in SOURCE_SETTINGS_WORDS.find_iter(plain) {
+            if !names_the_page(&plain[..found.start()], found.as_str()) {
+                continue;
+            }
+            out.push_str(&plain[last..found.start()]);
+            out.push_str(&format!("[{}]({url})", found.as_str()));
+            last = found.end();
+        }
+        out.push_str(&plain[last..]);
+    })
 }
 
 /// `{origin}/projects/{project}/knowledge/{id}`: the document's current version. A link never pins
@@ -1042,6 +1105,11 @@ mod tests {
                 "Settings → Personal → Source",
             ),
             (
+                SettingsPage::PersonalSecurity,
+                "#settings/security",
+                "Settings → Personal → Security",
+            ),
+            (
                 SettingsPage::InstanceAlerts,
                 "#settings/alerts",
                 "Settings → Instance → Alerts",
@@ -1150,6 +1218,9 @@ mod tests {
         for (page, expected_id) in [
             (ProjectSettingsPage::Source, "source"),
             (ProjectSettingsPage::Variables, "variables"),
+            (ProjectSettingsPage::Delivery, "delivery"),
+            (ProjectSettingsPage::Build, "build"),
+            (ProjectSettingsPage::Telemetry, "telemetry"),
             (ProjectSettingsPage::Access, "access"),
         ] {
             assert_eq!(page.id(), expected_id);
@@ -1161,6 +1232,91 @@ mod tests {
                 project_settings(ORIGIN, project, page),
                 format!("https://studio.example/#settings/projects/{project}/{expected_id}")
             );
+        }
+    }
+
+    #[test]
+    fn a_delivery_question_links_the_projects_source_settings_once() {
+        let project = Uuid::nil();
+        let origin = "https://example.com/";
+        let url = crate::source::readiness::settings_url("https://example.com", project);
+        let question =
+            "Check that the repository still exists, in the project's Source settings. Then retry.";
+        let linked = linkify_delivery_question(question, origin, project);
+        assert_eq!(
+            linked,
+            format!(
+                "Check that the repository still exists, in [the project's Source settings]({url}). Then retry."
+            )
+        );
+        // Asking again stores the same text, so a retried question is not a changed one.
+        assert_eq!(linkify_delivery_question(&linked, origin, project), linked);
+        // Code stays code, and other settings paths still link as before.
+        let code = "Run `the project's Source settings` here.";
+        assert_eq!(linkify_delivery_question(code, origin, project), code);
+        assert!(
+            linkify_delivery_question("Settings → Instance → Inference", origin, project)
+                .contains("](https://example.com/#settings/instance-inference)")
+        );
+        // Without a valid origin nothing is linked.
+        assert_eq!(
+            linkify_delivery_question(question, "not a url", project),
+            question
+        );
+    }
+
+    #[test]
+    fn a_delivery_question_links_source_settings_in_its_own_words_and_never_nests() {
+        let project = Uuid::nil();
+        let origin = "https://example.com";
+        let url = crate::source::readiness::settings_url(origin, project);
+        // A model that rewrote the sandbox's sentence still gets the link.
+        assert_eq!(
+            linkify_delivery_question("Fix the branch in Source settings.", origin, project),
+            format!("Fix the branch in [Source settings]({url}).")
+        );
+        // Code earlier in the text does not hide a later occurrence.
+        assert_eq!(
+            linkify_delivery_question(
+                "Run `git push`, then open the project's Source settings.",
+                origin,
+                project
+            ),
+            format!("Run `git push`, then open [the project's Source settings]({url}).")
+        );
+        // Words inside another link's label stay that link: no link inside a link.
+        let other = "See [why the project's Source settings matter](https://example.com/doc).";
+        assert_eq!(linkify_delivery_question(other, origin, project), other);
+        // "the project's" form links in any case.
+        assert_eq!(
+            linkify_delivery_question("Check the project's source settings.", origin, project),
+            format!("Check [the project's source settings]({url}).")
+        );
+        // A bare "Source settings" after "in" or "open" is the project's page.
+        assert_eq!(
+            linkify_delivery_question("Open Source settings, then retry.", origin, project),
+            format!("Open [Source settings]({url}), then retry.")
+        );
+        // Words that are not the project's page stay plain.
+        for plain in [
+            "Change the open source settings of the repository.",
+            "Check your Personal Source settings.",
+            "Personal source settings apply.",
+            "Ask an admin to check the instance's Source settings.",
+            "Check in your organization's Source settings.",
+            "Check the Source settings of GitHub.",
+        ] {
+            assert_eq!(linkify_delivery_question(plain, origin, project), plain);
+        }
+        // An instance breadcrumb keeps its own page, as linkify_settings links it.
+        for breadcrumb in [
+            "Open Settings → Instance → Source settings to allow it.",
+            "Open Settings → Instance → Source to allow it.",
+        ] {
+            let linked = linkify_delivery_question(breadcrumb, origin, project);
+            assert_eq!(linked, linkify_settings(breadcrumb, origin), "{breadcrumb}");
+            assert!(linked.contains("#settings/instance-source"), "{linked}");
+            assert!(!linked.contains(&url), "{linked}");
         }
     }
 

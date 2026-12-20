@@ -26,6 +26,16 @@ impl TestSchema {
     /// Creates and migrates `<prefix>_<uuid>` on `TEST_DATABASE_URL`.
     pub async fn create(prefix: &str, max_connections: u32) -> anyhow::Result<Self> {
         let schema = Self::empty(prefix, max_connections).await?;
+        Self::migrated(schema).await
+    }
+
+    /// Creates and migrates an isolated schema on an explicit test server.
+    pub async fn create_at(prefix: &str, max_connections: u32, url: &str) -> anyhow::Result<Self> {
+        let schema = Self::empty_at(prefix, max_connections, url).await?;
+        Self::migrated(schema).await
+    }
+
+    async fn migrated(schema: Self) -> anyhow::Result<Self> {
         if let Err(error) = crate::migrate(&schema.pool).await {
             schema.drop().await?;
             return Err(error.into());
@@ -36,12 +46,17 @@ impl TestSchema {
     /// Creates an isolated empty schema for testing historical installations.
     pub async fn empty(prefix: &str, max_connections: u32) -> anyhow::Result<Self> {
         let url = std::env::var("TEST_DATABASE_URL").context("TEST_DATABASE_URL is not set")?;
-        let admin = PgPool::connect(&url).await?;
+        Self::empty_at(prefix, max_connections, &url).await
+    }
+
+    /// Creates an isolated schema on the explicitly supplied test server.
+    pub async fn empty_at(prefix: &str, max_connections: u32, url: &str) -> anyhow::Result<Self> {
+        let admin = PgPool::connect(url).await?;
         let name = format!("{prefix}_{}", Uuid::new_v4().simple());
         sqlx::query(&format!("CREATE SCHEMA {name}"))
             .execute(&admin)
             .await?;
-        let options = PgConnectOptions::from_str(&url)?.options([("search_path", name.as_str())]);
+        let options = PgConnectOptions::from_str(url)?.options([("search_path", name.as_str())]);
         let pool = PgPoolOptions::new()
             .max_connections(max_connections)
             .connect_with(options.clone())

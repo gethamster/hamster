@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    auth::CurrentUser,
-    settings::{Field, SafeValue, ValueKind},
-};
+use crate::auth::CurrentUser;
 use axum::{extract::Path, http::StatusCode};
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -91,83 +88,6 @@ pub(super) async fn list(
         "oauthClients": clients,
         "levels": studio_core::notification_levels::connection_levels(),
     })))
-}
-
-const NAME: &str = "name";
-const ADDED: &str = "addedAt";
-const LAST_USED: &str = "lastUsedAt";
-const STATUS: &str = "status";
-const PROJECTS: &str = "projects";
-const TEXT: ValueKind = ValueKind::Text { max_chars: None };
-
-pub const SETTINGS_CONNECTION_KIND: ValueKind = ValueKind::Records {
-    fields: &[
-        Field {
-            name: NAME,
-            kind: TEXT,
-        },
-        Field {
-            name: ADDED,
-            kind: TEXT,
-        },
-        Field {
-            name: LAST_USED,
-            kind: TEXT,
-        },
-        Field {
-            name: STATUS,
-            kind: TEXT,
-        },
-        Field {
-            name: PROJECTS,
-            kind: ValueKind::Texts,
-        },
-    ],
-};
-
-pub async fn settings_connections(state: &AppState, grant: &Grant) -> AppResult<SafeValue> {
-    let covered: std::collections::BTreeSet<_> = covered_projects(state, grant)
-        .await?
-        .into_iter()
-        .map(|project| project.id)
-        .collect();
-    let rows = member_connections(state, grant.actor_id).await?;
-    Ok(SafeValue::Records(
-        rows.into_iter()
-            .filter(|row| row.org_id == grant.org_id && row.status != "revoked")
-            .map(|row| {
-                let mut projects = Vec::new();
-                if covered.contains(&row.project_id) {
-                    projects.push(row.project_name);
-                }
-                for project in row.also_projects.as_array().into_iter().flatten() {
-                    let Some(id) = project["id"]
-                        .as_str()
-                        .and_then(|id| Uuid::parse_str(id).ok())
-                    else {
-                        continue;
-                    };
-                    if covered.contains(&id)
-                        && let Some(name) = project["name"].as_str()
-                    {
-                        projects.push(name.to_owned());
-                    }
-                }
-                [
-                    (NAME, SafeValue::Text(row.label)),
-                    (ADDED, SafeValue::Text(row.created_at.to_rfc3339())),
-                    (
-                        LAST_USED,
-                        row.last_used_at
-                            .map_or(SafeValue::Absent, |time| SafeValue::Text(time.to_rfc3339())),
-                    ),
-                    (STATUS, SafeValue::Text(row.status)),
-                    (PROJECTS, SafeValue::Many(projects)),
-                ]
-                .into()
-            })
-            .collect(),
-    ))
 }
 
 #[derive(Deserialize)]
@@ -817,7 +737,11 @@ mod tests {
                 .collect();
             assert_eq!(clients, ["claude"]);
             let slack = ids.iter().find(|(client, _)| client == "slack").unwrap().1;
+            let revision = || sqlx::query_scalar::<_, i64>("SELECT auth_revision FROM organizations WHERE id=$1")
+                .bind(org).fetch_one(&pool);
+            let before = revision().await?;
             revoke(State(state), user, Path(slack)).await?;
+            assert!(revision().await? > before);
             let ended: bool = sqlx::query_scalar(
                 "SELECT revoked_at IS NOT NULL AND token_hash IS NULL FROM agent_connections WHERE id=$1",
             )

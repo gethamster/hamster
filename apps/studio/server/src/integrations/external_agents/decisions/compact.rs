@@ -137,7 +137,7 @@ pub(super) fn encode(value: &str) -> String {
 }
 
 /// What the summary holds and how to read more, for the reading agent.
-pub(super) const GUIDANCE: &str = "One line per item. mine and waitingOnOthers hold open proposals and questions; recent holds accepted decisions only, newest first (rejected, superseded and other recorded items are in detail full). choice is the decision's first line; for its full text read its file at knowledge/published/<path> (call knowledge_files list first in a new conversation). In a summary answer, name the few most relevant items of each group with the group's total, and list every item only when asked. Use nextRead to page a group. Group totals count readable recorded items; when a group is incomplete, an empty list means no readable items were found, not that nobody is waiting.";
+pub(super) const GUIDANCE: &str = "One line per item. mine and waitingOnOthers hold open proposals and questions; recent holds accepted decisions only, newest first (rejected, superseded and other recorded items are in detail full). choice is the decision's first line; for its full text use knowledge_files with action read and the document path. In a summary answer, name the few most relevant items of each group with the group's total, and list every item only when asked. Use nextRead to page a group. Group totals count readable recorded items; when a group is incomplete, an empty list means no readable items were found, not that nobody is waiting.";
 
 #[cfg(test)]
 mod tests {

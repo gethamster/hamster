@@ -351,8 +351,8 @@ async fn serve(
 }
 
 /// The response for `served`: one byte range when `request` asks for a single one, else the
-/// whole file, with the stored type, `nosniff`, `inline` and `Content-Security-Policy:
-/// sandbox`. Callers set `Cache-Control`.
+/// whole file, with the stored type, `nosniff`, `inline` and, except for a video,
+/// `Content-Security-Policy: sandbox`. Callers set `Cache-Control`.
 pub(super) fn respond(served: Served, request: &HeaderMap) -> AppResult<Response> {
     respond_themed(served, request, None)
 }
@@ -404,16 +404,25 @@ pub(super) fn respond_themed(
         header::CONTENT_DISPOSITION,
         HeaderValue::from_static("inline"),
     );
-    headers.insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("sandbox"),
-    );
+    if sandboxed(served.media_type) {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox"),
+        );
+    }
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     Ok(response)
+}
+
+/// Whether `media_type` gets `Content-Security-Policy: sandbox`. A video does not: Chrome
+/// does not load a video opened as its own tab under that policy, so a link to it does not
+/// play. With `nosniff`, a `video/*` type never runs as a page, so the policy adds nothing.
+fn sandboxed(media_type: &str) -> bool {
+    !media_type.starts_with("video/")
 }
 
 /// An HTML page in its shell, isolated as [`super::html`] says. It is served whole: a page
@@ -490,7 +499,13 @@ fn byte_range(header: &str, total: usize) -> Option<Result<(usize, usize), ()>> 
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_range, is_document_navigation};
+    use super::{byte_range, is_document_navigation, sandboxed};
+
+    #[test]
+    fn videos_open_in_their_own_tab_without_the_sandbox_policy() {
+        assert!(!sandboxed("video/mp4") && !sandboxed("video/webm"));
+        assert!(sandboxed("image/png") && sandboxed("image/svg+xml") && sandboxed("image/gif"));
+    }
     use axum::http::{HeaderMap, HeaderValue, header};
 
     #[test]

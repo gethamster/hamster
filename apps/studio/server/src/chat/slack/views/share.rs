@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 
 pub(crate) const SHARE_PROTOTYPE: &str = "hamster_share_prototype";
 pub(crate) const REVOKE_PROTOTYPE_SHARE: &str = "hamster_revoke_prototype_share";
-const TTL_FIELD: &str = "ttl_days";
+pub(super) const TTL_FIELD: &str = "ttl_days";
 const MAX_ACTIVE_LINKS_SHOWN: usize = 3;
 
 const NON_CREATOR_NOTICE: &str =
@@ -241,6 +241,22 @@ fn revoked_receipt_blocks() -> Vec<Value> {
     )]
 }
 
+/// The link lifetime choice a `SharePrototype` submission reads: this modal's, and the
+/// `Build prototype` modal's when it offers sharing for feedback instead.
+pub(super) fn ttl_input() -> Value {
+    let ttl_options = vec![
+        option("1 day", "1"),
+        option("7 days (default)", "7"),
+        option("14 days", "14"),
+        option("30 days", "30"),
+    ];
+    input(
+        "Link expires in",
+        select(TTL_FIELD, ttl_options, Some("7")),
+        false,
+    )
+}
+
 /// Opens the `Share prototype` modal when a user clicks `Share externally` on a Slack reply.
 pub(super) async fn form(
     state: &AppState,
@@ -275,21 +291,11 @@ pub(super) async fn form(
     let title = prototype_title(&item.caption);
     let escaped_title = super::super::escaped(&title);
 
-    let ttl_options = vec![
-        option("1 day", "1"),
-        option("7 days (default)", "7"),
-        option("14 days", "14"),
-        option("30 days", "30"),
-    ];
     let mut blocks = vec![
         mrkdwn_section(&format!(
             "*{escaped_title}*\nPrivate by default. Anyone with this link can view only this isolated prototype until it expires or is revoked."
         )),
-        input(
-            "Link expires in",
-            select(TTL_FIELD, ttl_options, Some("7")),
-            false,
-        ),
+        ttl_input(),
     ];
 
     if !active_links.is_empty() {

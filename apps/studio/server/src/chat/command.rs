@@ -312,7 +312,7 @@ async fn project(
     const LINK_FIRST: &str =
         "Link your account first: send me a direct message, and I will send you the link.";
     let row = sqlx::query(
-        "SELECT l.actor_id, l.connection_id, c.org_id, c.project_id, \
+        "SELECT l.actor_id, l.connection_id, c.org_id, l.dm_project_id, \
                 (c.revoked_at IS NULL AND c.expires_at > now()) AS live \
          FROM chat_links l \
          LEFT JOIN agent_connections c ON c.id = l.connection_id \
@@ -328,7 +328,8 @@ async fn project(
     let actor_id: Uuid = row.get("actor_id");
     let connection_id: Uuid = row.get("connection_id");
     let org_id: Uuid = row.get("org_id");
-    let current_project_id: Uuid = row.get("project_id");
+    // Only the member's own choice: a Slack link has no default project until they set one.
+    let current_project_id: Option<Uuid> = row.get("dm_project_id");
     let projects = super::project_routing::readable_rows(state, actor_id, org_id, None).await?;
     if projects.is_empty() {
         return Ok(
@@ -340,7 +341,7 @@ async fn project(
     };
     match resolve_project(&projects, query) {
         Ok(target) => {
-            if target.id == current_project_id {
+            if Some(target.id) == current_project_id {
                 return Ok(format!(
                     "*{}* is already your default direct-message project.",
                     target.name
@@ -357,7 +358,7 @@ async fn project(
         }
         Err(ProjectMatchError::NotFound) => Ok(format!(
             "I couldn't find a project matching \"{query}\".\n\n{}\n\nRun `/hamster project <name>` to switch.",
-            bullet_projects(&projects, Some(current_project_id))
+            bullet_projects(&projects, current_project_id)
         )),
         Err(ProjectMatchError::Ambiguous(matches)) => {
             let names: Vec<&str> = matches.iter().map(|p| p.name.as_str()).collect();
@@ -370,7 +371,33 @@ async fn project(
     }
 }
 
-/// Persists a new default DM project on the member's active chat connection while preserving
+/// The migration that added `chat_links.dm_project_id`.
+const DM_PROJECT_MIGRATION: i64 = 20261218180511;
+
+/// Carries each member's earlier `/hamster project` choice into `chat_links.dm_project_id`, once
+/// per link; Studio runs it at start. Before that column, linking set the member's grant project
+/// to the install's project and `/hamster project` moved it, so a live link whose grant project
+/// differs from its install's project holds a real choice. A grant still on the install's
+/// project was the old default, not a choice, and stays NULL; so does a link on an install with
+/// no project. Only links made before the column existed count: a later link's grant project is
+/// not a choice. Safe to run again: a link already carried over is left alone.
+pub async fn carry_over_dm_projects(pool: &sqlx::PgPool) -> AppResult<u64> {
+    Ok(sqlx::query(
+        "UPDATE chat_links l SET dm_project_id = c.project_id \
+         FROM agent_connections c, chat_installs i, _sqlx_migrations m \
+         WHERE c.id = l.connection_id AND i.id = l.install_id AND m.version = $1 \
+           AND l.revoked_at IS NULL AND l.dm_project_id IS NULL \
+           AND l.created_at < m.installed_on \
+           AND i.project_id IS NOT NULL AND c.project_id <> i.project_id",
+    )
+    .bind(DM_PROJECT_MIGRATION)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
+/// Persists the member's own default DM project on their Slack link (`chat_links.dm_project_id`,
+/// what routing reads) and moves their chat connection's home there, preserving
 /// `agent_connection_projects` coverage for the previous home project so existing threads keep
 /// working seamlessly.
 pub(crate) async fn set_default_project(
@@ -406,8 +433,18 @@ pub(crate) async fn set_default_project(
     .execute(&mut *tx)
     .await?
     .rows_affected();
+    // The member's choice is recorded on their live link even when the grant could not move:
+    // routing reads the link, and checks read access on every message.
+    let chosen = sqlx::query(
+        "UPDATE chat_links SET dm_project_id = $2 WHERE connection_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(connection_id)
+    .bind(project_id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
     tx.commit().await?;
-    Ok(updated == 1)
+    Ok(updated == 1 || chosen > 0)
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -467,15 +504,20 @@ fn bullet_projects(
 
 fn format_project_list(
     projects: &[super::project_routing::ProjectCandidate],
-    current: Uuid,
+    current: Option<Uuid>,
 ) -> String {
-    let heading = match projects.iter().find(|p| p.id == current) {
-        Some(p) => format!("Your default direct-message project is *{}*.", p.name),
-        None => "Your current default direct-message project is no longer available.".to_owned(),
+    let heading = match current.map(|id| projects.iter().find(|p| p.id == id)) {
+        Some(Some(p)) => format!("Your default direct-message project is *{}*.", p.name),
+        Some(None) => {
+            "Your default direct-message project is no longer available. When a direct message names no project and you can read several, I ask which one.".to_owned()
+        }
+        None => {
+            "You have no default direct-message project. When a direct message names no project and you can read several, I ask which one.".to_owned()
+        }
     };
     format!(
-        "{heading}\n\n{}\n\nRun `/hamster project <name>` to switch.",
-        bullet_projects(projects, Some(current))
+        "{heading}\n\n{}\n\nRun `/hamster project <name>` to set one.",
+        bullet_projects(projects, current)
     )
 }
 
@@ -624,6 +666,99 @@ fn dm_on_reply() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_only_an_earlier_choice_becomes_the_dm_project() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_dm_project_carry", |pool| async move {
+            // One active install per organization: the install with no project is in another.
+            let (org, other_org) = (Uuid::new_v4(), Uuid::new_v4());
+            for (id, slug) in [(org, "acme"), (other_org, "other")] {
+                sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,$2,$2)")
+                    .bind(id)
+                    .bind(slug)
+                    .execute(&pool)
+                    .await?;
+            }
+            let (install_project, chosen, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            for (id, in_org, name) in [
+                (install_project, org, "Platform"),
+                (chosen, org, "System"),
+                (other, other_org, "Other"),
+            ] {
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,lower($3))")
+                    .bind(id)
+                    .bind(in_org)
+                    .bind(name)
+                    .execute(&pool)
+                    .await?;
+            }
+            let (install, orphan) = (Uuid::new_v4(), Uuid::new_v4());
+            for (id, in_org, project) in [(install, org, Some(install_project)), (orphan, other_org, None)] {
+                sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id) VALUES($1,$2,'slack',$3,'UAPP','ref',$4)")
+                    .bind(id)
+                    .bind(in_org)
+                    .bind(id.to_string())
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+            }
+            // (Slack user, install, its org, grant project, revoked, linked before the column)
+            let links = [
+                ("UCHOSE", install, org, chosen, false, true),
+                ("UDEFAULT", install, org, install_project, false, true),
+                ("UGONE", install, org, chosen, true, true),
+                ("UORPHAN", orphan, other_org, other, false, true),
+                ("ULATER", install, org, chosen, false, false),
+            ];
+            for (user, install, org, project, revoked, earlier) in links {
+                let (actor, connection) = (Uuid::new_v4(), Uuid::new_v4());
+                sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                    .bind(actor)
+                    .bind(user)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 day')")
+                    .bind(connection)
+                    .bind(actor)
+                    .bind(org)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id,revoked_at,created_at) SELECT $1,$2,$3,$4,$5,CASE WHEN $6 THEN now() END,CASE WHEN $7 THEN m.installed_on - interval '1 day' ELSE now() END FROM _sqlx_migrations m WHERE m.version=$8")
+                    .bind(Uuid::new_v4())
+                    .bind(install)
+                    .bind(user)
+                    .bind(actor)
+                    .bind(connection)
+                    .bind(revoked)
+                    .bind(earlier)
+                    .bind(DM_PROJECT_MIGRATION)
+                    .execute(&pool)
+                    .await?;
+            }
+            assert_eq!(carry_over_dm_projects(&pool).await?, 1);
+            // A second start changes nothing.
+            assert_eq!(carry_over_dm_projects(&pool).await?, 0);
+            let rows: Vec<(String, Option<Uuid>)> = sqlx::query_as(
+                "SELECT external_user_id, dm_project_id FROM chat_links ORDER BY external_user_id",
+            )
+            .fetch_all(&pool)
+            .await?;
+            assert_eq!(
+                rows,
+                vec![
+                    ("UCHOSE".to_owned(), Some(chosen)),
+                    ("UDEFAULT".to_owned(), None),
+                    ("UGONE".to_owned(), None),
+                    ("ULATER".to_owned(), None),
+                    ("UORPHAN".to_owned(), None),
+                ]
+            );
+            Ok(())
+        })
+        .await
+    }
 
     #[test]
     fn dm_on_reply_confirms_direct_messages_are_on() {
@@ -819,10 +954,13 @@ mod tests {
             Err(ProjectMatchError::NotFound)
         );
         // List formatting marks the default
-        let list = format_project_list(&projects, projects[0].id);
+        let list = format_project_list(&projects, Some(projects[0].id));
         assert!(list.contains("Your default direct-message project is *Hamster OSS*."));
         assert!(list.contains("• Hamster OSS (default)"));
         assert!(list.contains("• Platform Core"));
         assert!(list.contains("/hamster project <name>"));
+        let none = format_project_list(&projects, None);
+        assert!(none.starts_with("You have no default direct-message project."));
+        assert!(!none.contains("(default)"));
     }
 }

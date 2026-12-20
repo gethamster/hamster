@@ -1787,7 +1787,6 @@ mod tests {
                     provider: crate::chat::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: 9,
                     managed: true,
                 };
@@ -2427,7 +2426,6 @@ mod tests {
                     provider: crate::chat::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test-secret".into(),
-                    project_id: Some(project),
                     app_version: 9,
                     managed: true,
                 };
@@ -2649,7 +2647,6 @@ mod tests {
                     provider: crate::chat::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test-secret".into(),
-                    project_id: Some(project),
                     app_version: 9,
                     managed: true,
                 };

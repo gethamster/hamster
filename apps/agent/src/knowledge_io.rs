@@ -1,11 +1,4 @@
-//! Many knowledge files written to or read from the sandbox at once.
-//!
-//! Every sandbox file call is its own command in the sandbox: on OpenShell a readiness
-//! check, then a process started over the gateway. Chief's first `knowledge_files` call in
-//! a conversation wrote each published file twice (the draft tree and `published/`) and
-//! read each draft back, one call after another. On Foundry, about 500 files, that took
-//! 10.7 s (15 December 2026). The calls are independent, so they run [`CONCURRENCY`] at
-//! a time.
+//! Batch reads and writes for conversation-private drafts only.
 use adam::RuntimeSandboxSession;
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt, stream};
@@ -18,9 +11,8 @@ pub(crate) const CONCURRENCY: usize = 8;
 /// Writes every `(path, text)`; each path once.
 ///
 /// The first failure is returned at once and the writes still in flight are dropped, so on
-/// error the tree can be partly written. Callers write their completeness marker (the
-/// published `.revision` and `.file-ids.json`, the working copy's state file) only after
-/// this succeeds, so a retry finds no marker and rewrites everything.
+/// error the tree can be partly written. Draft restoration saves the working copy's state file
+/// only after this succeeds, so a retry rewrites every restored file.
 pub(crate) async fn write_all(
     sandbox: &dyn RuntimeSandboxSession,
     files: impl IntoIterator<Item = (String, String)>,

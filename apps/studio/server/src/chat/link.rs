@@ -86,7 +86,7 @@ async fn live_offer(
     lock: bool,
 ) -> AppResult<sqlx::postgres::PgRow> {
     let sql = format!(
-        "SELECT o.install_id,o.external_user_id,o.event_id,o.used_at,o.expires_at<now() AS expired,i.org_id,i.workspace_id,i.workspace_name,i.provider,i.project_id,p.name AS project_name FROM chat_link_offers o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL LEFT JOIN projects p ON p.id=i.project_id AND p.archived_at IS NULL WHERE o.token_hash=$1{}",
+        "SELECT o.install_id,o.external_user_id,o.event_id,o.used_at,o.expires_at<now() AS expired,i.org_id,i.workspace_id,i.workspace_name,i.provider FROM chat_link_offers o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL WHERE o.token_hash=$1{}",
         if lock { " FOR UPDATE OF o" } else { "" }
     );
     let row = sqlx::query(&sql)
@@ -106,22 +106,16 @@ async fn live_offer(
     Ok(row)
 }
 
-/// Resolves the initial home project for linking a member: prefers `install_project` when
-/// non-archived and readable by `actor_id`, otherwise the member's first readable non-archived
-/// project in `org_id`.
+/// The project the member's Slack grant starts in: their first readable non-archived project in
+/// `org_id`. It is not a routing default: each message is routed to a project the member can read
+/// (`project_routing`), and the grant covers it after a live read check.
 async fn resolve_link_project(
     state: &AppState,
     actor_id: Uuid,
     org_id: Uuid,
-    install_project: Option<Uuid>,
 ) -> AppResult<(Uuid, String)> {
     let candidates =
         super::project_routing::readable_candidates(state, actor_id, org_id, None).await?;
-    if let Some(default_id) = install_project
-        && let Some(found) = candidates.iter().find(|c| c.id == default_id)
-    {
-        return Ok((found.id, found.name.clone()));
-    }
     if let Some(first) = candidates.first() {
         return Ok((first.id, first.name.clone()));
     }
@@ -141,9 +135,7 @@ async fn show(
     let row = live_offer(&mut conn, &token, false).await?;
     drop(conn);
     let org: Uuid = row.get("org_id");
-    let install_project: Option<Uuid> = row.get("project_id");
-    let (_, project_name) =
-        resolve_link_project(&state, user.user_id, org, install_project).await?;
+    let (_, project_name) = resolve_link_project(&state, user.user_id, org).await?;
     let chat_user: String = row.get("external_user_id");
     // The chat user's name, so the member sees whose account the link names, not only an id.
     let name = match super::install(&state, row.get("install_id")).await? {
@@ -172,19 +164,18 @@ async fn confirm(
     user: CurrentUser,
     Json(Offer { token }): Json<Offer>,
 ) -> AppResult<Json<Value>> {
-    let (install, org, chat_user, install_project, provider, event) = {
+    let (install, org, chat_user, provider, event) = {
         let mut conn = state.pool.acquire().await?;
         let row = live_offer(&mut conn, &token, false).await?;
         (
             row.get::<Uuid, _>("install_id"),
             row.get::<Uuid, _>("org_id"),
             row.get::<String, _>("external_user_id"),
-            row.get::<Option<Uuid>, _>("project_id"),
             provider(&row)?,
             row.get::<Option<String>, _>("event_id"),
         )
     };
-    let (project, _) = resolve_link_project(&state, user.user_id, org, install_project).await?;
+    let (project, _) = resolve_link_project(&state, user.user_id, org).await?;
     // Checks `read` on the project for this member; a member without it gets no connection.
     let grant = agent_access::create_internal(
         &state,
@@ -225,6 +216,7 @@ async fn confirm(
             .bind(grant.id)
             .execute(&mut *tx)
             .await?;
+        audience_changed(&mut tx, &[install]).await?;
         let resumed = match &event {
             Some(event) => resume(&mut tx, install, event).await?,
             None => false,
@@ -297,6 +289,31 @@ async fn resume(conn: &mut sqlx::PgConnection, install: Uuid, event: &str) -> Ap
         .await?
         .rows_affected()
         == 1)
+}
+
+/// Invalidate once per organization affected by this batch, in the writer's transaction.
+pub(super) async fn audience_changed(
+    tx: &mut sqlx::PgConnection,
+    installs: &[Uuid],
+) -> AppResult<()> {
+    if !installs.is_empty() {
+        sqlx::query("WITH changed AS (
+            UPDATE organizations SET auth_revision=auth_revision+1
+            WHERE id IN (SELECT org_id FROM chat_installs WHERE id=ANY($1))
+            RETURNING id,auth_revision
+        ) INSERT INTO authz_invalidation_outbox(org_id,revision) SELECT id,auth_revision FROM changed")
+            .bind(installs).execute(tx).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn revoke(pool: &sqlx::PgPool, link: Uuid) -> AppResult<()> {
+    let mut tx = pool.begin().await?;
+    let installs = sqlx::query_scalar("UPDATE chat_links SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL RETURNING install_id")
+        .bind(link).fetch_all(&mut *tx).await?;
+    audience_changed(&mut tx, &installs).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -460,6 +477,8 @@ mod tests {
             let ((hold_first, first_pid), (hold_retry, retry_pid)) =
                 (hold("first").await?, hold("retry").await?);
             let holders = vec![first_pid, retry_pid];
+            let policy = || sqlx::query_scalar::<_,i64>("SELECT auth_revision FROM organizations WHERE id=$1").bind(org).fetch_one(&pool);
+            let before=policy().await?;
             let owner_confirm = confirm(owner, "first");
             waiting(holders.clone(), 1).await?;
             let teammate_confirm = confirm(teammate, second);
@@ -491,6 +510,11 @@ mod tests {
             let unused: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers WHERE used_at IS NULL")
                 .fetch_one(&pool).await?;
             assert_eq!(unused, 0);
+            let linked = policy().await?;
+            assert!(linked > before);
+            let link = sqlx::query_scalar("SELECT id FROM chat_links WHERE install_id=$1 AND revoked_at IS NULL").bind(install).fetch_one(&pool).await?;
+            super::revoke(&pool,link).await?;
+            assert!(policy().await? > linked);
             Ok(())
         })
         .await;

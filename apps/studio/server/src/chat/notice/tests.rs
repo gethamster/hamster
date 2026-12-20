@@ -518,7 +518,6 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         provider: Provider::Slack,
         app_user_id: "UBOT".into(),
         token: "xoxb-test".into(),
-        project_id: None,
         app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
         managed: true,
     };
@@ -718,7 +717,6 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             provider: Provider::Slack,
             app_user_id: "UBOT".into(),
             token: "xoxb-test".into(),
-            project_id: None,
             app_version: crate::chat::slack::MANIFEST_VERSION_ACTIONS,
             managed: true,
         };
@@ -901,7 +899,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert_eq!(update_blocks.len(), 5);
         assert_eq!(update_blocks[4]["type"], "context");
         assert_eq!(update_blocks[2]["type"], "image");
-        assert_eq!(update_blocks[3]["elements"][0]["text"]["text"], "Approve");
+        assert_eq!(update_blocks[3]["elements"][0]["text"]["text"], "Approve and merge");
         assert_eq!(update_blocks[3]["elements"][1]["text"]["text"], "Request changes");
         let update_json = serde_json::to_string(update_blocks)?;
         assert_eq!(update_json.matches("|Full change>").count(), 1);
@@ -1165,4 +1163,21 @@ fn notice_card_with_sync_appends_footer_links_and_preserves_index_1_button_lifti
     let ext = card_with_sync(Provider::Slack, "failed", &data, &state, Some("U1"), false, None);
     let ext_json = serde_json::to_string(&ext).unwrap();
     assert!(!ext_json.contains("Follow in Slack"), "{ext_json}");
+}
+
+#[test]
+fn a_question_prompt_keeps_studios_source_settings_link() {
+    let data = json!({
+        "change": "question",
+        "studioUrl": "https://acme.example/threads/t1",
+        "questions": [{"question": "No base branch. Choose one in [the project's Source settings](https://acme.example/#settings/projects/p/source), or see [this](https://evil.example)."}]
+    });
+    let json = serde_json::to_string(&question_prompt(Provider::Slack, &data)).unwrap();
+    assert!(
+        json.contains(
+            "<https://acme.example/#settings/projects/p/source|the project's Source settings>"
+        ),
+        "{json}"
+    );
+    assert!(json.contains("[this](https://evil.example)"), "{json}");
 }

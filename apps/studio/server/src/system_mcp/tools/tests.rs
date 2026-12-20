@@ -134,6 +134,168 @@ const I: &str = "44444444-4444-4444-8444-444444444444";
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 const BASE: &str = "89abcdef0123456789abcdef0123456789abcdef";
 
+#[test]
+fn verdict_refresh_studio_mcp_cli_parity() -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    use std::process::Command;
+
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    let git = |args: &[&str]| -> anyhow::Result<String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "fixture git failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+    };
+    git(&["init", "-q"])?;
+    std::fs::write(repo.join("work.txt"), "original work")?;
+    git(&["add", "work.txt"])?;
+    git(&["commit", "-qm", "fixture"])?;
+    let head = git(&["rev-parse", "HEAD"])?;
+    let contract = r#"# Fixture
+
+```toml oss-verdict-contract
+author = "Chief"
+project = "fixture"
+thread = "refresh"
+version = 1
+[[check]]
+id = "check"
+run = 'test -f work.txt && echo PASS'
+expect = "PASS"
+timeout_secs = 10
+[[obligation]]
+id = "work"
+claim = "The work exists."
+falsifier = "The file is missing."
+check = "check"
+```
+"#;
+    let path = root.path().join("fixture.md");
+    std::fs::write(&path, contract)?;
+    let pin = format!("{:x}", Sha256::digest(contract.as_bytes()));
+    let store = format!("sqlite://{}", root.path().join("verdict.db").display());
+    let binary = std::env::var_os("OSS_VERDICT_TEST_BINARY")
+        .unwrap_or_else(|| "/sandbox/.system-agent/bin/oss-verdict".into());
+    let cli = |args: &[&str]| -> anyhow::Result<std::process::Output> {
+        let output = Command::new(&binary)
+            .current_dir(&repo)
+            .args(args)
+            .env_clear()
+            .env("HOME", root.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("OSS_VERDICT_STORE", &store)
+            .output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "Verdict fixture failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(output)
+    };
+    let path = path.to_str().unwrap();
+    cli(&["freeze", "--contract", path])?;
+    let output = cli(&["run", "--contract", path, "--format", "json", "--no-reuse"])?;
+    let verdict: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(verdict["decision"], "accept");
+    let cli_status: Value =
+        serde_json::from_slice(&cli(&["status", "--contract", path, "--format", "json"])?.stdout)?;
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../agent/src/validation/verdict_sqlite.py");
+    let output = Command::new("python3")
+        .arg(reader)
+        .arg(root.path().join("verdict.db"))
+        .output()?;
+    anyhow::ensure!(
+        output.status.success(),
+        "read fixture evidence: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let reports: Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(reports.as_array().map(Vec::len), Some(1));
+    let directory = repo.display().to_string();
+    let mut revisions = json!({});
+    revisions[&directory] = json!({"commit":head,"dirty":false});
+    let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--contract",path],
+        "exitCode":0,"environment":{"workingDirectory":directory,"verdictMode":"enforce","verdictTrusted":true,
+        "verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[verdict],"reports":reports}},
+        "revisions":revisions});
+    let project = |current: &str, scope: &str| {
+        let mut check = crate::source::changes::verdict_check(
+            std::slice::from_ref(&run),
+            "repo",
+            current,
+            Some(scope),
+        );
+        check["verdictMode"] = json!("enforce");
+        let checks = match check["verdictPayload"]["reports"].as_array() {
+            Some(reports) if !reports.is_empty() => studio_core::verdict::checks(reports)
+                .into_iter()
+                .map(|mut row| {
+                    row["verdictMode"] = json!("enforce");
+                    row
+                })
+                .collect::<Vec<_>>(),
+            _ => vec![check],
+        };
+        let mut change = json!({"id":format!("submission:{D}"),"title":"Fixture","threadId":T,"state":"pending","headSha":current,"checks":checks});
+        change["verdict"] = studio_core::verdict::status(&change, "release").unwrap();
+        change
+    };
+    for (current, scope, expected, allowed) in [
+        (&*head, &*pin, "passed", true),
+        (BASE, &*pin, "out_of_date", false),
+        (&*head, "different", "out_of_date", false),
+    ] {
+        let change = project(current, scope);
+        assert_eq!(change["verdict"]["verdict"], expected);
+        assert_eq!(change["verdict"]["merge"]["allowed"], allowed);
+        if allowed {
+            assert_eq!(change["verdict"]["verdict"], cli_status["verdict"]);
+            assert_eq!(change["verdict"]["counts"], cli_status["counts"]);
+            assert_eq!(
+                change["verdict"]["obligations"][0]["name"],
+                cli_status["obligations"][0]["id"]
+            );
+            assert!(
+                change["verdict"]["obligations"][0]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("requirement:"))
+            );
+            assert_eq!(
+                change["verdict"]["obligations"][0]["status"],
+                cli_status["obligations"][0]["status"]
+            );
+        }
+        let read = outcome(
+            &call(Verb::Read, &format!("changes/submission:{D}"), None),
+            Ok(change.clone()),
+        );
+        assert_eq!(read["structuredContent"]["verdict"], change["verdict"]);
+        assert!(
+            read["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains(if allowed { "Passed" } else { "Out of date" })
+        );
+    }
+    Ok(())
+}
+
 fn args(path: &str, body: Option<&str>) -> Value {
     match body {
         Some(body) => json!({"path": path, "body": body}),
@@ -4001,6 +4163,32 @@ fn signals_routes_take_the_pages_filters() {
 }
 
 #[test]
+fn a_refused_setting_says_what_the_page_needs() {
+    let recovery = |verb, path: &str, body, error| {
+        outcome(&call(verb, path, body), Err(error))["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let refused = recovery(
+        Verb::Update,
+        "settings/organization/people/suspend",
+        Some(r#"{"member":"x"}"#),
+        AppError::Forbidden,
+    );
+    assert!(refused.contains("doesn't offer this change"), "{refused}");
+    assert!(refused.contains("covers every project"), "{refused}");
+    assert!(!refused.contains("project administrator"), "{refused}");
+    let missing = recovery(
+        Verb::Read,
+        "settings/instance/updates",
+        None,
+        AppError::NotFound,
+    );
+    assert!(missing.contains("search settings/<scope>"), "{missing}");
+}
+
+#[test]
 fn a_lost_subscription_sign_in_says_to_start_again() {
     for (verb, path, body) in [
         (Verb::Read, format!("providers/subscription/{I}"), None),
@@ -4420,5 +4608,7 @@ fn row_settings_accept_variable_sized_forms_and_mark_person_written_fields() {
     for operation in ["settings.read", "settings.update"] {
         assert!(super::untrusted(operation).contains(&"label"));
         assert!(super::untrusted(operation).contains(&"value"));
+        assert!(super::untrusted(operation).contains(&"forms"));
+        assert!(super::untrusted(operation).contains(&"items"));
     }
 }

@@ -124,12 +124,17 @@ pub(crate) async fn undelivered(
 
 /// The session-start count: the pending messages never delivered, which the count itself now
 /// delivers. Counting and marking are one statement, so a message that arrives meanwhile is
-/// either counted now or next time, never lost.
+/// either counted now or next time, never lost. A granted access request is settled first, as
+/// Needs you and the inbox do, so it is not counted.
 pub(crate) async fn tell(pool: &sqlx::PgPool, grant: &Grant) -> AppResult<super::PendingMessages> {
+    let mut conn = pool.acquire().await?;
+    if let Err(error) = super::settle_granted(&mut conn, grant.org_id, grant.actor_id).await {
+        tracing::warn!(%error, "session-start count could not mark granted access requests seen");
+    }
     let row = sqlx::query(&format!("{ALLOWED}, told AS (UPDATE team_message_recipients r SET delivered_at=now() FROM team_messages t WHERE t.id=r.message_id AND r.recipient_id=$1 AND r.state='pending' AND r.delivered_at IS NULL AND t.org_id=$2 AND t.project_id IN (SELECT id FROM allowed) RETURNING t.created_at) SELECT count(*) AS count,min(created_at) AS oldest_sent_at FROM told"))
         .bind(grant.actor_id)
         .bind(grant.org_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *conn)
         .await?;
     Ok(super::PendingMessages {
         count: sqlx::Row::get(&row, "count"),

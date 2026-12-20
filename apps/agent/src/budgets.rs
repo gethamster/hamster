@@ -77,6 +77,42 @@ pub(crate) fn earlier_files_as_names(request: &mut ModelRequest) {
     let Some(current) = request.messages.iter().rposition(person) else {
         return;
     };
+    // Composer previews arrive as file parts. Claude's adapter treats files as
+    // documents, so mark inline raster previews as images before dispatch.
+    if let ModelMessage::User {
+        content: UserMessageContent::Parts(parts),
+        provider_options,
+        ..
+    } = &mut request.messages[current]
+    {
+        for part in parts.iter_mut() {
+            if let UserContentPart::File {
+                data,
+                media_type,
+                provider_options,
+                ..
+            } = part
+                && matches!(
+                    media_type.as_str(),
+                    "image/png" | "image/jpeg" | "image/webp" | "image/gif"
+                )
+            {
+                *part = UserContentPart::Image {
+                    image: data.clone(),
+                    media_type: Some(media_type.clone()),
+                    provider_options: provider_options.clone(),
+                };
+            }
+        }
+        // Adam attaches a message cache marker to the last block. The broker
+        // admits only a type and a validated base64 source on an image.
+        if matches!(parts.last(), Some(UserContentPart::Image { .. }))
+            && let Some(options) = provider_options.as_mut()
+            && let Some(Value::Object(anthropic)) = options.get_mut("anthropic")
+        {
+            anthropic.remove("cacheControl");
+        }
+    }
     for message in &mut request.messages[..current] {
         let ModelMessage::User {
             content: UserMessageContent::Parts(parts),
@@ -1536,8 +1572,27 @@ mod tests {
             serde_json::from_value(json!({"role":"user","kind":"context.state","content":"state"}))
                 .unwrap(),
         ]);
+        if let ModelMessage::User {
+            provider_options, ..
+        } = &mut current.messages[0]
+        {
+            *provider_options = Some(
+                serde_json::from_value(
+                    json!({"anthropic":{"cacheControl":{"type":"ephemeral"},"effort":"low"}}),
+                )
+                .unwrap(),
+            );
+        }
         earlier_files_as_names(&mut current);
+        assert_eq!(
+            serde_json::to_value(&current.messages[0]).unwrap()["providerOptions"]["anthropic"],
+            json!({"effort":"low"})
+        );
         assert!(request_bytes(&current).unwrap().len() > 700_000);
+        assert_eq!(
+            serde_json::to_value(&current.messages[0]).unwrap()["content"][1]["type"],
+            "image"
+        );
     }
 
     #[test]

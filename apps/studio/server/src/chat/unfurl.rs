@@ -91,7 +91,7 @@ impl FlexpaneDecisionClick {
     }
 }
 
-/// Queued Approve & merge or Reject button click from Slack's Work Object Flexpane on a change.
+/// Queued Approve and merge or Reject button click from Slack's Work Object Flexpane on a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlexpaneChangeClick {
     pub action: String,
@@ -2370,7 +2370,7 @@ fn flexpane_change_conflict_or_invalid_notice(err: &crate::error::AppError) -> &
     }
 }
 
-/// Handles an Approve & merge or Reject button click from Slack's Work Object Flexpane on a change.
+/// Handles an Approve and merge or Reject button click from Slack's Work Object Flexpane on a change.
 pub(crate) async fn handle_flexpane_change(
     state: &AppState,
     install: &Install,
@@ -3810,7 +3810,7 @@ async fn flexpane_change(
                 let value = format!("{project_id}:{submission_id}:{sha}");
                 if can_approve_ready {
                     primary_actions.push(json!({
-                        "text": "Approve & merge",
+                        "text": "Approve and merge",
                         "action_id": super::slack::FLEXPANE_CHANGE_APPROVE_ACTION_ID,
                         "value": value,
                         "style": "primary",
@@ -5549,7 +5549,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION,
                     managed: true,
                 };
@@ -6495,7 +6494,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(home_project),
                     app_version: super::super::slack::MANIFEST_VERSION,
                     managed: true,
                 };
@@ -7216,7 +7214,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "UBOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION,
                     managed: true,
                 };
@@ -7959,7 +7956,6 @@ mod tests {
                     provider: super::super::Provider::Slack,
                     app_user_id: "U_BOT".into(),
                     token: "xoxb-test".into(),
-                    project_id: Some(project),
                     app_version: super::super::slack::MANIFEST_VERSION_WORK_OBJECTS,
                     managed: true,
                 };
@@ -8762,7 +8758,6 @@ mod tests {
                         provider: super::super::Provider::Slack,
                         app_user_id: "U_BOT".into(),
                         token: "xoxb-test".into(),
-                        project_id: Some(project),
                         app_version: super::super::slack::MANIFEST_VERSION_WORK_OBJECTS,
                         managed: true,
                     };
@@ -9065,7 +9060,7 @@ mod tests {
                     .execute(&pool)
                     .await?;
 
-                    // Owner sees Approve & merge + Reject; read-only reader sees only Open in Hamster.
+                    // Owner sees Approve and merge + Reject; read-only reader sees only Open in Hamster.
                     let owner_ch = flexpane_change(
                         &state,
                         org,
@@ -9081,7 +9076,7 @@ mod tests {
                         .as_array()
                         .unwrap();
                     assert_eq!(ch_primary.len(), 2);
-                    assert_eq!(ch_primary[0]["text"], "Approve & merge");
+                    assert_eq!(ch_primary[0]["text"], "Approve and merge");
                     assert_eq!(ch_primary[0]["processing_state"]["enabled"], true);
                     assert_eq!(ch_primary[1]["text"], "Reject");
                     assert_eq!(ch_primary[1]["processing_state"]["enabled"], true);

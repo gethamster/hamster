@@ -3,6 +3,22 @@ mod status;
 use serde_json::{Value, json};
 pub use status::{status, text};
 
+/// Stable identity for one requirement in a particular contract revision.
+pub fn requirement_id(contract: &str, revision: &str, obligation: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&(contract, revision, obligation)).expect("strings serialize");
+    format!("requirement:{}", hex::encode(Sha256::digest(bytes)))
+}
+
+/// The only claim a revision binding makes about an image.
+pub fn image_binding(head: Option<&str>, image_head: Option<&str>) -> &'static str {
+    match (head, image_head) {
+        (Some(head), Some(image)) if head.eq_ignore_ascii_case(image) => "current",
+        (Some(_), Some(_)) => "previous",
+        _ => "unbound",
+    }
+}
+
 /// Render only verdicts read from the verdict service, never a console output tail.
 pub fn checks(reports: &[Value]) -> Vec<Value> {
     if reports.is_empty() {
@@ -41,7 +57,15 @@ pub fn checks(reports: &[Value]) -> Vec<Value> {
                 Some("contradicted") => "failed",
                 _ => "pending",
             };
-            checks.push(json!({"name": id, "decisionRef":obligation["decision_ref"], "state":state, "reportOnly":true, "explanation":obligation["claim"], "falsifier":obligation["falsifier"], "obligationState":row.map(|r| &r["state"]), "exitCode":primary.map(|e| &e["observation"]["exit_code"]), "output":primary.map(|e| &e["observation"]["output_tail"]), "evidence":cited, "evidenceIds":ids, "verdictId":verdict["id"], "contractHash":report["contract"]["digest"], "artifactHash":verdict["artifact_digest"], "decision":verdict["decision"]}));
+            let requirement =
+                report["contract"]["digest"]
+                    .as_str()
+                    .zip(id.as_str())
+                    .map(|(contract, id)| {
+                        let revision = report["contract"]["version"].to_string();
+                        requirement_id(contract, &revision, id)
+                    });
+            checks.push(json!({"requirementId":requirement, "name": id, "decisionRef":obligation["decision_ref"], "state":state, "reportOnly":true, "explanation":obligation["claim"], "falsifier":obligation["falsifier"], "obligationState":row.map(|r| &r["state"]), "exitCode":primary.map(|e| &e["observation"]["exit_code"]), "output":primary.map(|e| &e["observation"]["output_tail"]), "evidence":cited, "evidenceIds":ids, "verdictId":verdict["id"], "contractHash":report["contract"]["digest"], "artifactHash":verdict["artifact_digest"], "decision":verdict["decision"], "mandatory":obligation["mandatory"]}));
         }
     }
     if checks.is_empty() {

@@ -75,7 +75,7 @@ function Obligation({ check, project, focus, suffix, ask }: {
   const title = source && `${from}: ${source.title || source.id}`;
   return <Collapsible defaultOpen={focus} className="min-w-0 border-t">
     <CollapsibleTrigger className="flex min-h-11 w-full cursor-pointer items-center gap-2 py-2 text-left sm:min-h-9">
-      <span className={`inline-flex items-center gap-1.5 text-xs ${color(label)}`}><ResultIcon label={label} />{label}</span>
+      <span className={`inline-flex items-center gap-1.5 text-xs ${color(label)}`}><ResultIcon label={label} />{label}{check.mandatory === false ? ' · Optional' : ''}</span>
       <span className="min-w-0 flex-1 text-sm wrap-anywhere">{check.displayName || check.name}</span>
       {['Fixing', 'Running'].includes(label) && <HamsterLogo size={11} className="shrink-0 text-muted-foreground motion-safe:animate-spin" />}
     </CollapsibleTrigger>
@@ -100,19 +100,19 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
   const query = new URLSearchParams(deepLink ? window.location.search : '');
   const focus = query.get('obligation');
   const { first, label, obligations, enforce, fixes, history } = verdictDisplay(change, stale);
-  const selected = obligations.find(c => c.name === focus);
+  const selected = obligations.find(c => c.requirementId === focus);
   const [all, setAll] = useState(!!selected);
   const [showLock, setShowLock] = useState(false);
   const locked = obligations.filter(c => c.contractHash || c.verdictFreeze);
   const chief = locked.length > 0 && locked.every(c => c.verdictFreeze && c.verdictSource === 'chief_request');
   const editable = !stale && canRequest(change);
-  const retry = editable && ['Error', 'Unavailable', 'Out of date', 'Not run', 'Insufficient evidence', 'Needs evidence'].includes(label);
+  const retry = canRequest(change) && !!change.verdict?.actions?.includes('try_again');
   const revise = editable && !!locked.length && !retry && label !== 'Running';
-  const [request, setRequest] = useState<{ kind: VerdictRequestKind; obligation?: string } | null>(() => {
+  const [request, setRequest] = useState<{ kind: VerdictRequestKind; obligation?: string; requirementId?: string } | null>(() => {
     const action = query.get('action');
     if (action === 'refresh' && retry) return { kind: 'refresh' };
     if (action === 'revise_contract' && revise) return { kind: 'revise_contract' };
-    if (action === 'request_evidence' && editable && selected && result(selected) === 'Passed') return { kind: 'request_evidence', obligation: selected.name };
+    if (action === 'request_evidence' && editable && selected && result(selected) === 'Passed') return { kind: 'request_evidence', obligation: selected.name, requirementId: selected.requirementId };
     return null;
   });
   if (!first) return null;
@@ -130,7 +130,8 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
     ? first.verdictStatus === 'stale_contract' ? 'The contract has changed since this result.'
       : first.previousHead ? `Result is for ${first.previousHead.slice(0, 7)}. Latest is ${change.headSha.slice(0, 7)}.` : 'A newer revision is available.'
     : label === 'No contract' ? 'This change has no contract yet.'
-    : label === 'Error' ? 'The Verdict run stopped with an error before a verdict came back.'
+    : label === 'Error' ? change.verdict?.summary || 'The Verdict run stopped with an error before a verdict came back.'
+    : label === 'Unavailable' && first.refreshFailure ? first.refreshFailure
     : label === 'Unavailable' ? (first.missingToolchain || first.verdictStatus === 'not_installed' ? "Verdict isn't installed on this instance." : 'The Verdict service is unavailable.')
     : null;
   const lockText = chief ? "Chief wrote this contract. The thread can't change it." : 'This contract is frozen.';
@@ -149,17 +150,18 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, d
         <span className={label === 'Failed' && !fixes ? 'text-warning' : color(label)}>{label}</span>
       </div>
     </div>
-    {request && editable && <VerdictRequest change={change} {...request} close={() => setRequest(null)} />}
+    {request && (request.kind === 'refresh' ? retry : editable) && <VerdictRequest project={project} change={change} {...request} close={() => setRequest(null)} />}
     {description && <p className="text-xs text-muted-foreground">{description}</p>}
-    {!!obligations.length && !stale && <>
+    {history && first.previousDecision && <p className="text-xs text-muted-foreground">Previous result: {first.previousDecision}.</p>}
+    {!!obligations.length && <>
       <div className={history ? 'opacity-60' : undefined}><Dots checks={obligations} /></div>
       <div className="min-w-0">
         {visible.map((c, i) => history ? <div key={i} className="flex min-h-9 items-center gap-2 border-t py-2 opacity-60">
           <span className={`inline-flex items-center gap-1.5 text-xs ${color(result(c))}`}><ResultIcon label={result(c)} />{result(c)}</span>
           <span className="min-w-0 flex-1 text-sm wrap-anywhere">{c.displayName || c.name}</span>
-        </div> : <Obligation key={`${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
+        </div> : <Obligation key={c.requirementId ?? `${c.contractHash}:${c.verdictId}:${c.name}`} check={c} project={project}
           focus={c === selected} suffix={visible.slice(0, i).some(prev => prev.verdictId === c.verdictId && !!prev.verdictFreeze === !!c.verdictFreeze) ? '-' + i : ''}
-          ask={editable && !request && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name }) : undefined} />)}
+          ask={editable && !request && !retry ? () => setRequest({ kind: 'request_evidence', obligation: c.name, requirementId: c.requirementId }) : undefined} />)}
         {(all || visible.length < obligations.length) && <button type="button" className="min-h-11 w-full cursor-pointer border-t text-left text-xs text-muted-foreground hover:text-foreground sm:min-h-9" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show less' : `Show all ${obligations.length}`}</button>}
         {checkedAt && Number.isFinite(checkedAt.getTime()) && !description && <p className="border-t pt-2.5 text-xs text-muted-foreground">{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
       </div>

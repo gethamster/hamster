@@ -6,6 +6,7 @@ pub mod artifacts;
 #[cfg(test)]
 mod binding_repair_smoke;
 pub(crate) mod build;
+mod changes;
 pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
@@ -37,7 +38,6 @@ pub mod revision_lines;
 mod selection;
 pub(crate) mod storage;
 mod studio;
-pub(crate) use studio::DREAMING_SETTING;
 #[cfg(test)]
 mod tests;
 pub mod thread;
@@ -135,6 +135,8 @@ fn proposed_files(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Read {
+    changes: Option<changes::Cursor>,
+    visible: Option<Vec<Uuid>>,
     revision: Option<Uuid>,
     /// Present for a paged read (`read_page`); absent, the whole revision in one reply.
     page: Option<read_page::Page>,
@@ -1104,6 +1106,27 @@ async fn execute_authorized(
                     .or(args["applicability"].as_str()),
             )
             .await?;
+            if let Some(expected) = args.get("referencesAt") {
+                if expected != &json!(head(state, grant.project_id).await?) {
+                    return Err(AppError::Conflict(
+                        "Knowledge changed. Search again.".into(),
+                    ));
+                }
+                let mut refs: Vec<Value> =
+                    serde_json::from_value(accepted).map_err(anyhow::Error::from)?;
+                let ids = refs
+                    .iter()
+                    .filter_map(|r| serde_json::from_value(r["fileId"].clone()).ok())
+                    .collect();
+                let visible = readable_files(state, grant, ids).await?;
+                refs.retain(|r| {
+                    serde_json::from_value::<Uuid>(r["fileId"].clone())
+                        .is_ok_and(|id| visible.contains(&id))
+                });
+                let more = refs.len() > 20;
+                refs.truncate(20);
+                return Ok(json!({"references":refs,"more":more}));
+            }
             let mut decisions = Vec::new();
             for reference in accepted.as_array().into_iter().flatten() {
                 let revision = serde_json::from_value(reference["revision"].clone())
@@ -1210,6 +1233,25 @@ async fn execute_authorized(
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;
+            if let Some(ids) = input.visible {
+                if ids.len() > 200 {
+                    return Err(invalid("Check at most 200 documents at once."));
+                }
+                let visible = readable_files(state, grant, ids).await?;
+                let mut result = json!({"visible":visible});
+                if let Some(revision) = input.revision {
+                    let (_, base) =
+                        manifest_at(state, grant.project_id, Some(revision), storage).await?;
+                    for file in base.files.iter().filter(|file| visible.contains(&file.id)) {
+                        result["base"][file.id.to_string()] =
+                            json!([file.path, file.object.sha256()]);
+                    }
+                }
+                return Ok(result);
+            }
+            if let Some(cursor) = input.changes {
+                return changes::read(state, grant, storage, cursor, input.revision).await;
+            }
             match input.page {
                 Some(page) => read_page::read(state, grant, input.revision, page, storage).await,
                 None => read(state, grant, input.revision, storage).await,
@@ -1724,6 +1766,7 @@ async fn commit_head(
         .bind(revision)
         .execute(&mut **tx)
         .await?;
+    changes::index(tx, commit.project, revision, files).await?;
     artifacts::refresh(tx, commit.project, revision, files, titles).await
 }
 

@@ -44,6 +44,25 @@ impl Exclusive {
         Ok(Some(Self(connection)))
     }
 
+    /// The lock, waiting while another Studio holds it, for at most `wait`; then an error, so
+    /// a holder whose host vanished without closing its socket (its session lives until TCP
+    /// keepalive ends it) cannot stall the caller for hours. Dropping the future while it
+    /// waits closes the connection; its backend leaves once it gets the lock.
+    pub async fn take(pool: &PgPool, key: &str, wait: std::time::Duration) -> AppResult<Self> {
+        let mut connection = dedicated(pool, "studio-lock").await?;
+        sqlx::query(&format!(
+            "SET lock_timeout = '{}ms'",
+            wait.as_millis().max(1)
+        ))
+        .execute(&mut connection)
+        .await?;
+        sqlx::query("SELECT pg_advisory_lock(hashtextextended($1,0))")
+            .bind(key)
+            .execute(&mut connection)
+            .await?;
+        Ok(Self(connection))
+    }
+
     /// End the lock. Closing the session releases every lock it holds.
     pub async fn release(self) -> AppResult<()> {
         Ok(self.0.close().await?)
