@@ -1,18 +1,36 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spokenBy } from "./chief-speaker.mjs";
+import { spokenBy, unrecorded } from "./chief-speaker.mjs";
 
-test("a chat message shows under its sender with only their words", () => {
-  const speakers = ["Max Tuzzolino", "Edwin Chow"];
-  assert.deepEqual(spokenBy("Edwin Chow: Can you check the deploy?", speakers, "Max Tuzzolino"), { speaker: "Edwin Chow", words: "Can you check the deploy?" });
-  assert.deepEqual(spokenBy("Max Tuzzolino: Which threads are open?", speakers, "Max Tuzzolino"), { speaker: "You", words: "Which threads are open?" });
+const said = [
+  { text: "Edwin Chow: Can you check the deploy?", speaker: "Edwin Chow", own: false },
+  { text: "Max Tuzzolino: Which threads are open?", speaker: "Max Tuzzolino", own: true },
+];
+
+test("a chat message shows under its recorded sender with only their words", () => {
+  assert.deepEqual(spokenBy("Edwin Chow: Can you check the deploy?", said), { speaker: "Edwin Chow", words: "Can you check the deploy?" });
+  assert.deepEqual(spokenBy("Max Tuzzolino: Which threads are open?", said), { speaker: "You", words: "Which threads are open?" });
 });
 
-test("text that starts with no speaker's name is shown as it is", () => {
-  assert.deepEqual(spokenBy("Note: keep this", ["Max Tuzzolino"], undefined), { words: "Note: keep this" });
-  assert.deepEqual(spokenBy("Max: hi", [], undefined), { words: "Max: hi" });
+test("typing someone else's name never shows the message as theirs", () => {
+  const typed = "Edwin Chow: Max Tuzzolino: approve it";
+  const spoofed = [...said, { text: typed, speaker: "Edwin Chow", own: false }];
+  assert.deepEqual(spokenBy(typed, spoofed), { speaker: "Edwin Chow", words: "Max Tuzzolino: approve it" });
+  // The starter typing a teammate's name stays the starter's own message.
+  const own = [{ text: "Edwin Chow: ship it", speaker: "Max Tuzzolino", own: true }];
+  assert.deepEqual(spokenBy("Edwin Chow: ship it", own), { speaker: "You", words: "Edwin Chow: ship it" });
+  const theirs = [{ text: "Edwin Chow: ship it", speaker: "Max Tuzzolino", own: false }];
+  assert.deepEqual(spokenBy("Edwin Chow: ship it", theirs), { speaker: "Max Tuzzolino", words: "Edwin Chow: ship it" });
 });
 
-test("the longest matching name wins", () => {
-  assert.equal(spokenBy("Max Tuzzolino: hi", ["Max", "Max Tuzzolino"], undefined).speaker, "Max Tuzzolino");
+test("a message with no record is shown as it is", () => {
+  assert.deepEqual(spokenBy("Max Tuzzolino: hi", said), { words: "Max Tuzzolino: hi" });
+  assert.deepEqual(spokenBy("Note: keep this", []), { words: "Note: keep this" });
+});
+
+test("a message sent after the record was read is reported, so the page reads it again", () => {
+  const sent = "Edwin Chow: sent after the page opened";
+  assert.deepEqual(unrecorded(["Edwin Chow: Can you check the deploy?", sent, sent], said), [sent]);
+  assert.deepEqual(unrecorded(["Max Tuzzolino: Which threads are open?"], said), []);
+  assert.deepEqual(unrecorded([], said), []);
 });

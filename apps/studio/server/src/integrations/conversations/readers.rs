@@ -17,9 +17,12 @@
 //! theirs alone.
 //!
 //! The starter can also add a member through Chief (`agent_conversation_readers`), and
-//! remove them again; an added member still needs the project. Either way a reader only reads: sending, stopping and the
-//! conversation's other actions stay the starter's. [`super::authorized`] then applies the
-//! per-reader source checks it applies to the starter.
+//! remove them again; an added member still needs the project. Either way such a member is a
+//! participant: they read the conversation and message it, and each message they send is a
+//! turn that acts with their own permissions, never the starter's (the agent's signed
+//! speaker, `intelligence::native_context`). Stopping it and its other actions stay the
+//! starter's. [`super::authorized`] then applies the per-reader source checks it applies to
+//! the starter.
 
 use crate::{
     AppState,
@@ -39,8 +42,8 @@ const MAX_CHANNEL_MEMBERS: usize = 1000;
 /// How long a channel membership answer is reused before Slack is asked again, so opening
 /// and refreshing a conversation does not call Slack each time.
 const MEMBERSHIP_FRESH: Duration = Duration::from_secs(5 * 60);
-/// How old an answer may be and still stand in when Slack cannot answer (rate limit or
-/// outage), so access does not flap on one failed call.
+/// How old an answer may be and still stand in for a read when Slack cannot answer (rate
+/// limit or outage), so reading does not flap on one failed call. A send never uses it.
 const MEMBERSHIP_STALE: Duration = Duration::from_secs(30 * 60);
 /// Most answers kept; the oldest half is dropped beyond it.
 const MEMBERSHIP_ENTRIES: usize = 10_000;
@@ -150,14 +153,90 @@ pub(crate) async fn access(
     if added {
         return Ok(Ok(Access::Added));
     }
-    slack_thread(state, actor, org, id).await
+    slack_thread(state, actor, org, id, MEMBERSHIP_STALE).await
 }
 
+/// Whether `actor`, who did not start the Chief conversation `id` in `org`, may send turns in
+/// it: they read its project and take part in the Slack channel thread it came from, where
+/// their messages carry their name. A member the starter added only reads it.
+pub(crate) async fn steers(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+    project: Option<Uuid>,
+) -> AppResult<Result<(), Refusal>> {
+    let Some(project) = project else {
+        return Ok(Err(Refusal::NotFromChannelThread));
+    };
+    match state.authz.check(actor, org, project, "read").await {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            return Ok(Err(Refusal::NoProjectAccess));
+        }
+        Err(error) => return Err(error),
+    }
+    // A send acts in the conversation, so it never rests on an answer older than a fresh
+    // one: while Slack fails, a removed member stops steering after `MEMBERSHIP_FRESH`.
+    Ok(slack_thread(state, actor, org, id, MEMBERSHIP_FRESH)
+        .await?
+        .map(|_| ()))
+}
+
+/// Whether `actor` takes part in someone else's shared Chief conversation `id` of `org` and
+/// may steer it ([`steers`], which may ask Slack). Run before a model call's admission
+/// transaction opens, so no Slack call runs while it holds locks; pass the answer to
+/// [`may_use_models`].
+pub(crate) async fn model_participant(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+) -> AppResult<bool> {
+    let project: Option<Option<Uuid>> = sqlx::query_scalar(
+        "SELECT project_id FROM agent_conversations WHERE id=$1 AND org_id=$2 AND thread_id IS NULL AND creator_id<>$3",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(actor)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(project) = project else {
+        return Ok(false);
+    };
+    Ok(steers(state, actor, org, id, project).await?.is_ok())
+}
+
+/// Whether `actor` may run a model call in the conversation `id` of `org`, inside the
+/// caller's transaction. The permission store answers for the starter and anyone who may
+/// comment on it. A participant of a shared Chief conversation steers it only through
+/// [`steers`], checked beforehand by [`model_participant`] (`participant`), and its turns use
+/// the conversation's model window like the starter's, so it is admitted too.
+pub(crate) async fn may_use_models(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    id: Uuid,
+    participant: bool,
+) -> AppResult<()> {
+    match state
+        .authz
+        .check_in_tx(conn, actor, org, id, "comment")
+        .await
+    {
+        Err(AppError::Forbidden) if participant => Ok(()),
+        other => other,
+    }
+}
+
+/// `stale` bounds how old a remembered answer may be when Slack does not answer.
 async fn slack_thread(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     id: Uuid,
+    stale: Duration,
 ) -> AppResult<Result<Access, Refusal>> {
     let Some(origin) = sqlx::query(
         "SELECT o.install_id,o.conversation_id,o.continued_elsewhere_at IS NOT NULL AS elsewhere,i.revoked_at IS NULL AS live FROM chat_ask_origins o JOIN chat_installs i ON i.id=o.install_id WHERE o.agent_conversation_id=$1 AND i.org_id=$2",
@@ -204,7 +283,7 @@ async fn slack_thread(
                 Ok(None) => None,
                 Err(error) => {
                     tracing::info!(%error, conversation = %id, "Slack channel members unknown; using the last answer if recent");
-                    cached(&key, MEMBERSHIP_STALE)
+                    cached(&key, stale)
                 }
             }
         }
@@ -242,7 +321,10 @@ fn remember(key: MembershipKey, member: bool) {
 /// Records that `sender` sent the Chief conversation `id` a message from outside the chat
 /// app. When they started it, the Slack channel's members no longer open it by being there
 /// from then on ([`access`]). Anyone else's message (refused anyway) and a conversation with
-/// no Slack origin change nothing.
+/// no Slack origin change nothing. Studio no longer records this: a conversation from a Slack
+/// channel thread stays the thread's wherever its messages are typed. Conversations recorded
+/// before keep it, so tests still set it.
+#[cfg(test)]
 pub(crate) async fn record_continued_elsewhere(
     pool: &sqlx::PgPool,
     id: Uuid,

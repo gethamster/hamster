@@ -133,6 +133,50 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     Ok(id)
 }
 
+/// The ask `args` names that a chat app's member follows and continues: their own, or one
+/// they take part in from its shared Slack thread (`conversations::readers::steers`). `true`
+/// when it is someone else's; the turn then acts with the member's own permissions. An ask
+/// they do not take part in (a direct message, a channel they are not in, a web ask, or one
+/// the starter only added them to read) is `NotFound`, as anyone else's ask is.
+pub(crate) async fn followed(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<(Uuid, bool)> {
+    match owned(state, grant, args).await {
+        Ok(id) => return Ok((id, false)),
+        Err(AppError::NotFound) if crate::chat::Provider::parse(&grant.client_id).is_some() => {}
+        Err(error) => return Err(error),
+    }
+    let id = args["invocationId"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or(AppError::NotFound)?;
+    let shared: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND org_id=$2 AND project_id=$3 AND creation_operation LIKE 'mcp-invocation-%' AND thread_id IS NULL AND NOT isolated)")
+        .bind(id)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if !shared {
+        return Err(AppError::NotFound);
+    }
+    // Only an ask the member takes part in from its shared Slack thread: a direct message,
+    // a private channel they are not in or a web ask stays its starter's.
+    match crate::integrations::conversations::readers::steers(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        id,
+        Some(grant.project_id),
+    )
+    .await?
+    {
+        Ok(()) => Ok((id, true)),
+        Err(_) => Err(AppError::NotFound),
+    }
+}
+
 /// The ask a cancel may stop, and the asker it is read and stopped as: the caller's own ask,
 /// or, for an admin of this instance, another member's ask in the connection's project.
 async fn cancellable(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, Grant)> {
@@ -563,8 +607,8 @@ async fn continuation(
     grant: &Grant,
     args: &Value,
     send: &str,
-) -> AppResult<(Uuid, Option<Continuing>)> {
-    let id = owned(state, grant, args).await?;
+) -> AppResult<(Uuid, bool, Option<Continuing>)> {
+    let (id, participant) = followed(state, grant, args).await?;
     let token = format!("{}:{send}", grant.actor_id);
     let (retried, claimed): (bool, bool) = sqlx::query_as(
         "WITH prior AS (SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4) AS retried),
@@ -613,7 +657,7 @@ async fn continuation(
             ));
         }
     }
-    Ok((id, hold))
+    Ok((id, participant, hold))
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
@@ -1770,22 +1814,14 @@ pub(super) async fn execute(
                 .is_some_and(|v| !v.is_null());
             // Held until this arm ends: past the send, whose delivery then blocks the next.
             let mut _continuing = None;
+            let mut participant = false;
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    let (id, hold) =
+                    let (id, followed_by_participant, hold) =
                         continuation(state, grant, &json!({ "invocationId": earlier }), &send)
                             .await?;
                     _continuing = hold;
-                    // A follow-up from outside a chat app (MCP) makes a Slack-started
-                    // conversation more than the Slack conversation (`readers`).
-                    if crate::chat::Provider::parse(&grant.client_id).is_none() {
-                        super::super::conversations::readers::record_continued_elsewhere(
-                            &state.pool,
-                            id,
-                            grant.actor_id,
-                        )
-                        .await?;
-                    }
+                    participant = followed_by_participant;
                     id
                 }
                 None => {
@@ -1816,7 +1852,11 @@ pub(super) async fn execute(
                     .execute(&state.pool)
                     .await?;
             }
-            scoped(state, grant, conversation).await?;
+            // A participant holds no grant on the starter's conversation: `followed` kept it
+            // to the connection's project, and sending opens it as theirs (`readers`).
+            if !participant {
+                scoped(state, grant, conversation).await?;
+            }
             if !crate::team_work::workspace::placed(state, conversation).await?
                 && let Err(error) =
                     crate::team_work::workspace::ensure(state, grant.project_id).await
@@ -1831,6 +1871,23 @@ pub(super) async fn execute(
                 .get("chat")
                 .filter(|c| c.is_object())
                 .filter(|_| crate::chat::Provider::parse(&grant.client_id).is_some());
+            // A follow-up from outside the chat app (another agent, over MCP) in a conversation
+            // from a Slack channel thread stays that thread's, as one typed in Hamster does:
+            // it reads `Name: words`, and Chief's answer posts in the thread too.
+            let from_slack = if chat.is_none() && continued {
+                super::super::conversations::from_slack_thread(state, grant.actor_id, conversation)
+                    .await?
+            } else {
+                None
+            };
+            let hamster_chat = from_slack
+                .as_deref()
+                .map(|speaker| json!({"place":"hamster","speaker":speaker}));
+            let text = match from_slack.as_deref() {
+                Some(speaker) => crate::chat::addressee::said(speaker, &text, &[]),
+                None => text,
+            };
+            let chat = chat.or(hamster_chat.as_ref());
             let send_result = if media_ids.is_empty() && chat.is_none() {
                 super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                     .await
@@ -1881,6 +1938,11 @@ pub(super) async fn execute(
                 if !queued {
                     return Err(error);
                 }
+            } else if from_slack.is_some()
+                && let Err(error) =
+                    crate::chat::worker::follow_hamster_turn(state, conversation, &send).await
+            {
+                tracing::warn!(%error, %conversation, "the answer to an agent's follow-up will not post in its Slack thread");
             }
             invocation(state, grant, conversation, Some(&send)).await
         }
@@ -1901,8 +1963,8 @@ pub(super) async fn execute(
                 .ok_or(AppError::NotFound)?;
             Ok(json!({"invocationId":id,"question":question}))
         }
-        "chief.get" => match owned(state, grant, args).await {
-            Ok(id) => invocation(state, grant, id, None).await,
+        "chief.get" => match followed(state, grant, args).await {
+            Ok((id, _)) => invocation(state, grant, id, None).await,
             Err(AppError::NotFound) => {
                 teammate_view(
                     state,
