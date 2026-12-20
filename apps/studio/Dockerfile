@@ -71,6 +71,9 @@ COPY apps/agent/extensions/service-lifecycle /src/apps/agent/extensions/service-
 COPY apps/studio/server/Cargo.toml apps/studio/server/Cargo.lock ./
 COPY apps/studio/server/crates ./crates
 COPY apps/studio/server/src ./src
+COPY apps/studio/server/build.rs ./
+COPY apps/cli/runner /src/apps/cli/runner
+COPY LICENSE /src/LICENSE
 COPY apps/studio/web/chatgpt-view-version /src/apps/studio/web/chatgpt-view-version
 COPY apps/studio/web/src/surface-words.json /src/apps/studio/web/src/surface-words.json
 COPY apps/studio/web/src/turn-failures.json /src/apps/studio/web/src/turn-failures.json

@@ -32,6 +32,7 @@
     "apps/agent/extensions/sandbox-placement-policy",
     "apps/agent/extensions/secret-redact",
     "apps/agent/extensions/service-lifecycle",
+    "apps/cli/runner",
     "apps/studio/Dockerfile",
     "apps/studio/docs/collaboration-eval-contracts.md",
     "apps/studio/docs/invite-eval-contracts.md",

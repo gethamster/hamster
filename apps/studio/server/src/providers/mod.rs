@@ -17,6 +17,8 @@ mod repository;
 mod revocations;
 pub use revocations::run as finish_revocations;
 mod routes;
+pub(crate) mod runner_sessions;
+mod runners;
 #[cfg(test)]
 mod tests;
 use crate::{
@@ -38,7 +40,10 @@ pub(crate) use repository::{
     selected_codex_account, selected_on,
 };
 pub fn router() -> axum::Router<AppState> {
-    routes::router().merge(infrastructure::router())
+    routes::router()
+        .merge(infrastructure::router())
+        .merge(runners::router())
+        .merge(runner_sessions::router())
 }
 use serde_json::{Value, json};
 use sqlx::{Row, postgres::PgRow};
