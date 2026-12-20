@@ -169,7 +169,10 @@ pub async fn spa_headers(request: Request, next: Next) -> Response {
 pub async fn boundary(request: Request, next: Next) -> Response {
     // The agent consent page and the Git device approval page grant access: no framing,
     // no referrer, no caching, scripts from this origin only.
-    let consent = matches!(request.uri().path(), "/agent-consent" | "/git-device");
+    let consent = matches!(
+        request.uri().path(),
+        "/agent-consent" | "/git-device" | "/build-runner"
+    );
     let api =
         request.uri().path().starts_with("/api/") || request.uri().path().starts_with("/internal/");
     if let Some(client) = client_address(&request).filter(|_| counted(request.uri().path())) {
