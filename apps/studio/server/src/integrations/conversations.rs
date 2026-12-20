@@ -1276,7 +1276,13 @@ async fn send_upstream(
         // asked again for each attempt: a restored session or a new route may reach another
         // agent. An agent that does not answer yet is waited for like an unreached delivery.
         if conversation.reader {
-            match speaker::ensure(&Clients::configured(conversation.org)?, &conversation).await {
+            match speaker::ensure(
+                &state.pool,
+                &Clients::configured(conversation.org)?,
+                &conversation,
+            )
+            .await
+            {
                 Ok(()) => {}
                 Err(AppError::AgentUnreachable) => {
                     let waited = match backoff.as_mut() {

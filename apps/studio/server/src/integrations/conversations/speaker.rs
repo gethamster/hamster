@@ -33,6 +33,9 @@ const SPEAKER_LEVEL: u64 = 8;
 const RECHECK: Duration = Duration::from_secs(60);
 /// How long an agent found older than [`SPEAKER_LEVEL`] is taken as such.
 const RECHECK_OLDER: Duration = Duration::from_secs(5 * 60);
+/// How long after a project is created its workspace may still be unplaced: many runs of
+/// Studio's workspace sweep (`workspace::ENSURE_INTERVAL_SECONDS`).
+const PLACEMENT: Duration = Duration::from_secs(5 * 60);
 /// More generations than any installation runs at once; past it the cache starts over.
 const CAPACITY: usize = 4096;
 
@@ -43,12 +46,19 @@ static LEVELS: LazyLock<Mutex<HashMap<String, (bool, Instant)>>> =
 
 /// Allows a participant's turn only on an agent that acts on it as the participant. Any
 /// other turn passes without a check.
-pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> AppResult<()> {
+pub(super) async fn ensure(
+    pool: &sqlx::PgPool,
+    clients: &Clients,
+    conversation: &Conversation,
+) -> AppResult<()> {
     if !conversation.reader {
         return Ok(());
     }
     let Some(key) = generation(conversation) else {
-        return Err(without_route(conversation));
+        return Err(without_route(
+            conversation,
+            placing(pool, conversation).await?,
+        ));
     };
     let speaks = match remembered(&key) {
         Some(speaks) => speaks,
@@ -71,19 +81,32 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
 
 /// A participant's turn in a conversation with no workspace route. Every Chief conversation
 /// has a project, and Studio requests a workspace for every live project (on opening the
-/// conversation and in its sweep), so a Chief conversation without one has a workspace not
-/// placed yet: the turn waits for it as for a starting one, and is never dropped. Only a
-/// conversation on an agent outside any workspace, which has no generation to check, refuses
-/// it.
-fn without_route(conversation: &Conversation) -> AppError {
+/// conversation and in its sweep, every few seconds), so a Chief conversation without one
+/// has a workspace not placed yet: while it may still be (`placing`), the turn waits for it
+/// as for a starting one. Past that, and on an agent outside any workspace, which has no
+/// generation to check, it is refused: Slack starts the teammate's own ask, and Hamster says
+/// that only the starter can steer.
+fn without_route(conversation: &Conversation, placing: bool) -> AppError {
     // The application every workspace conversation runs (`workspace_conversation_predicate`).
-    if conversation.application_id == "system-agent" {
+    if conversation.application_id == "system-agent" && placing {
         tracing::info!(conversation = %conversation.id, "a participant's turn waits: the conversation's workspace is not placed yet");
-        AppError::Unavailable(crate::team_work::workspace::STARTING.into())
-    } else {
-        tracing::warn!(conversation = %conversation.id, application = %conversation.application_id, "a participant's turn is not sent: the conversation runs outside a workspace, so its agent cannot be checked");
-        AppError::SpeakerUnsupported
+        return AppError::Unavailable(crate::team_work::workspace::STARTING.into());
     }
+    tracing::warn!(conversation = %conversation.id, application = %conversation.application_id, "a participant's turn is not sent: the conversation has no workspace to check its agent in");
+    AppError::SpeakerUnsupported
+}
+
+/// Whether the conversation's project is live and new enough that its workspace may still be
+/// placed: within [`PLACEMENT`] of its creation.
+async fn placing(pool: &sqlx::PgPool, conversation: &Conversation) -> AppResult<bool> {
+    let Some(project) = conversation.project else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project' WHERE p.id=$1 AND p.archived_at IS NULL AND r.created_at > now() - make_interval(secs => $2))")
+        .bind(project)
+        .bind(PLACEMENT.as_secs_f64())
+        .fetch_one(pool)
+        .await?)
 }
 
 /// The sandbox generation a conversation reaches: its workspace route's binding, which is new
@@ -193,12 +216,18 @@ mod tests {
         // A Chief conversation's workspace is not placed yet: the turn waits for it, and is
         // never dropped. Only an agent outside any workspace refuses it.
         assert!(matches!(
-            without_route(&conversation),
+            without_route(&conversation, true),
             AppError::Unavailable(_)
+        ));
+        // A workspace that should long be placed never will be on its own: the turn gets the
+        // plain refusal (Slack starts the teammate's own ask) instead of waiting for ever.
+        assert!(matches!(
+            without_route(&conversation, false),
+            AppError::SpeakerUnsupported
         ));
         conversation.application_id = "legacy-agent".into();
         assert!(matches!(
-            without_route(&conversation),
+            without_route(&conversation, true),
             AppError::SpeakerUnsupported
         ));
         conversation.application_id = "system-agent".into();
