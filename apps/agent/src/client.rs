@@ -82,6 +82,13 @@ pub(crate) const ADMISSION_REASONS: &[&str] = &[
 pub(crate) const AGENT_REASONS: &[&str] = &[
     crate::model_rate_limit::PROVIDER_RATE_LIMITED_REASON,
     crate::model_rate_limit::TEAM_MODEL_CALLS_FULL_REASON,
+    "team_model_out_of_credit",
+    "team_model_key_invalid",
+    "team_model_busy",
+    "team_model_provider_problems",
+    "team_model_not_offered",
+    "team_model_unreachable",
+    "installation_model_billing",
 ];
 
 /// The only call the built-in coding session makes to Studio: a model call's reservation.

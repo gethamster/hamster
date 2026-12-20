@@ -9,7 +9,14 @@
     "instance_model_budget_used": "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Hamster installation to raise it.",
     "model_request_too_large": "This message and the conversation before it are too large for one model call.",
     "model_provider_rate_limited": "The model provider is rate limiting the selected model, so the model was not asked. Try again in a few minutes, or choose another model in Settings.",
-    "team_model_calls_full": "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes."
+    "team_model_calls_full": "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+    "team_model_out_of_credit": "I can't run this right now: the team's model account is out of credit.",
+    "team_model_key_invalid": "I can't run this right now: the team's model key no longer works.",
+    "team_model_busy": "I can't run this right now: the team's model is busy right now.",
+    "team_model_provider_problems": "I can't run this right now: the team's model provider is having problems.",
+    "team_model_not_offered": "I can't run this right now: the team's chosen model is no longer offered.",
+    "team_model_unreachable": "I can't run this right now: I can't reach the team's model.",
+    "installation_model_billing": "I can't run this right now: this installation's model billing refused the call."
   },
   "earlierSentences": [
     "The hosted model budget is exhausted.",
@@ -33,6 +40,13 @@
     "instance_model_budget_used": true,
     "model_request_too_large": false,
     "model_provider_rate_limited": true,
-    "team_model_calls_full": true
+    "team_model_calls_full": true,
+    "team_model_out_of_credit": false,
+    "team_model_key_invalid": false,
+    "team_model_busy": true,
+    "team_model_provider_problems": true,
+    "team_model_not_offered": false,
+    "team_model_unreachable": true,
+    "installation_model_billing": false
   }
 }

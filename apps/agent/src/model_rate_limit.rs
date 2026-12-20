@@ -97,15 +97,15 @@ pub(crate) const TEAM_MODEL_CALLS_FULL_REASON: &str = "team_model_calls_full";
 pub(crate) fn exhausted(limiter: Limiter, asked: Option<Duration>) -> ModelError {
     let (reason, message) = match (limiter, asked) {
         (Limiter::Provider, Some(asked)) if asked > BUDGET => (
-            PROVIDER_RATE_LIMITED_REASON,
+            "team_model_busy",
             format!(
-                "The model provider is rate limiting calls and asked to wait {} seconds, so the model call did not run. Try again after that.",
+                "The team's model is busy right now. Try again after {} seconds.",
                 asked.as_secs()
             ),
         ),
         (Limiter::Provider, _) => (
-            PROVIDER_RATE_LIMITED_REASON,
-            "The model provider is rate limiting calls, so the model call did not run. Try again in a few minutes.".to_owned(),
+            "team_model_busy",
+            "The team's model is busy right now.".to_owned(),
         ),
         (Limiter::Broker, _) => (
             TEAM_MODEL_CALLS_FULL_REASON,
@@ -193,16 +193,16 @@ mod tests {
         };
         use adam_protocol::FailureCode;
         for (limiter, asked, reason) in [
-            (Limiter::Provider, None, PROVIDER_RATE_LIMITED_REASON),
+            (Limiter::Provider, None, "team_model_busy"),
             (
                 Limiter::Provider,
                 Some(Duration::from_secs(3)),
-                PROVIDER_RATE_LIMITED_REASON,
+                "team_model_busy",
             ),
             (
                 Limiter::Provider,
                 Some(Duration::from_secs(600)),
-                PROVIDER_RATE_LIMITED_REASON,
+                "team_model_busy",
             ),
             (Limiter::Broker, None, TEAM_MODEL_CALLS_FULL_REASON),
         ] {

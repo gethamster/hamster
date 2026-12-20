@@ -1055,9 +1055,40 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
             .await
             .unwrap();
         assert_eq!(response.status(), expected, "{case}");
+        if expected == StatusCode::PAYMENT_REQUIRED {
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["error"]["class"], "billing", "{case}");
+        }
         assert!(f.upstream.received_requests().await.unwrap().is_empty());
         f.studio.verify().await;
     }
+}
+
+/// A provider 402 for used-up credit stays a 502 with class `credit`, separate from the
+/// broker's own billing 402.
+#[tokio::test]
+async fn a_provider_402_is_class_credit_and_billing_402_stays_billing() {
+    let f = Fixture::new().await;
+    f.claim(f.lease()).await;
+    f.completion().await;
+    Mock::given(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(402))
+        .mount(&f.upstream)
+        .await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(body["error"]["class"], "credit");
+    assert_eq!(body["error"]["type"], "model_broker_error");
 }
 
 #[tokio::test]
@@ -1237,6 +1268,14 @@ async fn only_a_send_the_provider_may_have_received_is_marked_outcome_unknown() 
             serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
         assert_eq!(body["error"]["type"], error_type, "{case}");
         assert_eq!(body["error"]["retryAfterMs"].as_u64(), wait_ms, "{case}");
+        if error_type == LIMITED {
+            assert_eq!(body["error"]["class"], "busy", "{case}");
+        } else if status == GATEWAY && error_type == "model_broker_error" {
+            assert!(
+                body["error"]["class"].as_str().is_some(),
+                "{case}: missing class"
+            );
+        }
         let requests = f.studio.received_requests().await.unwrap();
         let receipt: serde_json::Value = serde_json::from_slice(
             &requests

@@ -235,6 +235,20 @@ model_refusals! {
     /// away after the agent waited it out.
     TeamModelCallsFull: "team_model_calls_full", true,
         "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.";
+    TeamModelOutOfCredit: "team_model_out_of_credit", false,
+        "I can't run this right now: the team's model account is out of credit.";
+    TeamModelKeyInvalid: "team_model_key_invalid", false,
+        "I can't run this right now: the team's model key no longer works.";
+    TeamModelBusy: "team_model_busy", true,
+        "I can't run this right now: the team's model is busy right now.";
+    TeamModelProviderProblems: "team_model_provider_problems", true,
+        "I can't run this right now: the team's model provider is having problems.";
+    TeamModelNotOffered: "team_model_not_offered", false,
+        "I can't run this right now: the team's chosen model is no longer offered.";
+    TeamModelUnreachable: "team_model_unreachable", true,
+        "I can't run this right now: I can't reach the team's model.";
+    InstallationModelBilling: "installation_model_billing", false,
+        "I can't run this right now: this installation's model billing refused the call.";
 }
 
 impl std::fmt::Display for ModelRefusal {

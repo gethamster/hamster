@@ -108,9 +108,20 @@ async fn execute(
 ) -> Response {
     match admit(broker, route, headers, bytes, model).await {
         Ok(response) => response,
-        Err(Denied::Status(status)) => (
-            status,
-            axum::Json(serde_json::json!({"error":{"message":"Model request denied or unavailable.","type":"model_broker_error"}})),
+        Err(Denied::Status(status)) => {
+            let mut error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
+            if status == StatusCode::PAYMENT_REQUIRED {
+                error["class"] = crate::contract::CLASS_BILLING.into();
+            }
+            (status, axum::Json(serde_json::json!({"error": error}))).into_response()
+        }
+        Err(Denied::Provider(class)) => (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(serde_json::json!({"error":{
+                "message":"Model request denied or unavailable.",
+                "type":"model_broker_error",
+                "class": class,
+            }})),
         )
             .into_response(),
         Err(Denied::OutcomeUnknown) => (
@@ -130,6 +141,7 @@ fn rate_limited(wait: Option<std::time::Duration>) -> Response {
     let mut error = serde_json::json!({
         "message": "The model provider is rate limiting calls.",
         "type": crate::contract::PROVIDER_RATE_LIMITED,
+        "class": crate::contract::CLASS_BUSY,
     });
     if let Some(millis) = millis {
         error["retryAfterMs"] = millis.into();
@@ -159,6 +171,9 @@ enum Denied {
     /// The provider rate limited the call (a 429, or a 503 with `Retry-After`), with the
     /// wait it asked for. It did not run the call, which settles failed.
     RateLimited(Option<std::time::Duration>),
+    /// A provider error that is not a rate limit. The status stays 502 so an old client
+    /// retries as today; `class` is the new field a new client reads.
+    Provider(&'static str),
 }
 impl From<StatusCode> for Denied {
     fn from(status: StatusCode) -> Self {
@@ -536,7 +551,7 @@ async fn admit(
             timing.error_code(),
         )
         .await;
-        return Err(StatusCode::BAD_GATEWAY.into());
+        return Err(Denied::Provider(crate::contract::CLASS_PROVIDER));
     };
     let response = if matches!(&*source, config::CredentialSource::Bedrock(_)) {
         crate::bedrock::response(response)
@@ -637,7 +652,10 @@ async fn admit(
         if rate_limited {
             return Err(Denied::RateLimited(wait));
         }
-        return Err(StatusCode::BAD_GATEWAY.into());
+        return Err(Denied::Provider(crate::upstream::provider_error_class(
+            status,
+            provider_code.as_deref(),
+        )));
     }
     cancel_guard.disarm();
     let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity, timing);

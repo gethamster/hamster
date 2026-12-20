@@ -126,6 +126,37 @@ impl RateLimitHeaders {
 /// balance: a wait helps, unlike a 402 for credit used up.
 const IN_FLIGHT_BUDGET: &str = "openrouter_in_flight_budget";
 
+/// Sort a provider's error status and code into a class the client can show. Rate limits
+/// are [`crate::contract::CLASS_BUSY`] even when the status is 402 or 503. A 402 for credit
+/// used up is [`crate::contract::CLASS_CREDIT`]. The broker's own billing 402 is not
+/// classified here.
+pub(crate) fn provider_error_class(status: u16, code: Option<&str>) -> &'static str {
+    if rate_limited(status, false, code) || status == 429 {
+        return crate::contract::CLASS_BUSY;
+    }
+    match status {
+        402 => crate::contract::CLASS_CREDIT,
+        401 | 403 => crate::contract::CLASS_KEY,
+        404 => crate::contract::CLASS_MODEL_NOT_FOUND,
+        500..=599 => crate::contract::CLASS_PROVIDER,
+        _ if model_not_found(code) => crate::contract::CLASS_MODEL_NOT_FOUND,
+        _ => crate::contract::CLASS_OTHER,
+    }
+}
+
+fn model_not_found(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "model_not_found"
+                | "not_found"
+                | "not_found_error"
+                | "invalid_model"
+                | "model_not_available"
+        )
+    )
+}
+
 /// Whether a provider's error status is a rate limit the client should wait out: a 429; a
 /// 503 that sent `Retry-After` (OpenRouter's answer when no provider meets the routing
 /// requirements and providers gave a retry hint); or a 402 that sent `Retry-After` or is
@@ -322,6 +353,33 @@ mod tests {
         // Just over the agent's whole rate-limit budget, so it fails such a wait at once.
         assert!(MAX_RETRY_AFTER > Duration::from_secs(120));
         assert!(MAX_RETRY_AFTER <= Duration::from_secs(125));
+        assert_eq!(
+            provider_error_class(402, None),
+            crate::contract::CLASS_CREDIT
+        );
+        assert_eq!(provider_error_class(401, None), crate::contract::CLASS_KEY);
+        assert_eq!(provider_error_class(403, None), crate::contract::CLASS_KEY);
+        assert_eq!(provider_error_class(429, None), crate::contract::CLASS_BUSY);
+        assert_eq!(
+            provider_error_class(402, Some("openrouter_in_flight_budget")),
+            crate::contract::CLASS_BUSY
+        );
+        assert_eq!(
+            provider_error_class(503, None),
+            crate::contract::CLASS_PROVIDER
+        );
+        assert_eq!(
+            provider_error_class(404, None),
+            crate::contract::CLASS_MODEL_NOT_FOUND
+        );
+        assert_eq!(
+            provider_error_class(400, Some("model_not_found")),
+            crate::contract::CLASS_MODEL_NOT_FOUND
+        );
+        assert_eq!(
+            provider_error_class(400, None),
+            crate::contract::CLASS_OTHER
+        );
         assert_eq!(wait("-1"), None);
         assert_eq!(wait("soon"), None);
         assert_eq!(retry_after(&HeaderMap::new(), now), None);
