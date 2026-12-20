@@ -13,7 +13,7 @@ pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/build-runners/register", post(start))
         .route_layer(axum::middleware::from_fn(crate::auth::registration_limit))
-        .route("/api/v1/build-runners/install.rs", get(installer))
+        .route("/install.sh", get(installer))
         .route(
             "/api/v1/build-runners/register/{id}",
             get(status).post(prove),
@@ -26,15 +26,16 @@ pub(super) fn router() -> Router<AppState> {
 }
 
 async fn installer() -> impl axum::response::IntoResponse {
-    const INSTALLER: &str = include_str!(concat!(env!("OUT_DIR"), "/hamster-install.rs"));
-    let digest = hex::encode(Sha384::digest(INSTALLER));
+    let script = include_str!("../../../../cli/runner/install.sh").replace(
+        "@RELEASE_KEYS@",
+        include_str!("../../../../../distribution/native/release-active-public-key.pem").trim(),
+    );
     (
         [
-            ("content-type", "text/plain; charset=utf-8".to_owned()),
-            ("cache-control", "no-store".to_owned()),
-            ("x-content-sha384", digest),
+            ("content-type", "text/plain; charset=utf-8"),
+            ("cache-control", "no-store"),
         ],
-        INSTALLER,
+        script,
     )
 }
 
