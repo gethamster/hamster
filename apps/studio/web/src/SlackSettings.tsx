@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Copy, ExternalLink, RefreshCw } from 'lucide-react';
+import { Check, Copy, ExternalLink, Lock, RefreshCw } from 'lucide-react';
 import { SlackGlyph } from './components/brand-glyphs';
 import { Button, buttonVariants } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -27,14 +27,18 @@ import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignment
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './components/ui/tooltip';
 import {
   COPY_COMMAND_FEEDBACK_MS,
   DEFAULT_PROJECT_CHOICE,
   MISSING_CHANNEL_LABEL,
+  PRIVATE_PROJECT_HINT,
   SAVED_CHANNEL_LABEL,
   applyProjectOverrideChange,
+  applyRestrictedDecisionsOverrideChange,
   buildChannelRoutingOverrides,
   encodeProjectSelectValue,
+  encodeRestrictedDecisionsSelectValue,
   formatChannelLabel,
   inviteCommand,
   projectOverridesFromResponse,
@@ -130,6 +134,7 @@ function useChannelColumn({
   data,
   queryError,
   blocked,
+  restrictedIds,
   onSavingChange,
   onSaveFailed,
 }: {
@@ -141,6 +146,7 @@ function useChannelColumn({
   data: ChatThreadList | undefined;
   queryError: unknown;
   blocked: boolean;
+  restrictedIds?: Set<string>;
   onSavingChange: (saving: boolean) => void;
   onSaveFailed: () => void;
 }): ChannelColumn {
@@ -196,7 +202,7 @@ function useChannelColumn({
     const previousChannel = savedRef.current;
     const previousProjects = savedProjectsRef.current;
     const overridesPayload = showProjectOverrides
-      ? buildChannelRoutingOverrides(projects, nextProjects, nextChannel)
+      ? buildChannelRoutingOverrides(projects, nextProjects, nextChannel, restrictedIds)
       : undefined;
     savingRef.current = true;
     onSavingChange(true);
@@ -270,6 +276,7 @@ function ChannelSelect({
   label,
   value,
   inherit,
+  restricted,
   disabled,
   channels,
   onChange,
@@ -278,10 +285,12 @@ function ChannelSelect({
   label: string;
   value: string;
   inherit?: boolean;
+  restricted?: boolean;
   disabled: boolean;
   channels: { id: string; name: string }[];
   onChange: (value: string) => void;
 }) {
+  const inheritedShown = !!inherit && value === (restricted ? 'off' : DEFAULT_PROJECT_CHOICE);
   return <NativeSelect
     id={id}
     aria-label={label}
@@ -289,16 +298,32 @@ function ChannelSelect({
     disabled={disabled}
     onChange={event => onChange(event.target.value)}
     wrapperClassName="w-56 @max-xl/table:w-full"
-    className={inherit && value === DEFAULT_PROJECT_CHOICE ? 'w-56 border-dashed text-muted-foreground @max-xl/table:w-full' : 'w-56 @max-xl/table:w-full'}
+    className={inheritedShown ? 'w-56 border-dashed text-muted-foreground @max-xl/table:w-full' : 'w-56 @max-xl/table:w-full'}
   >
     {inherit
-      ? <>
-          <option value={DEFAULT_PROJECT_CHOICE}>Default</option>
-          <option value="off">Off</option>
-        </>
+      ? restricted
+        ? <option value="off">Off</option>
+        : <>
+            <option value={DEFAULT_PROJECT_CHOICE}>Default</option>
+            <option value="off">Off</option>
+          </>
       : <option value="">Off</option>}
     {channels.map(option => <option key={option.id} value={inherit ? `channel:${option.id}` : option.id}>{formatChannelLabel(option)}</option>)}
   </NativeSelect>;
+}
+
+function PrivateProjectLock() {
+  return <Tooltip>
+    <TooltipTrigger
+      type="button"
+      aria-label={PRIVATE_PROJECT_HINT}
+      title={PRIVATE_PROJECT_HINT}
+      className="inline-flex shrink-0 rounded-sm text-muted-foreground hover:bg-hover focus-visible:bg-hover"
+    >
+      <Lock size={13} aria-hidden="true" />
+    </TooltipTrigger>
+    <TooltipContent role="tooltip" className="max-w-64">{PRIVATE_PROJECT_HINT}</TooltipContent>
+  </Tooltip>;
 }
 
 function SlackWorkCard({
@@ -381,6 +406,7 @@ function SlackWorkCard({
   const decisions = useChannelColumn({
     kind: 'alignment-channel', orgId, projects, busy, queryKey: alignmentQueryKey,
     data: alignmentQuery.data, queryError: alignmentQuery.error, blocked,
+    restrictedIds: restricted,
     onSavingChange: handleSavingChange, onSaveFailed: onTokenRefused,
   });
 
@@ -452,6 +478,7 @@ function SlackWorkCard({
       <a className="underline underline-offset-4" href="#settings/projects">Create a project in {PRODUCT_NAME}</a>
       {' '}before choosing Slack channels.
     </p>}
+    <TooltipProvider>
     <Table responsive="stacked" surface="plain" aria-label="Slack channel routing">
       <TableHeader>
         <TableRow>
@@ -498,15 +525,25 @@ function SlackWorkCard({
           </TableCell>
         </TableRow>
         {projects.map(project => {
+          const privateProject = restricted.has(project.id);
           const threadValue = encodeProjectSelectValue(thread.projectDrafts[project.id], thread.channel);
-          const decisionsValue = encodeProjectSelectValue(decisions.projectDrafts[project.id], decisions.channel);
+          const decisionsValue = privateProject
+            ? encodeRestrictedDecisionsSelectValue(decisions.projectDrafts[project.id])
+            : encodeProjectSelectValue(decisions.projectDrafts[project.id], decisions.channel);
           const threadSavedMatch = threadValue === encodeProjectSelectValue(thread.savedProjects[project.id], thread.saved);
-          const decisionsSavedMatch = decisionsValue === encodeProjectSelectValue(decisions.savedProjects[project.id], decisions.saved);
+          const decisionsSavedMatch = privateProject
+            ? decisionsValue === encodeRestrictedDecisionsSelectValue(decisions.savedProjects[project.id])
+            : decisionsValue === encodeProjectSelectValue(decisions.savedProjects[project.id], decisions.saved);
           const threadMeta = projectMeta(thread, project.id);
           const decisionsMeta = projectMeta(decisions, project.id);
-          const needsPrivate = restricted.has(project.id) && decisionsValue === DEFAULT_PROJECT_CHOICE;
           return <TableRow key={project.id}>
-            <TableCell className="align-top text-left last:text-left font-medium @max-xl/table:w-full @max-xl/table:px-(--card-inset)">{project.name}</TableCell>
+            <TableCell className="align-top text-left last:text-left font-medium @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <span className="wrap-anywhere">{project.name}</span>
+                {privateProject && <PrivateProjectLock />}
+              </span>
+              {privateProject && <span className="mt-0.5 block text-xs font-normal text-muted-foreground">Private project</span>}
+            </TableCell>
             <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
               <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
                 <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Thread updates</span>
@@ -530,13 +567,14 @@ function SlackWorkCard({
                 <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
                   {cellNotes(decisions, `project:${project.id}`, <>
                     {decisionsSavedMatch && decisionsMeta?.problem && <span role="alert" className="text-xs text-destructive">{decisionsMeta.problem}</span>}
-                    {needsPrivate && <span className="text-xs text-muted-foreground">Needs its own private channel</span>}
                     {decisionsSavedMatch && (decisionsMeta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">{decisionsMeta?.unlinked} not linked</span>}
                   </>)}
                   <ChannelSelect id={`slack-alignment-project-${project.id}`} label={`${project.name} decisions`}
-                    value={decisionsValue} inherit disabled={decisions.readOnly || disabled} channels={decisions.allChannels}
+                    value={decisionsValue} inherit restricted={privateProject} disabled={decisions.readOnly || disabled} channels={decisions.allChannels}
                     onChange={next => {
-                      const nextProjects = applyProjectOverrideChange(decisions.savedProjects, project.id, next, decisions.saved) as Record<string, ProjectChannelDraft>;
+                      const nextProjects = (privateProject
+                        ? applyRestrictedDecisionsOverrideChange(decisions.savedProjects, project.id, next)
+                        : applyProjectOverrideChange(decisions.savedProjects, project.id, next, decisions.saved)) as Record<string, ProjectChannelDraft>;
                       void decisions.persist(`project:${project.id}`, decisions.saved, nextProjects);
                     }} />
                 </div>
@@ -546,6 +584,7 @@ function SlackWorkCard({
         })}
       </TableBody>
     </Table>
+    </TooltipProvider>
     <div className="grid gap-2 border-t px-(--card-inset) py-3 text-xs text-muted-foreground">
       <div className="flex flex-wrap items-center gap-2">
         <span>Channel not listed? Invite the app in Slack, then refresh:</span>
