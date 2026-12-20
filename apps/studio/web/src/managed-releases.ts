@@ -22,9 +22,10 @@ export type ReleaseBuild = {
   configuration?: { recipe?: string; platform?: string; environment?: string; source_inputs?: Record<string, { commit_sha?: string }>; artifact_inputs?: Record<string, { artifacts?: { name: string }[] }> };
   change?: { title?: string; files?: string[]; author?: string };
 };
+type BuildFile = { name: string; size: number } & ({ sha384: string } | { sha256: string });
 export type BuildDetails = {
   build: ReleaseBuild;
-  result: null | { completed_at?: number; logs?: { name: string; size: number; sha256: string }[]; outcome: { status: string; code?: string; checks?: { name: string; passed: boolean }[]; artifacts?: { name: string; size: number; sha256: string }[] } };
+  result: null | { completed_at?: number; logs?: BuildFile[]; outcome: { status: string; code?: string; checks?: { name: string; passed: boolean }[]; artifacts?: BuildFile[] } };
   actions?: { id: string; phase: 'publication' | 'deployment'; state: string; attempt: number; failure_code: string | null; logs?: { name: string; sha256: string; size: number }[] }[];
   publications: { id: string; state: string; failure_code: string | null }[];
 };

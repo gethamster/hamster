@@ -1,5 +1,7 @@
 //! Per-login runner. The launch agent has the registration's origin and Keychain
 //! lookup id only. Every new process gets a fresh short-lived session.
+#[path = "job.rs"]
+mod job;
 use crate::key::MachineKey;
 use anyhow::{Context, Result, ensure};
 use reqwest::{StatusCode, Url, blocking::Client};
@@ -201,6 +203,7 @@ pub fn run(origin: &str, id: Uuid) -> Result<()> {
         .timeout(Duration::from_secs(15))
         .build()?;
     let key = MachineKey::load(id)?;
+    let mut jobs = job::Worker::default();
     let mut token = String::new();
     let mut last = SystemTime::now();
     let mut retry = 1;
@@ -213,7 +216,10 @@ pub fn run(origin: &str, id: Uuid) -> Result<()> {
             }
         }
         if !token.is_empty() {
-            let health = resources()?;
+            let mut health = resources()?;
+            if jobs.busy() {
+                health["free_slots"] = json!(0);
+            }
             let response = client
                 .post(format!("{origin}/api/v1/build-runners/heartbeat"))
                 .bearer_auth(&token)
@@ -223,6 +229,7 @@ pub fn run(origin: &str, id: Uuid) -> Result<()> {
                 break;
             }
             if !token.is_empty() {
+                jobs.heartbeat(&origin, id, &client, &token);
                 last = SystemTime::now();
                 retry = 1;
                 thread::sleep(Duration::from_secs(30));
