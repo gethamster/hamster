@@ -135,7 +135,8 @@ pub(super) struct Delivery {
     pub withdrawn: bool,
 }
 
-/// The conversation's deliveries from its creator that Studio did not refuse, newest first.
+/// The conversation's deliveries, from its starter and any participant (`readers`), that
+/// Studio did not refuse, newest first.
 /// A refused send never reached the agent, so it neither starts a turn nor hides the
 /// answer to an earlier one.
 #[derive(Debug, Default)]
@@ -200,7 +201,7 @@ impl Deliveries {
 }
 
 pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResult<Deliveries> {
-    let rows = sqlx::query("SELECT c.org_id,o.actor_id,o.operation_id,o.state,o.result->>'reason' IS NOT DISTINCT FROM 'cancelled' AS withdrawn,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
+    let rows = sqlx::query("SELECT c.org_id,o.actor_id,CASE WHEN c.thread_id IS NULL OR c.thread_id=c.org_id THEN c.creator_id ELSE o.actor_id END AS session_actor,o.operation_id,o.state,o.result->>'reason' IS NOT DISTINCT FROM 'cancelled' AS withdrawn,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
         .bind(conversation)
         .fetch_all(&state.pool)
         .await?;
@@ -220,12 +221,13 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
             eve: principal
                 .as_ref()
                 .map(|principal| {
+                    // Namespaced by the session's actor, keyed by the sender's message.
                     let actor: Uuid = row.get("actor_id");
                     crate::intelligence::presentation::eve_delivery(
                         principal,
                         row.get("org_id"),
                         conversation,
-                        actor,
+                        row.get("session_actor"),
                         &format!("{actor}:{operation}"),
                     )
                 })
@@ -391,7 +393,7 @@ pub(super) async fn facts(
            (SELECT recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS last_event, \
            (SELECT generation FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC, e.harness_index DESC LIMIT 1) AS event_generation, \
            (SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id) AS last_answer, \
-           (SELECT o.result FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state='rejected' AND o.result ? 'reason' ORDER BY o.updated_at DESC LIMIT 1) AS refusal, \
+           (SELECT o.result FROM backend_operations o WHERE o.org_id=c.org_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state='rejected' AND o.result ? 'reason' ORDER BY o.updated_at DESC LIMIT 1) AS refusal, \
            EXISTS(SELECT 1 FROM model_call_permits p WHERE p.conversation_id=c.id AND p.completion IS NULL AND p.deadline>now()) AS model_open, \
            (SELECT COALESCE(GREATEST(b.revoked_at, w.updated_at), now()) FROM team_workspace_bindings b LEFT JOIN team_workspaces w ON w.project_id=b.project_id \
               WHERE b.id=s.route_binding AND (w.project_id IS NULL OR w.sandbox_id IS DISTINCT FROM b.sandbox_id)) AS sandbox_replaced \

@@ -69,12 +69,16 @@ async fn thread_work(
     .fetch_one(&mut *conn)
     .await?)
 }
+/// Whether this is a call of a Chief conversation's turn, whose model is its sender's own
+/// choice: the starter's in their conversation, and a participant's in someone else's shared
+/// one (`conversations::readers`), so each turn runs on its sender's model access and never
+/// on another member's personal provider. Admission checked the sender may take the turn.
 async fn personal_chief(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
 ) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.application_id='system-agent' AND c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id))")
-        .bind(context.conversation_id).bind(context.organization_id).bind(context.actor_id).fetch_one(&mut *conn).await?)
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id))")
+        .bind(context.conversation_id).bind(context.organization_id).fetch_one(&mut *conn).await?)
 }
 
 /// Whether model calls go through the hosted transport (the broker) instead of credentials

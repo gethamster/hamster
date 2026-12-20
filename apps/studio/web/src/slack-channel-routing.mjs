@@ -3,6 +3,8 @@ export const MISSING_CHANNEL_LABEL = 'Saved channel the app is not in';
 export const SAVED_CHANNEL_LABEL = 'Saved channel';
 /** Project select value when the project follows the Default row. */
 export const DEFAULT_PROJECT_CHOICE = 'default';
+/** Hover and focus text for a restricted project's lock in the Work in Slack table. */
+export const PRIVATE_PROJECT_HINT = 'Private project, so its decisions skip the Default channel and stay off until you pick a private channel.';
 
 /** Formats a Slack channel option label with a leading `#` unless it is the fallback missing label. */
 export function formatChannelLabel(option) {
@@ -27,6 +29,12 @@ export function encodeProjectSelectValue(draft, defaultChannel) {
   if (normalized.mode === 'off') return 'off';
   if (normalized.mode === 'channel' && normalized.channel) return `channel:${normalized.channel}`;
   return DEFAULT_PROJECT_CHOICE;
+}
+
+/** Restricted projects never inherit Default for Decisions: no override shows Off, matching the server. */
+export function encodeRestrictedDecisionsSelectValue(draft) {
+  if (draft?.mode === 'channel' && draft.channel) return `channel:${draft.channel}`;
+  return 'off';
 }
 
 /** Decodes a project `<select>` value back into an override, or inherit when Default is chosen. */
@@ -64,10 +72,20 @@ export function projectOverridesFromResponse(items) {
   return map;
 }
 
-/** Builds the `projectChannels` PUT payload containing only explicit non-default overrides. */
-export function buildChannelRoutingOverrides(projects, projectDrafts, defaultChannel) {
+/** Builds the `projectChannels` PUT payload containing only explicit non-default overrides.
+ * Restricted projects keep a channel even when it matches Default, because they never inherit Default. */
+export function buildChannelRoutingOverrides(projects, projectDrafts, defaultChannel, restrictedIds) {
+  const restricted = restrictedIds instanceof Set ? restrictedIds : new Set(restrictedIds ?? []);
   return projects
     .map(project => {
+      if (restricted.has(project.id)) {
+        const draft = projectDrafts[project.id];
+        if (draft?.mode === 'channel' && draft.channel) {
+          return { projectId: project.id, mode: 'channel', channel: draft.channel };
+        }
+        if (draft?.mode === 'off') return { projectId: project.id, mode: 'off', channel: null };
+        return { projectId: project.id, mode: 'default', channel: null };
+      }
       const draft = normalizeProjectDraft(projectDrafts[project.id], defaultChannel);
       return {
         projectId: project.id,
@@ -87,6 +105,21 @@ export function applyProjectOverrideChange(currentDrafts, projectId, selectedVal
   const normalized = normalizeProjectDraft(nextDraft, defaultChannel);
   if (normalized.mode === 'default') delete copy[projectId];
   else copy[projectId] = normalized.mode === 'off' ? { mode: 'off', channel: '' } : normalized;
+  return copy;
+}
+
+/** Restricted Decisions Off clears the override: inherit already means Off for that project.
+ * A chosen channel stays even when it matches Default, because restricted projects never inherit Default. */
+export function applyRestrictedDecisionsOverrideChange(currentDrafts, projectId, selectedValue) {
+  const copy = { ...currentDrafts };
+  if (selectedValue === 'off' || selectedValue === DEFAULT_PROJECT_CHOICE) {
+    delete copy[projectId];
+    return copy;
+  }
+  if (typeof selectedValue === 'string' && selectedValue.startsWith('channel:')) {
+    copy[projectId] = { mode: 'channel', channel: selectedValue.slice('channel:'.length) };
+    return copy;
+  }
   return copy;
 }
 
