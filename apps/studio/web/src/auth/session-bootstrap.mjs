@@ -1,4 +1,4 @@
-const NON_SESSION_PATHS = new Set(["/agent-consent", "/git-device"]);
+const NON_SESSION_PATHS = new Set(["/agent-consent", "/git-device", "/build-runner"]);
 const STANDALONE_HASH_PARAMS = ["document", "decision", "chatLink"];
 const STANDALONE_AUTH_SEARCH_PARAMS = ["identityError", "authRequest", "mfa"];
 const STANDALONE_LINK_HASH = /(?:^#|&)(?:invite|reset|join)=/;

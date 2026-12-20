@@ -15,7 +15,7 @@ use std::{
 };
 use uuid::Uuid;
 
-fn https(origin: &str) -> Result<String> {
+pub(crate) fn https(origin: &str) -> Result<String> {
     let url = Url::parse(origin)?;
     ensure!(
         url.scheme() == "https"

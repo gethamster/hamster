@@ -126,7 +126,7 @@ pub(super) async fn middleware(request: Request, next: Next) -> Response {
     )
     .await
 }
-pub(crate) async fn registration(request: Request, next: Next) -> Response {
+pub async fn registration(request: Request, next: Next) -> Response {
     limit(
         request,
         next,
