@@ -94,9 +94,9 @@ pub(super) async fn lease(
 pub(crate) struct ServiceScope {
     pub(crate) project: Uuid,
     pub(crate) org: Uuid,
-    pub(super) credentials_project: Uuid,
+    pub(crate) credentials_project: Uuid,
     pub(super) repository_id: Option<String>,
-    pub(super) preparation: bool,
+    pub(crate) preparation: bool,
 }
 
 pub(super) async fn authorize_service(
@@ -154,6 +154,8 @@ pub(super) struct ApprovalRequest {
     branch: String,
     commit_sha: String,
     tree_sha: String,
+    #[serde(default)]
+    registered_runner: bool,
 }
 
 /// A branch push alone is not a Source approval.
@@ -179,9 +181,48 @@ pub(super) async fn approval(
     {
         return Err(AppError::Forbidden);
     }
-    let approved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_merged_revisions WHERE project_id IN ($1,$6) AND provider='our_git' AND repository_id=$2 AND branch_ref=$3 AND commit_sha=$4 AND tree_sha=$5)")
-        .bind(scope.project).bind(input.repository_id).bind(format!("refs/heads/{}",input.branch))
-        .bind(input.commit_sha).bind(input.tree_sha).bind(scope.credentials_project)
-        .fetch_one(&state.pool).await?;
+    let approved = accepted(
+        &state.pool,
+        scope.project,
+        scope.credentials_project,
+        &input.repository_id,
+        &format!("refs/heads/{}", input.branch),
+        &input.commit_sha,
+        &input.tree_sha,
+        input.registered_runner,
+    )
+    .await?;
     Ok(Json(json!({"approved":approved})))
+}
+
+/// A mirrored or imported revision can be on the release branch without a
+/// reviewed Our Git submission. Only the latter may run on a registered Mac.
+pub(crate) async fn accepted(
+    pool: &sqlx::PgPool,
+    project: Uuid,
+    credentials_project: Uuid,
+    repository: &str,
+    branch: &str,
+    commit: &str,
+    tree: &str,
+    registered: bool,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM source_merged_revisions m
+        WHERE m.project_id IN ($1,$2) AND m.provider='our_git' AND m.repository_id=$3
+        AND m.branch_ref=$4 AND m.commit_sha=$5 AND m.tree_sha=$6
+        AND (NOT $7 OR EXISTS (SELECT FROM source_submissions s
+            WHERE s.project_id=m.project_id AND s.repository_id::text=m.repository_id
+              AND m.approval_reference='our_git:'||s.id::text AND s.state='merged'
+              AND s.approved_by IS NOT NULL AND s.merge_sha=m.commit_sha)))",
+    )
+    .bind(project)
+    .bind(credentials_project)
+    .bind(repository)
+    .bind(branch)
+    .bind(commit)
+    .bind(tree)
+    .bind(registered)
+    .fetch_one(pool)
+    .await?)
 }

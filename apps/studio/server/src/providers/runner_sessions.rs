@@ -268,7 +268,7 @@ async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn revoke_runner(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> AppResult<()> {
+pub(super) async fn revoke_runner(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> AppResult<()> {
     let changed = sqlx::query(
         "UPDATE build_runners SET state='revoked', revoked_at=coalesce(revoked_at,now())
         WHERE id=$1 AND tenant_id=$2",
@@ -280,6 +280,10 @@ async fn revoke_runner(tx: &mut Transaction<'_, Postgres>, id: Uuid) -> AppResul
     if changed.rows_affected() != 1 {
         return Err(AppError::NotFound);
     }
+    sqlx::query("UPDATE build_runner_jobs SET cancelled=true WHERE runner_id=$1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
     sqlx::query("DELETE FROM build_runner_challenges WHERE runner_id=$1")
         .bind(id)
         .execute(&mut **tx)
