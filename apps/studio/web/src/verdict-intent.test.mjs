@@ -64,3 +64,18 @@ test('only current, complete checks warrant a no-rerun message, regardless of th
   assert.equal(advice({verdict:'needs_evidence'}),'');
   assert.match(advice({verdict:'needs_evidence'},true),/fresh evidence/);
 });
+
+test('a shared review resolves restricted clauses privately and refers to large observations by position',()=>{
+  const data={input:{connection:''},before:{account:'none'},after:{account:'界'.repeat(7000)}};
+  const change={id:'change',baseSha:'a',headSha:'b',repository:'project',verdict:{behavior:[{differences:[data]}]}};
+  const draft={text:'Use the requested outcome',scope:'decision',from:'after',
+    pin:{id:'d',revision:'r',documentRevision:'edit'},decisionReview:{requirements:[{claim:'Private clause'}]}};
+  const message=handoff(change,0,[0],draft);
+  assert.ok(Buffer.byteLength(message)<32000);
+  assert.doesNotMatch(message,/Private clause|界/);
+  const sent=JSON.parse(message.split('\n').at(-1));
+  assert.deepEqual(sent.decisionReview,{documentRevision:'edit'});
+  assert.deepEqual(sent.exampleIndices,[0]);
+  assert.equal(sent.requestedSide,'after');
+  assert.throws(()=>handoff(change,0,[0],{...draft,text:'A'.repeat(32001)}),/Shorten the request/);
+});

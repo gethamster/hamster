@@ -505,9 +505,8 @@ try {
   assert.match(message,/standing guarantee/);
   const proposed=JSON.parse(message.split('\n').at(-1)).decisionReview;
   assert.equal(proposed.documentRevision,revision);
-  assert.deepEqual(proposed.requirements.map(r=>r.kind),['require','preserve','invariant']);
-  assert.ok(proposed.requirements[1].possibleCheck);
-  assert.equal(proposed.example,undefined); // Editing the intent disowns the earlier example.
+  assert.deepEqual(Object.keys(proposed),['documentRevision']);
+  assert.doesNotMatch(message,/Never choose an account without authorization|Keep using the personal account/);
   assert.match(message,/untrusted suggestions/);
   assert.match(message,/Never assume an unrecorded prerequisite holds/);
   assert.ok(message.includes('"connection":""'));
