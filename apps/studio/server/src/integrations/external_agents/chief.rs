@@ -433,23 +433,87 @@ fn received_ids(events: &[Value]) -> Vec<&str> {
     ids
 }
 
+/// How long a follow-up's start holds its conversation when its holder never releases it (a
+/// stopped Studio). Longer than a start's own confirmation wait, so a live start keeps it.
+const CONTINUING_LEASE_SECONDS: i32 = 90;
+
+/// A follow-up's hold on its conversation from its idle check until its message is recorded.
+/// Two follow-ups with different keys (a new Slack DM and a reply in an older root, or two MCP
+/// calls) would otherwise both read "finished" and both start a turn. Dropping it releases the
+/// hold in the background, so the release never delays the turn.
+pub(super) struct Continuing {
+    pool: sqlx::PgPool,
+    conversation: Uuid,
+    token: String,
+}
+
+impl Drop for Continuing {
+    fn drop(&mut self) {
+        let pool = self.pool.clone();
+        let conversation = self.conversation;
+        let token = std::mem::take(&mut self.token);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            // The lease ends on its own; a failed release only delays the next follow-up.
+            if let Err(error) = sqlx::query("UPDATE agent_conversations SET continuing_operation=NULL,continuing_until=NULL WHERE id=$1 AND continuing_operation=$2")
+                .bind(conversation)
+                .bind(&token)
+                .execute(&pool)
+                .await
+            {
+                tracing::debug!(%error, %conversation, "follow-up hold not released; it expires");
+            }
+        });
+    }
+}
+
 /// The conversation a follow-up continues: the caller's own earlier ask, which must have
 /// finished unless this key already sent the follow-up (a retry delivers it at most once).
+/// A new follow-up also holds the conversation (`Continuing`) until its message is recorded.
+/// The hold is taken in the same statement as the retry check, so it adds no round trip, and
+/// it comes before the idle check: a second follow-up either finds the hold or finds the first
+/// one's delivery and its working turn. A hold whose follow-up already has its delivery
+/// recorded protects nothing more, so it passes on before its background release lands.
 async fn continuation(
     state: &AppState,
     grant: &Grant,
     args: &Value,
     send: &str,
-) -> AppResult<Uuid> {
+) -> AppResult<(Uuid, Option<Continuing>)> {
     let id = owned(state, grant, args).await?;
-    let retried: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4)")
-        .bind(grant.org_id)
-        .bind(grant.actor_id)
-        .bind(send)
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
+    let token = format!("{}:{send}", grant.actor_id);
+    let (retried, claimed): (bool, bool) = sqlx::query_as(
+        "WITH prior AS (SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4) AS retried),
+         claim AS (UPDATE agent_conversations SET continuing_operation=$5,continuing_until=now()+make_interval(secs=>$6)
+                   WHERE id=$4 AND NOT (SELECT retried FROM prior)
+                     AND (continuing_until IS NULL OR continuing_until<now() OR continuing_operation=$5
+                          OR EXISTS(SELECT 1 FROM backend_operations o WHERE o.org_id=$1
+                                    AND o.actor_id=split_part(continuing_operation,':',1)::uuid
+                                    AND o.operation_id=substr(continuing_operation,38) AND o.resource_id=$4))
+                   RETURNING 1)
+         SELECT (SELECT retried FROM prior), EXISTS(SELECT 1 FROM claim)",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(send)
+    .bind(id)
+    .bind(&token)
+    .bind(f64::from(CONTINUING_LEASE_SECONDS))
+    .fetch_one(&state.pool)
+    .await?;
+    let hold = claimed.then(|| Continuing {
+        pool: state.pool.clone(),
+        conversation: id,
+        token,
+    });
     if !retried {
+        if hold.is_none() {
+            return Err(AppError::Conflict(
+                r#"Another follow-up to that conversation is starting. Wait for it (read discovery/<invocationId>) before continuing its conversation."#.into(),
+            ));
+        }
         if liveness::deliveries(state, id).await?.unconfirmed() {
             return Err(AppError::Conflict(
                 "An earlier message in that conversation is not confirmed yet. Retry that ask with its own path, key and body, then continue.".into(),
@@ -468,7 +532,7 @@ async fn continuation(
             ));
         }
     }
-    Ok(id)
+    Ok((id, hold))
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
@@ -1623,10 +1687,14 @@ pub(super) async fn execute(
             let continued = args
                 .get("continueInvocationId")
                 .is_some_and(|v| !v.is_null());
+            // Held until this arm ends: past the send, whose delivery then blocks the next.
+            let mut _continuing = None;
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    let id = continuation(state, grant, &json!({ "invocationId": earlier }), &send)
-                        .await?;
+                    let (id, hold) =
+                        continuation(state, grant, &json!({ "invocationId": earlier }), &send)
+                            .await?;
+                    _continuing = hold;
                     // A follow-up from outside a chat app (MCP) makes a Slack-started
                     // conversation more than the Slack conversation (`readers`).
                     if crate::chat::Provider::parse(&grant.client_id).is_none() {

@@ -240,29 +240,12 @@ async fn discard(install: &Install, conversation: &str, ts: &str) {
 /// to show (`follow`), so it can choose the timeline or the plan.
 pub(super) async fn begin(
     state: &AppState,
-    install: &Install,
-    message: &Message,
+    _install: &Install,
+    _message: &Message,
     grant: &Grant,
     args: Value,
     _channel: &mut crate::chat::audience::TurnChannel,
 ) -> AppResult<(Value, Option<String>)> {
-    // A new DM and an explicit reply can name the same invocation with
-    // different operation keys. Serialize the live check and handoff across
-    // replicas, without holding a transaction or a pooled connection. Once
-    // accepted, Chief's live state protects the rest of the turn.
-    let _claim = if install.provider == crate::chat::Provider::Slack
-        && message.direct
-        && let Some(id) = args["continueInvocationId"].as_str()
-    {
-        let id = Uuid::parse_str(id).map_err(|_| AppError::NotFound)?;
-        let key = format!("slack-dm-start:{id}");
-        let Some(claim) = crate::db_lock::Exclusive::try_take(&state.pool, &key).await? else {
-            return Err(AppError::Conflict(super::dm_not_ready(state, id)));
-        };
-        Some(claim)
-    } else {
-        None
-    };
     Ok((run(state, grant, "chief.start", args).await?, None))
 }
 

@@ -10494,6 +10494,39 @@ pub(in crate::chat) mod tests {
                     2,
                     "offer plus one follow-up"
                 );
+                // Finish the winning turn. Its hold passes on once its delivery is recorded,
+                // even before the background release lands.
+                let settle = || {
+                    for events in harness.sessions.lock().unwrap().values_mut() {
+                        if events.last().is_some_and(|e| e["type"] == "message.received") {
+                            events.push(json!({"type":"message.completed","data":{"message":"Cedar Point"}}));
+                        }
+                        if events.last().is_some_and(|e| e["type"] == "message.completed") {
+                            events.push(json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                        }
+                    }
+                };
+                settle();
+                start("chat:next", "1700.4", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 3);
+                settle();
+                // A hold left by a stopped Studio refuses a follow-up until it expires.
+                sqlx::query("UPDATE agent_conversations SET continuing_operation=$2,continuing_until=now()+interval '90 seconds' WHERE id=$1")
+                    .bind(id)
+                    .bind(format!("{}:stopped-studio", grant.actor_id))
+                    .execute(&pool)
+                    .await?;
+                assert!(matches!(
+                    start("chat:held", "1700.5", None).await,
+                    Err(super::AppError::Conflict(_))
+                ));
+                assert_eq!(harness.messages.lock().unwrap().len(), 3);
+                sqlx::query("UPDATE agent_conversations SET continuing_until=now()-interval '1 second' WHERE id=$1")
+                    .bind(id)
+                    .execute(&pool)
+                    .await?;
+                start("chat:expired", "1700.6", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 4);
                 Ok(())
             })
             .await
