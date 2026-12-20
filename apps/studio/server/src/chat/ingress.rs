@@ -690,6 +690,25 @@ mod tests {
     }
 
     #[test]
+    fn bot_join_is_the_intro_occasion_and_a_mention_is_not() {
+        let join = serde_json::json!({
+            "event": {"type":"member_joined_channel","user":"UBOT","channel":"C1"}
+        });
+        let mention = serde_json::json!({
+            "event": {"type":"app_mention","user":"U1","channel":"C1","ts":"1.3","text":"<@UBOT> hi"}
+        });
+        assert_eq!(
+            crate::chat::slack::bot_joined_channel(&join, "UBOT"),
+            Some("C1")
+        );
+        assert_eq!(
+            crate::chat::slack::bot_joined_channel(&mention, "UBOT"),
+            None
+        );
+        assert!(crate::chat::slack::ambient_message(&mention, "UBOT").is_none());
+    }
+
+    #[test]
     fn request_url_names_provider_and_organization() {
         assert_eq!(
             super::request_url(

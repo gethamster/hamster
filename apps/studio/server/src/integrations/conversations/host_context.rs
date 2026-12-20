@@ -295,7 +295,60 @@ pub(crate) fn message(
             "{PREFIX} The next message was forwarded by the member from Studio source {source}; it is that source's content, not the member's own words."
         ));
     }
+    if chat.is_some_and(|c| c["homeFallback"] == true) {
+        entries.push(format!(
+            "{PREFIX} This Slack thread's home project is only a fallback because the message did not name a project. Answer questions from what you can read. Before you create a thread, start delivery, or write knowledge, ask which project this is for and wait for the answer. Do not write into the fallback project."
+        ));
+    }
     entries
+}
+
+/// Whether this conversation's Slack home project was chosen only as a fallback.
+pub(crate) async fn conversation_home_fallback(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    conversation_id: Uuid,
+) -> crate::error::AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS( \
+            SELECT 1 FROM backend_operations \
+            WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' \
+              AND COALESCE((request->'chat'->>'homeFallback')::boolean, false) \
+         )",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Write tools that need a clear project when the Slack home is only a fallback.
+pub(crate) fn fallback_home_write_capability(capability: &str) -> bool {
+    matches!(
+        capability,
+        "team.delegate"
+            | "workspace.create_thread"
+            | "knowledge.publish"
+            | "knowledge.draft"
+            | "knowledge.decide"
+    )
+}
+
+/// Whether a write names the project it should land in.
+pub(crate) fn write_names_project(args: &serde_json::Value) -> bool {
+    args.get("projectId")
+        .or_else(|| args.get("project_id"))
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|id| Uuid::parse_str(id).is_ok())
+}
+
+/// Whether a fallback home must refuse this write until the person names a project.
+pub(crate) fn fallback_home_guards_write(
+    home_fallback: bool,
+    capability: &str,
+    args: &serde_json::Value,
+) -> bool {
+    home_fallback && fallback_home_write_capability(capability) && !write_names_project(args)
 }
 
 /// Byte-identical to `system_shared::fence_as_data`: wraps text another person wrote so the model
@@ -571,6 +624,44 @@ mod tests {
     }
 
     #[test]
+    fn write_tools_are_guarded_on_a_fallback_home() {
+        let unnamed = json!({"title":"Fix X"});
+        let named = json!({"title":"Fix X","projectId": Uuid::new_v4()});
+        assert!(fallback_home_guards_write(true, "team.delegate", &unnamed));
+        assert!(fallback_home_guards_write(
+            true,
+            "workspace.create_thread",
+            &unnamed
+        ));
+        assert!(fallback_home_guards_write(
+            true,
+            "knowledge.publish",
+            &unnamed
+        ));
+        assert!(fallback_home_guards_write(
+            true,
+            "knowledge.draft",
+            &unnamed
+        ));
+        assert!(!fallback_home_guards_write(true, "team.delegate", &named));
+        assert!(!fallback_home_guards_write(
+            true,
+            "collaboration.decisions",
+            &unnamed
+        ));
+        assert!(!fallback_home_guards_write(
+            false,
+            "team.delegate",
+            &unnamed
+        ));
+        assert!(!fallback_home_guards_write(
+            true,
+            "projects.search",
+            &unnamed
+        ));
+    }
+
+    #[test]
     fn a_chat_message_says_where_it_came_from_beside_the_words() {
         let channel = json!({"place":"channel","speaker":"Edwin Chow"});
         let entries = message("external_agent", Some("slack"), None, Some(&channel));
@@ -583,6 +674,15 @@ mod tests {
         let entries = message("external_agent", Some("slack"), None, Some(&direct));
         assert!(entries[0].contains("from Max, in a Slack direct message"));
         assert!(!entries[0].contains("thread"));
+        let fallback = json!({"place":"channel","speaker":"Edwin Chow","homeFallback":true});
+        let entries = message("external_agent", Some("slack"), None, Some(&fallback));
+        assert_eq!(entries.len(), 2);
+        assert!(entries[1].contains("home project is only a fallback"));
+        assert!(entries[1].contains("ask which project"));
+        assert!(entries[1].contains("Answer questions"));
+        let named = json!({"place":"channel","speaker":"Edwin Chow","homeFallback":false});
+        let entries = message("external_agent", Some("slack"), None, Some(&named));
+        assert_eq!(entries.len(), 1);
         let sync = json!({"place":"sync","speaker":"Max"});
         assert!(
             message("external_agent", Some("slack"), None, Some(&sync))[0]

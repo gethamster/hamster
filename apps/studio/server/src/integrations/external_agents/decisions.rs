@@ -33,7 +33,144 @@ pub(crate) async fn read_native(
     context: &crate::intelligence::ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
-    overview(state, Viewer::Native(context), args).await
+    let Some(_) = context.conversation_id else {
+        return overview(state, Viewer::Native(context), args).await;
+    };
+    let allowed = crate::intelligence::projects::AllowedProjects::load(state, context).await?;
+    match allowed.projects() {
+        [] => overview(state, Viewer::Native(context), args).await,
+        [only] => {
+            let mut scoped = context.clone();
+            scoped.project_id = Some(only.id);
+            overview(state, Viewer::Native(&scoped), args).await
+        }
+        _ => span_readable_projects(state, context, &allowed, args).await,
+    }
+}
+
+/// Outstanding decisions across every project this conversation may read, under the same
+/// audience rules as `projects.search`.
+async fn span_readable_projects(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    allowed: &crate::intelligence::projects::AllowedProjects,
+    args: &Value,
+) -> AppResult<Value> {
+    let query: Query = serde_json::from_value(args.clone()).map_err(|_| {
+        AppError::Invalid("Provide an optional group, limit, offset and snapshot.".into())
+    })?;
+    let names = ["mine", "waitingOnOthers", "recent"];
+    if query.group.as_deref().is_some_and(|g| !names.contains(&g))
+        || (query.offset > 0 && (query.group.is_none() || query.snapshot.is_none()))
+    {
+        return Err(AppError::Invalid(
+            "Use a returned nextRead to continue a decision group.".into(),
+        ));
+    }
+    let detail = compact::Detail::resolve(query.detail.as_deref(), true)
+        .ok_or_else(|| AppError::Invalid("Use detail summary or full.".into()))?;
+    let limit = query.limit.unwrap_or(detail.default_limit()).clamp(1, 100);
+    let collect = json!({
+        "detail": query.detail.clone().unwrap_or_else(|| "summary".into()),
+        "q": query.q,
+        "limit": 100,
+    });
+    let mut groups: BTreeMap<&str, Vec<Value>> =
+        names.into_iter().map(|name| (name, vec![])).collect();
+    let mut unavailable = Vec::new();
+    for project in allowed.projects() {
+        let mut scoped = context.clone();
+        scoped.project_id = Some(project.id);
+        let page = overview(state, Viewer::Native(&scoped), &collect).await?;
+        for name in names {
+            if let Some(items) = page[name]["items"].as_array() {
+                groups
+                    .get_mut(name)
+                    .expect("known group")
+                    .extend(items.iter().cloned());
+            }
+        }
+        if let Some(items) = page["unavailable"].as_array() {
+            unavailable.extend(items.iter().cloned());
+        }
+    }
+    for (name, items) in &mut groups {
+        items.sort_by(|a, b| {
+            if *name == "recent" {
+                b["at"]
+                    .as_str()
+                    .cmp(&a["at"].as_str())
+                    .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+            } else {
+                a["id"].as_str().cmp(&b["id"].as_str())
+            }
+        });
+    }
+    let snapshot = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&json!({"groups": groups, "unavailable": unavailable}))
+                .map_err(anyhow::Error::from)?
+        )
+    );
+    if query
+        .snapshot
+        .as_ref()
+        .is_some_and(|prior| prior != &snapshot)
+    {
+        return Err(AppError::Conflict(
+            "Decisions changed while paging. Read decisions again for the current groups.".into(),
+        ));
+    }
+    let mut result = json!({
+        "snapshot": snapshot,
+        "observedAt": chrono::Utc::now(),
+        "limit": limit,
+        "complete": unavailable.is_empty(),
+        "unavailable": unavailable,
+        "detail": "summary",
+        "guidance": compact::GUIDANCE,
+    });
+    if detail == compact::Detail::Full {
+        result["detail"] = json!("full");
+    }
+    let also: String = [
+        ("detail", query.detail.as_deref()),
+        ("q", query.q.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some(format!("&{name}={}", compact::encode(value?))))
+    .collect();
+    for name in names {
+        if query
+            .group
+            .as_deref()
+            .is_some_and(|selected| selected != name)
+        {
+            continue;
+        }
+        let items = groups.get(name).cloned().unwrap_or_default();
+        let offset = if query.group.is_some() {
+            query.offset
+        } else {
+            0
+        };
+        let total = items.len();
+        let page_items: Vec<Value> = items.into_iter().skip(offset).take(limit).collect();
+        let next = offset.saturating_add(limit);
+        result[name] = json!({
+            "items": page_items,
+            "total": total,
+            "offset": offset,
+            "complete": name == "recent" || unavailable.is_empty(),
+            "nextRead": if next < total {
+                call("read", format!("decisions?group={name}&offset={next}&limit={limit}&snapshot={snapshot}{also}"))
+            } else {
+                Value::Null
+            }
+        });
+    }
+    Ok(result)
 }
 
 pub(super) enum Viewer<'a> {
@@ -285,6 +422,17 @@ pub(super) async fn overview(
                 a["id"].as_str().cmp(&b["id"].as_str())
             }
         });
+        let project_name: Option<String> =
+            sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND archived_at IS NULL")
+                .bind(project)
+                .fetch_optional(&state.pool)
+                .await?;
+        for item in items.iter_mut() {
+            item["projectId"] = json!(project);
+            if let Some(name) = &project_name {
+                item["project"] = json!(name);
+            }
+        }
     }
     if json!(crate::knowledge_files::head(state, project).await?) != revision {
         return Err(AppError::Conflict(

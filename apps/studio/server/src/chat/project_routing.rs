@@ -735,23 +735,6 @@ pub(crate) async fn resolve_for_message(
     ))
 }
 
-/// The private reply when a message does not make its project clear. Asks no longer send this:
-/// they fall back to the first readable project. Kept for the copy tests and any leftover caller.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn ask_project_text(names: &[String], direct: bool) -> String {
-    let example = names.first().map(String::as_str).unwrap_or("Platform");
-    let mut text = format!(
-        "Which project is this about? You can read {}. Send your message again with the project name, for example \"in {example}, ...\".",
-        listed_projects(names)
-    );
-    if direct {
-        text.push_str(&format!(
-            " To use one project for your direct messages, run `/hamster project {example}`."
-        ));
-    }
-    text
-}
-
 /// The private reply when a card button has no project of its own and the member has not chosen
 /// one: a click has no message to send again, so it names the command and the button.
 pub(crate) fn ask_project_for_click_text(names: &[String]) -> String {
@@ -764,11 +747,7 @@ pub(crate) fn ask_project_for_click_text(names: &[String]) -> String {
 /// Up to ten project names in bold, then how many more.
 fn listed_projects(names: &[String]) -> String {
     const LISTED: usize = 10;
-    let mut listed: Vec<String> = names
-        .iter()
-        .take(LISTED)
-        .map(|n| format!("*{n}*"))
-        .collect();
+    let mut listed: Vec<String> = names.iter().take(LISTED).map(|n| format!("*{n}*")).collect();
     if names.len() > LISTED {
         listed.push(format!("{} more", names.len() - LISTED));
     }
@@ -778,10 +757,7 @@ fn listed_projects(names: &[String]) -> String {
 /// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
 /// then alphabetically by name, at most [`FOOTER_MAX_PROJECTS`] names then `+N`). No cited project
 /// means the reply used no project data (small talk, a greeting), so it gets no footer.
-pub(crate) fn format_project_cue(
-    home_project_id: Uuid,
-    cited: &[(Uuid, String)],
-) -> Option<String> {
+pub(crate) fn format_project_cue(home_project_id: Uuid, cited: &[(Uuid, String)]) -> Option<String> {
     let mut unique: Vec<(Uuid, String)> = Vec::new();
     for (id, name) in cited {
         let trimmed = name.trim();
@@ -905,7 +881,8 @@ const PROJECT_READ_TOOLS: &[&str] = &[
 ];
 
 /// Searches every project the conversation can search: with no hits it read no project.
-const CROSS_PROJECT_TOOLS: &[&str] = &["search"];
+/// `decisions_list` likewise spans every project the asker can read.
+const CROSS_PROJECT_TOOLS: &[&str] = &["search", "decisions_list"];
 
 /// One successful tool result of this turn.
 #[derive(Debug, Default)]
@@ -1000,8 +977,8 @@ async fn turn_tool_reads(
                 project_refs(input, &mut projects);
             }
             // Listing the projects themselves reads no project's data.
-            let lists_projects =
-                tool == "context" && input.is_some_and(|input| input["kind"] == "projects");
+            let lists_projects = tool == "context"
+                && input.is_some_and(|input| input["kind"] == "projects");
             ToolRead {
                 project_read: PROJECT_READ_TOOLS.contains(&tool) && !lists_projects,
                 cross_project: CROSS_PROJECT_TOOLS.contains(&tool),
@@ -1018,8 +995,9 @@ async fn turn_tool_reads(
 ///    tool call of this turn returned ([`turn_tool_reads`]) with projects of any Studio threads,
 ///    knowledge docs, or projects linked in `result`. A project read ([`PROJECT_READ_TOOLS`])
 ///    whose successful result names no recorded source counts the project its input or result
-///    names, else `home_project_id`, the project the turn ran in; a cross-project search counts
-///    none.
+///    names, else `home_project_id`, the project the turn ran in; a cross-project search or
+///    decisions list counts none. When the home project was only a fallback and nothing was
+///    cited, the reply gets no footer.
 /// A reply that only names a project, with no tool read or link in this turn (small talk,
 /// "thanks!"), gets no footer.
 #[allow(clippy::too_many_arguments)]
@@ -1077,19 +1055,23 @@ pub(crate) async fn cited_project_cue_for_reply(
     }
     // A project read that names no recorded source read the project it names, else the
     // turn's project; a cross-project search with no recorded hit read none.
+    let home_was_fallback =
+        crate::integrations::conversations::host_context::conversation_home_fallback(
+            &state.pool,
+            org_id,
+            conversation_id,
+        )
+        .await
+        .unwrap_or(false);
     for read in tool_reads.iter().filter(|read| read.project_read) {
-        if read
-            .ids
-            .iter()
-            .any(|id| current.iter().any(|(source, _)| source == id))
-        {
+        if read.ids.iter().any(|id| current.iter().any(|(source, _)| source == id)) {
             continue;
         }
         if !read.projects.is_empty() {
             for id in &read.projects {
                 push_readable(*id, &mut cited);
             }
-        } else if !read.cross_project {
+        } else if !read.cross_project && !home_was_fallback {
             push_readable(home_project_id, &mut cited);
         }
     }
@@ -1160,7 +1142,15 @@ pub(crate) async fn resolve_for_ambient(
         "channel": conversation_id,
         "tier": "ambient_project_routing",
     });
-    match call_jev(state, org_id, prompt_state, questions, attribution).await {
+    match call_jev(
+        state,
+        org_id,
+        prompt_state,
+        questions,
+        attribution,
+    )
+    .await
+    {
         Ok(call) => {
             match decide_from_answers(&call.decision.answers, &candidates) {
                 RouteOutcome::Routed { project_id, .. } => Ok(Some(project_id)),
@@ -1518,21 +1508,6 @@ mod tests {
             "Which project is this for? You can read *Atlas*, *knowledge*. Run `/hamster project <name>`, then press the button again."
         );
         assert!(!ask_project_for_click_text(&names).contains("Send your message again"));
-    }
-
-    #[test]
-    fn ask_project_text_names_only_the_given_projects_and_how_to_answer() {
-        let names: Vec<String> = ["Alpha", "Beta"].iter().map(|n| (*n).to_owned()).collect();
-        let dm = ask_project_text(&names, true);
-        assert!(dm.contains("*Alpha*, *Beta*"), "{dm}");
-        assert!(dm.contains("\"in Alpha, ...\""), "{dm}");
-        assert!(dm.contains("`/hamster project Alpha`"), "{dm}");
-        let channel = ask_project_text(&names, false);
-        assert!(!channel.contains("/hamster project"), "{channel}");
-        let many: Vec<String> = (0..12).map(|i| format!("P{i:02}")).collect();
-        let listed = ask_project_text(&many, false);
-        assert!(listed.contains("*P09*, 2 more"), "{listed}");
-        assert!(!listed.contains("P10"), "{listed}");
     }
 
     #[test]

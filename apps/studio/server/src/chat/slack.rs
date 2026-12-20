@@ -4083,6 +4083,17 @@ mod tests {
     }
 
     #[test]
+    fn bot_join_posts_the_intro_and_a_mention_does_not() {
+        let join = json!({"event":{"type":"member_joined_channel","user":"UBOT","channel":"C1"}});
+        let mention = json!({"event":{"type":"app_mention","user":"U1","channel":"C1","ts":"1.3","text":"<@UBOT> hi"}});
+        let mention_copy = json!({"event":{"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"1.3","text":"<@UBOT> hi"}});
+        assert_eq!(bot_joined_channel(&join, "UBOT"), Some("C1"));
+        assert_eq!(bot_joined_channel(&mention, "UBOT"), None);
+        assert!(ambient_message(&mention, "UBOT").is_none());
+        assert!(ambient_message(&mention_copy, "UBOT").is_none());
+    }
+
+    #[test]
     fn ambient_captures_file_share_events_including_image_only_messages() {
         let read = |event: Value| ambient_message(&json!({ "event": event }), "UBOT");
 

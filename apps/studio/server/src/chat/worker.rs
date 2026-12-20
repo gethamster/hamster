@@ -2506,8 +2506,20 @@ pub(super) async fn route_chief_turn(
     } else {
         None
     };
-    let project = if let Some(pinned) = renamed_project.or(pinned_project) {
-        pinned
+    let (project, home_fallback) = if let Some(pinned) = renamed_project.or(pinned_project) {
+        let fallback = if renamed_project.is_some() {
+            false
+        } else if let Some(row) = ask.as_ref() {
+            crate::integrations::conversations::host_context::conversation_home_fallback(
+                &state.pool,
+                active.org_id,
+                row.get("invocation_id"),
+            )
+            .await?
+        } else {
+            false
+        };
+        (pinned, fallback)
     } else {
         let external = !message.direct
             && turn_channel
@@ -2533,7 +2545,10 @@ pub(super) async fn route_chief_turn(
         )
         .await?
         {
-            super::project_routing::RouteOutcome::Routed { project_id, .. } => project_id,
+            super::project_routing::RouteOutcome::Routed { project_id, reason } => (
+                project_id,
+                matches!(reason, super::project_routing::RouteReason::Fallback),
+            ),
             super::project_routing::RouteOutcome::ChannelAccessDenied => {
                 tell(
                     install,
@@ -2544,7 +2559,7 @@ pub(super) async fn route_chief_turn(
                 return Ok(false);
             }
             super::project_routing::RouteOutcome::AskProject(_) => {
-                // An ask never prompts which project: home is the first readable active project.
+                // resolve_for_message never asks; keep the first-readable fallback if it did.
                 let readable = super::project_routing::readable_rows(
                     state,
                     active.actor_id,
@@ -2561,7 +2576,7 @@ pub(super) async fn route_chief_turn(
                     .await?;
                     return Ok(false);
                 };
-                first.id
+                (first.id, readable.len() > 1)
             }
             super::project_routing::RouteOutcome::NoReadableProject => {
                 tell(
@@ -2609,11 +2624,12 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
-                chat,
+                mut chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, earlier).await?
             else {
                 return Ok(false);
             };
+            mark_chat_home_fallback(&mut chat, home_fallback);
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2702,11 +2718,12 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
-                chat,
+                mut chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
             };
+            mark_chat_home_fallback(&mut chat, home_fallback);
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2783,6 +2800,12 @@ enum PreparedChief {
         /// Where the message came from and who sent it (`addressee::origin`).
         chat: Value,
     },
+}
+
+fn mark_chat_home_fallback(chat: &mut Value, fallback: bool) {
+    if let Some(object) = chat.as_object_mut() {
+        object.insert("homeFallback".into(), json!(fallback));
+    }
 }
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
@@ -3305,11 +3328,19 @@ async fn continue_ask(
     let PreparedChief::Send {
         text,
         media_ids,
-        chat,
+        mut chat,
     } = prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
     else {
         return Ok(false);
     };
+    let home_fallback =
+        crate::integrations::conversations::host_context::conversation_home_fallback(
+            &state.pool,
+            grant.org_id,
+            earlier,
+        )
+        .await?;
+    mark_chat_home_fallback(&mut chat, home_fallback);
     let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier, "chat": chat});
     if !media_ids.is_empty() {
         args["mediaIds"] = json!(media_ids);

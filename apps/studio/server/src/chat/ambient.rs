@@ -24,7 +24,8 @@
 //!
 //! A message that is not English (`language`) is dropped before it is stored. The one-time
 //! channel notice posts when the bot first joins a channel (`notice`), never as a reply to a
-//! mention and never when the channel already has an intro.
+//! mention and never when the channel already has an intro. A failed join post is tried again
+//! on the next kept event when no notice row exists.
 //!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
@@ -111,7 +112,10 @@ pub(crate) async fn buffer(
         return Ok(());
     }
     let text: String = message.text.chars().take(40_000).collect();
-    keep(&state.pool, install, event_id, &message, &ts, &text).await?;
+    if keep(&state.pool, install, event_id, &message, &ts, &text).await? {
+        // A failed join intro left no notice row; the next kept event tries again.
+        spawn_channel_notice(state, install, &message.conversation);
+    }
     Ok(())
 }
 

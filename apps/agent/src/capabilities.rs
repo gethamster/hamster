@@ -652,7 +652,7 @@ fn native_tool_definitions(
         "decisions_list",
         "collaboration.decisions",
         Collaboration,
-        "Read outstanding decisions and questions in the current project: mine first, waitingOnOthers separately, and recent accepted decisions, newest first. Each item is one line: its title, the choice, standing, date, who it waits on, its knowledge path and link; read a decision's file for its full text. No work is started or steered. Use this for 'what decisions are outstanding?', 'what did we decide about X?' and summaries of recent decisions rather than assembling a separate research answer. Only information readable by the conversation's whole audience is returned. Use group, offset, limit and snapshot from nextRead to page; if the snapshot changed, refresh from the start."
+        "Read outstanding decisions and questions across every project this conversation can read: mine first, waitingOnOthers separately, and recent accepted decisions, newest first. Each item is one line: its title, the choice, standing, date, who it waits on, its project, its knowledge path and link; read a decision's file for its full text. No work is started or steered. Use this for 'what decisions are outstanding?', 'what did we decide about X?' and summaries of recent decisions rather than assembling a separate research answer. Only information readable by the conversation's whole audience is returned. Use group, offset, limit and snapshot from nextRead to page; if the snapshot changed, refresh from the start."
     );
     tool!(
         crate::knowledge_files::Status,
