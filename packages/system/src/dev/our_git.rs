@@ -357,19 +357,42 @@ fn install(layout: &Layout, directory: &Path) -> Result<PathBuf> {
         fs::rename(&unpacked, &home)?;
         fs::remove_dir_all(&download)?;
     }
-    // The package carries the GNU tools the Git service needs. They go on its PATH
-    // only, so Studio keeps its own.
     let program = directory.join("walgit");
     let bin = home.join("bin");
+    // A package can include GNU sort built for a newer macOS than WALGIT.
+    // Only the Git child sees the substitute. Leave the verified package intact.
+    let tools = if runs_gnu_sort(&bin.join("sort")) {
+        String::new()
+    } else {
+        if !runs_gnu_sort(Path::new("gsort")) {
+            bail!(
+                "The bundled sort cannot run on this Mac. Install GNU coreutils with `brew install coreutils` and restart the stack."
+            );
+        }
+        let tools = directory.join("gnu-sort");
+        private_dir(&tools)?;
+        let sort = tools.join("sort");
+        private_file(&sort, b"#!/bin/sh\nexec gsort \"$@\"\n")?;
+        fs::set_permissions(&sort, fs::Permissions::from_mode(0o700))?;
+        format!("{}:", tools.display())
+    };
     fs::write(
         &program,
         format!(
-            "#!/bin/sh\nPATH='{0}':\"$PATH\" exec '{0}/walgit' \"$@\"\n",
+            "#!/bin/sh\nPATH='{tools}{0}':\"$PATH\" exec '{0}/walgit' \"$@\"\n",
             bin.display()
         ),
     )?;
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700))?;
     Ok(program)
+}
+
+fn runs_gnu_sort(program: &Path) -> bool {
+    Command::new(program)
+        .arg("--version")
+        .env("LC_ALL", "C")
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"sort (GNU coreutils)"))
 }
 
 /// Studio uses a Git service that already answers on its address. Remove what could
