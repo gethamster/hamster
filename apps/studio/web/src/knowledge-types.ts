@@ -59,7 +59,7 @@ export type DocumentView = {
   thread?: { id: string; title: string } | null;
   /** Verified obligations on recent changes the viewer can read. */
   contractUses?: {
-    title: string; obligation: string; revision?: string | null; url: string;
+    title: string; obligation: string; revision?: string | null; documentRevision?: string; url: string;
     status: "failed" | "fixing" | "needs_evidence" | "not_run" | "running" | "passed";
   }[];
   /** A lesson's counts: threads served, opened and cited, how that work ended, and why it is worth a look. */

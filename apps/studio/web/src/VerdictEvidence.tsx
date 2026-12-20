@@ -108,8 +108,8 @@ function Obligation({ check, model, project, focus, suffix, ask }: {
   </Collapsible>;
 }
 
-export function VerdictEvidence({ change, project, onOpen, screenshots, stale, children, deepLink = false }: {
-  change: ReleaseChange; project: string; onOpen?: () => void; screenshots: number; stale: boolean; children?: React.ReactNode; deepLink?: boolean;
+export function VerdictEvidence({ change, project, onOpen, screenshots, stale, baseChanged = false, children, deepLink = false }: {
+  change: ReleaseChange; project: string; onOpen?: () => void; screenshots: number; stale: boolean; baseChanged?: boolean; children?: React.ReactNode; deepLink?: boolean;
 }) {
   const query = new URLSearchParams(deepLink ? window.location.search : '');
   const focus = query.get('obligation');
@@ -130,10 +130,11 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, c
     return null;
   });
   if (!first) return children ?? null;
-  const showBehavior = !stale && !history && ['Passed','Failed','Merged with failures','Insufficient evidence','Needs evidence'].includes(label);
+  // A base-only update invalidates comparisons but keeps checks on this head.
+  const showBehavior = !baseChanged && !stale && !history && ['Passed','Failed','Merged with failures','Insufficient evidence','Needs evidence'].includes(label);
   const reports = showBehavior ? currentReports(change) : [];
   const propose = showBehavior && revise && change.verdict?.actions?.includes('revise_contract');
-  const guidance = !stale && !history && !prompt && (label !== 'Passed' || obligations.every(c=>result(c)==='Passed'))
+  const guidance = !stale && !history && !prompt && (label !== 'Passed' || (!baseChanged && obligations.every(c=>result(c)==='Passed')))
     ? checkGuidance(change,retry) : '';
   const mode = <VerdictMode project={project} enforce={enforce || blocked} />;
   if (onOpen) return <section className="grid min-w-0 gap-3 px-2" aria-label="Verdict">

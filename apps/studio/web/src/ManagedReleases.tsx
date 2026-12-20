@@ -308,7 +308,8 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const media = detail && mediaTarget && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId}
     target={mediaTarget} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)}
     onScreenshots={verdict ? setScreenshots : undefined} />;
-  const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
+  const baseChanged = !!updated && updated.baseSha !== detail?.baseSha;
+  const newerRevision = updated && (updated.headSha !== detail?.headSha || baseChanged);
   const stale = !!(detail?.latestChangeId || (updated && updated.headSha !== detail?.headSha));
   // A held change moves on without its reader (Studio merges the base, or its thread resolves a conflict), so the
   // review follows it instead of waiting for a click.
@@ -342,7 +343,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
         <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={verdict ? undefined : () => setSection('evidence')} />
-        {verdict && <VerdictEvidence change={detail} project={projectId} stale={stale} screenshots={screenshots} onOpen={() => setSection('evidence')} />}
+        {verdict && <VerdictEvidence change={detail} project={projectId} stale={stale} baseChanged={baseChanged} screenshots={screenshots} onOpen={() => setSection('evidence')} />}
         {(ordinaryChecks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           {ordinaryChecks.length > 0 && <section aria-label="Checks" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">{ordinaryChecks.map((check, i) => <span key={`${check.name}:${i}`} className="inline-flex items-center gap-1.5">
             {check.state === 'passed' ? <Check size={14} className="text-success" aria-hidden="true" /> : check.state === 'failed' ? <X size={14} className="text-destructive" aria-hidden="true" /> : <Circle size={14} className="text-muted-foreground" aria-hidden="true" />}
@@ -357,7 +358,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           {verdict && <h2 className="sr-only">Release evidence</h2>}
           <EvidenceCheckNotice check={detail.evidenceCheck} />
           {verdict ? <VerdictEvidence deepLink key={detail.id + detail.headSha} change={detail} project={projectId}
-            screenshots={screenshots} stale={stale}>{media}</VerdictEvidence> : media}
+            screenshots={screenshots} stale={stale} baseChanged={baseChanged}>{media}</VerdictEvidence> : media}
         </div>
         <div hidden={section !== 'diff'} className="grid gap-4 [&[hidden]]:hidden">
         <ChangeReviewFacts change={detail} />

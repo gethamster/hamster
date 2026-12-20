@@ -411,8 +411,11 @@ async fn document(
             }
         }
     }
-    let (mut history_map, history_complete) =
-        histories_with_completeness(&state, project, &history_ids, &storage).await?;
+    let HistoryWindow {
+        files: mut history_map,
+        complete: history_complete,
+        publications,
+    } = histories_with_completeness(&state, project, &history_ids, &storage).await?;
     if let Some(parsed) = pending_uuid {
         let written = if parsed == id {
             history_map.get(&id)
@@ -523,7 +526,10 @@ async fn document(
         )
         .await
         {
-            Ok(uses) if !uses.is_empty() => found["contractUses"] = Value::Array(uses),
+            Ok(mut uses) if !uses.is_empty() => {
+                resolve_contract_edits(&mut uses, &found["history"], &publications);
+                found["contractUses"] = Value::Array(uses);
+            }
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%error, %id, "Could not read the document's contract citations")
@@ -688,8 +694,40 @@ pub(super) async fn histories(
     ids: &[Uuid],
     storage: &Storage,
 ) -> AppResult<HashMap<Uuid, Vec<Value>>> {
-    let (found, _) = histories_with_completeness(state, project, ids, storage).await?;
-    Ok(found)
+    Ok(histories_with_completeness(state, project, ids, storage)
+        .await?
+        .files)
+}
+
+struct HistoryWindow {
+    files: HashMap<Uuid, Vec<Value>>,
+    complete: bool,
+    publications: Vec<Uuid>,
+}
+
+/// Contract pins name project snapshots. The visible history contains only
+/// edits to this file. Keep the pin and identify the last edit at that point,
+/// leaving older snapshots unresolved when the history window omits the edit.
+fn resolve_contract_edits(uses: &mut [Value], history: &Value, publications: &[Uuid]) {
+    let mut edits = history.as_array().into_iter().flatten().rev().peekable();
+    let mut current = None;
+    let mut by_snapshot = HashMap::new();
+    for snapshot in publications.iter().rev() {
+        let snapshot = snapshot.to_string();
+        if let Some(edit) = edits.next_if(|entry| entry["revision"] == snapshot) {
+            current = Some(&edit["revision"]);
+        }
+        if let Some(revision) = current {
+            by_snapshot.insert(snapshot, revision);
+        }
+    }
+    for citation in uses {
+        if let Some(pin) = citation["revision"].as_str()
+            && let Some(&edit) = by_snapshot.get(pin)
+        {
+            citation["documentRevision"] = edit.clone();
+        }
+    }
 }
 
 async fn histories_with_completeness(
@@ -697,15 +735,15 @@ async fn histories_with_completeness(
     project: Uuid,
     ids: &[Uuid],
     storage: &Storage,
-) -> AppResult<(HashMap<Uuid, Vec<Value>>, bool)> {
-    let (mut found, complete) = entries(state, project, ids, storage).await?;
-    for entry in found.values_mut().flatten() {
+) -> AppResult<HistoryWindow> {
+    let mut window = entries(state, project, ids, storage).await?;
+    for entry in window.files.values_mut().flatten() {
         entry
             .as_object_mut()
             .expect("history entries are objects")
             .remove("object");
     }
-    Ok((found, complete))
+    Ok(window)
 }
 
 /// `histories`, each entry also naming its content's stored `object`, plus whether the
@@ -715,7 +753,7 @@ async fn entries(
     project: Uuid,
     ids: &[Uuid],
     storage: &Storage,
-) -> AppResult<(HashMap<Uuid, Vec<Value>>, bool)> {
+) -> AppResult<HistoryWindow> {
     // One row past the window says whether anything older exists, without reading it.
     let mut rows = sqlx::query("SELECT p.revision,p.actor_id,p.created_at,p.manifest_ref,u.name FROM knowledge_file_publications p JOIN users u ON u.id=p.actor_id WHERE p.project_id=$1 ORDER BY p.created_at DESC LIMIT $2")
         .bind(project)
@@ -776,14 +814,16 @@ async fn entries(
             }
         }
     }
-    Ok((
-        ids.iter()
+    Ok(HistoryWindow {
+        files: ids
+            .iter()
             .copied()
             .zip(publications)
             .map(|(id, file_publications)| (id, changes(file_publications, full)))
             .collect(),
-        !full,
-    ))
+        complete: !full,
+        publications: rows.iter().map(|row| row.get("revision")).collect(),
+    })
 }
 
 /// Folds a file's entries in publications, newest first (`None` where a publication doesn't
@@ -986,6 +1026,19 @@ mod tests {
         ended.push(None);
         assert_eq!(actors(changes(ended, true)), ["Priya", "Marcus"]);
         assert!(changes(vec![at("a", "Sarah"), at("a", "Marcus")], true).is_empty());
+    }
+
+    #[test]
+    fn contract_snapshots_resolve_to_the_edit_visible_at_that_time() {
+        let [latest, pin, original, truncated, outside] = std::array::from_fn(|_| Uuid::new_v4());
+        let history = json!([{"revision":latest},{"revision":original}]);
+        let mut uses =
+            [pin, latest, truncated, outside].map(|revision| json!({"revision":revision}));
+        resolve_contract_edits(&mut uses, &history, &[latest, pin, original, truncated]);
+        assert_eq!(uses[0], json!({"revision":pin,"documentRevision":original}));
+        assert_eq!(uses[1]["documentRevision"], latest.to_string());
+        assert!(uses[2].get("documentRevision").is_none());
+        assert!(uses[3].get("documentRevision").is_none());
     }
 
     #[test]

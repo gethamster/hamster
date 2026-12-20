@@ -103,7 +103,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, curre
       </>} />
     <div className="knowledge-document-body relative -me-(--pane-content-inset) min-h-0 flex-1 overflow-y-auto overscroll-contain pe-(--pane-content-inset)">
     {pinned && <p className={`${meta} mb-4`} role="status">This link named an earlier version. This is the current version; earlier ones are in the version history.</p>}
-    {section === "versions" && <KnowledgeVersions view={view} projectId={projectId} initial={version}
+    {section === "versions" && <KnowledgeVersions key={version} view={view} projectId={projectId} initial={version}
       uses={revision => <ContractUses view={view} projectId={projectId} revision={revision} />} />}
     {section === "document" && <>
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
@@ -180,14 +180,14 @@ const resultLabels: Record<NonNullable<DocumentView["contractUses"]>[number]["st
 };
 
 function ContractUses({ view, projectId, revision }: { view: DocumentView; projectId: string; revision?: string }) {
-  const uses = view.contractUses?.filter(use => !revision || use.revision === revision);
+  const uses = view.contractUses?.filter(use => !revision || (use.documentRevision ?? use.revision) === revision);
   if (!uses?.length) return null;
   return <section className="mx-2 my-4 min-w-0" aria-label="Used in contracts">
     <h3 className="mb-1 text-xs font-medium">Used in contracts</h3>
     <ItemGroup className="gap-0 divide-y border-t">
       {uses.map(use => {
         const [label, tone] = resultLabels[use.status];
-        const index = view.history.findIndex(entry => entry.revision === use.revision);
+        const index = view.history.findIndex(entry => entry.revision === (use.documentRevision ?? use.revision));
         return <Item key={use.url} role="listitem" size="xs" className="min-w-0 flex-nowrap gap-2 px-0">
           <StatusPill tone={tone}>{label}</StatusPill>
           <ItemContent className="min-w-0">
@@ -195,10 +195,10 @@ function ContractUses({ view, projectId, revision }: { view: DocumentView; proje
               title={use.obligation} aria-label={`${use.title} · ${use.obligation}`}>{use.title}</a>
             {use.obligation !== use.title && <p className="text-xs text-muted-foreground wrap-anywhere">{use.obligation}</p>}
           </ItemContent>
-          {!revision && index > 0 && <ItemActions>
+          {!revision && use.revision && index !== 0 && <ItemActions>
             <a className="text-xs text-muted-foreground underline underline-offset-3 hover:text-foreground"
               href={knowledgeUrl({ project: projectId, doc: view.document.id, version: use.revision })}>
-              {versionLabel(view, index) ?? "Cited version"}
+              {index < 0 ? "Cited version" : versionLabel(view, index) ?? "Cited version"}
             </a>
           </ItemActions>}
         </Item>;

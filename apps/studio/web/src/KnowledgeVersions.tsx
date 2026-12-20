@@ -36,19 +36,21 @@ export function KnowledgeVersions({ view, projectId, initial, uses }: {
   view: DocumentView; projectId: string; initial?: string | null;
 }) {
   const history = view.history;
-  const [selected, setSelected] = useState(() => Math.max(0, history.findIndex(entry => entry.revision === initial)));
+  // A contract link can name a project snapshot between edits. When the
+  // cited edit is outside the history window, read that snapshot directly.
+  const linked = view.contractUses?.find(use => use.revision === initial)?.documentRevision ?? initial;
+  const [selected, setSelected] = useState<string>();
+  const revision = selected ?? linked ?? history[0]?.revision;
   const [showChanges, setShowChanges] = useState(false);
-  useEffect(() => { setShowChanges(false); }, [selected, initial]);
-  useEffect(() => { if (initial) setSelected(Math.max(0, history.findIndex(entry => entry.revision === initial))); }, [initial, history]);
-  const selectedIndex = Math.min(selected, Math.max(0, history.length - 1));
-  const entry = history[selectedIndex];
-  const previous = history[selectedIndex + 1];
+  useEffect(() => { setShowChanges(false); }, [revision]);
+  const selectedIndex = history.findIndex(entry => entry.revision === revision);
+  const previous = selectedIndex >= 0 ? history[selectedIndex + 1] : undefined;
   const read = (revision?: string) => ({
     queryKey: ["knowledge-version", projectId, view.document.id, revision],
     queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${projectId}/knowledge/documents/${view.document.id}?revision=${revision}`, { signal }),
     enabled: !!revision, staleTime: Infinity,
   });
-  const at = useQuery(read(entry?.revision));
+  const at = useQuery(read(revision));
   const before = useQuery(read(previous?.revision));
   const body = (found?: DocumentView) => found ? splitFrontmatter(found.document.content).body : "";
   // The title is compared too, so a title fix shows as a change.
@@ -56,21 +58,19 @@ export function KnowledgeVersions({ view, projectId, initial, uses }: {
   const comparable = !!at.data && !!before.data && titled(at.data) !== titled(before.data);
 
   async function copyLink() {
-    if (!entry) return;
-    const url = `${window.location.origin}${knowledgeUrl({ project: projectId, doc: view.document.id, version: entry.revision })}`;
+    if (!revision) return;
+    const url = `${window.location.origin}${knowledgeUrl({ project: projectId, doc: view.document.id, version: revision })}`;
     try { await navigator.clipboard.writeText(url); toast.success("Link to this version copied.", { id: "knowledge:version-link" }); }
     catch { toast.error("The link could not be copied.", { id: "knowledge:version-link" }); }
   }
 
-  if (!history.length) return <Empty className="min-h-full"><EmptyDescription className="text-base">No versions yet.</EmptyDescription></Empty>;
+  if (!revision) return <Empty className="min-h-full"><EmptyDescription className="text-base">No versions yet.</EmptyDescription></Empty>;
   return <div className="knowledge-versions min-w-0">
-        {initial && !history.some(item=>item.revision===initial) &&
-          <p role="status" className="mb-3 text-sm">The linked revision is missing from this history. Check the version you select.</p>}
         <ol role="list" className="m-0 mb-4 max-h-60 min-w-0 list-none divide-y overflow-y-auto border-b p-0" aria-label="Versions">
           {history.map((item, index) => {
             const status = statusOf(view, item);
             return <li key={item.revision} className="flex items-start gap-1">
-              <button type="button" aria-current={index === selectedIndex ? "true" : undefined} onClick={() => setSelected(index)}
+              <button type="button" aria-current={index === selectedIndex ? "true" : undefined} onClick={() => setSelected(item.revision)}
                 className={cn("knowledge-version-row flex w-full min-w-0 flex-col gap-1 rounded-md px-2 py-2 text-left transition-colors hover:bg-hover-solid focus-visible:outline-2 focus-visible:outline-ring",
                   index === selectedIndex && "bg-surface-selected")}>
                 <span className="flex min-w-0 items-center gap-2 text-sm font-medium">
@@ -89,16 +89,16 @@ export function KnowledgeVersions({ view, projectId, initial, uses }: {
             </li>;
           })}
         </ol>
-        {entry && <section className="flex min-w-0 flex-col gap-3 px-2" aria-label="Selected version">
-          {entry.maintenance && apiSession()?.projects.some(p => p.id === projectId && p.canManageAccess) &&
-            <VersionRepair key={entry.revision} project={projectId} document={view.document.id} revision={entry.revision} />}
+        <section className="flex min-w-0 flex-col gap-3 px-2" aria-label="Selected version">
+          {history[selectedIndex]?.maintenance && apiSession()?.projects.some(p => p.id === projectId && p.canManageAccess) &&
+            <VersionRepair key={revision} project={projectId} document={view.document.id} revision={revision} />}
           {comparable && <div><Button variant="ghost" size="sm" aria-pressed={showChanges} onClick={() => setShowChanges(value => !value)}>{showChanges ? "Show document" : "Compare with previous"}</Button></div>}
           {at.error ? <p role="alert">{userMessage(at.error, "This version is unavailable. Try again.")}</p>
             : !at.data ? <LoadingPulse label="Loading version…" />
             : showChanges && comparable ? <VersionDiff before={titled(before.data)} after={titled(at.data)} />
             : <MarkdownView content={body(at.data)} frontmatter={false} />}
-          {at.data && !at.error && !showChanges && uses?.(entry.revision)}
-        </section>}
+          {at.data && !at.error && !showChanges && uses?.(revision)}
+        </section>
   </div>;
 }
 

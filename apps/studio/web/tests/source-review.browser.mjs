@@ -433,6 +433,20 @@ try {
   assert.equal(await lookup.inputValue(),'exit 42)');
   assert.equal(requests.length,sentBefore);
 
+  // The list refreshes while the review stays on its original revision pair.
+  await reviewExample('Failed (exit 42)').click();
+  await choose('Passed');
+  await send.waitFor();
+  change = {...change,baseSha:'f'.repeat(40)};
+  await panel.getByRole('button',{name:'Review latest revision',exact:true}).waitFor();
+  assert.equal(await comparison.count(),0,'a base change makes the old comparison and draft unavailable');
+  await panel.getByText('1 of 1 passed',{exact:true}).waitFor();
+  assert.equal(await panel.getByText('No rerun needed.',{exact:true}).count(),0);
+  await panel.getByRole('button',{name:'Overview',exact:true}).click();
+  assert.doesNotMatch(await panel.innerText(),/examples changed|No rerun needed/);
+  assert.equal(requests.length,sentBefore);
+  change = {...change,baseSha:available.baseSha};
+
   // The passing check says nothing about an empty connection. Choices create only a draft.
   const connection={input:{connection:''},before:{account:'none'},after:{account:'team'}};
   const personal = {...pinned, displayName:'A personal connection uses the personal account.'};
