@@ -82,9 +82,9 @@
       "consumers": {}
     },
     "build-connection": {
-      "summary": "Trusted release controllers resolve project-selected build endpoints and Tailcat credentials through Studio. Level 2 adds ordered connections with endpoint capacity keys, concurrency and target platforms while retaining the first endpoint projection.",
+      "summary": "Trusted release controllers resolve project-selected build endpoints and Tailcat credentials through Studio. Level 2 adds ordered connections with endpoint capacity keys, concurrency and target platforms while retaining the first endpoint projection. Level 3 adds project-approved registered Mac runners and assignment-bound signed dispatch via the managed runner endpoint.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 3},
       "consumers": {}
     },
     "studio-release-holds": {

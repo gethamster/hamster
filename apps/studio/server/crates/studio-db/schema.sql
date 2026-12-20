@@ -983,6 +983,41 @@ CREATE TABLE public.build_runner_challenges (
 );
 
 --
+-- Name: build_runner_chunks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_chunks (
+    operation_id uuid NOT NULL,
+    output boolean NOT NULL,
+    sha384 text NOT NULL,
+    byte_offset bigint NOT NULL,
+    data bytea NOT NULL,
+    CONSTRAINT build_runner_chunks_data_check CHECK (((octet_length(data) >= 1) AND (octet_length(data) <= 524288)))
+);
+
+--
+-- Name: build_runner_jobs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_jobs (
+    operation_id uuid NOT NULL,
+    runner_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    build_id text NOT NULL,
+    binding text NOT NULL,
+    source_commit text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    contacted_at timestamp with time zone DEFAULT now() NOT NULL,
+    job jsonb NOT NULL,
+    signing_key text NOT NULL,
+    ready boolean DEFAULT false NOT NULL,
+    executor uuid,
+    result jsonb,
+    finished boolean DEFAULT false NOT NULL,
+    cancelled boolean DEFAULT false NOT NULL
+);
+
+--
 -- Name: build_runner_projects; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5536,6 +5571,20 @@ ALTER TABLE ONLY public.build_runner_challenges
     ADD CONSTRAINT build_runner_challenges_pkey PRIMARY KEY (runner_id);
 
 --
+-- Name: build_runner_chunks build_runner_chunks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_chunks
+    ADD CONSTRAINT build_runner_chunks_pkey PRIMARY KEY (operation_id, output, sha384, byte_offset);
+
+--
+-- Name: build_runner_jobs build_runner_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_jobs
+    ADD CONSTRAINT build_runner_jobs_pkey PRIMARY KEY (operation_id);
+
+--
 -- Name: build_runner_projects build_runner_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8095,6 +8144,18 @@ CREATE INDEX browser_sessions_expiry ON public.browser_sessions USING btree (exp
 CREATE INDEX browser_sessions_user ON public.browser_sessions USING btree (user_id);
 
 --
+-- Name: build_runner_jobs_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX build_runner_jobs_expiry ON public.build_runner_jobs USING btree (expires_at);
+
+--
+-- Name: build_runner_jobs_runner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX build_runner_jobs_runner ON public.build_runner_jobs USING btree (runner_id);
+
+--
 -- Name: build_runner_requests_expiry; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9647,6 +9708,20 @@ ALTER TABLE ONLY public.build_connection_projects
 
 ALTER TABLE ONLY public.build_runner_challenges
     ADD CONSTRAINT build_runner_challenges_runner_id_fkey FOREIGN KEY (runner_id) REFERENCES public.build_runners(id) ON DELETE CASCADE;
+
+--
+-- Name: build_runner_chunks build_runner_chunks_operation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_chunks
+    ADD CONSTRAINT build_runner_chunks_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES public.build_runner_jobs(operation_id) ON DELETE CASCADE;
+
+--
+-- Name: build_runner_jobs build_runner_jobs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_jobs
+    ADD CONSTRAINT build_runner_jobs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: build_runner_projects build_runner_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
