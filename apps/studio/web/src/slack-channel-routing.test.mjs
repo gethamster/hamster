@@ -3,12 +3,15 @@ import test from 'node:test';
 import {
   DEFAULT_PROJECT_CHOICE,
   MISSING_CHANNEL_LABEL,
+  PRIVATE_PROJECT_HINT,
   applyProjectOverrideChange,
+  applyRestrictedDecisionsOverrideChange,
   buildChannelRoutingOverrides,
   decodeEffectiveProjectChoice,
   decodeProjectSelectValue,
   encodeEffectiveProjectChoice,
   encodeProjectSelectValue,
+  encodeRestrictedDecisionsSelectValue,
   formatChannelLabel,
   COPY_COMMAND_FEEDBACK_MS,
   inviteCommand,
@@ -37,6 +40,27 @@ test('project select shows Default until a channel override is chosen, and Defau
   assert.deepEqual(decodeProjectSelectValue(DEFAULT_PROJECT_CHOICE), { mode: 'default', channel: '' });
   assert.deepEqual(decodeProjectSelectValue('channel:C2'), { mode: 'channel', channel: 'C2' });
   assert.deepEqual(decodeProjectSelectValue('off'), { mode: 'off', channel: '' });
+});
+
+test('restricted Decisions select shows Off when the project has no override', () => {
+  assert.equal(encodeRestrictedDecisionsSelectValue(undefined), 'off');
+  assert.equal(encodeRestrictedDecisionsSelectValue({ mode: 'channel', channel: 'C1' }), 'channel:C1');
+  assert.equal(encodeRestrictedDecisionsSelectValue({ mode: 'channel', channel: 'C2' }), 'channel:C2');
+  assert.equal(encodeRestrictedDecisionsSelectValue({ mode: 'off', channel: '' }), 'off');
+  assert.match(PRIVATE_PROJECT_HINT, /skip the Default channel/);
+});
+
+test('restricted Decisions Off clears the override instead of storing Off', () => {
+  const afterPick = applyRestrictedDecisionsOverrideChange({}, 'p2', 'channel:C2');
+  assert.deepEqual(afterPick, { p2: { mode: 'channel', channel: 'C2' } });
+  const afterDefaultChannel = applyRestrictedDecisionsOverrideChange({}, 'p2', 'channel:C1');
+  assert.deepEqual(afterDefaultChannel, { p2: { mode: 'channel', channel: 'C1' } });
+  assert.deepEqual(
+    buildChannelRoutingOverrides([{ id: 'p2' }], afterDefaultChannel, 'C1', ['p2']),
+    [{ projectId: 'p2', mode: 'channel', channel: 'C1' }],
+  );
+  const afterOff = applyRestrictedDecisionsOverrideChange(afterPick, 'p2', 'off');
+  assert.deepEqual(afterOff, {});
 });
 
 test('encode and decode effective project choice round-trip cleanly', () => {

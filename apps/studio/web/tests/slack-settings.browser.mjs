@@ -374,16 +374,63 @@ async function run(theme) {
     );
     assert.equal(await exampleProjectSelect.inputValue(), 'default', 'untouched project displays Default');
     assert.equal(await otherProjectSelect.inputValue(), 'default');
-    await slack.getByText('Needs its own private channel').waitFor();
     const otherDecisions = slack.getByRole('combobox', { name: 'Other project decisions', exact: true });
-    assert.equal(await exampleProjectSelect.locator('xpath=ancestor::tr[1]').getByText('Needs its own private channel').count(), 0, 'the restricted note stays off unrestricted project rows');
-    assert.equal(await otherDecisions.locator('xpath=ancestor::tr[1]').getByText('Needs its own private channel').count(), 1, 'the restricted note shows only on its own row');
+    const exampleDecisions = slack.getByRole('combobox', { name: 'Example project decisions', exact: true });
+    const otherRow = otherDecisions.locator('xpath=ancestor::tr[1]');
+    const exampleRow = exampleProjectSelect.locator('xpath=ancestor::tr[1]');
+    const privateHint = 'Private project, so its decisions skip the Default channel and stay off until you pick a private channel.';
+    assert.equal(await slack.getByText('Needs its own private channel').count(), 0, 'the old restricted-project line is gone');
+    assert.equal(await exampleRow.getByText('Private project', { exact: true }).count(), 0, 'an unrestricted project has no Private project subtext');
+    assert.equal(await otherRow.getByText('Private project', { exact: true }).count(), 1, 'a restricted project shows Private project under its name');
+    const privateLock = otherRow.getByRole('button', { name: privateHint, exact: true });
+    await privateLock.waitFor();
+    assert.equal(await privateLock.getAttribute('title'), privateHint, 'the lock names the private-project rule on hover');
+    assert.equal(await privateLock.evaluate(node => node.tabIndex >= 0), true, 'the lock is keyboard focusable');
+    await privateLock.hover();
+    await page.getByRole('tooltip').filter({ hasText: privateHint }).waitFor();
+    await page.mouse.move(0, 0);
+    await otherProjectSelect.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.getByRole('tooltip').filter({ hasText: privateHint }).waitFor();
+    const lockFocusFill = await privateLock.evaluate(node => getComputedStyle(node).backgroundColor);
+    assert.notEqual(lockFocusFill, 'rgba(0, 0, 0, 0)', 'keyboard focus on the lock shows a visible fill');
+    assert.notEqual(lockFocusFill, 'transparent', 'keyboard focus on the lock shows a visible fill');
+    assert.equal(await exampleDecisions.inputValue(), 'default', 'an unrestricted project still shows Default for Decisions');
+    assert.equal(await otherDecisions.inputValue(), 'off', 'a restricted project with no override shows Off for Decisions');
+    assert.deepEqual(
+      await otherDecisions.locator('option').allTextContents(),
+      ['Off', '#private-list', '#platform-threads'],
+      'a restricted Decisions select lists Off first, then private channels',
+    );
+    assert.deepEqual(
+      await exampleDecisions.locator('option').allTextContents(),
+      ['Default', 'Off', '#private-list', '#platform-threads'],
+      'an unrestricted Decisions select still offers Default',
+    );
+    assert.deepEqual(
+      await otherProjectSelect.locator('option').allTextContents(),
+      ['Default', 'Off', '#private-list', '#platform-threads'],
+      'Thread updates for a restricted project still offer Default',
+    );
+    const rowHeights = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('table[aria-label="Slack channel routing"] tbody tr')];
+      return rows.map(row => Math.round(row.getBoundingClientRect().height));
+    });
+    assert.ok(rowHeights.length >= 3, 'the routing table has a Default row and project rows');
+    assert.ok(Math.abs(rowHeights[1] - rowHeights[2]) <= 8, 'a private project row stays the same height as the other project rows');
+    await page.setViewportSize({ width: 375, height: 1000 });
+    await painted();
+    assert.equal(await otherRow.getByText('Private project', { exact: true }).count(), 1, 'the stacked phone layout keeps Private project subtext');
+    assert.equal(await otherRow.getByRole('button', { name: privateHint, exact: true }).count(), 1, 'the stacked phone layout keeps the lock');
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await painted();
 
     const refreshedAfterDefaultC2 = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListControl.selectOption('C2');
     await refreshedAfterDefaultC2;
     assert.equal(await exampleProjectSelect.inputValue(), 'default', 'untouched project still shows Default after the default channel changes');
     assert.equal(await otherProjectSelect.inputValue(), 'default');
+    assert.equal(await otherDecisions.inputValue(), 'off', 'a restricted project still shows Off after the Default decisions channel changes');
     const refreshedAfterDefaultC1 = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListControl.selectOption('C1');
     await refreshedAfterDefaultC1;
@@ -428,7 +475,23 @@ async function run(theme) {
     const refreshedAfterAlignProject = page.waitForResponse(response => new URL(response.url()).pathname === alignmentPath && response.request().method() === 'GET');
     await alignOtherSelect.selectOption('channel:C2');
     await refreshedAfterAlignProject;
-    assert.equal(await slack.getByText('Needs its own private channel').count(), 0, 'a dedicated decisions channel clears the restricted-project note');
+    assert.equal(await slack.getByText('Needs its own private channel').count(), 0, 'the old restricted-project line stays gone after a dedicated channel');
+    assert.equal(await alignOtherSelect.locator('xpath=ancestor::tr[1]').getByText('Private project', { exact: true }).count(), 1, 'the lock and Private project subtext stay after a dedicated channel');
+    const refreshedAfterAlignOff = page.waitForResponse(response => new URL(response.url()).pathname === alignmentPath && response.request().method() === 'GET');
+    await alignOtherSelect.selectOption('off');
+    await refreshedAfterAlignOff;
+    assert.equal(await alignOtherSelect.inputValue(), 'off', 'Off on a restricted project returns to the inherited Off');
+    assert.deepEqual(writes.at(-1), {
+      path: alignmentPath,
+      method: 'PUT',
+      body: {
+        channel: 'C1',
+        projectChannels: [],
+      },
+    });
+    const refreshedAfterAlignProjectAgain = page.waitForResponse(response => new URL(response.url()).pathname === alignmentPath && response.request().method() === 'GET');
+    await alignOtherSelect.selectOption('channel:C2');
+    await refreshedAfterAlignProjectAgain;
     assert.deepEqual(writes.at(-1), {
       path: alignmentPath,
       method: 'PUT',
