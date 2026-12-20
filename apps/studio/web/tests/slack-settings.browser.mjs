@@ -100,7 +100,7 @@ async function run(theme) {
     if (path.endsWith('/github') || path.startsWith('/api/v1/admin/github')) return reply(route, { configured: false, appSlug: null, installUrl: null, installations: [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations: [], projectRepositories: [], projects: [], available: false, app: null, connected: { installations: 0, members: 0 } });
     return reply(route, []);
   });
-  const slack = page.getByRole('region', { name: 'Slack', exact: true });
+  const slack = page.locator('section[data-slot="settings-section"]').filter({ has: page.getByRole('heading', { name: /Slack/ }) });
   const shot = async name => {
     if (!process.env.SLACK_SETTINGS_SCREENSHOTS) return;
     const viewer = page.getByRole('dialog', { name: /^(Show the manifest|Advanced: Request URL and manifest)$/ });
@@ -156,7 +156,7 @@ async function run(theme) {
     // Allowed, before any event: an app Studio made is connected at once, with the next step and no Verify step.
     pending = null; install = { ...installed, verifiedAt: null, linkedPeople: 0 };
     await open();
-    await slack.getByText('No one linked yet').waitFor();
+    await slack.getByText('No one linked').waitFor();
     assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 1, 'the next step is to message the app');
     assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
     await shot('connected');
@@ -205,14 +205,15 @@ async function run(theme) {
     await page.waitForTimeout(6000);
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 1, 'a failed background check keeps the step on screen');
     install = { ...installed, verifyUrl: null };
-    await slack.getByText('2 people linked').waitFor({ timeout: 8000 });
+    await slack.getByText('2 linked').waitFor({ timeout: 8000 });
 
     // Connected with nobody linked yet: the next thing to do in Slack.
     install = { ...installed, linkedPeople: 0 };
     await open();
-    await slack.getByText('No one linked yet').waitFor();
+    await slack.getByText('No one linked').waitFor();
     assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 1, 'a new install says how to try it');
-    assert.equal(await slack.getByText('/invite @Hamster Fixture').count(), 1);
+    assert.equal(await slack.getByText('/invite @Hamster Fixture').count(), 1, 'the invite command appears once, in the footer chip');
+    assert.equal(await slack.getByRole('button', { name: 'Copy command', exact: true }).count(), 1, 'only the footer chip copies the invite command');
 
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
     install = { ...installed, updateAvailable: true, appVersion: 7, manifestVersion: 8, updateNotes: ['Image and file replies under a thread list parent become Hamster comments.'] };
@@ -248,17 +249,17 @@ async function run(theme) {
 
     // Connected and verified.
     await open();
-    await slack.getByText('2 people linked').waitFor();
+    await slack.getByText('2 linked').waitFor();
     const connectedTitle = slack.locator('.list-row-title').filter({ hasText: 'Acme' });
-    assert.equal(await connectedTitle.getByText('2 people linked', { exact: true }).count(), 1, 'the workspace name and linked count share the title row');
+    assert.equal(await connectedTitle.getByText('2 linked', { exact: true }).count(), 1, 'the workspace name and linked count share the title row');
     assert.equal(await connectedTitle.locator('.bg-success').count(), 1, 'a green dot marks the connected workspace');
     assert.equal(await slack.getByText('Connected', { exact: true }).count(), 0, 'the connected row does not say Connected');
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 0);
     assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 0, 'the hint goes once someone is linked');
+    assert.equal(await slack.getByRole('heading', { name: 'Work in Slack', exact: true }).count(), 1);
+    assert.equal(await slack.getByText('Channel routing', { exact: true }).count(), 0, 'the Channel routing heading is gone');
+    assert.equal(await slack.getByRole('button', { name: /Route specific projects/ }).count(), 0, 'project override toggles are gone');
 
-    // Only Workspace and Channel routing cards exist: Mentions & DMs (Default project) card is removed,
-    // quiet time / org-wide direct-message switches and Updates in the starting conversation toggle do not exist,
-    // and there are zero Save changes buttons and one shared Refresh channels button.
     const removedWrites = () => writes.filter(write => write.path.endsWith('/chat/decisions/cooldown') || write.path.endsWith('/direct-messages') || write.path.endsWith('/project'));
     assert.equal(await slack.getByText('Mentions & DMs', { exact: true }).count(), 0, 'Mentions & DMs card is removed');
     assert.equal(await slack.getByText('Default project', { exact: true }).count(), 0, 'Default project row is removed');
@@ -267,11 +268,10 @@ async function run(theme) {
     assert.equal(await slack.getByRole('switch', { name: 'Updates in the starting conversation' }).count(), 0, 'Updates in the starting conversation switch is removed');
     assert.equal(originFeedbackReads, 0, 'origin-feedback endpoint is not fetched when toggle is removed');
 
-    const threadListControl = slack.getByRole('combobox', { name: 'Two-way sync', exact: true });
-    const threadListSection = slack.getByRole('region', { name: 'Two-way sync channel', exact: true });
-    const alignmentControl = slack.getByRole('combobox', { name: 'Alignment / Decisions channel', exact: true });
-    const alignmentSection = slack.getByRole('region', { name: 'Alignment / Decisions channel', exact: true });
-    const refreshChannelsBtn = slack.getByRole('button', { name: 'Refresh channels', exact: true });
+    const threadListControl = slack.getByRole('combobox', { name: 'Default thread updates', exact: true });
+    const alignmentControl = slack.getByRole('combobox', { name: 'Default decisions', exact: true });
+    const refreshChannelsBtn = slack.getByRole('button', { name: 'Refresh channel list', exact: true });
+    const routingTable = slack.getByRole('table', { name: 'Slack channel routing', exact: true });
     await threadListControl.waitFor();
     await alignmentControl.waitFor();
     assert.deepEqual(await threadListControl.locator('option').allTextContents(), ['Off', '#private-list']);
@@ -279,11 +279,9 @@ async function run(theme) {
     assert.equal(await slack.getByRole('switch', { name: 'Questions by direct message', exact: true }).count(), 0);
     assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), 0, 'no inline Save button');
     assert.equal(await slack.getByRole('button', { name: 'Save changes', exact: true }).count(), 0, 'zero Save changes buttons with auto-save');
-    assert.equal(await slack.getByRole('button', { name: 'Refresh', exact: true }).count(), 0, 'no duplicate per-section Refresh buttons');
-    assert.equal(await refreshChannelsBtn.count(), 1, 'single shared Refresh channels button');
+    assert.equal(await refreshChannelsBtn.count(), 1, 'single shared Refresh channel list button');
+    assert.equal(await slack.getByRole('button', { name: 'Copy command', exact: true }).count(), 1, 'invite chip has a copy control');
 
-    // Auto-saving Two-way sync refreshes thread-list state (clearing stale problem and updating unlinked),
-    // shows inline Applying… while in flight (disabling pickers to prevent overlapping saves), then shows a success toast.
     threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }], problem: 'Stale problem banner', unlinked: 0 };
     await open();
     await slack.getByText('Stale problem banner').waitFor();
@@ -291,13 +289,13 @@ async function run(theme) {
     writeDelay = 250;
     const refreshedAfterOff = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListControl.selectOption('');
-    await threadListSection.getByRole('status').filter({ hasText: 'Applying…' }).waitFor();
+    await routingTable.getByRole('status').filter({ hasText: 'Applying…' }).waitFor();
     assert.equal(await threadListControl.isDisabled(), true, 'picker disables while save is in flight');
-    assert.equal(await refreshChannelsBtn.isDisabled(), true, 'Refresh channels disables while save is in flight');
+    assert.equal(await refreshChannelsBtn.isDisabled(), true, 'Refresh channel list disables while save is in flight');
     await refreshedAfterOff;
     writeDelay = 0;
-    await liveToastWith(page, 'Two-way sync channel saved.');
-    assert.equal(await threadListSection.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator in Two-way sync');
+    await liveToastWith(page, 'Thread updates channel saved.');
+    assert.equal(await routingTable.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator in Thread updates');
     await slack.getByText('Stale problem banner').waitFor({ state: 'hidden' });
     assert.equal(await slack.getByText('Stale problem banner').count(), 0, 'auto-saving refreshes thread-list state and clears stale problem');
     assert.equal(await threadListControl.isDisabled(), false, 'picker re-enables after save completes');
@@ -307,17 +305,15 @@ async function run(theme) {
     const refreshedAfterOn = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListControl.selectOption('C1');
     await refreshedAfterOn;
-    await slack.getByText(/1 unlinked member can read but not comment/).waitFor();
-    await liveToastWith(page, 'Two-way sync channel saved.');
-    assert.equal(await threadListSection.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator after enabling Two-way sync');
+    await slack.getByText(/1 teammate can read but not reply/).waitFor();
+    await liveToastWith(page, 'Thread updates channel saved.');
+    assert.equal(await routingTable.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator after enabling Thread updates');
 
-    // Validation error on default selection shows role="alert" and reverts the dropdown to last saved value.
     threadListWriteError = { code: 400, message: 'Invite the app to #platform-threads before selecting it.' };
     await threadListControl.selectOption('C2');
-    await threadListSection.getByRole('alert').filter({ hasText: 'Invite the app to #platform-threads before selecting it.' }).waitFor();
+    await routingTable.getByRole('alert').filter({ hasText: 'Invite the app to #platform-threads before selecting it.' }).waitFor();
     assert.equal(await threadListControl.inputValue(), 'C1', 'failed default save reverts dropdown to last saved channel');
 
-    // Single shared Refresh channels button sends ?refresh=true to BOTH thread-list and alignment-channel endpoints.
     threadList = {
       channel: 'C1',
       options: [
@@ -349,19 +345,19 @@ async function run(theme) {
       }),
       refreshChannelsBtn.click(),
     ]);
-    assert.ok(explicitThreadRefresh && explicitAlignRefresh, 'shared Refresh channels refreshes both sections');
+    assert.ok(explicitThreadRefresh && explicitAlignRefresh, 'Refresh channel list refreshes both columns');
     assert.deepEqual(
       await threadListControl.locator('option').allTextContents(),
       ['Off', '#private-list', '#platform-threads', '#newly-invited'],
-      'Refresh channels loads newly invited channels for Two-way sync',
+      'Refresh channel list loads newly invited channels for Thread updates',
     );
     assert.deepEqual(
       await alignmentControl.locator('option').allTextContents(),
       ['Off', '#private-list', '#platform-threads', '#newly-invited'],
-      'Refresh channels loads newly invited channels for Alignment / Decisions channel',
+      'Refresh channel list loads newly invited channels for Decisions',
     );
     threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }, { id: 'C2', name: 'platform-threads' }], unlinked: 1, projectChannels: [] };
-    alignment = { channel: null, options: [{ id: 'C1', name: 'private-list' }, { id: 'C2', name: 'platform-threads' }], unlinked: 0, projectChannels: [] };
+    alignment = { channel: null, options: [{ id: 'C1', name: 'private-list' }, { id: 'C2', name: 'platform-threads' }], unlinked: 0, projectChannels: [], restrictedProjects: ['project-2'] };
     await refreshChannelsBtn.click();
     await page.waitForFunction(() => {
       const select = document.querySelector('#slack-thread-list');
@@ -369,30 +365,25 @@ async function run(theme) {
     });
     await shot('two-way-sync-collapsed');
 
-    // Per-project channel overrides for Two-way sync: expand, verify plain deduplicated #channel labels,
-    // verify auto-save on default change updates untouched projects, override one project (auto-saves), and reset.
-    const perProjectToggle = threadListSection.getByRole('button', { name: /Route specific projects to different channels/ });
-    assert.equal(await threadListSection.getByText(/custom/).count(), 0, 'custom badge hidden when 0 overrides');
-    await perProjectToggle.click();
-    const perProjectRegion = threadListSection.getByRole('region', { name: 'Route specific projects to different channels', exact: true });
-    await perProjectRegion.waitFor();
-    await perProjectRegion.getByText("A project's own channel is that project's default. Chief searches every project the conversation can read.", { exact: true }).waitFor();
-    const exampleProjectSelect = perProjectRegion.getByRole('combobox', { name: 'Example project channel', exact: true });
-    const otherProjectSelect = perProjectRegion.getByRole('combobox', { name: 'Other project channel', exact: true });
+    const exampleProjectSelect = slack.getByRole('combobox', { name: 'Example project thread updates', exact: true });
+    const otherProjectSelect = slack.getByRole('combobox', { name: 'Other project thread updates', exact: true });
     assert.deepEqual(
       await exampleProjectSelect.locator('option').allTextContents(),
-      ['Off', '#private-list', '#platform-threads'],
-      'per-project options are plain deduplicated channel names with no Default prefix',
+      ['Default', 'Off', '#private-list', '#platform-threads'],
+      'project rows offer Default, Off, and channel names',
     );
-    assert.equal(await exampleProjectSelect.inputValue(), 'channel:C1', 'untouched project displays current default channel');
-    assert.equal(await otherProjectSelect.inputValue(), 'channel:C1');
+    assert.equal(await exampleProjectSelect.inputValue(), 'default', 'untouched project displays Default');
+    assert.equal(await otherProjectSelect.inputValue(), 'default');
+    await slack.getByText('Needs its own private channel').waitFor();
+    const otherDecisions = slack.getByRole('combobox', { name: 'Other project decisions', exact: true });
+    assert.equal(await exampleProjectSelect.locator('xpath=ancestor::tr[1]').getByText('Needs its own private channel').count(), 0, 'the restricted note stays off unrestricted project rows');
+    assert.equal(await otherDecisions.locator('xpath=ancestor::tr[1]').getByText('Needs its own private channel').count(), 1, 'the restricted note shows only on its own row');
 
-    // Changing top default channel auto-saves and updates untouched projects.
     const refreshedAfterDefaultC2 = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListControl.selectOption('C2');
     await refreshedAfterDefaultC2;
-    assert.equal(await exampleProjectSelect.inputValue(), 'channel:C2', 'untouched project follows top default change');
-    assert.equal(await otherProjectSelect.inputValue(), 'channel:C2');
+    assert.equal(await exampleProjectSelect.inputValue(), 'default', 'untouched project still shows Default after the default channel changes');
+    assert.equal(await otherProjectSelect.inputValue(), 'default');
     const refreshedAfterDefaultC1 = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListControl.selectOption('C1');
     await refreshedAfterDefaultC1;
@@ -400,7 +391,6 @@ async function run(theme) {
     const refreshedAfterOverride = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await otherProjectSelect.selectOption('channel:C2');
     await refreshedAfterOverride;
-    assert.equal(await threadListSection.getByText('1 custom', { exact: true }).count(), 1, 'custom badge shows 1 custom after auto-save');
     await shot('per-project-overrides');
     assert.deepEqual(writes.at(-1), {
       path: threadListPath,
@@ -410,11 +400,10 @@ async function run(theme) {
         projectChannels: [{ projectId: 'project-2', mode: 'channel', channel: 'C2' }],
       },
     });
-    // Selecting the current default channel clears the override back to inherit and auto-saves.
     const refreshedAfterReset = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
-    await otherProjectSelect.selectOption('channel:C1');
+    await otherProjectSelect.selectOption('default');
     await refreshedAfterReset;
-    assert.equal(await threadListSection.getByText('1 custom', { exact: true }).count(), 0, 'custom badge hides when override cleared');
+    assert.equal(await otherProjectSelect.inputValue(), 'default', 'Default clears a project override');
     assert.deepEqual(writes.at(-1), {
       path: threadListPath,
       method: 'PUT',
@@ -424,26 +413,22 @@ async function run(theme) {
       },
     });
 
-    // Alignment / Decisions channel: auto-save on default & per-project override, plus validation alert + revert on failure.
     const refreshedAfterAlignDefault = page.waitForResponse(response => new URL(response.url()).pathname === alignmentPath && response.request().method() === 'GET');
     await alignmentControl.selectOption('C1');
     await refreshedAfterAlignDefault;
-    await liveToastWith(page, 'Alignment channel saved.');
-    assert.equal(await alignmentSection.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator in Alignment channel');
+    await liveToastWith(page, 'Decisions channel saved.');
+    assert.equal(await routingTable.getByRole('status').filter({ hasText: 'Saved' }).count(), 0, 'no inline Saved indicator in Decisions');
     assert.deepEqual(writes.at(-1), {
       path: alignmentPath,
       method: 'PUT',
       body: { channel: 'C1', projectChannels: [] },
     });
 
-    const alignPerProjectToggle = alignmentSection.getByRole('button', { name: /Route specific projects to different channels/ });
-    await alignPerProjectToggle.click();
-    const alignPerProjectRegion = alignmentSection.getByRole('region', { name: 'Route specific projects to different alignment channels', exact: true });
-    await alignPerProjectRegion.waitFor();
-    const alignOtherSelect = alignPerProjectRegion.getByRole('combobox', { name: 'Other project alignment channel', exact: true });
+    const alignOtherSelect = slack.getByRole('combobox', { name: 'Other project decisions', exact: true });
     const refreshedAfterAlignProject = page.waitForResponse(response => new URL(response.url()).pathname === alignmentPath && response.request().method() === 'GET');
     await alignOtherSelect.selectOption('channel:C2');
     await refreshedAfterAlignProject;
+    assert.equal(await slack.getByText('Needs its own private channel').count(), 0, 'a dedicated decisions channel clears the restricted-project note');
     assert.deepEqual(writes.at(-1), {
       path: alignmentPath,
       method: 'PUT',
@@ -452,11 +437,15 @@ async function run(theme) {
         projectChannels: [{ projectId: 'project-2', mode: 'channel', channel: 'C2' }],
       },
     });
-    // Validation error on per-project alignment channel shows alert and reverts that project dropdown.
     alignmentWriteError = { code: 400, message: '#private-list has 1 human member not linked to Hamster.' };
     await alignOtherSelect.selectOption('off');
-    await alignPerProjectRegion.getByRole('alert').filter({ hasText: '#private-list has 1 human member not linked to Hamster.' }).waitFor();
+    await routingTable.getByRole('alert').filter({ hasText: '#private-list has 1 human member not linked to Hamster.' }).waitFor();
     assert.equal(await alignOtherSelect.inputValue(), 'channel:C2', 'failed per-project save reverts dropdown to last saved channel');
+
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await slack.getByRole('button', { name: 'Copy command', exact: true }).click();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '/invite @Hamster Fixture');
+    await slack.getByText('Copied', { exact: true }).waitFor();
 
     // Even when install.projectId is null, two-way sync stays usable because org projects exist and routing is automatic.
     install = { ...installed, projectId: null };
@@ -473,14 +462,33 @@ async function run(theme) {
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 1000 });
       await painted();
-      const syncBox = await threadListSection.boundingBox();
+      const syncBox = await routingTable.boundingBox();
       const region = await slack.boundingBox();
-      assert.ok(syncBox && region, `Two-way sync stays on screen at ${width}px`);
-      assert.ok(syncBox.x + syncBox.width <= region.x + region.width + 1, `Two-way sync stays inside Slack settings at ${width}px`);
+      assert.ok(syncBox && region, `channel routing stays on screen at ${width}px`);
+      assert.ok(syncBox.x + syncBox.width <= region.x + region.width + 1, `channel routing stays inside Slack settings at ${width}px`);
+      const selectLayout = await page.evaluate(() => {
+        const box = id => {
+          const node = document.getElementById(id);
+          const rect = node.getBoundingClientRect();
+          return { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) };
+        };
+        const label = [...document.querySelectorAll('span')].find(node => node.textContent === 'Thread updates' && node.className.includes('@xl/table:hidden'));
+        return {
+          thread: box('slack-thread-list'),
+          decisions: box('slack-alignment-channel'),
+          threadLabelHeight: label ? Math.round(label.getBoundingClientRect().height) : 0,
+        };
+      });
+      assert.equal(selectLayout.thread.width, selectLayout.decisions.width, `Thread updates and Decisions selects share one width at ${width}px`);
+      if (width < 1280) {
+        assert.equal(selectLayout.thread.left, selectLayout.decisions.left, `stacked selects share a left edge at ${width}px`);
+        assert.equal(selectLayout.thread.right, selectLayout.decisions.right, `stacked selects share a right edge at ${width}px`);
+        assert.ok(selectLayout.threadLabelHeight > 0 && selectLayout.threadLabelHeight < 24, `Thread updates stays on one line at ${width}px`);
+      }
       await page.waitForFunction(wide => {
-        const title = [...document.querySelectorAll('.list-row-title')].find(node => node.textContent.includes('Acme') && node.textContent.includes('2 people linked'));
+        const title = [...document.querySelectorAll('.list-row-title')].find(node => node.textContent.includes('Acme') && node.textContent.includes('2 linked'));
         const name = title && [...title.querySelectorAll('span')].find(node => node.textContent === 'Acme');
-        const count = title && [...title.querySelectorAll('span')].find(node => node.textContent.trim() === '2 people linked');
+        const count = title && [...title.querySelectorAll('span')].find(node => node.textContent.trim() === '2 linked');
         if (!name || !count) return false;
         const nameBox = name.getBoundingClientRect(), countBox = count.getBoundingClientRect();
         const shared = Math.min(nameBox.bottom, countBox.bottom) - Math.max(nameBox.top, countBox.top);
@@ -522,16 +530,16 @@ async function run(theme) {
     await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor({ state: 'detached' });
     install = { ...installed, linkedPeople: 5 };
     await page.goto(`${base}#settings/organization-agents`);
-    await slack.getByText('2 people linked').waitFor({ timeout: 800 });
+    await slack.getByText('2 linked').waitFor({ timeout: 800 });
     assert.equal(await slack.locator('[data-slot=settings-skeleton]').count(), 0, 'a revisit shows cached Slack settings, not a skeleton');
     assert.deepEqual(
-      await slack.getByRole('combobox', { name: 'Two-way sync', exact: true }).locator('option').allTextContents(),
+      await slack.getByRole('combobox', { name: 'Default thread updates', exact: true }).locator('option').allTextContents(),
       ['Off', '#private-list'],
       'revisiting Slack settings renders cached channels immediately without emptying the picker',
     );
     assert.equal(threadListRevisitReads, 0, 'revisiting within staleTime reuses React Query cache without refetching thread-list');
     page.off('request', countRevisitThreadList);
-    await slack.getByText('5 people linked').waitFor({ timeout: 6000 });
+    await slack.getByText('5 linked').waitFor({ timeout: 6000 });
     readDelay = 0;
     readFailure = { code: 503, message: 'Slack settings are temporarily unavailable.' };
     await page.reload();
@@ -539,14 +547,14 @@ async function run(theme) {
     readFailure = undefined;
     await slack.getByRole('button', { name: 'Try again', exact: true }).click();
     await manage.waitFor();
-    await slack.getByRole('combobox', { name: 'Two-way sync', exact: true }).waitFor();
+    await slack.getByRole('combobox', { name: 'Default thread updates', exact: true }).waitFor();
     readFailure = { code: 403, message: 'You no longer have access to Slack settings.' };
     const refused = page.waitForResponse(response => new URL(response.url()).pathname === settingsPath && response.status() === 403);
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await refused;
     await slack.getByRole('alert').filter({ hasText: readFailure.message }).waitFor();
     assert.equal(await manage.count(), 0, 'Read refusal replaces Manage');
-    assert.equal(await slack.getByRole('combobox', { name: 'Two-way sync', exact: true }).count(), 0, 'Read refusal replaces cached controls');
+    assert.equal(await slack.getByRole('combobox', { name: 'Default thread updates', exact: true }).count(), 0, 'Read refusal replaces cached controls');
     assert.equal(await slack.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally {
@@ -570,8 +578,8 @@ async function noProjects() {
     await page.goto(`${base}#settings/organization-agents`);
     const links = page.getByRole('link', { name: /^Create a project in / });
     await links.first().waitFor();
-    assert.equal(await links.count(), 2, 'two-way sync and the alignment channel each link to project creation');
-    assert.deepEqual(await links.evaluateAll(all => all.map(link => link.getAttribute('href'))), ['#settings/projects', '#settings/projects']);
+    assert.equal(await links.count(), 1, 'the Work in Slack card links to project creation');
+    assert.deepEqual(await links.evaluateAll(all => all.map(link => link.getAttribute('href'))), ['#settings/projects']);
     await links.first().click();
     await page.waitForFunction(() => location.hash === '#settings/projects');
   } finally {
@@ -582,7 +590,7 @@ async function noProjects() {
 try {
   for (const theme of ['light', 'dark']) await run(theme);
   await noProjects();
-  process.stdout.write('Slack settings: project row and private thread-list dropdown, skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark; with no project, both rows link to the Projects page.\n');
+  process.stdout.write('Slack settings: Work in Slack routing table, Default and override, copy chip, skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark; with no project, the card links to the Projects page.\n');
 } finally {
   await browser.close();
   await server.close();

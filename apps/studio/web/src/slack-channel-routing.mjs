@@ -1,6 +1,8 @@
 export const MISSING_CHANNEL_LABEL = 'Saved channel the app is not in';
 /** A saved channel whose name is unknown because Slack did not answer. */
 export const SAVED_CHANNEL_LABEL = 'Saved channel';
+/** Project select value when the project follows the Default row. */
+export const DEFAULT_PROJECT_CHOICE = 'default';
 
 /** Formats a Slack channel option label with a leading `#` unless it is the fallback missing label. */
 export function formatChannelLabel(option) {
@@ -16,6 +18,22 @@ export function normalizeProjectDraft(draft, defaultChannel) {
   if (draft.mode === 'channel' && draft.channel) {
     return draft.channel === defaultChannel ? { mode: 'default', channel: '' } : draft;
   }
+  return { mode: 'default', channel: '' };
+}
+
+/** Encodes a project's select value: `default` when it follows the Default row, otherwise Off or a channel. */
+export function encodeProjectSelectValue(draft, defaultChannel) {
+  const normalized = normalizeProjectDraft(draft, defaultChannel);
+  if (normalized.mode === 'off') return 'off';
+  if (normalized.mode === 'channel' && normalized.channel) return `channel:${normalized.channel}`;
+  return DEFAULT_PROJECT_CHOICE;
+}
+
+/** Decodes a project `<select>` value back into an override, or inherit when Default is chosen. */
+export function decodeProjectSelectValue(value) {
+  if (value === DEFAULT_PROJECT_CHOICE) return { mode: 'default', channel: '' };
+  if (value === 'off') return { mode: 'off', channel: '' };
+  if (typeof value === 'string' && value.startsWith('channel:')) return { mode: 'channel', channel: value.slice('channel:'.length) };
   return { mode: 'default', channel: '' };
 }
 
@@ -62,9 +80,20 @@ export function buildChannelRoutingOverrides(projects, projectDrafts, defaultCha
 
 /** Applies a single per-project `<select>` change to the sparse overrides map. */
 export function applyProjectOverrideChange(currentDrafts, projectId, selectedValue, defaultChannel) {
-  const nextDraft = decodeEffectiveProjectChoice(selectedValue, defaultChannel);
+  const nextDraft = selectedValue === DEFAULT_PROJECT_CHOICE || selectedValue === 'off' || (typeof selectedValue === 'string' && selectedValue.startsWith('channel:'))
+    ? decodeProjectSelectValue(selectedValue)
+    : decodeEffectiveProjectChoice(selectedValue, defaultChannel);
   const copy = { ...currentDrafts };
-  if (nextDraft.mode === 'default') delete copy[projectId];
-  else copy[projectId] = nextDraft;
+  const normalized = normalizeProjectDraft(nextDraft, defaultChannel);
+  if (normalized.mode === 'default') delete copy[projectId];
+  else copy[projectId] = normalized.mode === 'off' ? { mode: 'off', channel: '' } : normalized;
   return copy;
 }
+
+/** Invite command shown in the Work in Slack footer. */
+export function inviteCommand(appName) {
+  return appName && appName !== 'the app' ? `/invite @${appName}` : '/invite';
+}
+
+/** How long the invite chip shows a check after a successful copy. */
+export const COPY_COMMAND_FEEDBACK_MS = 1500;
