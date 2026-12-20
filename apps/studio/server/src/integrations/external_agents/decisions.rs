@@ -40,9 +40,11 @@ pub(crate) async fn read_native(
     match allowed.projects() {
         [] => overview(state, Viewer::Native(context), args).await,
         [only] => {
-            let mut scoped = context.clone();
-            scoped.project_id = Some(only.id);
-            overview(state, Viewer::Native(&scoped), args).await
+            // Slack callbacks bind authz to the conversation home. Enter the allowed
+            // project through `state_for` so a non-home read is not refused.
+            let scoped_state = allowed.state_for(state, only.id)?;
+            let scoped = allowed.context_for(context, only.id)?;
+            overview(&scoped_state, Viewer::Native(&scoped), args).await
         }
         _ => span_readable_projects(state, context, &allowed, args).await,
     }
@@ -79,9 +81,11 @@ async fn span_readable_projects(
         names.into_iter().map(|name| (name, vec![])).collect();
     let mut unavailable = Vec::new();
     for project in allowed.projects() {
-        let mut scoped = context.clone();
-        scoped.project_id = Some(project.id);
-        let page = overview(state, Viewer::Native(&scoped), &collect).await?;
+        // Each project needs its own `within_project` state. Reusing the home-bound
+        // Slack callback state makes `authz.check` refuse every non-home read.
+        let proj_state = allowed.state_for(state, project.id)?;
+        let proj_ctx = allowed.context_for(context, project.id)?;
+        let page = overview(&proj_state, Viewer::Native(&proj_ctx), &collect).await?;
         for name in names {
             if let Some(items) = page[name]["items"].as_array() {
                 groups
