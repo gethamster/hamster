@@ -241,6 +241,27 @@ pub(crate) async fn project_channel_overrides(
     .await?)
 }
 
+/// Active org projects that are not readable by every active member. Those projects never inherit
+/// the Default alignment channel; Settings shows that they need their own private channel.
+async fn restricted_project_ids(state: &AppState, org_id: Uuid) -> AppResult<Vec<Uuid>> {
+    let projects: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM projects WHERE org_id=$1 AND archived_at IS NULL ORDER BY name, id",
+    )
+    .bind(org_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut restricted = Vec::new();
+    for project_id in projects {
+        let org_wide =
+            audience::resource_permission_for_all_active_members(state, org_id, project_id, "read")
+                .await?;
+        if !org_wide {
+            restricted.push(project_id);
+        }
+    }
+    Ok(restricted)
+}
+
 /// Resolves the effective Slack alignment channel for one project on `install`.
 /// Returns `None` when the project is missing/archived, explicitly overridden to Off (`NULL`),
 /// inherits a `None` default channel, or is a restricted project (`!org_wide`) with no explicit
@@ -407,11 +428,13 @@ async fn show(
             }
         }
     }
+    let restricted_projects = restricted_project_ids(&state, org).await?;
     let mut body = json!({
         "channel": stored,
         "options": options,
         "unlinked": unlinked,
         "projectChannels": project_channels,
+        "restrictedProjects": restricted_projects,
     });
     if token_refused {
         // Settings reloads the install row, which then shows the reconnect warning.

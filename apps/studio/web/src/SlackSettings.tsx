@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
+import { Check, Copy, ExternalLink, RefreshCw } from 'lucide-react';
 import { SlackGlyph } from './components/brand-glyphs';
 import { Button, buttonVariants } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { NativeSelect } from './components/ui/native-select';
 import { toast } from './components/ui/sonner';
 import { Field, formClass } from './admin/AdminControls';
-import { SettingsRow, SettingsSection, SettingsActions } from './components/SettingsSection';
+import { SettingsSection, SettingsActions } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -26,14 +26,17 @@ import { PRODUCT_NAME } from './product-name.mjs';
 import { cancelChatApp, connectChat, disconnectChat, loadChat, loadChatAlignmentChannel, loadChatThreadList, resumeChatApp, saveChatAlignmentChannel, saveChatThreadList, startChatApp, updateChatApp, type ChatSettings, type ChatThreadList, type ProjectThreadListMode } from './chat';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import {
+  COPY_COMMAND_FEEDBACK_MS,
+  DEFAULT_PROJECT_CHOICE,
   MISSING_CHANNEL_LABEL,
   SAVED_CHANNEL_LABEL,
   applyProjectOverrideChange,
   buildChannelRoutingOverrides,
-  encodeEffectiveProjectChoice,
+  encodeProjectSelectValue,
   formatChannelLabel,
-  normalizeProjectDraft,
+  inviteCommand,
   projectOverridesFromResponse,
 } from './slack-channel-routing.mjs';
 
@@ -79,13 +82,50 @@ function SaveStatus({ fieldKey, savingField }: {
   return null;
 }
 
-function ChannelRoutingSection({
+function linkedLabel(count: number) {
+  if (count === 0) return 'No one linked';
+  if (count === 1) return '1 linked';
+  return `${count} linked`;
+}
+
+function CopyInviteChip({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(false), COPY_COMMAND_FEEDBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [copied]);
+  return <span className="inline-flex w-fit items-center rounded-md border bg-surface-control">
+    <code className="px-2 py-0.5 font-mono text-xs">{command}</code>
+    <Button type="button" variant="ghost" size="icon-xs" aria-label="Copy command" title="Copy command"
+      onClick={() => { void navigator.clipboard.writeText(command).then(() => setCopied(true)).catch(() => undefined); }}>
+      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+    </Button>
+    <span className="sr-only" aria-live="polite">{copied ? 'Copied' : ''}</span>
+  </span>;
+}
+
+type ChannelColumn = {
+  kind: ChannelRoutingKind;
+  channel: string;
+  saved: string;
+  projectDrafts: Record<string, ProjectChannelDraft>;
+  savedProjects: Record<string, ProjectChannelDraft>;
+  savingField: string | null;
+  saveError: { field: string; message: string } | null;
+  loadError: string;
+  readOnly: boolean;
+  problem: string;
+  unlinked: number;
+  allChannels: { id: string; name: string }[];
+  persist: (fieldKey: string, nextChannel: string, nextProjects: Record<string, ProjectChannelDraft>) => Promise<void>;
+};
+
+function useChannelColumn({
   kind,
   orgId,
-  appName,
   projects,
   busy,
-  refreshing,
   queryKey,
   data,
   queryError,
@@ -95,20 +135,15 @@ function ChannelRoutingSection({
 }: {
   kind: ChannelRoutingKind;
   orgId: string;
-  appName: string;
   projects: { id: string; name: string }[];
   busy: boolean;
-  refreshing: boolean;
   queryKey: readonly unknown[];
   data: ChatThreadList | undefined;
-  /** This section's own read failed (not a Slack refusal). It shows here only. */
   queryError: unknown;
-  /** Slack refused. The card shows why once; every section keeps its saved choice, read only. */
   blocked: boolean;
   onSavingChange: (saving: boolean) => void;
-  /** A save failed: Slack may have refused the token, which the install row then shows. */
   onSaveFailed: () => void;
-}) {
+}): ChannelColumn {
   const queryClient = useQueryClient();
   const loadError = queryError ? userMessage(queryError) : '';
   const readOnly = blocked || !!queryError;
@@ -120,9 +155,6 @@ function ChannelRoutingSection({
   );
   const [savedProjects, setSavedProjects] = useState<Record<string, ProjectChannelDraft>>(
     () => projectOverridesFromResponse(data?.projectChannels) as Record<string, ProjectChannelDraft>,
-  );
-  const [overridesOpen, setOverridesOpen] = useState(
-    () => Object.keys(projectOverridesFromResponse(data?.projectChannels)).length > 0,
   );
   const [savingField, setSavingField] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<{ field: string; message: string } | null>(null);
@@ -147,7 +179,6 @@ function ChannelRoutingSection({
     const nextSavedProjects = projectOverridesFromResponse(data.projectChannels) as Record<string, ProjectChannelDraft>;
     setSaved(nextSaved);
     setSavedProjects(nextSavedProjects);
-    if (Object.keys(nextSavedProjects).length > 0) setOverridesOpen(true);
     if (!savingRef.current) {
       setChannel(nextSaved);
       setProjectDrafts(nextSavedProjects);
@@ -157,25 +188,8 @@ function ChannelRoutingSection({
   const options = data ? (data.options ?? []) : null;
   const problem = data?.problem ?? '';
   const unlinked = data?.unlinked ?? 0;
-  const projectMeta = useMemo(() => {
-    const nextMeta: Record<string, { problem?: string; unlinked?: number }> = {};
-    for (const item of data?.projectChannels ?? []) {
-      if (item.problem || (item.unlinked ?? 0) > 0) {
-        nextMeta[item.projectId] = { problem: item.problem, unlinked: item.unlinked };
-      }
-    }
-    return nextMeta;
-  }, [data?.projectChannels]);
-
-  const multiProject = projects.length > 1;
-  // For Alignment / Decisions channel, always allow explicit per-project overrides when at least one project
-  // exists so a single-project org with a restricted project can bind an explicit private channel.
-  const showProjectOverrides = isAlignment
-    ? projects.length > 0 || Object.keys(savedProjects).length > 0
-    : multiProject || Object.keys(savedProjects).length > 0;
-
   const saveFn = isAlignment ? saveChatAlignmentChannel : saveChatThreadList;
-  const isSaving = savingField !== null;
+  const showProjectOverrides = projects.length > 0 || Object.keys(savedProjects).length > 0;
 
   async function persist(fieldKey: string, nextChannel: string, nextProjects: Record<string, ProjectChannelDraft>) {
     if (savingRef.current || busy) return;
@@ -202,7 +216,7 @@ function ChannelRoutingSection({
         setSavedProjects(persistedProjects);
       }
       toast.success(
-        isAlignment ? 'Alignment channel saved.' : 'Two-way sync channel saved.',
+        isAlignment ? 'Decisions channel saved.' : 'Thread updates channel saved.',
         { id: `slack:${kind}` },
       );
       await queryClient.invalidateQueries({ queryKey, exact: true });
@@ -233,145 +247,91 @@ function ChannelRoutingSection({
     if (!id || listed.some(option => option.id === id) || extras.some(option => option.id === id)) continue;
     extras.push({ id, name: names.current.get(id) || (readOnly ? SAVED_CHANNEL_LABEL : MISSING_CHANNEL_LABEL) });
   }
-  const allChannels = [...extras, ...listed];
-  const invite = appName && appName !== 'the app'
-    ? <code className="text-xs">/invite @{appName}</code>
-    : '/invite';
-  const overrideCount = projects.filter(project => normalizeProjectDraft(projectDrafts[project.id], channel).mode !== 'default').length;
 
-  const sectionLabel = isAlignment ? 'Alignment / Decisions channel' : 'Two-way sync channel';
-  const rowLabel = isAlignment ? 'Alignment / Decisions channel' : 'Two-way sync';
-  const selectId = isAlignment ? 'slack-alignment-channel' : 'slack-thread-list';
-  const projectSelectIdPrefix = isAlignment ? 'slack-alignment-project' : 'slack-thread-list-project';
-  const projectRegionLabel = isAlignment
-    ? 'Route specific projects to different alignment channels'
-    : 'Route specific projects to different channels';
-
-  return <section className="grid" aria-label={sectionLabel}>
-    <SettingsRow label={rowLabel} htmlFor={selectId} description={<>
-      {isAlignment
-        ? (multiProject
-            ? 'Post team-wide decision proposals to a private channel by default. Plain replies mirror as comments; approvers click Accept or Reject.'
-            : 'Post team-wide decision proposals to a private channel. Plain replies mirror as comments; approvers click Accept or Reject.')
-        : (multiProject
-            ? 'Sync all projects with a private channel by default. Slack replies post as comments.'
-            : 'Sync threads with a private channel. Slack replies post as comments.')}
-      {projects.length === 0 && <span className="mt-1 block">
-        <a className="underline underline-offset-4" href="#settings/projects">Create a project in {PRODUCT_NAME}</a>
-        {isAlignment ? ' before turning on an alignment channel.' : ' before turning on two-way sync.'}
-      </span>}
-      {loadError && <span role="alert" className="mt-1 block text-destructive">{loadError}</span>}
-      {saveError?.field === 'default' && <span role="alert" className="mt-1 block text-destructive">{saveError.message}</span>}
-      {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
-      {!problem && unlinked > 0 && <span className="mt-1 block">
-        {isAlignment
-          ? (unlinked === 1
-              ? '1 unlinked member in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.'
-              : `${unlinked} unlinked members in this channel — they cannot decide or comment until linked, and restricted projects will fail closed.`)
-          : (unlinked === 1
-              ? '1 unlinked member can read but not comment — mention the app to link.'
-              : `${unlinked} unlinked members can read but not comment — mention the app to link.`)}
-      </span>}
-      {!readOnly && options !== null && options.length === 0 && <span className="mt-1 block">
-        Invite the app to a private channel with {invite}, then Refresh channels.
-      </span>}
-    </>} control={<div className="flex flex-wrap items-center gap-2">
-      <SaveStatus fieldKey="default" savingField={savingField} />
-      <NativeSelect
-        id={selectId}
-        value={channel}
-        disabled={readOnly || busy || isSaving || refreshing || (projects.length === 0 && !saved)}
-        onChange={event => {
-          const nextChannel = event.target.value.trim();
-          if (nextChannel === savedRef.current) return;
-          void persist('default', nextChannel, savedProjectsRef.current);
-        }}
-        className="max-w-64"
-      >
-        <option value="">Off</option>
-        {allChannels.map(option => <option key={option.id} value={option.id}>{formatChannelLabel(option)}</option>)}
-      </NativeSelect>
-    </div>} />
-    {showProjectOverrides && (projects.length > 0 || Object.keys(savedProjects).length > 0) && <div className="px-(--card-inset) pb-3.5">
-      <button type="button" aria-expanded={overridesOpen} onClick={() => setOverridesOpen(open => !open)}
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground">
-        {overridesOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
-        <span>Route specific projects to different channels</span>
-        {overrideCount > 0 && <span className="rounded-full bg-surface-control px-1.5 py-0.5 text-xs font-normal text-foreground">{overrideCount} custom</span>}
-      </button>
-      {overridesOpen && <div className="mt-2.5 grid gap-2" role="region" aria-label={projectRegionLabel}>
-        <p className="m-0 text-xs text-muted-foreground">
-          {isAlignment
-            ? 'Restricted projects require a dedicated private channel where every human is linked and holds project read access.'
-            : "A project's own channel is that project's default. Chief searches every project the conversation can read."}
-        </p>
-        <div className="divide-y rounded-lg border bg-surface-control/40">
-          {projects.map(project => {
-            const fieldKey = `project:${project.id}`;
-            const draft = projectDrafts[project.id];
-            const meta = projectMeta[project.id];
-            const savedMatch =
-              encodeEffectiveProjectChoice(draft, channel) ===
-              encodeEffectiveProjectChoice(savedProjects[project.id], saved);
-            return <div key={project.id} className="grid gap-1 px-3 py-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor={`${projectSelectIdPrefix}-${project.id}`} className="text-sm font-medium">{project.name}</label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <SaveStatus fieldKey={fieldKey} savingField={savingField} />
-                  <NativeSelect
-                    size="sm"
-                    id={`${projectSelectIdPrefix}-${project.id}`}
-                    aria-label={isAlignment ? `${project.name} alignment channel` : `${project.name} channel`}
-                    value={encodeEffectiveProjectChoice(draft, channel)}
-                    disabled={readOnly || busy || isSaving || refreshing}
-                    onChange={event => {
-                      const nextProjects = applyProjectOverrideChange(
-                        savedProjectsRef.current,
-                        project.id,
-                        event.target.value,
-                        savedRef.current,
-                      ) as Record<string, ProjectChannelDraft>;
-                      void persist(fieldKey, savedRef.current, nextProjects);
-                    }}
-                    className="max-w-56"
-                  >
-                    <option value="off">Off</option>
-                    {allChannels.map(option => <option key={option.id} value={`channel:${option.id}`}>{formatChannelLabel(option)}</option>)}
-                  </NativeSelect>
-                </div>
-              </div>
-              {saveError?.field === fieldKey && <span role="alert" className="text-xs text-destructive">{saveError.message}</span>}
-              {savedMatch && meta?.problem && <span role="alert" className="text-xs text-destructive">{meta.problem}</span>}
-              {savedMatch && !meta?.problem && (meta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">
-                {meta?.unlinked === 1 ? '1 unlinked member in this channel.' : `${meta?.unlinked} unlinked members in this channel.`}
-              </span>}
-            </div>;
-          })}
-        </div>
-      </div>}
-    </div>}
-  </section>;
+  return {
+    kind,
+    channel,
+    saved,
+    projectDrafts,
+    savedProjects,
+    savingField,
+    saveError,
+    loadError,
+    readOnly,
+    problem,
+    unlinked,
+    allChannels: [...extras, ...listed],
+    persist,
+  };
 }
 
-/** Links "OAuth & Permissions" in `text` to that page of the Slack app's settings. */
-function linkOAuthPermissions(text: string, appId?: string | null) {
-  const label = 'OAuth & Permissions';
-  const at = text.indexOf(label);
-  if (at < 0) return text;
-  const href = appId ? `${SLACK_APPS}/${encodeURIComponent(appId)}/oauth` : SLACK_APPS;
-  return <>{text.slice(0, at)}<a className="underline" href={href} target="_blank" rel="noreferrer">{label}</a>{text.slice(at + label.length)}</>;
+function ChannelSelect({
+  id,
+  label,
+  value,
+  inherit,
+  disabled,
+  channels,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  inherit?: boolean;
+  disabled: boolean;
+  channels: { id: string; name: string }[];
+  onChange: (value: string) => void;
+}) {
+  return <NativeSelect
+    id={id}
+    aria-label={label}
+    value={value}
+    disabled={disabled}
+    onChange={event => onChange(event.target.value)}
+    wrapperClassName="w-56 @max-xl/table:w-full"
+    className={inherit && value === DEFAULT_PROJECT_CHOICE ? 'w-56 border-dashed text-muted-foreground @max-xl/table:w-full' : 'w-56 @max-xl/table:w-full'}
+  >
+    {inherit
+      ? <>
+          <option value={DEFAULT_PROJECT_CHOICE}>Default</option>
+          <option value="off">Off</option>
+        </>
+      : <option value="">Off</option>}
+    {channels.map(option => <option key={option.id} value={inherit ? `channel:${option.id}` : option.id}>{formatChannelLabel(option)}</option>)}
+  </NativeSelect>;
 }
 
-function SlackChannelRouting({ orgId, appName, appId, projects, busy, onTokenRefused, onUpdate }: {
+function SlackWorkCard({
+  orgId,
+  appName,
+  appId,
+  projects,
+  busy,
+  workspaceName,
+  linkedPeople,
+  reachable,
+  manageOpen,
+  manageLabel,
+  onManage,
+  manageBody,
+  hints,
+  onTokenRefused,
+  onUpdate,
+}: {
   orgId: string;
   appName: string;
-  /** The Slack app's ID, when known: a missing permission links to its OAuth & Permissions page. */
   appId?: string | null;
   projects: { id: string; name: string }[];
   busy: boolean;
-  /** Slack refused the bot token while listing channels: the install row then shows the warning. */
+  workspaceName: string;
+  linkedPeople: number;
+  reachable: boolean;
+  manageOpen: boolean;
+  manageLabel: string;
+  onManage: () => void;
+  manageBody: ReactNode;
+  hints: ReactNode;
   onTokenRefused: () => void;
-  /** Opens the Update the Slack app form, for a permission only a newer manifest adds. */
   onUpdate: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -407,12 +367,22 @@ function SlackChannelRouting({ orgId, appName, appId, projects, busy, onTokenRef
   }, []);
 
   const anySaving = savingCount > 0;
-  // Both sections read the same Slack connection, so a refusal shows once for the card.
-  // A read that failed for another reason shows in its own section only.
   const refused = [threadListQuery.data, alignmentQuery.data].find(data => data?.optionsError);
   const blocked = !!refused;
   const problem = refreshError || (refused?.optionsError ?? '');
   const action = refreshError ? undefined : refused?.optionsAction;
+  const restricted = useMemo(() => new Set(alignmentQuery.data?.restrictedProjects ?? []), [alignmentQuery.data?.restrictedProjects]);
+
+  const thread = useChannelColumn({
+    kind: 'thread-list', orgId, projects, busy, queryKey: threadListQueryKey,
+    data: threadListQuery.data, queryError: threadListQuery.error, blocked,
+    onSavingChange: handleSavingChange, onSaveFailed: onTokenRefused,
+  });
+  const decisions = useChannelColumn({
+    kind: 'alignment-channel', orgId, projects, busy, queryKey: alignmentQueryKey,
+    data: alignmentQuery.data, queryError: alignmentQuery.error, blocked,
+    onSavingChange: handleSavingChange, onSaveFailed: onTokenRefused,
+  });
 
   const refreshAll = () => {
     if (refreshing || anySaving || busy) return;
@@ -443,58 +413,160 @@ function SlackChannelRouting({ orgId, appName, appId, projects, busy, onTokenRef
       });
   };
 
+  const disabled = busy || anySaving || refreshing;
+  const invite = inviteCommand(appName);
+  const unlinked = Math.max(thread.unlinked, decisions.unlinked);
+  const mention = appName && appName !== 'the app' ? `@${appName}` : 'the app';
+
+  const cellNotes = (column: ChannelColumn, fieldKey: string, extra?: ReactNode) => <>
+    <SaveStatus fieldKey={fieldKey} savingField={column.savingField} />
+    {column.saveError?.field === fieldKey && <span role="alert" className="text-xs text-destructive">{column.saveError.message}</span>}
+    {extra}
+  </>;
+
+  const projectMeta = (column: ChannelColumn, projectId: string) => {
+    const item = (column.kind === 'thread-list' ? threadListQuery.data : alignmentQuery.data)?.projectChannels?.find(entry => entry.projectId === projectId);
+    return item;
+  };
+
   return <DividedList as="div" card>
-    <SettingsRow
-      label="Channel routing"
-      description={<>
-        Choose which private Slack channels receive thread syncs and team-wide decision cards.
-        {problem && <span role="alert" className="mt-1 block text-destructive">{action === 'permissions' ? linkOAuthPermissions(problem, appId) : problem}</span>}
-      </>}
-      control={<div className="flex flex-wrap items-center gap-2">
-        {action === 'update' && <Button size="sm" type="button" disabled={busy} onClick={onUpdate}>Update the Slack app</Button>}
-        <Button
-          size="sm"
-          type="button"
-          variant="outline"
-          disabled={busy || refreshing || anySaving}
-          aria-busy={refreshing}
-          onClick={refreshAll}
-        >
-          Refresh channels
-        </Button>
-      </div>}
-    />
-    <ChannelRoutingSection
-      key={`thread-list:${orgId}`}
-      kind="thread-list"
-      orgId={orgId}
-      appName={appName}
-      projects={projects}
-      busy={busy}
-      refreshing={refreshing}
-      queryKey={threadListQueryKey}
-      data={threadListQuery.data}
-      queryError={threadListQuery.error}
-      blocked={blocked}
-      onSavingChange={handleSavingChange}
-      onSaveFailed={onTokenRefused}
-    />
-    <ChannelRoutingSection
-      key={`alignment:${orgId}`}
-      kind="alignment-channel"
-      orgId={orgId}
-      appName={appName}
-      projects={projects}
-      busy={busy}
-      refreshing={refreshing}
-      queryKey={alignmentQueryKey}
-      data={alignmentQuery.data}
-      queryError={alignmentQuery.error}
-      blocked={blocked}
-      onSavingChange={handleSavingChange}
-      onSaveFailed={onTokenRefused}
-    />
+    <div className="flex flex-wrap items-center gap-2 px-(--card-inset) py-3">
+      <SlackGlyph size={16} />
+      <span className="list-row-title flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
+        <span className="font-medium wrap-anywhere">{workspaceName}</span>
+        {reachable && <span className="inline-flex shrink-0 items-center gap-1 font-normal whitespace-nowrap text-muted-foreground">
+          <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
+          {linkedLabel(linkedPeople)}
+        </span>}
+      </span>
+      <Button type="button" variant="ghost" size="icon-sm" aria-label="Refresh channel list" title="Refresh channel list"
+        disabled={busy || refreshing || anySaving} aria-busy={refreshing} onClick={refreshAll}>
+        <RefreshCw aria-hidden="true" />
+      </Button>
+      <Button size="sm" variant="secondary" disabled={busy} aria-expanded={manageOpen} onClick={onManage}>{manageLabel}</Button>
+    </div>
+    {(manageBody || hints) && <div className="grid gap-3 px-(--card-inset) pb-3">{manageBody}{hints}</div>}
+    {problem && <p role="alert" className="m-0 px-(--card-inset) pb-3 text-sm text-destructive">{action === 'permissions' ? linkOAuthPermissions(problem, appId) : problem}</p>}
+    {action === 'update' && <div className="px-(--card-inset) pb-3"><Button size="sm" type="button" disabled={busy} onClick={onUpdate}>Update the Slack app</Button></div>}
+    {projects.length === 0 && <p className="m-0 px-(--card-inset) pb-3 text-sm">
+      <a className="underline underline-offset-4" href="#settings/projects">Create a project in {PRODUCT_NAME}</a>
+      {' '}before choosing Slack channels.
+    </p>}
+    <Table responsive="stacked" surface="plain" aria-label="Slack channel routing">
+      <TableHeader>
+        <TableRow>
+          <TableHead className="w-1/3"><span className="sr-only">Project</span></TableHead>
+          <TableHead className="text-left last:text-left">Thread updates<span className="mt-0.5 block text-xs font-normal">New work and progress. Replies become comments.</span></TableHead>
+          <TableHead className="text-left last:text-left">Decisions<span className="mt-0.5 block text-xs font-normal">Proposals to accept or reject.</span></TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        <TableRow className="bg-surface-control/40">
+          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
+            <span className="font-semibold">Default</span>
+            <span className="mt-0.5 block text-xs font-normal text-muted-foreground">All projects unless changed below</span>
+          </TableCell>
+          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
+            <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+              <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Thread updates</span>
+              <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
+                {cellNotes(thread, 'default', <>
+                  {thread.loadError && <span role="alert" className="text-xs text-destructive">{thread.loadError}</span>}
+                  {thread.problem && <span role="alert" className="text-xs text-destructive">{thread.problem}</span>}
+                </>)}
+                <ChannelSelect id="slack-thread-list" label="Default thread updates" value={thread.channel}
+                  disabled={thread.readOnly || disabled || (projects.length === 0 && !thread.saved)}
+                  channels={thread.allChannels}
+                  onChange={next => { if (next !== thread.saved) void thread.persist('default', next, thread.savedProjects); }} />
+              </div>
+            </div>
+          </TableCell>
+          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
+            <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+              <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Decisions</span>
+              <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
+                {cellNotes(decisions, 'default', <>
+                  {decisions.loadError && <span role="alert" className="text-xs text-destructive">{decisions.loadError}</span>}
+                  {decisions.problem && <span role="alert" className="text-xs text-destructive">{decisions.problem}</span>}
+                </>)}
+                <ChannelSelect id="slack-alignment-channel" label="Default decisions" value={decisions.channel}
+                  disabled={decisions.readOnly || disabled || (projects.length === 0 && !decisions.saved)}
+                  channels={decisions.allChannels}
+                  onChange={next => { if (next !== decisions.saved) void decisions.persist('default', next, decisions.savedProjects); }} />
+              </div>
+            </div>
+          </TableCell>
+        </TableRow>
+        {projects.map(project => {
+          const threadValue = encodeProjectSelectValue(thread.projectDrafts[project.id], thread.channel);
+          const decisionsValue = encodeProjectSelectValue(decisions.projectDrafts[project.id], decisions.channel);
+          const threadSavedMatch = threadValue === encodeProjectSelectValue(thread.savedProjects[project.id], thread.saved);
+          const decisionsSavedMatch = decisionsValue === encodeProjectSelectValue(decisions.savedProjects[project.id], decisions.saved);
+          const threadMeta = projectMeta(thread, project.id);
+          const decisionsMeta = projectMeta(decisions, project.id);
+          const needsPrivate = restricted.has(project.id) && decisionsValue === DEFAULT_PROJECT_CHOICE;
+          return <TableRow key={project.id}>
+            <TableCell className="align-top text-left last:text-left font-medium @max-xl/table:w-full @max-xl/table:px-(--card-inset)">{project.name}</TableCell>
+            <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
+              <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+                <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Thread updates</span>
+                <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
+                  {cellNotes(thread, `project:${project.id}`, <>
+                    {threadSavedMatch && threadMeta?.problem && <span role="alert" className="text-xs text-destructive">{threadMeta.problem}</span>}
+                    {threadSavedMatch && (threadMeta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">{threadMeta?.unlinked} not linked</span>}
+                  </>)}
+                  <ChannelSelect id={`slack-thread-list-project-${project.id}`} label={`${project.name} thread updates`}
+                    value={threadValue} inherit disabled={thread.readOnly || disabled} channels={thread.allChannels}
+                    onChange={next => {
+                      const nextProjects = applyProjectOverrideChange(thread.savedProjects, project.id, next, thread.saved) as Record<string, ProjectChannelDraft>;
+                      void thread.persist(`project:${project.id}`, thread.saved, nextProjects);
+                    }} />
+                </div>
+              </div>
+            </TableCell>
+            <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
+              <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+                <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Decisions</span>
+                <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
+                  {cellNotes(decisions, `project:${project.id}`, <>
+                    {decisionsSavedMatch && decisionsMeta?.problem && <span role="alert" className="text-xs text-destructive">{decisionsMeta.problem}</span>}
+                    {needsPrivate && <span className="text-xs text-muted-foreground">Needs its own private channel</span>}
+                    {decisionsSavedMatch && (decisionsMeta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">{decisionsMeta?.unlinked} not linked</span>}
+                  </>)}
+                  <ChannelSelect id={`slack-alignment-project-${project.id}`} label={`${project.name} decisions`}
+                    value={decisionsValue} inherit disabled={decisions.readOnly || disabled} channels={decisions.allChannels}
+                    onChange={next => {
+                      const nextProjects = applyProjectOverrideChange(decisions.savedProjects, project.id, next, decisions.saved) as Record<string, ProjectChannelDraft>;
+                      void decisions.persist(`project:${project.id}`, decisions.saved, nextProjects);
+                    }} />
+                </div>
+              </div>
+            </TableCell>
+          </TableRow>;
+        })}
+      </TableBody>
+    </Table>
+    <div className="grid gap-2 border-t px-(--card-inset) py-3 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-2">
+        <span>Channel not listed? Invite the app in Slack, then refresh:</span>
+        <CopyInviteChip command={invite} />
+      </div>
+      {unlinked > 0 && <p className="m-0">
+        {unlinked === 1
+          ? `1 teammate can read but not reply. To link, they mention ${mention} in Slack and sign in from its reply.`
+          : `${unlinked} teammates can read but not reply. To link, they mention ${mention} in Slack and sign in from its reply.`}
+      </p>}
+    </div>
   </DividedList>;
+}
+
+/** Links "OAuth & Permissions" in `text` to that page of the Slack app's settings. */
+function linkOAuthPermissions(text: string, appId?: string | null) {
+  const label = 'OAuth & Permissions';
+  const at = text.indexOf(label);
+  if (at < 0) return text;
+  const href = appId ? `${SLACK_APPS}/${encodeURIComponent(appId)}/oauth` : SLACK_APPS;
+  return <>{text.slice(0, at)}<a className="underline" href={href} target="_blank" rel="noreferrer">{label}</a>{text.slice(at + label.length)}</>;
 }
 
 export function SlackSettings({ orgId, projects }: { orgId: string; projects: { id: string; name: string }[] }) {
@@ -562,7 +634,11 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   </p> : installNote === 'stale' ? <p role="status" className="m-0 text-sm">
     That Slack link is no longer valid, so nothing changed.{settings?.install ? null : <> To connect Slack, choose <b>Connect</b> here.</>}
   </p> : null;
-  const section = (children: ReactNode) => <SettingsSection label="Slack">{unverifiedNote ? <div className="grid gap-3">{unverifiedNote}{children}</div> : children}</SettingsSection>;
+  const workInSlack = !!settings?.install && !settings.install.tokenRefused;
+  const section = (children: ReactNode) => <SettingsSection
+    label={workInSlack ? 'Work in Slack' : 'Slack'}
+    description={workInSlack ? `${PRODUCT_NAME} posts updates and decisions to these channels. Your team can reply, accept or reject without leaving Slack.` : undefined}
+  >{unverifiedNote ? <div className="grid gap-3">{unverifiedNote}{children}</div> : children}</SettingsSection>;
   if (!settings && loadError) return section(<div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><span>{loadError}</span>{retryable && <Button size="sm" variant="secondary" onClick={() => { setLoadError(''); void load(); }}>Try again</Button>}</div>);
   if (!settings) return <SettingsSkeleton label="Loading Slack settings" />;
   // An answer without the app's setup (an older or broken server) shows a message, never a crash.
@@ -698,7 +774,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{settings.available ? manual : unavailable}</div> : null} />}
   </DividedList>);
 
-  const linked = install.linkedPeople === 0 ? 'No one linked yet' : install.linkedPeople === 1 ? '1 person linked' : `${install.linkedPeople} people linked`;
   const workspaceName = install.workspaceName || `Slack workspace ${install.workspaceId ?? ''}`.trim();
   const appSetup = <>
     <div className="grid gap-1"><span className="text-sm font-medium">Request URL</span><span className="text-xs text-muted-foreground">Under Event Subscriptions in your Slack app.</span>{requestUrl}</div>
@@ -725,52 +800,67 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.
   const reachable = !!install.verifiedAt || !!install.verifyUrl;
-  // Slack refuses the bot token: one warning replaces the healthy row, the hints and Channel routing.
+  // Slack refuses the bot token: one warning replaces the healthy row, the hints and channel routing.
   const refused = !!install.tokenRefused;
-  return section(<div className="grid gap-3">
+  const manageHints = (mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && projects.length > 0 && install.linkedPeople === 0)))) ? <div className="grid gap-3">
+    {mode === 'manage' && <div className="flex flex-wrap gap-2">
+      {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
+      <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
+      <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
+    </div>}
+    {mode === 'manage' && install.appId && <span className="text-xs text-muted-foreground">
+      Slack app ID{' '}
+      <a href={`${SLACK_APPS}/${encodeURIComponent(install.appId)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-foreground underline underline-offset-4">{install.appId}<ExternalLink size={12} aria-hidden="true" /></a>
+    </span>}
+    {advanced}
+    {install.updateAvailable && !mode && !pending && !updateConsent && <div role="status" className="grid gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span>Update available</span>
+        <span className="text-muted-foreground">(v{install.appVersion} → v{install.manifestVersion})</span>
+        <Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button>
+      </div>
+      {updateNotes}
+    </div>}
+    {!reachable && !refused && !mode && <div role="status" className="grid gap-2 text-sm">
+      <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
+    </div>}
+    {reachable && !refused && projects.length > 0 && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
+      <span><b>Next:</b> message {appName} in Slack, or add it to a channel.</span>
+    </div>}
+  </div> : null;
+  if (refused) return section(<div className="grid gap-3">
     <DividedList card>
-      <DetailRow icon={<SlackGlyph size={16} />} title={reachable && !refused
-          ? <span className="flex w-full min-w-0 items-center gap-x-2">
-              <span className="min-w-0 truncate">{workspaceName}</span>
-              <span className="inline-flex shrink-0 items-center gap-1 font-normal whitespace-nowrap text-muted-foreground">
-                <span className="size-1.5 shrink-0 rounded-full bg-success" aria-hidden="true" />
-                {linked}
-              </span>
-            </span>
-          : workspaceName}
-        meta={refused ? <span role="alert" className="text-destructive">Slack no longer accepts this app. <a className="underline" href={install.reinstallUrl ?? SLACK_APPS} target="_blank" rel="noreferrer">Reinstall it in Slack</a>, then choose <b>Replace credentials</b>.</span> : reachable ? undefined : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
-        actions={<>{refused && !mode && <Button size="sm" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>}<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button></>}
+      <DetailRow icon={<SlackGlyph size={16} />} title={workspaceName}
+        meta={<span role="alert" className="text-destructive">Slack no longer accepts this app. <a className="underline" href={install.reinstallUrl ?? SLACK_APPS} target="_blank" rel="noreferrer">Reinstall it in Slack</a>, then choose <b>Replace credentials</b>.</span>}
+        actions={<>{!mode && <Button size="sm" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>}<Button size="sm" variant="secondary" disabled={busy} aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button></>}
         panel={manageForm}>
-        {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || (!reachable && !refused) || (reachable && !refused && projects.length > 0 && install.linkedPeople === 0)))) && <div className="grid gap-3">
-          {mode === 'manage' && <div className="flex flex-wrap gap-2">
-            {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
-            <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
-          </div>}
-          {mode === 'manage' && install.appId && <span className="text-xs text-muted-foreground">
-            Slack app ID{' '}
-            <a href={`${SLACK_APPS}/${encodeURIComponent(install.appId)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-foreground underline underline-offset-4">{install.appId}<ExternalLink size={12} aria-hidden="true" /></a>
-          </span>}
-          {advanced}
-          {install.updateAvailable && !mode && !pending && !updateConsent && <div role="status" className="grid gap-2 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <span>Update available</span>
-              <span className="text-muted-foreground">(v{install.appVersion} → v{install.manifestVersion})</span>
-              <Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button>
-            </div>
-            {updateNotes}
-          </div>}
-          {!reachable && !refused && !mode && <div role="status" className="grid gap-2 text-sm">
-            <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
-          </div>}
-          {reachable && !refused && projects.length > 0 && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
-            <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
-            <CopyCode text={`/invite @${appName}`} what="Command" />
-          </div>}
-        </div>}
+        {manageHints}
       </DetailRow>
       {pendingRow}
     </DividedList>
-    {!refused && <SlackChannelRouting key={orgId} orgId={orgId} appName={appName} appId={install.appId} projects={projects} busy={busy} onTokenRefused={reload} onUpdate={() => open('update')} />}
+  </div>);
+  return section(<div className="grid gap-3">
+    <SlackWorkCard
+      key={orgId}
+      orgId={orgId}
+      appName={appName}
+      appId={install.appId}
+      projects={projects}
+      busy={busy}
+      workspaceName={workspaceName}
+      linkedPeople={install.linkedPeople}
+      reachable={reachable}
+      manageOpen={mode !== null}
+      manageLabel={mode ? 'Close' : 'Manage'}
+      onManage={() => open(mode ? null : 'manage')}
+      manageBody={manageForm ? <div className="rounded-lg border bg-surface-control p-4">{manageForm}</div> : null}
+      hints={!reachable || manageHints ? <>
+        {!reachable && <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
+        {manageHints}
+      </> : null}
+      onTokenRefused={reload}
+      onUpdate={() => open('update')}
+    />
+    {pendingRow && <DividedList card>{pendingRow}</DividedList>}
   </div>);
 }
