@@ -7,6 +7,7 @@ import pathlib
 import re
 import shutil
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -20,6 +21,12 @@ FIXTURE = "evals/fixtures/synthetic_oauth_provider.py"
 
 
 class BuildEnvironmentTests(unittest.TestCase):
+    def test_archive_strips_only_inherited_directory_setgid(self):
+        for kind, expected in ((tarfile.DIRTYPE, 0o755), (tarfile.REGTYPE, 0o2755)):
+            member = tarfile.TarInfo("entry")
+            member.type, member.mode = kind, 0o2755
+            self.assertEqual(package.archive_member(member).mode, expected)
+
     def test_compiler_cache_settings_survive_without_provider_credentials(self):
         with patch.dict(os.environ, {"SCCACHE_DIR": "/private/cache", "SCCACHE_CACHE_SIZE": "4G", "HTTPS_PROXY": "http://build-proxy:3128", "OPENAI_API_KEY": "not-a-build-input"}):
             env = package.clean_environment()
