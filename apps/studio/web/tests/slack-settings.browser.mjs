@@ -212,7 +212,8 @@ async function run(theme) {
     await open();
     await slack.getByText('No one linked').waitFor();
     assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 1, 'a new install says how to try it');
-    assert.equal(await slack.getByText('/invite @Hamster Fixture').count() >= 1, true);
+    assert.equal(await slack.getByText('/invite @Hamster Fixture').count(), 1, 'the invite command appears once, in the footer chip');
+    assert.equal(await slack.getByRole('button', { name: 'Copy command', exact: true }).count(), 1, 'only the footer chip copies the invite command');
 
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
     install = { ...installed, updateAvailable: true, appVersion: 7, manifestVersion: 8, updateNotes: ['Image and file replies under a thread list parent become Hamster comments.'] };
@@ -374,6 +375,9 @@ async function run(theme) {
     assert.equal(await exampleProjectSelect.inputValue(), 'default', 'untouched project displays Default');
     assert.equal(await otherProjectSelect.inputValue(), 'default');
     await slack.getByText('Needs its own private channel').waitFor();
+    const otherDecisions = slack.getByRole('combobox', { name: 'Other project decisions', exact: true });
+    assert.equal(await exampleProjectSelect.locator('xpath=ancestor::tr[1]').getByText('Needs its own private channel').count(), 0, 'the restricted note stays off unrestricted project rows');
+    assert.equal(await otherDecisions.locator('xpath=ancestor::tr[1]').getByText('Needs its own private channel').count(), 1, 'the restricted note shows only on its own row');
 
     const refreshedAfterDefaultC2 = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
     await threadListControl.selectOption('C2');
@@ -441,6 +445,7 @@ async function run(theme) {
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
     await slack.getByRole('button', { name: 'Copy command', exact: true }).click();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '/invite @Hamster Fixture');
+    await slack.getByText('Copied', { exact: true }).waitFor();
 
     // Even when install.projectId is null, two-way sync stays usable because org projects exist and routing is automatic.
     install = { ...installed, projectId: null };

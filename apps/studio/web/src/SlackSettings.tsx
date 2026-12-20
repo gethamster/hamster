@@ -101,6 +101,7 @@ function CopyInviteChip({ command }: { command: string }) {
       onClick={() => { void navigator.clipboard.writeText(command).then(() => setCopied(true)).catch(() => undefined); }}>
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
     </Button>
+    <span className="sr-only" aria-live="polite">{copied ? 'Copied' : ''}</span>
   </span>;
 }
 
@@ -453,18 +454,18 @@ function SlackWorkCard({
     <Table responsive="stacked" surface="plain" aria-label="Slack channel routing">
       <TableHeader>
         <TableRow>
-          <TableHead className="w-1/3" />
+          <TableHead className="w-1/3"><span className="sr-only">Project</span></TableHead>
           <TableHead className="text-left last:text-left">Thread updates<span className="mt-0.5 block text-xs font-normal">New work and progress. Replies become comments.</span></TableHead>
           <TableHead className="text-left last:text-left">Decisions<span className="mt-0.5 block text-xs font-normal">Proposals to accept or reject.</span></TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>
         <TableRow className="bg-surface-control/40">
-          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full">
+          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
             <span className="font-semibold">Default</span>
             <span className="mt-0.5 block text-xs font-normal text-muted-foreground">All projects unless changed below</span>
           </TableCell>
-          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full">
+          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
             <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-between @max-xl/table:gap-2">
               <span className="@xl/table:hidden text-xs text-muted-foreground">Thread updates</span>
               <div className="grid justify-items-end gap-1">
@@ -479,7 +480,7 @@ function SlackWorkCard({
               </div>
             </div>
           </TableCell>
-          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full">
+          <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
             <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-between @max-xl/table:gap-2">
               <span className="@xl/table:hidden text-xs text-muted-foreground">Decisions</span>
               <div className="grid justify-items-end gap-1">
@@ -504,13 +505,14 @@ function SlackWorkCard({
           const decisionsMeta = projectMeta(decisions, project.id);
           const needsPrivate = restricted.has(project.id) && decisionsValue === DEFAULT_PROJECT_CHOICE;
           return <TableRow key={project.id}>
-            <TableCell className="align-top text-left last:text-left font-medium @max-xl/table:w-full">{project.name}</TableCell>
-            <TableCell className="align-top text-left last:text-left @max-xl/table:w-full">
+            <TableCell className="align-top text-left last:text-left font-medium @max-xl/table:w-full @max-xl/table:px-(--card-inset)">{project.name}</TableCell>
+            <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
               <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-between @max-xl/table:gap-2">
                 <span className="@xl/table:hidden text-xs text-muted-foreground">Thread updates</span>
                 <div className="grid justify-items-end gap-1">
                   {cellNotes(thread, `project:${project.id}`, <>
                     {threadSavedMatch && threadMeta?.problem && <span role="alert" className="text-xs text-destructive">{threadMeta.problem}</span>}
+                    {threadSavedMatch && (threadMeta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">{threadMeta?.unlinked} not linked</span>}
                   </>)}
                   <ChannelSelect id={`slack-thread-list-project-${project.id}`} label={`${project.name} thread updates`}
                     value={threadValue} inherit disabled={thread.readOnly || disabled} channels={thread.allChannels}
@@ -521,13 +523,14 @@ function SlackWorkCard({
                 </div>
               </div>
             </TableCell>
-            <TableCell className="align-top text-left last:text-left @max-xl/table:w-full">
+            <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
               <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-between @max-xl/table:gap-2">
                 <span className="@xl/table:hidden text-xs text-muted-foreground">Decisions</span>
                 <div className="grid justify-items-end gap-1">
                   {cellNotes(decisions, `project:${project.id}`, <>
                     {decisionsSavedMatch && decisionsMeta?.problem && <span role="alert" className="text-xs text-destructive">{decisionsMeta.problem}</span>}
                     {needsPrivate && <span className="text-xs text-muted-foreground">Needs its own private channel</span>}
+                    {decisionsSavedMatch && (decisionsMeta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">{decisionsMeta?.unlinked} not linked</span>}
                   </>)}
                   <ChannelSelect id={`slack-alignment-project-${project.id}`} label={`${project.name} decisions`}
                     value={decisionsValue} inherit disabled={decisions.readOnly || disabled} channels={decisions.allChannels}
@@ -821,8 +824,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
     </div>}
     {reachable && !refused && projects.length > 0 && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
-      <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
-      <CopyCode text={`/invite @${appName}`} what="Command" />
+      <span><b>Next:</b> message {appName} in Slack, or add it to a channel.</span>
     </div>}
   </div> : null;
   if (refused) return section(<div className="grid gap-3">
@@ -851,10 +853,10 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       manageLabel={mode ? 'Close' : 'Manage'}
       onManage={() => open(mode ? null : 'manage')}
       manageBody={manageForm ? <div className="rounded-lg border bg-surface-control p-4">{manageForm}</div> : null}
-      hints={<>
+      hints={!reachable || manageHints ? <>
         {!reachable && <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         {manageHints}
-      </>}
+      </> : null}
       onTokenRefused={reload}
       onUpdate={() => open('update')}
     />
