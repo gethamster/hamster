@@ -973,6 +973,16 @@ CREATE TABLE public.build_connection_projects (
 );
 
 --
+-- Name: build_runner_challenges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_challenges (
+    runner_id uuid NOT NULL,
+    nonce text NOT NULL,
+    expires_at timestamp with time zone NOT NULL
+);
+
+--
 -- Name: build_runner_projects; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -997,6 +1007,30 @@ CREATE TABLE public.build_runner_requests (
     decision text,
     expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
     CONSTRAINT build_runner_requests_decision_check CHECK ((decision = ANY (ARRAY['approved'::text, 'denied'::text])))
+);
+
+--
+-- Name: build_runner_sessions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_sessions (
+    runner_id uuid NOT NULL,
+    session_id uuid NOT NULL,
+    token_hash bytea,
+    reported boolean DEFAULT false NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    last_seen timestamp with time zone,
+    capabilities jsonb DEFAULT '[]'::jsonb NOT NULL,
+    slots integer DEFAULT 0 NOT NULL,
+    free_slots integer DEFAULT 0 NOT NULL,
+    free_cpu double precision DEFAULT 0 NOT NULL,
+    free_memory_bytes bigint DEFAULT 0 NOT NULL,
+    free_disk_bytes bigint DEFAULT 0 NOT NULL,
+    CONSTRAINT build_runner_sessions_check CHECK (((free_slots >= 0) AND (free_slots <= slots))),
+    CONSTRAINT build_runner_sessions_free_cpu_check CHECK ((free_cpu >= (0)::double precision)),
+    CONSTRAINT build_runner_sessions_free_disk_bytes_check CHECK ((free_disk_bytes >= 0)),
+    CONSTRAINT build_runner_sessions_free_memory_bytes_check CHECK ((free_memory_bytes >= 0)),
+    CONSTRAINT build_runner_sessions_slots_check CHECK ((slots >= 0))
 );
 
 --
@@ -5495,6 +5529,13 @@ ALTER TABLE ONLY public.build_connection_projects
     ADD CONSTRAINT build_connection_projects_pkey PRIMARY KEY (connection_id, project_id);
 
 --
+-- Name: build_runner_challenges build_runner_challenges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_challenges
+    ADD CONSTRAINT build_runner_challenges_pkey PRIMARY KEY (runner_id);
+
+--
 -- Name: build_runner_projects build_runner_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5507,6 +5548,27 @@ ALTER TABLE ONLY public.build_runner_projects
 
 ALTER TABLE ONLY public.build_runner_requests
     ADD CONSTRAINT build_runner_requests_pkey PRIMARY KEY (id);
+
+--
+-- Name: build_runner_sessions build_runner_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_sessions
+    ADD CONSTRAINT build_runner_sessions_pkey PRIMARY KEY (runner_id);
+
+--
+-- Name: build_runner_sessions build_runner_sessions_session_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_sessions
+    ADD CONSTRAINT build_runner_sessions_session_id_key UNIQUE (session_id);
+
+--
+-- Name: build_runner_sessions build_runner_sessions_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_sessions
+    ADD CONSTRAINT build_runner_sessions_token_hash_key UNIQUE (token_hash);
 
 --
 -- Name: build_runners build_runners_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9580,6 +9642,13 @@ ALTER TABLE ONLY public.build_connection_projects
     ADD CONSTRAINT build_connection_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
 
 --
+-- Name: build_runner_challenges build_runner_challenges_runner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_challenges
+    ADD CONSTRAINT build_runner_challenges_runner_id_fkey FOREIGN KEY (runner_id) REFERENCES public.build_runners(id) ON DELETE CASCADE;
+
+--
 -- Name: build_runner_projects build_runner_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9592,6 +9661,13 @@ ALTER TABLE ONLY public.build_runner_projects
 
 ALTER TABLE ONLY public.build_runner_projects
     ADD CONSTRAINT build_runner_projects_runner_id_fkey FOREIGN KEY (runner_id) REFERENCES public.build_runners(id) ON DELETE CASCADE;
+
+--
+-- Name: build_runner_sessions build_runner_sessions_runner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_sessions
+    ADD CONSTRAINT build_runner_sessions_runner_id_fkey FOREIGN KEY (runner_id) REFERENCES public.build_runners(id) ON DELETE CASCADE;
 
 --
 -- Name: build_runners build_runners_approved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
