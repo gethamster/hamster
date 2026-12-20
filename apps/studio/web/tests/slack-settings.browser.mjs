@@ -466,6 +466,25 @@ async function run(theme) {
       const region = await slack.boundingBox();
       assert.ok(syncBox && region, `channel routing stays on screen at ${width}px`);
       assert.ok(syncBox.x + syncBox.width <= region.x + region.width + 1, `channel routing stays inside Slack settings at ${width}px`);
+      const selectLayout = await page.evaluate(() => {
+        const box = id => {
+          const node = document.getElementById(id);
+          const rect = node.getBoundingClientRect();
+          return { left: Math.round(rect.left), right: Math.round(rect.right), width: Math.round(rect.width) };
+        };
+        const label = [...document.querySelectorAll('span')].find(node => node.textContent === 'Thread updates' && node.className.includes('@xl/table:hidden'));
+        return {
+          thread: box('slack-thread-list'),
+          decisions: box('slack-alignment-channel'),
+          threadLabelHeight: label ? Math.round(label.getBoundingClientRect().height) : 0,
+        };
+      });
+      assert.equal(selectLayout.thread.width, selectLayout.decisions.width, `Thread updates and Decisions selects share one width at ${width}px`);
+      if (width < 1280) {
+        assert.equal(selectLayout.thread.left, selectLayout.decisions.left, `stacked selects share a left edge at ${width}px`);
+        assert.equal(selectLayout.thread.right, selectLayout.decisions.right, `stacked selects share a right edge at ${width}px`);
+        assert.ok(selectLayout.threadLabelHeight > 0 && selectLayout.threadLabelHeight < 24, `Thread updates stays on one line at ${width}px`);
+      }
       await page.waitForFunction(wide => {
         const title = [...document.querySelectorAll('.list-row-title')].find(node => node.textContent.includes('Acme') && node.textContent.includes('2 linked'));
         const name = title && [...title.querySelectorAll('span')].find(node => node.textContent === 'Acme');

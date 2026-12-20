@@ -288,8 +288,8 @@ function ChannelSelect({
     value={value}
     disabled={disabled}
     onChange={event => onChange(event.target.value)}
-    wrapperClassName="w-56"
-    className={inherit && value === DEFAULT_PROJECT_CHOICE ? 'w-56 border-dashed text-muted-foreground' : 'w-56'}
+    wrapperClassName="w-56 @max-xl/table:w-full"
+    className={inherit && value === DEFAULT_PROJECT_CHOICE ? 'w-56 border-dashed text-muted-foreground @max-xl/table:w-full' : 'w-56 @max-xl/table:w-full'}
   >
     {inherit
       ? <>
@@ -467,9 +467,9 @@ function SlackWorkCard({
             <span className="mt-0.5 block text-xs font-normal text-muted-foreground">All projects unless changed below</span>
           </TableCell>
           <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
-            <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-start @max-xl/table:gap-2">
-              <span className="@xl/table:hidden text-xs text-muted-foreground">Thread updates</span>
-              <div className="grid justify-items-start gap-1">
+            <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+              <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Thread updates</span>
+              <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
                 {cellNotes(thread, 'default', <>
                   {thread.loadError && <span role="alert" className="text-xs text-destructive">{thread.loadError}</span>}
                   {thread.problem && <span role="alert" className="text-xs text-destructive">{thread.problem}</span>}
@@ -482,9 +482,9 @@ function SlackWorkCard({
             </div>
           </TableCell>
           <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
-            <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-start @max-xl/table:gap-2">
-              <span className="@xl/table:hidden text-xs text-muted-foreground">Decisions</span>
-              <div className="grid justify-items-start gap-1">
+            <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+              <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Decisions</span>
+              <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
                 {cellNotes(decisions, 'default', <>
                   {decisions.loadError && <span role="alert" className="text-xs text-destructive">{decisions.loadError}</span>}
                   {decisions.problem && <span role="alert" className="text-xs text-destructive">{decisions.problem}</span>}
@@ -508,9 +508,9 @@ function SlackWorkCard({
           return <TableRow key={project.id}>
             <TableCell className="align-top text-left last:text-left font-medium @max-xl/table:w-full @max-xl/table:px-(--card-inset)">{project.name}</TableCell>
             <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
-              <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-start @max-xl/table:gap-2">
-                <span className="@xl/table:hidden text-xs text-muted-foreground">Thread updates</span>
-                <div className="grid justify-items-start gap-1">
+              <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+                <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Thread updates</span>
+                <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
                   {cellNotes(thread, `project:${project.id}`, <>
                     {threadSavedMatch && threadMeta?.problem && <span role="alert" className="text-xs text-destructive">{threadMeta.problem}</span>}
                     {threadSavedMatch && (threadMeta?.unlinked ?? 0) > 0 && <span className="text-xs text-muted-foreground">{threadMeta?.unlinked} not linked</span>}
@@ -525,9 +525,9 @@ function SlackWorkCard({
               </div>
             </TableCell>
             <TableCell className="align-top text-left last:text-left @max-xl/table:w-full @max-xl/table:px-(--card-inset)">
-              <div className="grid gap-1 @max-xl/table:flex @max-xl/table:items-center @max-xl/table:justify-start @max-xl/table:gap-2">
-                <span className="@xl/table:hidden text-xs text-muted-foreground">Decisions</span>
-                <div className="grid justify-items-start gap-1">
+              <div className="grid gap-1 @max-xl/table:grid-cols-[auto_minmax(0,1fr)] @max-xl/table:items-center @max-xl/table:gap-2">
+                <span className="@xl/table:hidden w-32 shrink-0 whitespace-nowrap text-xs text-muted-foreground">Decisions</span>
+                <div className="grid justify-items-start gap-1 @max-xl/table:w-full @max-xl/table:justify-items-stretch">
                   {cellNotes(decisions, `project:${project.id}`, <>
                     {decisionsSavedMatch && decisionsMeta?.problem && <span role="alert" className="text-xs text-destructive">{decisionsMeta.problem}</span>}
                     {needsPrivate && <span className="text-xs text-muted-foreground">Needs its own private channel</span>}
