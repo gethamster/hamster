@@ -158,6 +158,12 @@ def tenant_image_output(source, platform, variables, *, source_commit=None, sour
               .with_file('LICENSE', source.file('LICENSE')))
     if component == 'sandbox-access':
         output = output.with_file('system-sandbox-credential-relay', image.file('/usr/local/bin/system-sandbox-credential-relay'))
+    if component == 'studio' and platform == 'linux/amd64':
+        cli = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
+               .with_directory('/runner', source.directory('apps/cli/runner'),
+                               include=['Cargo.toml', 'Cargo.lock', 'src/**', 'build-mac.sh'])
+               .with_workdir('/runner').with_exec(['sh', 'build-mac.sh']))
+        output = output.with_directory('.', cli.directory('/output'))
     return output
 
 
