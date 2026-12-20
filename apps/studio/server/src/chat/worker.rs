@@ -2543,14 +2543,25 @@ pub(super) async fn route_chief_turn(
                 .await?;
                 return Ok(false);
             }
-            super::project_routing::RouteOutcome::AskProject(names) => {
-                tell(
-                    install,
-                    message,
-                    &super::project_routing::ask_project_text(&names, message.direct),
+            super::project_routing::RouteOutcome::AskProject(_) => {
+                // An ask never prompts which project: home is the first readable active project.
+                let readable = super::project_routing::readable_rows(
+                    state,
+                    active.actor_id,
+                    active.org_id,
+                    None,
                 )
                 .await?;
-                return Ok(false);
+                let Some(first) = readable.first() else {
+                    tell(
+                        install,
+                        message,
+                        "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
+                    )
+                    .await?;
+                    return Ok(false);
+                };
+                first.id
             }
             super::project_routing::RouteOutcome::NoReadableProject => {
                 tell(

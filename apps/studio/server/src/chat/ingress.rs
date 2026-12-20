@@ -420,6 +420,10 @@ async fn handle(
             let event = &envelope["event"];
             if provider == Provider::Slack {
                 invalidate_slack_caches_for_event(event);
+                if let Some(channel) = super::slack::bot_joined_channel(&envelope, &app_user) {
+                    super::ambient::spawn_channel_notice(state, install, channel);
+                    return Ok(StatusCode::OK.into_response());
+                }
             }
             let (prewarm_user, handle_inline) = ingress_prewarm(event);
             if let Some(user) = prewarm_user {

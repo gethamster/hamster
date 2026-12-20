@@ -3793,6 +3793,35 @@ pub(crate) fn shared_files_from_value(files_value: Option<&Value>) -> Vec<Shared
     out
 }
 
+/// The channel the bot itself just entered, or `None`. Slack reports that as a
+/// `channel_join` / `group_join` message, or as `member_joined_channel` when that event is
+/// subscribed. Other members joining, mentions and ordinary messages are left out.
+pub(crate) fn bot_joined_channel<'a>(envelope: &'a Value, bot_user: &str) -> Option<&'a str> {
+    let event = &envelope["event"];
+    let kind = event["type"].as_str()?;
+    if kind == "member_joined_channel" {
+        return (event["user"].as_str() == Some(bot_user))
+            .then(|| event["channel"].as_str())
+            .flatten()
+            .filter(|channel| !channel.is_empty());
+    }
+    if kind != "message" {
+        return None;
+    }
+    if !matches!(
+        event["subtype"].as_str(),
+        Some("channel_join" | "group_join")
+    ) {
+        return None;
+    }
+    if event["user"].as_str() != Some(bot_user) {
+        return None;
+    }
+    event["channel"]
+        .as_str()
+        .filter(|channel| !channel.is_empty())
+}
+
 /// Ambient: a person's channel message that does not address the app, with its own `ts`, or
 /// `None`. DMs, mentions (Slack also sends a `message` copy of each mention), bots, the app
 /// itself and edits are left out, so a message is either acted on or buffered, never both.
@@ -4035,6 +4064,22 @@ mod tests {
         assert!(read(json!({"type":"message","channel_type":"channel","subtype":"message_changed","user":"U1","channel":"C1","ts":"1.0"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"channel","subtype":"message_deleted","user":"U1","channel":"C1","ts":"1.1"})).is_none());
         assert!(read(json!({"type":"message","channel_type":"channel","subtype":"channel_join","user":"U1","channel":"C1","ts":"1.2"})).is_none());
+    }
+
+    #[test]
+    fn bot_join_is_the_channel_the_app_itself_entered() {
+        let bot_channel = json!({"event":{"type":"message","subtype":"channel_join","user":"UBOT","channel":"C1","channel_type":"channel","ts":"1.0"}});
+        let bot_group = json!({"event":{"type":"message","subtype":"group_join","user":"UBOT","channel":"G1","channel_type":"group","ts":"1.1"}});
+        let bot_member = json!({"event":{"type":"member_joined_channel","user":"UBOT","channel":"C2"}});
+        let other_member = json!({"event":{"type":"message","subtype":"channel_join","user":"U1","channel":"C1","ts":"1.2"}});
+        let mention = json!({"event":{"type":"app_mention","user":"U1","channel":"C1","ts":"1.3","text":"<@UBOT> hi"}});
+        let dm = json!({"event":{"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.4","text":"hi"}});
+        assert_eq!(bot_joined_channel(&bot_channel, "UBOT"), Some("C1"));
+        assert_eq!(bot_joined_channel(&bot_group, "UBOT"), Some("G1"));
+        assert_eq!(bot_joined_channel(&bot_member, "UBOT"), Some("C2"));
+        assert_eq!(bot_joined_channel(&other_member, "UBOT"), None);
+        assert_eq!(bot_joined_channel(&mention, "UBOT"), None);
+        assert_eq!(bot_joined_channel(&dm, "UBOT"), None);
     }
 
     #[test]
