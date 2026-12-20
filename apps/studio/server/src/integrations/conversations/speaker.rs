@@ -48,8 +48,7 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
         return Ok(());
     }
     let Some(key) = generation(conversation) else {
-        tracing::info!(conversation = %conversation.id, "a participant's turn is not sent: the conversation has no workspace route to check its agent on");
-        return Err(AppError::SpeakerUnsupported);
+        return Err(without_route(conversation));
     };
     let speaks = match remembered(&key) {
         Some(speaks) => speaks,
@@ -66,6 +65,23 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
     } else {
         tracing::info!(conversation = %conversation.id, "a participant's turn is not sent: the running agent is older than the signed speaker");
         Err(AppError::SpeakerUnsupported)
+    }
+}
+
+/// A participant's turn in a conversation with no workspace route. Every Chief conversation
+/// has a project, and Studio requests a workspace for every live project (on opening the
+/// conversation and in its sweep), so a Chief conversation without one has a workspace not
+/// placed yet: the turn waits for it as for a starting one, and is never dropped. Only a
+/// conversation on an agent outside any workspace, which has no generation to check, refuses
+/// it.
+fn without_route(conversation: &Conversation) -> AppError {
+    // The application every workspace conversation runs (`workspace_conversation_predicate`).
+    if conversation.application_id == "system-agent" {
+        tracing::info!(conversation = %conversation.id, "a participant's turn waits: the conversation's workspace is not placed yet");
+        AppError::Unavailable(crate::team_work::workspace::STARTING.into())
+    } else {
+        tracing::warn!(conversation = %conversation.id, application = %conversation.application_id, "a participant's turn is not sent: the conversation runs outside a workspace, so its agent cannot be checked");
+        AppError::SpeakerUnsupported
     }
 }
 
@@ -173,6 +189,18 @@ mod tests {
         };
         // A shared address and a recorded revision say nothing about which build answers.
         assert_eq!(generation(&conversation), None);
+        // A Chief conversation's workspace is not placed yet: the turn waits for it, and is
+        // never dropped. Only an agent outside any workspace refuses it.
+        assert!(matches!(
+            without_route(&conversation),
+            AppError::Unavailable(_)
+        ));
+        conversation.application_id = "legacy-agent".into();
+        assert!(matches!(
+            without_route(&conversation),
+            AppError::SpeakerUnsupported
+        ));
+        conversation.application_id = "system-agent".into();
         let binding = uuid::Uuid::new_v4();
         conversation.minion = Some(crate::team_work::minion::Route {
             binding,

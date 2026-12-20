@@ -25,8 +25,11 @@ static SENDERS: LazyLock<Mutex<HashMap<(Uuid, String), BTreeSet<Uuid>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Refuses a call signed as the starter (`creator`) of Chief conversation `id` in `org` that
-/// belongs to turn `turn`, when a participant sent that turn. A conversation no participant
-/// ever sent to, a call with no turn and a turn Studio cannot find pass: Studio never sent a
+/// belongs to turn `turn`, when a participant sent that turn, also when the turn batches the
+/// starter's own message with theirs: a participant's words never run on the starter's
+/// permissions, and the refusal reaches the model as a failed call. A conversation no
+/// participant ever sent to passes. In one they did, a call with no turn (an agent from before
+/// turn ids) and a turn Studio cannot find pass and are logged: Studio never sent a
 /// participant's turn to an agent that signs it as the starter, so this only backs that up.
 pub(crate) async fn refuse_starter_call_in_participant_turn(
     state: &AppState,
@@ -35,9 +38,6 @@ pub(crate) async fn refuse_starter_call_in_participant_turn(
     creator: Uuid,
     turn: Option<&str>,
 ) -> AppResult<()> {
-    let Some(turn) = turn.filter(|t| !t.is_empty() && t.len() <= 256) else {
-        return Ok(());
-    };
     let shared: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND actor_id<>$3)")
         .bind(org)
         .bind(id)
@@ -47,6 +47,10 @@ pub(crate) async fn refuse_starter_call_in_participant_turn(
     if !shared {
         return Ok(());
     }
+    let Some(turn) = turn.filter(|t| !t.is_empty() && t.len() <= 256) else {
+        tracing::warn!(conversation = %id, "a starter-signed call in a shared conversation names no turn; passed unchecked");
+        return Ok(());
+    };
     let senders = match remembered(id, turn) {
         Some(senders) => senders,
         None => {
@@ -58,7 +62,7 @@ pub(crate) async fn refuse_starter_call_in_participant_turn(
                 found = senders(state, org, id, creator, turn).await?;
             }
             let Some(found) = found else {
-                tracing::info!(conversation = %id, turn, "a starter-signed call names a turn Studio has not recorded");
+                tracing::warn!(conversation = %id, turn, "a starter-signed call in a shared conversation names a turn Studio has not recorded; passed unchecked");
                 return Ok(());
             };
             remember(id, turn, found.clone());
