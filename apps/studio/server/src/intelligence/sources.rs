@@ -12,7 +12,8 @@ mod retained;
 /// Most records in one result, and in a conversation a member can start afresh.
 const SOURCE_LIMIT: usize = 250;
 
-fn references(value: &Value, ids: &mut std::collections::BTreeSet<Uuid>) {
+/// Record IDs a result names, the way a context source is captured from it.
+pub(crate) fn references(value: &Value, ids: &mut std::collections::BTreeSet<Uuid>) {
     match value {
         Value::Array(items) => {
             for item in items {

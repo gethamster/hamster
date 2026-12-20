@@ -513,6 +513,24 @@ struct Send {
     thread_id: Option<Uuid>,
     /// Media already on that thread, shown to each recipient with their own links.
     media_ids: Option<Vec<Uuid>>,
+    /// The access in this project the message asks for: `approve` or `git_merge`.
+    access: Option<String>,
+}
+
+/// A plain message's kind; every message stored before kinds existed has it.
+pub(crate) const PLAIN: &str = "message";
+
+/// What a message asks for: a plain message, or an access request for one action in its project.
+/// A reply does not handle an access request; granting the access does.
+fn kind(access: Option<&str>) -> AppResult<&'static str> {
+    match access {
+        None => Ok(PLAIN),
+        Some("approve") => Ok("access:approve"),
+        Some("git_merge") => Ok("access:git_merge"),
+        Some(_) => Err(AppError::Invalid(
+            "access must be approve or git_merge. Nothing was sent.".into(),
+        )),
+    }
 }
 
 impl Send {
@@ -559,10 +577,22 @@ struct Draft<'a> {
     thread: Option<Uuid>,
     /// Media on that thread the message shows.
     media: Vec<Uuid>,
+    /// [`PLAIN`], or the access request it is.
+    kind: &'static str,
 }
 
 impl Draft<'_> {
     fn content(&self) -> String {
+        let content = self.plain_content();
+        // A plain message keeps the digest earlier releases stored.
+        if self.kind == PLAIN {
+            content
+        } else {
+            json!([content, self.kind]).to_string()
+        }
+    }
+
+    fn plain_content(&self) -> String {
         // A reply's recipients follow from the message it answers, so a retry after a member
         // leaves still matches.
         let recipients = self.reply_to.is_none().then_some(&self.recipients);
@@ -586,6 +616,7 @@ async fn send(
     input: Send,
 ) -> AppResult<Value> {
     let recipients = input.recipients()?;
+    let kind = kind(input.access.as_deref())?;
     if recipients.contains(&grant.actor_id) {
         return Err(AppError::Invalid(
             "You cannot send a message to yourself. Remove your own member ID and send again."
@@ -609,6 +640,7 @@ async fn send(
         reply_to: None,
         thread: input.thread_id,
         media,
+        kind,
     };
     if let Some(thread) = draft.thread {
         on_thread(
@@ -737,10 +769,10 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     let id = Uuid::new_v4();
     let sealed = seal::seal(id, draft.body)?;
     let digest = seal::digest(content.as_bytes())?;
-    sqlx::query("INSERT INTO team_messages(id,org_id,project_id,sender_id,reply_to,body_sealed,key_version,operation_id,digest,digest_version,thread_id,media_ids) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
+    sqlx::query("INSERT INTO team_messages(id,org_id,project_id,sender_id,reply_to,body_sealed,key_version,operation_id,digest,digest_version,thread_id,media_ids,kind) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
         .bind(id).bind(grant.org_id).bind(draft.project_id).bind(grant.actor_id).bind(draft.reply_to)
         .bind(&sealed).bind(seal::VERSION).bind(draft.operation_id).bind(&digest).bind(seal::DIGEST_VERSION)
-        .bind(draft.thread).bind((!draft.media.is_empty()).then_some(&draft.media))
+        .bind(draft.thread).bind((!draft.media.is_empty()).then_some(&draft.media)).bind(draft.kind)
         .execute(&mut *conn).await?;
     sqlx::query(
         "INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])",
@@ -749,6 +781,7 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
     .bind(&draft.recipients)
     .execute(&mut *conn)
     .await?;
+    answer_earlier(conn, grant, id, &draft).await?;
     if let Some(thread) = draft.thread {
         use crate::thread_conversation::{self as conversation, Reason, Subject};
         conversation::record(
@@ -785,6 +818,34 @@ async fn deliver(conn: &mut PgConnection, grant: &Grant, draft: Draft<'_>) -> Ap
         .await?;
     }
     receipt(conn, grant, id, &draft.recipients, false).await
+}
+
+/// Writing to a teammate answers what they sent you before in the same project, on the same
+/// thread, or, with no thread, directly: those move from pending to replied in the same
+/// transaction, so every surface (Hamster, MCP, Slack Home, notifications) agrees. An access
+/// request stays pending: a reply is not the access it asks for.
+async fn answer_earlier(
+    conn: &mut PgConnection,
+    grant: &Grant,
+    sent: Uuid,
+    draft: &Draft<'_>,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE team_message_recipients r SET state='replied',responded_at=now()
+         FROM team_messages t
+         WHERE t.id=r.message_id AND r.recipient_id=$2 AND r.state='pending' AND t.id<>$5
+           AND t.org_id=$1 AND t.project_id=$6 AND t.sender_id=ANY($3)
+           AND t.thread_id IS NOT DISTINCT FROM $4 AND t.kind='message'",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(&draft.recipients)
+    .bind(draft.thread)
+    .bind(sent)
+    .bind(draft.project_id)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// A thread message's words, for the thread's conversation: `None` for a message that names
@@ -864,9 +925,39 @@ pub(crate) fn body_matches_query(body: &str, q: &str) -> bool {
         .all(|word| body.contains(&word.to_lowercase()))
 }
 
+/// The list asks for the sent box.
+fn sent_box(input: &List) -> bool {
+    input.mailbox.as_deref() == Some("sent")
+}
+
+/// Marks seen each access request waiting for `recipient` whose sender now holds the access it
+/// asked for in its project, so every surface agrees it is handled and a later revoke does not
+/// bring it back. Needs you and the inbox run it before they read.
+pub(crate) async fn settle_granted(
+    conn: &mut PgConnection,
+    org: Uuid,
+    recipient: Uuid,
+) -> AppResult<u64> {
+    Ok(sqlx::query(
+        "UPDATE team_message_recipients r SET state='acknowledged',responded_at=now()
+         FROM team_messages t
+         WHERE t.id=r.message_id AND r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
+           AND t.kind<>'message'
+           AND authz_permission_valid($1,t.sender_id,t.project_id,split_part(t.kind,':',2),false,ARRAY[]::uuid[])",
+    )
+    .bind(org)
+    .bind(recipient)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected())
+}
+
 /// The member's received messages (`box=inbox`, the default) or sent ones, newest first, from
 /// every project of the organization they can still read.
 async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<Value> {
+    if !sent_box(&input) {
+        settle_granted(conn, grant.org_id, grant.actor_id).await?;
+    }
     let sent = match input.mailbox.as_deref() {
         None | Some("inbox") => false,
         Some("sent") => true,
@@ -946,7 +1037,9 @@ async fn summaries_batch(
     }
     let rows = sqlx::query(
         "SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,\
-                p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids \
+                p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids,t.kind,\
+                CASE WHEN t.kind<>'message' AND EXISTS(SELECT 1 FROM team_message_recipients a WHERE a.message_id=t.id AND a.state='acknowledged' AND a.acknowledged_connection IS NULL) \
+                     THEN COALESCE(authz_permission_valid(t.org_id,t.sender_id,t.project_id,split_part(t.kind,':',2),false,ARRAY[]::uuid[]),false) ELSE false END AS access_held \
          FROM team_messages t \
          JOIN users s ON s.id=t.sender_id \
          JOIN projects p ON p.id=t.project_id \
@@ -995,6 +1088,7 @@ async fn summaries_batch(
         if sender != grant.actor_id && yours.is_none() {
             continue;
         }
+        let access_held: bool = row.get("access_held");
         let to: Vec<Value> = recipients
             .iter()
             .map(|r| {
@@ -1004,6 +1098,7 @@ async fn summaries_batch(
                     &r.get::<String, _>("state"),
                     r.get("responded_at"),
                     r.get("acknowledged_connection"),
+                    access_held,
                 )
             })
             .collect();
@@ -1019,6 +1114,9 @@ async fn summaries_batch(
             "sentIn": {"projectId": row.get::<Uuid, _>("project_id"), "name": row.get::<String, _>("project"),
                        "path": crate::system_mcp::project_path(&row.get::<String, _>("project_slug"))},
         });
+        if let Some(access) = row.get::<String, _>("kind").strip_prefix("access:") {
+            message["access"] = json!(access);
+        }
         if let Some(thread) = row.get::<Option<Uuid>, _>("thread_id") {
             // The thread is named, never its contents: reading it still needs the member's own access.
             message["thread"] = json!({"threadId": thread, "title": row.get::<Option<String>, _>("thread_title"),
@@ -1045,13 +1143,18 @@ async fn summaries_batch(
 }
 
 /// One recipient as a message read shows them. `connection` is set only when that
-/// connection acknowledged the message.
+/// connection acknowledged the message. `access_held`: the message is an access request and its
+/// sender holds that access now. Such a request acknowledged with no connection was settled by
+/// the grant (every acknowledgement a recipient makes records its connection), and
+/// `accessGiven` tells the sender so. The connection also reads empty once it is deleted, or on
+/// a row acknowledged before connections were recorded; the held access keeps the flag true there.
 pub(crate) fn recipient_json(
     member_id: Uuid,
     name: &str,
     state: &str,
     responded_at: Option<DateTime<Utc>>,
     connection: Option<Uuid>,
+    access_held: bool,
 ) -> Value {
     let mut recipient = json!({
         "memberId": member_id,
@@ -1059,15 +1162,17 @@ pub(crate) fn recipient_json(
         "state": state,
         "respondedAt": responded_at,
     });
-    if let Some(connection) = connection {
-        recipient["connectionId"] = json!(connection);
+    match connection {
+        Some(connection) => recipient["connectionId"] = json!(connection),
+        None if access_held && state == "acknowledged" => recipient["accessGiven"] = json!(true),
+        None => {}
     }
     recipient
 }
 
 /// A message's words: opened from `body_sealed`, or the plain `body` of a message stored
 /// before bodies were sealed.
-fn body(id: Uuid, row: &sqlx::postgres::PgRow) -> AppResult<String> {
+pub(crate) fn body(id: Uuid, row: &sqlx::postgres::PgRow) -> AppResult<String> {
     match row.get::<Option<Vec<u8>>, _>("body_sealed") {
         Some(sealed) => seal::open(row.get("key_version"), id, &sealed),
         None => Ok(row.get::<Option<String>, _>("body").unwrap_or_default()),
@@ -1171,9 +1276,11 @@ async fn respond(
         reply_to: Some(input.message_id),
         thread,
         media: reply_media,
+        kind: PLAIN,
     };
     let receipt = deliver(conn, grant, draft).await?;
-    sqlx::query("UPDATE team_message_recipients SET state='replied',responded_at=now() WHERE message_id=$1 AND recipient_id=$2 AND state='pending'")
+    // An access request stays pending after a reply: granting it, or marking it seen, ends it.
+    sqlx::query("UPDATE team_message_recipients SET state='replied',responded_at=now() WHERE message_id=$1 AND recipient_id=$2 AND state='pending' AND EXISTS(SELECT 1 FROM team_messages WHERE id=$1 AND kind='message')")
         .bind(input.message_id).bind(grant.actor_id).execute(&mut **conn).await?;
     Ok(receipt)
 }
@@ -1286,10 +1393,38 @@ mod tests {
     fn an_acknowledgement_names_the_connection_that_sent_it() {
         let member = Uuid::nil();
         let connection = Uuid::from_u128(7);
-        let seen = recipient_json(member, "Jeremiah", "acknowledged", None, Some(connection));
+        let seen = recipient_json(
+            member,
+            "Jeremiah",
+            "acknowledged",
+            None,
+            Some(connection),
+            false,
+        );
         assert_eq!(seen["connectionId"], json!(connection));
-        let pending = recipient_json(member, "Jeremiah", "pending", None, None);
+        let pending = recipient_json(member, "Jeremiah", "pending", None, None, false);
         assert!(pending.get("connectionId").is_none(), "{pending}");
+    }
+
+    #[test]
+    fn an_access_request_settled_by_its_grant_says_access_given() {
+        let member = Uuid::nil();
+        let given = recipient_json(member, "Ana", "acknowledged", None, None, true);
+        assert_eq!(given["accessGiven"], true, "{given}");
+        assert_eq!(given["state"], "acknowledged", "{given}");
+        let dismissed = recipient_json(
+            member,
+            "Ana",
+            "acknowledged",
+            None,
+            Some(Uuid::from_u128(7)),
+            true,
+        );
+        assert!(dismissed.get("accessGiven").is_none(), "{dismissed}");
+        let waiting = recipient_json(member, "Ana", "pending", None, None, true);
+        assert!(waiting.get("accessGiven").is_none(), "{waiting}");
+        let plain = recipient_json(member, "Ana", "acknowledged", None, None, false);
+        assert!(plain.get("accessGiven").is_none(), "{plain}");
     }
 
     #[test]

@@ -20,7 +20,6 @@ async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
         provider: Provider::Slack,
         token: "xoxb-test".into(),
         app_user_id: "BOT".into(),
-        project_id: Some(of.project_id),
         app_version: crate::chat::slack::MANIFEST_VERSION,
         managed: true,
     };
@@ -30,7 +29,12 @@ async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
 }
 
 /// A link with no saved Slack profile, as a new member has.
-async fn link(pool: &sqlx::PgPool, install: &Install, user: &str, to: &Grant) -> anyhow::Result<()> {
+async fn link(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    user: &str,
+    to: &Grant,
+) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
         .bind(Uuid::new_v4()).bind(install.id).bind(user).bind(to.actor_id).bind(to.id).execute(pool).await?;
     Ok(())
@@ -87,18 +91,20 @@ async fn waiting(state: &AppState, grant: &Grant) -> anyhow::Result<Vec<(String,
         .snapshot
         .needs
         .into_iter()
-        .filter(|row| row.key.starts_with("m:") || row.key.starts_with("i:"))
+        .filter(|row| (row.key.starts_with("m:") || row.key.starts_with("i:")) && !row.older)
         .map(|row| {
-            assert!(matches!(row.primary, Some(model::Primary::Link(_))));
+            assert!(row.primary.is_some());
             (row.role.to_owned(), row.title, row.facts.join(" "))
         })
         .collect())
 }
 
 async fn prompt_kinds(pool: &sqlx::PgPool) -> anyhow::Result<Vec<String>> {
-    Ok(sqlx::query_scalar("SELECT kind FROM chat_prompts ORDER BY kind")
-        .fetch_all(pool)
-        .await?)
+    Ok(
+        sqlx::query_scalar("SELECT kind FROM chat_prompts ORDER BY kind")
+            .fetch_all(pool)
+            .await?,
+    )
 }
 
 /// One real sweep each way. On Home only, a mention and a teammate's message reach Home, which
@@ -222,7 +228,7 @@ async fn postgres_needs_you_holds_mentions_and_pending_messages_the_member_can_r
         for expected in [
             ("mentioned you", "Is the total right?", "on Checkout"),
             ("looped you in", "You know the tax rules", "on Checkout"),
-            ("wrote to you", "Message from Ana", ""),
+            ("wrote to you", "The secret words", ""),
         ] {
             assert!(
                 rows.iter().any(|(role, title, fact)| (role.as_str(), title.as_str(), fact.as_str()) == expected),
@@ -233,9 +239,10 @@ async fn postgres_needs_you_holds_mentions_and_pending_messages_the_member_can_r
 
         // Each new row changes the fingerprint, so an open Home is published again.
         let after = data::read(&state, &bob).await?;
-        let print = |read: &data::Read| cache::fingerprint(read, &[], bob.project_id, "none", false);
+        let print = |read: &data::Read| cache::fingerprint(read, &[], Some(bob.project_id), "none", false);
         assert_ne!(print(&before), print(&after));
-        assert!(!format!("{:?}", waiting(&state, &bob).await?).contains("secret words"));
+        // Home is the member's own view, so it shows the first line of what was written to them.
+        assert!(format!("{:?}", waiting(&state, &bob).await?).contains("The secret words"));
 
         // Their agent's plain progress note does not answer a mention; their reply to it does.
         entry(bob.actor_id, ana.actor_id, "comment", Some("Agent note"), json!({"via": "mcp"}), None).await?;
@@ -382,4 +389,344 @@ async fn postgres_form_receipts_are_quiet_on_home_only() -> anyhow::Result<()> {
     .await?;
     server.abort();
     Ok(())
+}
+
+/// A teammate's message reads as its first line, names its thread, hides after 14 days, leaves
+/// once the member writes to its sender again, and Mark all seen acknowledges every one.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_needs_you_messages_preview_hide_old_and_clear() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_needs_messages", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let cara = teammate(&state, &ana, "Cara").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let rows = |grant: Grant| {
+            let state = state.clone();
+            async move { anyhow::Ok(data::read(&state, &grant).await?.snapshot.needs) }
+        };
+        let on_thread = crate::team_messages::execute(&state, &ana, "messages.send", &json!({
+            "operationId": "on-thread", "body": "Can you re-check the install?\nDetails below.",
+            "memberId": bob.actor_id, "threadId": checkout})).await?;
+        let on_thread: Uuid = on_thread["messageId"].as_str().expect("id").parse()?;
+        let fyi = message(&state, &cara, &bob, "Heads-up: host shrinks tonight.").await?;
+        let old = message(&state, &cara, &bob, "Long ago").await?;
+        sqlx::query("UPDATE team_messages SET created_at=now()-interval '15 days' WHERE id=$1")
+            .bind(old).execute(&pool).await?;
+
+        let needs = rows(bob.clone()).await?;
+        let find = |id: Uuid| needs.iter().find(|r| r.key == format!("i:{id}")).cloned();
+        let row = find(on_thread).expect("thread message row");
+        assert_eq!(row.title, "Can you re-check the install?");
+        assert_eq!(row.on.as_ref().map(|(t, _)| t.as_str()), Some("Checkout"));
+        assert_eq!(row.primary, Some(model::Primary::Reply));
+        assert!(!row.older);
+        let row = find(fyi).expect("fyi row");
+        assert_eq!((row.tag, row.primary.clone()), (Some("FYI"), Some(model::Primary::GotIt)));
+        assert!(find(old).expect("old row kept for Show").older, "older than 14 days is folded");
+        assert!(needs.iter().position(|r| r.key == format!("i:{fyi}")) < needs.iter().position(|r| r.key == format!("i:{on_thread}")), "newest first");
+
+        // Bob writes to Ana without a thread: her message on the thread still waits.
+        message(&state, &bob, &ana, "Unrelated").await?;
+        let state_of = |id: Uuid| {
+            let pool = pool.clone();
+            let bob = bob.actor_id;
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(bob).bind(id).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!(state_of(on_thread).await?, "pending");
+        // On the same thread it is answered, in Studio itself: the inbox reads it as replied.
+        crate::team_messages::execute(&state, &bob, "messages.send", &json!({
+            "operationId": "answer-on-thread", "body": "Done, looks good",
+            "memberId": ana.actor_id, "threadId": checkout})).await?;
+        assert_eq!(state_of(on_thread).await?, "replied");
+        let inbox = crate::team_messages::execute(&state, &bob, "messages.list", &json!({"state": "pending"})).await?;
+        assert!(!inbox.to_string().contains(&on_thread.to_string()), "Hamster's inbox agrees");
+        let needs = rows(bob.clone()).await?;
+        assert!(!needs.iter().any(|r| r.key == format!("i:{on_thread}")));
+        assert_eq!(needs.iter().filter(|r| r.key.starts_with("i:")).count(), 2);
+        // A direct message to Cara answers only what Cara sent him directly.
+        let later = message(&state, &cara, &bob, "One more FYI").await?;
+        message(&state, &bob, &cara, "Thanks").await?;
+        assert_eq!((state_of(fyi).await?, state_of(old).await?, state_of(later).await?),
+            ("replied".into(), "replied".into(), "replied".into()));
+        Ok(())
+    })
+    .await
+}
+
+/// A reply answers only the replier's own copy: another recipient's message still waits.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_reply_answers_only_the_repliers_copy() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_reply_own_copy", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let cara = teammate(&state, &ana, "Cara").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let sent = crate::team_messages::execute(&state, &ana, "messages.send", &json!({
+            "operationId": "to-both", "body": "Both of you: re-check the install",
+            "recipientIds": [bob.actor_id.to_string(), cara.actor_id.to_string()], "threadId": checkout})).await?;
+        let sent: Uuid = sent["messageId"].as_str().expect("id").parse()?;
+        crate::team_messages::execute(&state, &bob, "messages.send", &json!({
+            "operationId": "bob-answers", "body": "Done", "memberId": ana.actor_id, "threadId": checkout})).await?;
+        let state_of = |who: Uuid| {
+            let pool = pool.clone();
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(who).bind(sent).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!(state_of(bob.actor_id).await?, "replied");
+        assert_eq!(state_of(cara.actor_id).await?, "pending", "Cara still owes her own answer");
+        Ok(())
+    })
+    .await
+}
+
+/// Mark all seen marks exactly what Needs you lists: not a snoozed row, not one already
+/// answered, and its count is the confirm's count.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_mark_all_seen_marks_only_what_home_lists() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_mark_all_seen", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        // Answered on the server before the click: Home does not list it, so it is not marked.
+        let answered = message(&state, &ana, &bob, "Answered").await?;
+        message(&state, &bob, &ana, "Got it").await?;
+        let shown = message(&state, &ana, &bob, "Shown").await?;
+        let snoozed = message(&state, &ana, &bob, "Snoozed").await?;
+        let listed = data::read(&state, &bob).await?.snapshot.needs.iter().filter(|r| r.key.starts_with("i:")).count();
+        let skip: std::collections::HashSet<String> = [format!("i:{snoozed}")].into();
+        let seen = super::inbox::mark_all_seen(&state, &bob, &skip).await?;
+        assert_eq!(seen, listed - 1, "the confirm counted the rows Home lists, less the snoozed one");
+        let state_of = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(bob.actor_id).bind(id).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!(state_of(shown).await?, "acknowledged");
+        assert_eq!(state_of(snoozed).await?, "pending");
+        assert_eq!(state_of(answered).await?, "replied");
+        Ok(())
+    })
+    .await
+}
+
+/// An access request waits in Needs you after a reply, with "Give access" linking the
+/// project's access page for the person who asked. Granting that access clears it, and so does
+/// Dismiss. A plain message keeps the `message` kind and today's reply rule.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_access_request_waits_until_access_is_given() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_access_request", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, ana.org_id).await?;
+        let vic = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Vic')").bind(vic).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(ana.org_id).bind(vic).execute(&pool).await?;
+        let give_in = |project: Uuid, role: &'static str| {
+            let pool = pool.clone();
+            async move {
+                let id = Uuid::new_v4();
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',false FROM authz_roles WHERE org_id=$2 AND name=$5")
+                    .bind(id).bind(ana.org_id).bind(project).bind(vic).bind(role)
+                    .execute(&pool).await?;
+                anyhow::Ok(id)
+            }
+        };
+        let give = |role: &'static str| give_in(ana.project_id, role);
+        give("Viewer").await?;
+        // Another project of the organization, where Vic will hold approve.
+        let other_project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Other','other')")
+            .bind(other_project).bind(ana.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(other_project).bind(ana.org_id).bind(ana.actor_id).execute(&pool).await?;
+        let vic = Grant { id: Uuid::new_v4(), actor_id: vic, ..ana.clone() };
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Vic',$5,now()+interval '1 hour')")
+            .bind(vic.id).bind(vic.actor_id).bind(vic.org_id).bind(vic.project_id).bind(Uuid::new_v4().to_string()).execute(&pool).await?;
+        let ask = |key: &'static str| {
+            let (state, vic) = (state.clone(), vic.clone());
+            async move {
+                let sent = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+                    "operationId": key, "body": "Can I approve plans in System?",
+                    "memberId": ana.actor_id, "access": "approve"})).await?;
+                anyhow::Ok(sent["messageId"].as_str().expect("id").parse::<Uuid>()?)
+            }
+        };
+        let asked = ask("ask-approve").await?;
+        let plain = message(&state, &vic, &ana, "Plain hello").await?;
+        let kinds: Vec<(Uuid, String)> = sqlx::query_as("SELECT id,kind FROM team_messages WHERE id=ANY($1)")
+            .bind(vec![asked, plain]).fetch_all(&pool).await?;
+        assert!(kinds.contains(&(asked, "access:approve".into())) && kinds.contains(&(plain, "message".into())), "{kinds:?}");
+        let refused = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-bad", "body": "x", "memberId": ana.actor_id, "access": "owner"})).await;
+        assert!(matches!(refused, Err(crate::error::AppError::Invalid(_))), "{refused:?}");
+        let read = crate::team_messages::execute(&state, &ana, "messages.get", &json!({"messageId": asked})).await?;
+        assert_eq!(read["access"], "approve", "the reader's agent sees what is asked: {read}");
+
+        let row_of = |id: Uuid| {
+            let (state, ana) = (state.clone(), ana.clone());
+            async move {
+                anyhow::Ok(data::read(&state, &ana).await?.snapshot.needs.into_iter().find(|r| r.key == format!("i:{id}")))
+            }
+        };
+        let row = row_of(asked).await?.expect("access request row");
+        assert_eq!(row.primary, Some(model::Primary::Link(data::GIVE_ACCESS)));
+        assert_eq!(row.url, format!("{}/#settings/projects/{}/access?member={}",
+            state.config.origin().trim_end_matches('/'), ana.project_id, vic.actor_id));
+        assert_eq!(row.tag, Some("asks for access"));
+
+        // A plain reply answers the plain message, never the access request.
+        message(&state, &ana, &vic, "hi").await?;
+        crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
+            "operationId": "reply-to-ask", "messageId": asked, "body": "Looking now"})).await?;
+        let state_of = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                    .bind(ana.actor_id).bind(id).fetch_one(&pool).await?)
+            }
+        };
+        assert_eq!((state_of(asked).await?, state_of(plain).await?), ("pending".into(), "replied".into()));
+        assert!(row_of(asked).await?.is_some(), "a reply leaves the access request in Needs you");
+
+        // Access for another action, or in another project, does not clear it.
+        give("Editor").await?;
+        assert!(row_of(asked).await?.is_some(), "Editor does not grant approve");
+        give_in(other_project, "Reviewer").await?;
+        assert!(row_of(asked).await?.is_some(), "approve in another project does not clear it");
+        assert_eq!(state_of(asked).await?, "pending");
+        // The asked-for access clears it, and marks it seen on every surface.
+        let reviewer = give("Reviewer").await?;
+        assert!(row_of(asked).await?.is_none(), "granting approve clears it");
+        assert_eq!(state_of(asked).await?, "acknowledged");
+        // Vic's sent box says the access was given, not that Ana saw it.
+        let sent_to = |id: Uuid| {
+            let (state, vic) = (state.clone(), vic.clone());
+            async move {
+                let read = crate::team_messages::execute(&state, &vic, "messages.get", &json!({"messageId": id})).await?;
+                anyhow::Ok(read["to"][0].clone())
+            }
+        };
+        let to = sent_to(asked).await?;
+        assert_eq!((to["state"].as_str(), to["accessGiven"].as_bool()), (Some("acknowledged"), Some(true)), "{to}");
+        // A later revoke does not bring it back.
+        sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(reviewer).execute(&pool).await?;
+        assert!(row_of(asked).await?.is_none(), "a revoke after the grant leaves it handled");
+        let to = sent_to(asked).await?;
+        assert!(to.get("accessGiven").is_none(), "no longer held, so not claimed as given: {to}");
+
+        // Dismiss clears an access request that was never granted.
+        let other = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-merge", "body": "And merge?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
+        let other: Uuid = other["messageId"].as_str().expect("id").parse()?;
+        assert!(row_of(other).await?.is_some());
+        crate::team_messages::execute(&state, &ana, "messages.respond", &json!({
+            "operationId": "dismiss", "messageId": other})).await?;
+        assert!(row_of(other).await?.is_none(), "Dismiss clears it");
+        let to = sent_to(other).await?;
+        assert!(to.get("accessGiven").is_none() && to["connectionId"].is_string(), "a dismissed request is seen, not given: {to}");
+
+        // The inbox settles a granted request too: Vic gets merge rights, and Ana's agent no
+        // longer lists the request as pending.
+        let merge = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-merge-2", "body": "Merge rights?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
+        let merge: Uuid = merge["messageId"].as_str().expect("id").parse()?;
+        // The session-start count does not count a request whose access was given.
+        crate::team_messages::delivery::tell(&pool, &ana).await?;
+        let merge_late = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-merge-3", "body": "Merge rights, again?", "memberId": ana.actor_id, "access": "git_merge"})).await?;
+        let merger = give("Contributor").await?;
+        assert_eq!(crate::team_messages::delivery::tell(&pool, &ana).await?.count, 0, "{merge_late}");
+        let inbox = crate::team_messages::execute(&state, &ana, "messages.list", &json!({"state": "pending"})).await?;
+        assert!(!inbox.to_string().contains(&merge.to_string()), "{inbox}");
+        assert_eq!(state_of(merge).await?, "acknowledged");
+        sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(merger).execute(&pool).await?;
+
+        // A request from someone who left the organization has nobody left to grant.
+        let left = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-again", "body": "Merge, please", "memberId": ana.actor_id, "access": "git_merge"})).await?;
+        let left: Uuid = left["messageId"].as_str().expect("id").parse()?;
+        assert!(row_of(left).await?.is_some());
+        sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+            .bind(ana.org_id).bind(vic.actor_id).execute(&pool).await?;
+        assert!(row_of(left).await?.is_none(), "a former member's request leaves Needs you");
+        Ok(())
+    })
+    .await
+}
+
+/// With every pool connection busy, Home's message read skips the settle step instead of
+/// waiting for a connection: it still lists what waits, hides the granted request, and the
+/// next read with a free connection marks it seen.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_home_skips_settling_when_no_connection_is_free() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_settle_busy", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, ana.org_id).await?;
+        let vic = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Vic')").bind(vic).execute(&pool).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)").bind(ana.org_id).bind(vic).execute(&pool).await?;
+        let give = |role: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$3,'user',$4,id,'allow',false FROM authz_roles WHERE org_id=$2 AND name=$5")
+                    .bind(Uuid::new_v4()).bind(ana.org_id).bind(ana.project_id).bind(vic).bind(role)
+                    .execute(&pool).await?;
+                anyhow::Ok(())
+            }
+        };
+        give("Viewer").await?;
+        let vic = Grant { id: Uuid::new_v4(), actor_id: vic, ..ana.clone() };
+        let sent = crate::team_messages::execute(&state, &vic, "messages.send", &json!({
+            "operationId": "ask-busy", "body": "Can I approve?", "memberId": ana.actor_id, "access": "approve"})).await?;
+        let asked: Uuid = sent["messageId"].as_str().expect("id").parse()?;
+        let plain = message(&state, &vic, &ana, "Still here").await?;
+        give("Reviewer").await?;
+        let state_of = || async {
+            sqlx::query_scalar::<_, String>("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=$2")
+                .bind(ana.actor_id).bind(asked).fetch_one(&pool).await
+        };
+
+        // Hold every connection; free one shortly after Home starts reading.
+        let mut held = Vec::new();
+        for _ in 0..pool.options().get_max_connections() {
+            held.push(pool.acquire().await?);
+        }
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        let rows = data::messages(&pool, state.config.origin(), &ana).await?;
+        release.await?;
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "Home did not wait for the settle step: {:?}", started.elapsed());
+        let keys: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
+        assert!(keys.contains(&format!("i:{plain}").as_str()), "{keys:?}");
+        assert!(!keys.contains(&format!("i:{asked}").as_str()), "the granted request is hidden: {keys:?}");
+        assert_eq!(state_of().await?, "pending", "the busy read skipped the settle step");
+
+        data::messages(&pool, state.config.origin(), &ana).await?;
+        assert_eq!(state_of().await?, "acknowledged", "a read with a free connection settles it");
+        Ok(())
+    })
+    .await
 }

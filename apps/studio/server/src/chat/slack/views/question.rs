@@ -49,6 +49,16 @@ fn parts(text: &str) -> (String, Vec<&str>) {
 
 // Keep the complete question in the private form, including choices that
 // would exceed Slack's button limits. Never put a long label on a control.
+/// A part of the question in the answer form. Text with a link to this Studio (`origin`) is
+/// Slack mrkdwn so the link works; anything else stays plain text, as before.
+fn detail_section(text: &str, origin: &str) -> Value {
+    let linked = crate::chat::Provider::Slack.escape_keeping_studio_links(text, Some(origin));
+    if linked == crate::chat::Provider::Slack.escape(text) {
+        return section(text);
+    }
+    json!({"type":"section","text":{"type":"mrkdwn","text":linked,"verbatim":true}})
+}
+
 fn question_detail(text: &str) -> String {
     text.lines()
         .map(|line| {
@@ -97,7 +107,12 @@ pub(in crate::chat) fn render(install: &Install, data: &Value, card: &mut CardEl
         if let Some(CardChild::Text { content, .. }) = card.children.first_mut() {
             content.truncate(content.find('\n').unwrap_or(content.len()));
             content.push('\n');
-            content.push_str(&install.provider.escape(&cut(&body, 2300)));
+            let origin = word(&data["studioUrl"]).and_then(crate::chat::Provider::studio_origin);
+            content.push_str(
+                &install
+                    .provider
+                    .escape_keeping_studio_links(&cut(&body, 2300), origin.as_deref()),
+            );
         }
         let make = |action: &str, label: &str| {
             ActionsChild::Button(ButtonElement {
@@ -220,11 +235,12 @@ impl Target {
         connection: Uuid,
     ) -> AppResult<Value> {
         let (_, _, text) = self.current(state, install.id, user, connection).await?;
+        let origin = state.config.origin();
         let mut blocks: Vec<_> = question_detail(&text)
             .chars()
             .collect::<Vec<_>>()
             .chunks(1400)
-            .map(|chunk| section(&chunk.iter().collect::<String>()))
+            .map(|chunk| detail_section(&chunk.iter().collect::<String>(), origin))
             .collect();
         blocks.push(input("Your answer",json!({"type":"plain_text_input","action_id":"answer","multiline":true,"max_length":2400}),false));
         modal(
@@ -322,13 +338,28 @@ mod tests {
     use super::*;
     use crate::chat::{Provider, notice, slack};
     #[test]
+    fn the_answer_form_keeps_a_studio_link_and_plain_text_otherwise() {
+        let origin = "https://acme.example";
+        let linked = super::detail_section(
+            "Fix it in [the project's Source settings](https://acme.example/#settings/projects/p/source).",
+            origin,
+        );
+        assert_eq!(linked["text"]["type"], "mrkdwn");
+        assert_eq!(
+            linked["text"]["text"],
+            "Fix it in <https://acme.example/#settings/projects/p/source|the project's Source settings>."
+        );
+        let plain = super::detail_section("See [x](https://elsewhere.example/a) *now*", origin);
+        assert_eq!(plain["text"]["type"], "plain_text");
+    }
+
+    #[test]
     fn big_or_multiple_questions_use_private_forms_with_complete_options() {
         let install = Install {
             id: Uuid::new_v4(),
             provider: Provider::Slack,
             token: "unused".into(),
             app_user_id: "BOT".into(),
-            project_id: None,
             app_version: slack::MANIFEST_VERSION_ACTIONS,
             managed: true,
         };
@@ -378,7 +409,7 @@ async fn postgres_assigned_button_answer_wins_over_a_late_modal() -> anyhow::Res
         let (owner,editor)=events::decider_and_editor(&state).await?;
         let (thread,conversation,qid)=(Uuid::new_v4(),Uuid::new_v4(),Uuid::new_v4());
         let install=Install{id:Uuid::new_v4(),provider:Provider::Slack,token:"unused".into(),
-            app_user_id:"BOT".into(),project_id:Some(owner.project_id),app_version:super::super::MANIFEST_VERSION_ACTIONS,managed:true};
+            app_user_id:"BOT".into(),app_version:super::super::MANIFEST_VERSION_ACTIONS,managed:true};
         sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,project_id)
                 VALUES($1,$2,'slack','T1','BOT','unused',$3)").bind(install.id).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
         for (user, grant) in [("U1", &owner), ("U2", &editor)] {

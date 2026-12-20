@@ -15,6 +15,62 @@ pub(super) enum Primary {
     Review,
     /// Opens Hamster at the row's link (answering stays there).
     Link(&'static str),
+    /// Opens the in-Slack decision form for a proposed decision.
+    Decide,
+    /// Opens the in-Slack reply form for a message or a mention.
+    Reply,
+    /// Acknowledges a teammate message that names no thread.
+    GotIt,
+}
+
+/// The Needs you group a row belongs to, in the order Home shows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Group {
+    Decisions,
+    Questions,
+    Reviews,
+    Threads,
+    Messages,
+}
+
+impl Group {
+    pub(super) const ALL: [Group; 5] = [
+        Group::Decisions,
+        Group::Questions,
+        Group::Reviews,
+        Group::Threads,
+        Group::Messages,
+    ];
+
+    pub(super) fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::Question => Self::Questions,
+            Kind::Change => Self::Reviews,
+            Kind::Thread => Self::Threads,
+            Kind::Message => Self::Messages,
+            _ => Self::Decisions,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Decisions => "Decisions",
+            Self::Questions => "Questions",
+            Self::Reviews => "Reviews",
+            Self::Threads => "Threads",
+            Self::Messages => "Messages",
+        }
+    }
+
+    /// The one label a group's buttons carry, naming what the button opens.
+    pub(super) fn button(self) -> &'static str {
+        match self {
+            Self::Decisions => "Decide",
+            Self::Questions => "Answer",
+            Self::Reviews | Self::Threads => "Review",
+            Self::Messages => "Reply",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -40,6 +96,14 @@ pub(super) struct Row {
     pub(super) closable: Option<bool>,
     /// Images and pages attached to the row's thread or change, shown as its preview.
     pub(super) evidence: usize,
+    /// The thread the row is on: its title and its Hamster page.
+    pub(super) on: Option<(String, String)>,
+    /// A short word for what the row is, such as "mention" or "FYI".
+    pub(super) tag: Option<&'static str>,
+    /// A message older than 14 days: folded into one line on Needs you, its state unchanged.
+    pub(super) older: bool,
+    /// A change's head commit when Home read it: what Approve & merge approves.
+    pub(super) head: Option<String>,
 }
 
 impl Row {
@@ -61,6 +125,10 @@ impl Row {
             stalled: false,
             closable: None,
             evidence: 0,
+            on: None,
+            tag: None,
+            older: false,
+            head: None,
         }
     }
 }
@@ -85,6 +153,12 @@ pub(super) struct Snapshot {
 }
 
 impl Snapshot {
+    /// What waits on the member now: Needs you without messages folded after 14 days. The
+    /// pulse, the tab label and the tab's top line all count this.
+    pub(super) fn waiting(&self) -> impl Iterator<Item = &Row> {
+        self.needs.iter().filter(|r| !r.older)
+    }
+
     /// Returns a view of this snapshot with any snoozed row keys removed, leaving
     /// `team`, `complete`, and the underlying unsnoozed snapshot untouched.
     pub(super) fn without_snoozed(&self, snoozed: &std::collections::HashSet<String>) -> Self {
@@ -186,18 +260,9 @@ mod tests {
             let at = now - chrono::Duration::minutes(mins);
             assert_eq!(chart_age(at, now), "< 1 h", "mins={mins}");
         }
-        assert_eq!(
-            chart_age(now - chrono::Duration::minutes(60), now),
-            "1 h"
-        );
-        assert_eq!(
-            chart_age(now - chrono::Duration::hours(5), now),
-            "5 h"
-        );
-        assert_eq!(
-            chart_age(now - chrono::Duration::days(3), now),
-            "3 d"
-        );
+        assert_eq!(chart_age(now - chrono::Duration::minutes(60), now), "1 h");
+        assert_eq!(chart_age(now - chrono::Duration::hours(5), now), "5 h");
+        assert_eq!(chart_age(now - chrono::Duration::days(3), now), "3 d");
         // Exact mrkdwn ages stay minute-accurate.
         assert_eq!(age(now - chrono::Duration::minutes(4), now), "4 min");
         assert_eq!(

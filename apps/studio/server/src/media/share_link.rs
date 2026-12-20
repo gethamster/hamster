@@ -516,6 +516,49 @@ struct ThemeQuery {
     theme: Option<String>,
 }
 
+/// What a person sees when a refused link was opened in a browser tab: one page for every
+/// reason (expired, revoked, sharing turned off, deleted, a bad signature, an unknown link), so it
+/// says nothing about whether the item exists. It names no item and links nowhere, because the
+/// reader may have no account.
+const REFUSED_PAGE: &str = concat!(
+    r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>This link doesn’t open anymore</title><style>:root{color-scheme:light dark;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}body{margin:0;min-height:100vh;display:grid;place-items:center;background:Canvas;color:CanvasText}main{max-width:28rem;padding:2rem 1.5rem}h1{font-size:1.25rem;margin:0 0 .75rem}p{line-height:1.5;margin:0 0 .75rem;opacity:.85}footer{margin-top:2rem;font-size:.875rem;opacity:.6}</style></head><body><main><h1>This link doesn’t open anymore</h1><p>Links like this one stop working after a set time, or when their owner turns them off.</p><p>Ask the person who sent it for a new link.</p><footer>"#,
+    studio_core::product_name!(),
+    "</footer></main></body></html>"
+);
+
+/// Whether a request is a browser tab opening the link, not an image, frame or tool fetch: those
+/// keep the empty 404.
+fn document_navigation(request: &HeaderMap) -> bool {
+    let text = |name| {
+        request
+            .get(name)
+            .and_then(|v: &HeaderValue| v.to_str().ok())
+    };
+    match text("sec-fetch-dest") {
+        Some(dest) => dest.eq_ignore_ascii_case("document"),
+        None => text(header::ACCEPT.as_str()).is_some_and(|accept| accept.contains("text/html")),
+    }
+}
+
+/// [`uniform_not_found`], with [`REFUSED_PAGE`] as its body when a browser tab opened the link.
+/// Only the request decides the body, never the reason for the refusal.
+pub(crate) fn refused(request: &HeaderMap) -> Response {
+    let mut response = uniform_not_found();
+    if document_navigation(request) {
+        *response.body_mut() = axum::body::Body::from(REFUSED_PAGE);
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'"),
+        );
+    }
+    response
+}
+
 /// Uniform 404 response for any external share link failure (no existence oracle, no caching).
 pub(crate) fn uniform_not_found() -> Response {
     (
@@ -548,10 +591,10 @@ async fn fetch(
     .await
     {
         Ok(response) => response,
-        Err(AppError::NotFound) => uniform_not_found(),
+        Err(AppError::NotFound) => refused(&request),
         Err(error) => {
             tracing::warn!(%error, "An external prototype share link could not be served");
-            uniform_not_found()
+            refused(&request)
         }
     }
 }
@@ -874,6 +917,67 @@ mod tests {
             response.headers().get(header::REFERRER_POLICY).unwrap(),
             "no-referrer"
         );
+    }
+
+    /// A browser tab gets the friendly page; an image or tool fetch gets the empty 404. Both keep
+    /// the 404, no-store and no-referrer, and the page names no item.
+    #[test]
+    fn a_refused_link_shows_one_page_only_to_a_browser_tab() {
+        let headers = |pairs: &[(&'static str, &'static str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in pairs {
+                map.insert(*name, HeaderValue::from_static(value));
+            }
+            map
+        };
+        let body = |response: Response| async move {
+            axum::body::to_bytes(response.into_body(), 1 << 20)
+                .await
+                .unwrap()
+        };
+        let tab = headers(&[("sec-fetch-dest", "document"), ("accept", "text/html")]);
+        let old_browser = headers(&[("accept", "text/html,application/xhtml+xml")]);
+        let image = headers(&[("sec-fetch-dest", "image"), ("accept", "text/html,image/*")]);
+        let tool = headers(&[("accept", "*/*")]);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for (request, page) in [
+            (&tab, true),
+            (&old_browser, true),
+            (&image, false),
+            (&tool, false),
+        ] {
+            let response = refused(request);
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            let headers = response.headers().clone();
+            assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");
+            assert_eq!(headers.get(header::REFERRER_POLICY).unwrap(), "no-referrer");
+            let bytes = runtime.block_on(body(response));
+            if page {
+                assert_eq!(&bytes[..], REFUSED_PAGE.as_bytes());
+                assert!(
+                    headers
+                        .get(header::CONTENT_TYPE)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .starts_with("text/html")
+                );
+                assert!(
+                    headers
+                        .get(header::CONTENT_SECURITY_POLICY)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .starts_with("default-src 'none'")
+                );
+            } else {
+                assert!(bytes.is_empty());
+            }
+        }
+        assert!(REFUSED_PAGE.contains("Ask the person who sent it for a new link."));
+        assert!(!REFUSED_PAGE.contains("Chief") && !REFUSED_PAGE.contains("href"));
     }
 
     #[test]

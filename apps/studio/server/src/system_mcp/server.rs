@@ -99,6 +99,9 @@ pub(super) enum InvitationOffer {
     Unavailable,
 }
 
+/// The step for a People refusal that came from the connection's reach, not the person's role.
+const NARROW_RECOVERY: &str = "Nothing changed. Tell the person to make this change in Studio, or to add every project to this connection in Settings > Agents.";
+
 const NO_INVITATION: &str =
     "This connection cannot create an identity account or send an email. No invitation was sent.";
 const PRIVATE_INVITATION: &str = concat!(
@@ -1137,6 +1140,7 @@ impl SystemMcp {
         // lacking administration: the refusal then names no admin-only step.
         let delegating = people::DELEGATING.contains(&call.operation());
         let refused = matches!(outcome, Err(AppError::Forbidden));
+        let narrow = matches!(&outcome, Err(AppError::ForbiddenBecause(message)) if message == people::NARROW);
         let (actor, org) = (access.grant.actor_id, access.grant.org_id);
         let authz = &self.state.authz;
         let admin =
@@ -1145,6 +1149,10 @@ impl SystemMcp {
             Ok(body) => Ok(tools::result(body, false)),
             Err(mut refusal) if admin => {
                 refusal["error"]["recovery"] = Value::String(String::new());
+                Ok(tools::result(refusal, true))
+            }
+            Err(mut refusal) if narrow => {
+                refusal["error"]["recovery"] = Value::String(NARROW_RECOVERY.into());
                 Ok(tools::result(refusal, true))
             }
             Err(refusal) => Ok(tools::result(refusal, true)),
@@ -1918,7 +1926,12 @@ impl SystemMcp {
     ) -> Result<Result<Value, AppError>, ErrorData> {
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let outcome = self.setting(call, &access.grant).await;
-        if call.operation() == crate::settings::UPDATE && outcome.is_err() {
+        if call.operation() == crate::settings::UPDATE
+            && (outcome.is_err()
+                || outcome
+                    .as_ref()
+                    .is_ok_and(|answer| crate::settings::needs_sign_in(answer)))
+        {
             let subject = crate::settings::audit_subject(
                 call.arguments["scope"].as_str().unwrap_or_default(),
                 call.arguments["setting"].as_str().unwrap_or_default(),

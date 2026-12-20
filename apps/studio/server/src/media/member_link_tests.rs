@@ -122,6 +122,8 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
 
         // A forwarded link reaches that one file only: any other item, rendition, expiry or
         // signature is 404.
+        // Every refusal opened in a browser tab shows the same page, whatever the reason.
+        let mut pages: Vec<Vec<u8>> = Vec::new();
         let parts: Vec<&str> = link.url.rsplitn(4, '/').collect();
         let (signature, expires) = (parts[0], parts[1]);
         for forged in [
@@ -136,13 +138,15 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
             assert_eq!(status, StatusCode::NOT_FOUND, "{forged}");
             assert_eq!(headers["cache-control"], "no-store");
             assert!(body.is_empty(), "a refusal says nothing");
-            let (doc_status, _, _) = fetch_with_headers(
+            let (doc_status, doc_headers, page) = fetch_with_headers(
                 &app,
                 &forged,
                 &[("Sec-Fetch-Dest", "document"), ("Accept", "text/html")],
             )
             .await;
             assert_eq!(doc_status, StatusCode::NOT_FOUND, "forged stays 404 on document nav: {forged}");
+            assert_eq!(doc_headers["referrer-policy"], "no-referrer");
+            pages.push(page);
         }
 
         // Every served fetch is audited under the member and the connection.
@@ -203,11 +207,11 @@ async fn postgres_member_links_serve_one_file_while_the_member_connection_and_it
         let attachment = attachments(&state, item.id).await?[0].id;
         assert!(detach(&state, owner, attachment).await?.media_deleted);
         assert_eq!(fetch(&app, &live, None).await.0, StatusCode::NOT_FOUND, "item deleted");
-        assert_eq!(
-            fetch_with_headers(&app, &live, &[("Sec-Fetch-Dest", "document")]).await.0,
-            StatusCode::NOT_FOUND,
-            "deleted item stays 404 on document navigation"
-        );
+        let (status, _, page) = fetch_with_headers(&app, &live, &[("Sec-Fetch-Dest", "document")]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "deleted item stays 404 on document navigation");
+        pages.push(page);
+        assert!(!pages[0].is_empty());
+        assert!(pages.iter().all(|page| *page == pages[0]), "one page for every refusal");
         assert!(issue_member_links(&state, as_reader, &[item.id]).await?.is_empty());
 
         let refusals: Vec<String> = fetches(&pool, item.id).await.into_iter()

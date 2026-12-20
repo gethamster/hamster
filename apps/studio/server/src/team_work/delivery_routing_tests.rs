@@ -28,13 +28,19 @@ async fn postgres_a_configured_decision_model_still_decides_delivery_ownership()
 
 /// Platform (home: oss-sre, oss-dashboard) and System (oss-sre, oss-system); Chief answers in
 /// Platform and its connection also covers System.
-async fn fixture(pool: &PgPool, url: String) -> anyhow::Result<(AppState, Member, Uuid, Uuid)> {
+pub(super) async fn fixture(
+    pool: &PgPool,
+    url: String,
+) -> anyhow::Result<(AppState, Member, Uuid, Uuid)> {
     // SAFETY: these ignored database tests run alone, one per process.
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "routing-test");
     }
     let identity = crate::identity_fixture::Fixture::start().await?;
     identity.enable_management();
+    // A delivery start signs in through it after this returns; one test per process.
+    let identity = Box::leak(Box::new(identity));
+    let _ = &identity;
     let state = state(
         pool,
         url,
@@ -120,7 +126,9 @@ async fn with_model(pool: PgPool, url: String) -> anyhow::Result<()> {
         json!({"title": "Fix delivery routing", "message": "The bug is in gethamster/oss-system."});
     match project_routing::resolve(&state, &chief.context, &request).await? {
         Resolution::Ready(_, context) => assert_eq!(context.project_id, Some(platform)),
-        Resolution::Clarify(receipt) => panic!("the model required oss-sre only: {receipt}"),
+        Resolution::Unsure { context, .. } => {
+            panic!("the model required oss-sre only: {:?}", context.project_id)
+        }
     }
     // A configured model that fails starts no work and never falls back to the names.
     server.abort();
@@ -149,13 +157,17 @@ async fn without_model(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     match project_routing::resolve(&state, &chief.context, &named).await? {
         Resolution::Ready(_, context) => assert_eq!(context.project_id, Some(system)),
-        Resolution::Clarify(receipt) => panic!("System holds oss-system: {receipt}"),
+        Resolution::Unsure { context, .. } => {
+            panic!("System holds oss-system: {:?}", context.project_id)
+        }
     }
     // A short name counts; both projects hold oss-sre, so the home project is kept.
     let shared = route("Tune the updater", "Change the oss-sre updater timer.");
     match project_routing::resolve(&state, &chief.context, &shared).await? {
         Resolution::Ready(_, context) => assert_eq!(context.project_id, Some(platform)),
-        Resolution::Clarify(receipt) => panic!("Platform holds oss-sre: {receipt}"),
+        Resolution::Unsure { context, .. } => {
+            panic!("Platform holds oss-sre: {:?}", context.project_id)
+        }
     }
     // Ownership is still enforced: no project holds both named repositories.
     let split = route(
@@ -164,19 +176,194 @@ async fn without_model(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     match project_routing::resolve(&state, &chief.context, &split).await? {
         Resolution::Ready(_, context) => panic!("no project holds both: {:?}", context.project_id),
-        Resolution::Clarify(receipt) => {
-            assert_eq!(receipt["started"], false);
-            assert_eq!(receipt["routingReason"], "repositories_unavailable");
+        // Never a question: the home project is the best guess, and nothing starts there.
+        Resolution::Unsure {
+            context,
+            alternates,
+            ..
+        } => {
+            assert_eq!(context.project_id, Some(platform));
+            assert!(alternates.is_empty());
         }
     }
     // A name that only continues a repository's name is not a mention of it.
     let unnamed = route("Polish the copy", "Reword the oss-system-docs banner.");
     match project_routing::resolve(&state, &chief.context, &unnamed).await? {
         Resolution::Ready(_, context) => panic!("nothing was named: {:?}", context.project_id),
-        Resolution::Clarify(receipt) => {
-            assert_eq!(receipt["started"], false);
-            assert_eq!(receipt["routingReason"], "repositories_unidentified");
-        }
+        Resolution::Unsure { context, .. } => assert_eq!(context.project_id, Some(platform)),
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_the_delivery_gate_opens_held_threads_in_the_project_holding_the_code()
+-> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("delivery_gate", move |pool| gate(pool, url)).await
+}
+
+/// A risky fix ask with Chief's `startDelivery: true`, and a local-session record, both routed
+/// by ownership: neither starts work, both land in System, and the receipt says why.
+async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
+    use axum::{Json, Router, routing::post};
+    // A loopback decision model: the work needs oss-system; "deploy" is risky; "local session"
+    // is built elsewhere; nobody said "build it in the cloud".
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let broker = format!("http://{}", listener.local_addr()?);
+    let gate_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = gate_calls.clone();
+    let app = Router::new().route(
+        "/sessions/decision",
+        post(move |Json(request): Json<Value>| async move {
+            if request["questions"].get("explicit").is_some() {
+                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            let state = request["state"].as_str().unwrap_or_default().to_owned();
+            let answers: serde_json::Map<String, Value> = request["questions"]
+                .as_object()
+                .expect("decision questions")
+                .iter()
+                .map(|(key, question)| {
+                    let instruction = question["instructions"].as_str().unwrap_or_default();
+                    let yes = match key.as_str() {
+                        "elsewhere" => state.contains("local session"),
+                        "explicit" => false,
+                        "risky" => state.contains("deploy"),
+                        r if r.starts_with('r') && r[1..].parse::<u32>().is_ok() => {
+                            instruction.contains("in gethamster/oss-system?")
+                        }
+                        _ => true,
+                    };
+                    (key.clone(), json!({"noul": if yes { 1.0 } else { 0.0 }}))
+                })
+                .collect();
+            Json(json!({"answers": answers}))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // SAFETY: this ignored database test runs alone, with a loopback decision fixture.
+    unsafe {
+        std::env::set_var("STUDIO_VERTEX_BROKER_URL", broker);
+        std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", "isolated-routing-fixture");
+    }
+    let (state, chief, _platform, system) = fixture(&pool, url).await?;
+
+    let risky = json!({
+        "title": "Fix invite codes refused after three claims",
+        "message": "Set the dashboard deploy settings so the client IP is read from the load balancer.",
+        "startDelivery": true,
+    });
+    // The member's message this ask answers; a retry of it is the same ask.
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'typed-0','agent_message','typed-0',$4,'complete')")
+        .bind(chief.context.organization_id)
+        .bind(chief.context.conversation_id)
+        .bind(chief.context.actor_id)
+        .bind(json!({"text": "Invite codes are refused after three claims.", "sourceKind": "human"}))
+        .execute(&pool)
+        .await?;
+    let receipt = delegate(&state, &chief.context, &risky).await?;
+    assert_eq!(receipt["startDelivery"], false, "{receipt}");
+    assert_eq!(receipt["delivery"]["started"], false, "{receipt}");
+    assert_eq!(receipt["delivery"]["reason"], "risky", "{receipt}");
+    assert_eq!(receipt["delivery"]["offer"], true, "{receipt}");
+    assert_eq!(receipt["project"]["id"], json!(system), "{receipt}");
+    assert_eq!(
+        receipt["title"],
+        "Fix invite codes refused after three claims"
+    );
+    let note = receipt["note"].as_str().unwrap_or_default();
+    assert!(note.starts_with("No work started"), "{note}");
+    let thread: Uuid = receipt["threadId"].as_str().unwrap().parse()?;
+    let brief: String = sqlx::query_scalar("SELECT brief FROM workspace_threads WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        brief.contains("load balancer"),
+        "the record keeps Chief's brief: {brief}"
+    );
+    assert!(!has_work(&pool, thread).await?);
+
+    // A retry of the same message replays the hold: no second model sample can start work.
+    let asked = gate_calls.load(std::sync::atomic::Ordering::SeqCst);
+    let again = delegate(&state, &chief.context, &risky).await?;
+    assert_eq!(again["threadId"], receipt["threadId"], "{again}");
+    assert_eq!(again["delivery"]["reason"], "risky", "{again}");
+    assert_eq!(again["delivery"].get("asked"), None, "{again}");
+    assert!(!has_work(&pool, thread).await?);
+    assert_eq!(gate_calls.load(std::sync::atomic::Ordering::SeqCst), asked);
+    assert!(matches!(
+        delegate(&state, &chief.context, &json!([])).await,
+        Err(AppError::Invalid(_))
+    ));
+
+    // The member's own typed words are what the gate reads; a relayed turn is not theirs.
+    let said = |operation: &'static str, text: &'static str, provenance: Value| {
+        let (pool, context) = (pool.clone(), chief.context.clone());
+        async move {
+            sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,$4,'agent_message',$4,$5,'complete')")
+                .bind(context.organization_id)
+                .bind(context.conversation_id)
+                .bind(context.actor_id)
+                .bind(operation)
+                .bind(json!({"text": text, "sourceKind": "human", "provenance": provenance}))
+                .execute(&pool)
+                .await
+        }
+    };
+    said(
+        "typed-1",
+        "Fix the deploy settings for the client IP.",
+        Value::Null,
+    )
+    .await?;
+    said(
+        "relayed-1",
+        "Build it in the cloud now.",
+        json!({"forwardedBy": "agent"}),
+    )
+    .await?;
+    let words = delivery_gate::member_words(&state, &chief.context).await;
+    assert_eq!(
+        words.map(|(operation, _)| operation).as_deref(),
+        Some("typed-1")
+    );
+    // A newer message from the member decides again (one more model call), and stays held:
+    // it names a risky area and asks for no build.
+    let decided = gate_calls.load(std::sync::atomic::Ordering::SeqCst);
+    let newer = delegate(&state, &chief.context, &risky).await?;
+    assert_eq!(newer["threadId"], receipt["threadId"], "{newer}");
+    assert_eq!(newer["delivery"]["reason"], "risky", "{newer}");
+    assert_eq!(
+        gate_calls.load(std::sync::atomic::Ordering::SeqCst),
+        decided + 1
+    );
+
+    // A local session's record: another conversation of the same member.
+    let mut local = chief.context.clone();
+    local.conversation_id = Some(
+        conversations::ensure_isolated(
+            &state,
+            chief.context.actor_id,
+            chief.context.organization_id,
+            None,
+            Some(chief.grant.project_id),
+            "chief-local-session",
+        )
+        .await?,
+    );
+    let ask = json!({
+        "title": "Record the oss-system routing idea",
+        "message": "Built in a local session on gethamster/oss-system, branch x. No delivery sandbox.",
+        "startDelivery": false,
+    });
+    let receipt = delegate(&state, &local, &ask).await?;
+    assert_eq!(
+        receipt["delivery"]["reason"], "builds_elsewhere",
+        "{receipt}"
+    );
+    assert_eq!(receipt["project"]["id"], json!(system), "{receipt}");
+    server.abort();
     Ok(())
 }

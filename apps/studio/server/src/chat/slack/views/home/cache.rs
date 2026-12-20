@@ -43,7 +43,7 @@ pub(super) struct HomeSnapshot {
     /// Unsnoozed Home data (snooze filtering is applied dynamically at render time).
     pub(super) read: Read,
     pub(super) projects: Vec<ProjectCandidate>,
-    pub(super) default_project: Uuid,
+    pub(super) default_project: Option<Uuid>,
     pub(super) show_update_notice: bool,
     pub(super) profile: String,
     pub(super) me: String,
@@ -272,7 +272,7 @@ pub(super) fn try_acquire_revalidation(key: SnapshotKey) -> Option<InFlightGuard
 pub(super) fn fingerprint(
     read: &Read,
     projects: &[ProjectCandidate],
-    default_project: Uuid,
+    default_project: Option<Uuid>,
     profile: &str,
     show_update_notice: bool,
 ) -> [u8; 32] {
@@ -285,7 +285,7 @@ pub(super) fn fingerprint(
     hash_team(&mut h, &read.snapshot.team);
     hash_merges(&mut h, &read.merges);
     hash_projects(&mut h, projects);
-    hash_uuid(&mut h, default_project);
+    hash_opt_uuid(&mut h, default_project);
     hash_str(&mut h, profile);
     hash_bool(&mut h, show_update_notice);
     h.finalize().into()
@@ -364,8 +364,16 @@ fn hash_rows(h: &mut Sha256, rows: &[Row]) {
                 h.update([2]);
                 hash_str(h, label);
             }
+            Some(Primary::Decide) => h.update([3]),
+            Some(Primary::Reply) => h.update([4]),
+            Some(Primary::GotIt) => h.update([5]),
             None => h.update([0]),
         }
+        // Needs you shows these too, so a change to any of them redraws Home.
+        hash_str(h, row.on.as_ref().map_or("", |(title, _)| title.as_str()));
+        hash_str(h, row.tag.unwrap_or(""));
+        hash_bool(h, row.older);
+        hash_str(h, row.head.as_deref().unwrap_or(""));
         hash_opt_uuid(h, row.thread);
         match &row.change {
             Some(change) => {
@@ -503,11 +511,11 @@ mod tests {
             }],
         };
         let projects = vec![sample_project(project_id, "System")];
-        let fp = fingerprint(&read, &projects, project_id, "balanced", false);
+        let fp = fingerprint(&read, &projects, Some(project_id), "balanced", false);
         HomeSnapshot {
             read,
             projects,
-            default_project: project_id,
+            default_project: Some(project_id),
             show_update_notice: false,
             profile: "balanced".to_owned(),
             me: "Ava".to_owned(),
@@ -550,10 +558,7 @@ mod tests {
         assert!(cache.contains(&k), "still present before 5m hard expiry");
 
         // >= 5m -> Hard expired and purged
-        assert!(matches!(
-            cache.get_at(&k, t0 + HARD_TTL),
-            Lookup::Miss
-        ));
+        assert!(matches!(cache.get_at(&k, t0 + HARD_TTL), Lookup::Miss));
         assert!(!cache.contains(&k), "hard-expired entry must be purged");
     }
 
@@ -685,7 +690,9 @@ mod tests {
 
         // Changing facts changes fingerprint.
         let mut r_facts = base.read.clone();
-        r_facts.snapshot.building[0].facts.push("checks ❌ 1 failing".to_owned());
+        r_facts.snapshot.building[0]
+            .facts
+            .push("checks ❌ 1 failing".to_owned());
         assert_ne!(
             fp_base,
             fingerprint(
@@ -759,7 +766,7 @@ mod tests {
             fingerprint(
                 &base.read,
                 &base.projects,
-                Uuid::new_v4(),
+                Some(Uuid::new_v4()),
                 &base.profile,
                 base.show_update_notice
             )

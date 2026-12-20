@@ -66,13 +66,23 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
             move |headers: axum::http::HeaderMap, Json(request): Json<Value>| {
                 let calls = model_calls.clone();
                 async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
                     let attribution: Value = serde_json::from_str(
                         headers["x-decision-attribution"]
                             .to_str()
                             .expect("attribution header"),
                     )
                     .expect("attribution JSON");
+                    // The delivery gate: an ordinary fix ask, built here, nothing risky.
+                    if attribution["tier"] == "delivery_gate" {
+                        let answers: serde_json::Map<String, Value> = request["questions"]
+                            .as_object()
+                            .expect("gate questions")
+                            .keys()
+                            .map(|key| (key.clone(), json!({"noul": 0.0})))
+                            .collect();
+                        return Json(json!({"answers": answers}));
+                    }
+                    calls.fetch_add(1, Ordering::SeqCst);
                     assert!(
                         attribution
                             .as_object()
@@ -133,11 +143,18 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     let chief = member(&state, actor, org, platform).await?;
     let conversation = chief.context.conversation_id.unwrap();
     let request = json!({"separate":true,"title":"OpenAI-compatible endpoints as an instance provider","message":"@Hamster Foundry whats the status of openai compatible endpoints - I tried connecting mine to the pianolabs instance (for a test) and I could not use it or select it in the models selection. Is there any pending or ongoing work or thread that's working on end to end support for local ai endpoints within an instance? Last I checked there was a hard coded list of supported providers\nHamster: Want a delivery thread to scope end-to-end OpenAI-compatible endpoints on an instance? 1. Yes, open the thread 2. No, status is enough\nEyal: 1. Yes\nEyal: 1\nImplement end-to-end support. Provider screens, model selection and broker are in oss-system; tenant blueprint and provisioning are in oss-sre. Platform lists oss-dashboard and oss-sre."});
-    // Ordinary connections cannot silently extend their consent to another project.
-    let refusal = delegate_as(&state, &chief, request.clone()).await?;
-    assert_eq!(refusal["started"], false, "{refusal}");
-    assert_eq!(refusal["routingReason"], "repositories_incomplete");
+    // Ordinary connections cannot silently extend their consent to another project. Routing
+    // is unsure, so the ask opens as a record in its best guess, Platform, with no work.
+    let uncovered = invocation(&state, &chief, "uncovered-connection").await?;
+    let refusal = delegate_as(&state, &uncovered, request.clone()).await?;
+    assert_eq!(refusal["delivery"]["started"], false, "{refusal}");
+    assert_eq!(refusal["delivery"]["reason"], "project_unsure", "{refusal}");
+    assert_eq!(refusal["project"]["id"], json!(platform), "{refusal}");
     assert!(!agent_access::covers(&pool, chief.grant.id, system).await?);
+    // A retry of the same ask replays the record: no new words, no work in the guess.
+    let again = delegate_as(&state, &uncovered, request.clone()).await?;
+    assert_eq!(again["threadId"], refusal["threadId"], "{again}");
+    assert_eq!(again["delivery"]["reason"], "project_unsure", "{again}");
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work")
         .fetch_one(&pool)
         .await?;
@@ -164,8 +181,8 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
                 json!({"project":"System","complete":0.5,"source":0.5,"override":"Platform"})
             );
         }
-        project_routing::Resolution::Clarify(receipt) => {
-            panic!("home project must qualify: {receipt}")
+        project_routing::Resolution::Unsure { context, .. } => {
+            panic!("home project must qualify: {:?}", context.project_id)
         }
     }
     let install = Uuid::new_v4();
@@ -379,6 +396,27 @@ pub(super) struct Member {
     pub(super) grant: Grant,
 }
 
+/// A loopback decision model for these tests: routing needs r0, and the delivery gate reads an
+/// ask to "Record" an idea as built elsewhere, "Start the build now" as an explicit go-ahead, and
+/// anything else as a plain build ask.
+async fn gate_and_route(axum::Json(request): axum::Json<Value>) -> axum::Json<Value> {
+    let said = |words: &str| {
+        request["state"]
+            .as_str()
+            .is_some_and(|state| state.contains(words))
+    };
+    let elsewhere = if said("Record ") { 1.0 } else { 0.0 };
+    let explicit = if said("Start the build now") {
+        1.0
+    } else {
+        0.0
+    };
+    axum::Json(
+        json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0},
+        "elsewhere":{"noul":elsewhere},"explicit":{"noul":explicit},"risky":{"noul":0.0}}}),
+    )
+}
+
 pub(super) async fn member(
     state: &AppState,
     actor: Uuid,
@@ -536,9 +574,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(source).bind(project).execute(&pool).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let broker = format!("http://{}", listener.local_addr()?);
-    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(|| async {
-        axum::Json(json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0}}}))
-    }));
+    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(gate_and_route));
     let decision_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     // SAFETY: ignored database tests run one per process.
     unsafe {
@@ -826,7 +862,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "{preferred}"
     );
 
-    // A member without approve: the scope stays proposed and no thread starts.
+    // A member without approve: the plan is drafted and waits on a thread for someone who may
+    // approve it; no build starts.
     let threads = |pool: PgPool| async move {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_work")
             .fetch_one(&pool)
@@ -837,11 +874,30 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // the member says the work is separate, which reaches the scope's acceptance.
     let mut separate = request.clone();
     separate["separate"] = json!(true);
-    let pending = delegate_as(&state, &author, separate.clone()).await;
-    let Err(AppError::Conflict(message)) = pending else {
-        anyhow::bail!("expected a pending-acceptance conflict, got {pending:?}");
-    };
-    assert!(message.contains("awaits acceptance"), "{message}");
+    let pending = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(pending["startDelivery"], false, "{pending}");
+    assert_eq!(
+        pending["delivery"]["reason"], "awaiting_approval",
+        "{pending}"
+    );
+    assert_eq!(pending["delivery"]["started"], false, "{pending}");
+    let note = pending["note"].as_str().unwrap_or_default();
+    let url = pending["studioUrl"].as_str().unwrap_or_default();
+    assert!(note.contains("the build has not started"), "{note}");
+    assert!(
+        note.contains(&format!("[Review the plan]({url})")),
+        "{note}"
+    );
+    assert!(!note.contains("Chief"), "{note}");
+    // The owner may approve, so the reply names them.
+    assert!(
+        pending["delivery"]["approvers"]
+            .as_array()
+            .is_some_and(|names| names.contains(&json!("Approver"))),
+        "{pending}"
+    );
+    assert!(note.contains("Approver"), "{note}");
+    let waiting: Uuid = serde_json::from_value(pending["threadId"].clone())?;
     assert_eq!(threads(pool.clone()).await?, before);
     let proposed = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     let drafted = proposed
@@ -849,15 +905,32 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .iter()
         .find(|f| f.1.starts_with("scopes/") && f.0 != scope)
         .expect("proposal published");
-    assert!(message.contains(&drafted.0.to_string()), "{message}");
-    assert!(message.contains(&drafted.1), "{message}");
+    assert_eq!(
+        pending["delivery"]["scopeId"],
+        json!(drafted.0),
+        "{pending}"
+    );
     let status = okf::parse(&drafted.2)
         .map_err(|e| anyhow::anyhow!(e))?
         .status;
     assert_eq!(status, Some(okf::Status::Proposed));
-    // Retrying neither accepts nor duplicates it.
-    let again = delegate_as(&state, &author, separate).await;
-    assert!(matches!(again, Err(AppError::Conflict(_))), "{again:?}");
+    // The plan is on the thread for its decision, waiting on the owner, and the thread says the
+    // build waits; the owner hears of both.
+    let (proposal_to,): (Vec<Uuid>,) = sqlx::query_as("SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='proposal' AND subject_id=$2")
+        .bind(waiting).bind(drafted.0.to_string()).fetch_one(&pool).await?;
+    assert!(proposal_to.contains(&owner), "{proposal_to:?}");
+    let (body, note_to): (String, Vec<Uuid>) = sqlx::query_as(
+        "SELECT body,addressed FROM thread_activity WHERE thread_id=$1 AND kind='comment'",
+    )
+    .bind(waiting)
+    .fetch_one(&pool)
+    .await?;
+    assert!(body.contains("the build has not started"), "{body}");
+    assert!(note_to.contains(&owner), "{note_to:?}");
+    // Retrying neither accepts nor duplicates it, and returns the same thread.
+    let again = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(again["threadId"], pending["threadId"], "{again}");
+    assert_eq!(again["delivery"]["reason"], "awaiting_approval", "{again}");
     let still = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     assert_eq!(still.revision, proposed.revision);
     assert_eq!(scopes(&still.files), 2);
@@ -876,6 +949,84 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     };
     assert!(message.contains("only its author"), "{message}");
     assert_eq!(threads(pool.clone()).await?, before);
+
+    // A rejected plan does not leave the thread waiting on it: the next ask says so plainly,
+    // with the thread's link, and drafts a new plan for a decision.
+    knowledge_files::acceptance::decide_as_member(
+        &state,
+        &approver.grant,
+        "reject-drafted-plan",
+        knowledge_files::acceptance::Decide {
+            file_id: drafted.0,
+            revision: still.revision,
+            action: "reject".into(),
+            rationale: "Not this way.".into(),
+        },
+        knowledge_files::acceptance::Channel::Studio,
+    )
+    .await?;
+    let redrafted = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(redrafted["threadId"], pending["threadId"], "{redrafted}");
+    assert_eq!(
+        redrafted["delivery"]["reason"], "awaiting_approval",
+        "{redrafted}"
+    );
+    assert_eq!(redrafted["delivery"]["replaced"], "rejected", "{redrafted}");
+    let plan: Uuid = serde_json::from_value(redrafted["delivery"]["scopeId"].clone())?;
+    assert_ne!(plan, drafted.0, "{redrafted}");
+    let note = redrafted["note"].as_str().unwrap_or_default();
+    assert!(note.contains("The earlier plan was rejected"), "{note}");
+    assert!(note.contains(&format!("]({url})")), "{note}");
+    // Asking again waits on the new plan: no other plan and no notice.
+    let waits = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(waits["threadId"], pending["threadId"], "{waits}");
+    assert_eq!(waits["delivery"]["reason"], "awaiting_approval", "{waits}");
+    assert_eq!(
+        approval_wait::drafted_scope(&pool, waiting).await?,
+        Some(plan)
+    );
+    assert!(waits["delivery"].get("replaced").is_none(), "{waits}");
+    assert!(
+        !waits["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("earlier plan"),
+        "{waits}"
+    );
+    let still = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
+    assert_eq!(scopes(&still.files), 3);
+
+    // Once the owner accepts the new plan, the member's go-ahead in the same ask starts the build
+    // on that thread, bound to the accepted plan.
+    knowledge_files::acceptance::decide_as_member(
+        &state,
+        &approver.grant,
+        "accept-drafted-plan",
+        knowledge_files::acceptance::Decide {
+            file_id: plan,
+            revision: still.revision,
+            action: "accept".into(),
+            rationale: "The plan is right.".into(),
+        },
+        knowledge_files::acceptance::Channel::Studio,
+    )
+    .await?;
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'go-ahead','agent_message','go-ahead',$4,'complete')")
+        .bind(org)
+        .bind(author.context.conversation_id)
+        .bind(editor)
+        .bind(json!({"text": "Start the build now.", "sourceKind": "human"}))
+        .execute(&pool)
+        .await?;
+    let built = delegate_as(&state, &author, separate.clone()).await?;
+    assert_eq!(built["threadId"], pending["threadId"], "{built}");
+    assert_eq!(built["delivery"]["started"], true, "{built}");
+    assert_eq!(
+        built["scopeBinding"]["scope"]["fileId"],
+        json!(plan),
+        "{built}"
+    );
+    assert_eq!(threads(pool.clone()).await?, before + 1);
 
     // An approving author publishes their own proposed scope (as Chief writes it, with
     // `type: Scope`), then asks in chat to deliver it: delegating records their
@@ -1579,19 +1730,20 @@ async fn postgres_web_chief_delegation_with_multiple_grants_reuses_studio_web() 
         }
 
         // Two concurrent Web Chief delegations serialize via pg_advisory_xact_lock and mint
-        // only one `studio-web` row.
+        // only one `studio-web` row. A record keeps its brief, so unrelated asks keep the
+        // overlap check out of this.
         let chief_a = browser_chief_key(&state, owner, org, project, "web-chief-a").await?;
         let chief_b = browser_chief_key(&state, owner, org, project, "web-chief-b").await?;
         let req_a = json!({
             "operationId": "web-chief-concurrent-a",
             "title": "First Web Chief thread",
-            "message": "Track first idea from Web Chief.",
+            "message": "Add a dark mode toggle to the settings page.",
             "startDelivery": false,
         });
         let req_b = json!({
             "operationId": "web-chief-concurrent-b",
             "title": "Second Web Chief thread",
-            "message": "Track second idea from Web Chief.",
+            "message": "Export invoices as CSV from the billing history.",
             "startDelivery": false,
         });
         let (res_a, res_b) = tokio::join!(
@@ -1612,7 +1764,7 @@ async fn postgres_web_chief_delegation_with_multiple_grants_reuses_studio_web() 
             &json!({
                 "operationId": "web-chief-sequential-c",
                 "title": "Third Web Chief thread",
-                "message": "Track third idea from Web Chief.",
+                "message": "Show the build log when a preview fails to start.",
                 "startDelivery": false,
             }),
         )
@@ -1948,9 +2100,7 @@ async fn prototype_handoff(pool: PgPool, url: String) -> anyhow::Result<()> {
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let broker = format!("http://{}", listener.local_addr()?);
-    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(|| async {
-        axum::Json(json!({"answers":{"source":{"noul":1.0},"complete":{"noul":1.0},"r0":{"noul":1.0}}}))
-    }));
+    let app = axum::Router::new().route("/sessions/decision", axum::routing::post(gate_and_route));
     let decision_server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     // SAFETY: ignored database tests run one per process.

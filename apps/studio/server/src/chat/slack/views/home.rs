@@ -12,7 +12,9 @@ mod data;
 #[cfg(test)]
 mod home_only_tests;
 mod images;
+pub(super) mod inbox;
 mod model;
+pub(super) mod needs;
 pub(super) mod refresh;
 pub(super) mod review;
 
@@ -51,6 +53,9 @@ pub(super) fn handles(key: &str) -> bool {
             | ASK
             | MENU
             | OPEN
+            | needs::ACK
+            | needs::SEEN
+            | needs::REPLY
     ) || key.starts_with(&format!("{TAB}:"))
         || key.starts_with(&format!("{SUGGEST}:"))
 }
@@ -467,9 +472,7 @@ async fn try_fast_path(
         cache::evict_key(&key);
         return Ok(None);
     };
-    if is_snooze
-        && let Some(row_key) = selected.strip_prefix("snooze:")
-    {
+    if is_snooze && let Some(row_key) = selected.strip_prefix("snooze:") {
         snooze(install.id, user, row_key);
     }
     let switched_tab = clicked
@@ -530,12 +533,15 @@ async fn revalidate_in_background(
             return;
         }
     };
-    let Ok(projects) =
-        project_routing::readable_rows(&state, person.actor, person.org, None).await
+    let Ok(projects) = project_routing::readable_rows(&state, person.actor, person.org, None).await
     else {
         return;
     };
-    let Some(project) = projects.iter().find(|p| p.id == reval.key.project_id).cloned() else {
+    let Some(project) = projects
+        .iter()
+        .find(|p| p.id == reval.key.project_id)
+        .cloned()
+    else {
         cache::evict_key(&reval.key);
         return;
     };
@@ -554,7 +560,8 @@ async fn revalidate_in_background(
     ) else {
         return;
     };
-    let default_project = person.project;
+    // Only the member's own choice: the project of their Slack grant is not a default.
+    let default_project = person.dm_project;
     let fingerprint = cache::fingerprint(
         &read,
         &projects,
@@ -646,7 +653,7 @@ async fn render_view(
     person: &Member,
     project: &project_routing::ProjectCandidate,
     projects: &[project_routing::ProjectCandidate],
-    default_project: Uuid,
+    default_project: Option<Uuid>,
     snapshot: &model::Snapshot,
     merges: &[data::Merge],
     profile: &str,
@@ -664,14 +671,25 @@ async fn render_view(
         offset: slack.offset,
     };
     let rows = tab.rows(snapshot);
-    let shown = &rows[..rows.len().min(if expanded {
+    // Needs you shows no evidence image, so it uploads none.
+    let shown = &rows[..rows.len().min(if tab == Tab::Needs {
+        0
+    } else if expanded {
         blocks::MOST
     } else {
         blocks::FIRST
     })];
+    let senders: Vec<model::Person> = if tab == Tab::Needs {
+        rows.iter()
+            .filter(|r| !r.older || expanded)
+            .filter_map(|r| r.person.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let (pulse, mut pictures, latest) = tokio::join!(
         art::pulse(install, &header, snapshot, merges),
-        art::art(state, install, &snapshot.team),
+        art::art(state, install, &snapshot.team, &senders),
         art::latest(state, install, person.org, person.actor, project.id, shown),
     );
     pictures.latest = latest;
@@ -702,7 +720,7 @@ struct Page<'a> {
     connection: Uuid,
     project: &'a project_routing::ProjectCandidate,
     projects: &'a [project_routing::ProjectCandidate],
-    default_project: Uuid,
+    default_project: Option<Uuid>,
     snapshot: &'a model::Snapshot,
     profile: &'a str,
     show_update_notice: bool,
@@ -732,7 +750,7 @@ fn compose(page: &Page<'_>) -> Value {
         controls.push(project_menu(projects, project.id));
     }
     let mut menu = vec![json!({"text":plain("Refresh"),"value":"refresh"})];
-    if project.id != page.default_project && projects.len() > 1 {
+    if Some(project.id) != page.default_project && projects.len() > 1 {
         menu.push(json!({"text":plain("Make this my DM project"),"value":format!("default:{}", project.id)}));
     }
     menu.push(json!({"text":plain("Open Hamster"),"value":"open:hamster","url":page.origin}));
@@ -746,22 +764,38 @@ fn compose(page: &Page<'_>) -> Value {
             super::super::MANIFEST_VERSION,
         ));
     }
-    blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn",
-        "text":subtitle(tab, snapshot, project.id == page.default_project, page.now)}]}));
+    // Needs you leads with its own line: how many wait, and Mark all seen.
+    if tab != Tab::Needs {
+        blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn",
+            "text":subtitle(tab, snapshot, Some(project.id) == page.default_project, page.now)}]}));
+    }
     let footer = footer(page);
     let ask = blocks::ask(&project.name, page.question);
     let team = blocks::team_board(&snapshot.team, page.art);
     // Leave room for the fixed blocks after the list (Slack allows 100).
     let room = 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + 1);
-    blocks.extend(blocks::list(
-        tab.rows(snapshot),
-        page.expanded,
-        page.art,
-        page.now,
-        tab,
-        snapshot.complete,
-        room,
-    ));
+    if tab == Tab::Needs {
+        blocks.extend(needs::list(
+            tab.rows(snapshot),
+            page.expanded,
+            page.art,
+            page.now,
+            project.id,
+            Tab::Needs.empty(snapshot.complete),
+            Some(project.id) == page.default_project,
+            room,
+        ));
+    } else {
+        blocks.extend(blocks::list(
+            tab.rows(snapshot),
+            page.expanded,
+            page.art,
+            page.now,
+            tab,
+            snapshot.complete,
+            room,
+        ));
+    }
     blocks.push(json!({"type":"divider"}));
     blocks.extend(ask);
     blocks.extend(team);
@@ -800,7 +834,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     if clicked == MENU && selected == "refresh" {
         cache::evict_connection(person.connection);
     }
-    let mut default_project = person.project;
+    let mut default_project = person.dm_project;
     let make_default = (clicked == MENU)
         .then(|| selected.strip_prefix("default:"))
         .flatten();
@@ -824,12 +858,12 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
             return Err(AppError::Unauthorized);
         }
         cache::evict_connection(person.connection);
-        default_project = target;
+        default_project = Some(target);
     }
     let requested = if clicked == SWITCH {
         selected.parse().ok()
     } else if make_default.is_some() || clicked == SET_DEFAULT_PROJECT {
-        Some(default_project)
+        default_project
     } else if id(&previous["connection"]) == Some(person.connection) {
         id(&previous["project"])
     } else {
@@ -837,7 +871,7 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
     };
     let project = projects
         .iter()
-        .find(|p| p.id == requested.unwrap_or(default_project))
+        .find(|p| Some(p.id) == requested.or(default_project))
         .or_else(|| projects.first())
         .ok_or(AppError::Forbidden)?;
     let grant = grant(state, install.id, user, project.id, person.connection).await?;
@@ -867,6 +901,13 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
                 Err(error) => return Err(error),
             }
         }
+    }
+    // Needs you: acknowledge one message, or mark all that Home lists seen.
+    let value = word(&action["value"]).unwrap_or("");
+    let hidden = snoozed(install.id, user);
+    if inbox::act(state, &grant, clicked, selected, value, &hidden).await? {
+        cache::evict_actor(install.id, person.actor);
+        cache::evict_project(install.id, project.id);
     }
     if clicked == ROW
         && let Some(key) = selected.strip_prefix("snooze:")
@@ -1030,13 +1071,45 @@ mod tests {
         let mut all = Snoozes::new();
         let t0 = Instant::now();
         snooze_in(&mut all, install, "U1", "k1", t0, 2, 2);
-        snooze_in(&mut all, install, "U1", "k2", t0 + Duration::from_secs(1), 2, 2);
-        snooze_in(&mut all, install, "U1", "k3", t0 + Duration::from_secs(2), 2, 2);
+        snooze_in(
+            &mut all,
+            install,
+            "U1",
+            "k2",
+            t0 + Duration::from_secs(1),
+            2,
+            2,
+        );
+        snooze_in(
+            &mut all,
+            install,
+            "U1",
+            "k3",
+            t0 + Duration::from_secs(2),
+            2,
+            2,
+        );
         assert_eq!(all[&(install, "U1".into())].len(), 2);
         assert!(!all[&(install, "U1".into())].contains_key("k1"));
 
-        snooze_in(&mut all, install, "U2", "k1", t0 + Duration::from_secs(3), 2, 2);
-        snooze_in(&mut all, install, "U3", "k1", t0 + Duration::from_secs(4), 2, 2);
+        snooze_in(
+            &mut all,
+            install,
+            "U2",
+            "k1",
+            t0 + Duration::from_secs(3),
+            2,
+            2,
+        );
+        snooze_in(
+            &mut all,
+            install,
+            "U3",
+            "k1",
+            t0 + Duration::from_secs(4),
+            2,
+            2,
+        );
         assert_eq!(all.len(), 2);
         assert!(!all.contains_key(&(install, "U1".into())));
 
@@ -1225,7 +1298,7 @@ mod tests {
             connection: Uuid::nil(),
             project: &projects[0],
             projects,
-            default_project: projects[1].id,
+            default_project: Some(projects[1].id),
             snapshot,
             profile: "balanced",
             show_update_notice: true,
@@ -1272,11 +1345,20 @@ mod tests {
                 assert_eq!(last["accessory"]["initial_option"]["value"], "balanced");
                 assert!(text.contains(ASK_BLOCK) && text.contains("Sent to Hamster"));
                 assert!(text.contains("*TEAM*"));
+                if tab == Tab::Needs {
+                    // Needs you has its own layout, tested in its module: groups with headers.
+                    assert!(all.iter().any(|b| b["type"] == "header"), "{expanded}");
+                    continue;
+                }
                 let rows = all
                     .iter()
                     .filter(|b| b["accessory"]["action_id"] == REVIEW)
                     .count();
-                let want = if expanded { blocks::MOST } else { blocks::FIRST };
+                let want = if expanded {
+                    blocks::MOST
+                } else {
+                    blocks::FIRST
+                };
                 assert_eq!(rows, want, "{tab:?} {expanded}");
                 assert_eq!(
                     all.iter().filter(|b| b["type"] == "divider").count(),
@@ -1286,8 +1368,9 @@ mod tests {
                 assert!(!all.iter().any(|b| b["type"] == "image" && b != &all[0]));
             }
         }
+        // Needs you shows no evidence image: its rows say what each item is instead.
         let needs = compose(&page(&snapshot, &projects, &art, Tab::Needs, false)).to_string();
-        assert!(needs.contains("\"FE\""), "the newest image shows as a thumbnail");
+        assert!(!needs.contains("\"FE\""));
         let metadata: Value = serde_json::from_str(
             compose(&page(&snapshot, &projects, &art, Tab::Shipped, true))["private_metadata"]
                 .as_str()
@@ -1311,7 +1394,7 @@ mod tests {
         quiet.show_update_notice = false;
         quiet.question = None;
         quiet.pulse = None;
-        quiet.default_project = projects[0].id;
+        quiet.default_project = Some(projects[0].id);
         let view = compose(&quiet);
         let all = view["blocks"].as_array().unwrap();
         let text = view.to_string();
@@ -1328,7 +1411,10 @@ mod tests {
         let snapshot = crowded();
         let now = chrono::Utc::now();
         let needs = subtitle(Tab::Needs, &snapshot, true, now);
-        assert!(needs.starts_with("*60* waiting  ·  oldest *2 d*"), "{needs}");
+        assert!(
+            needs.starts_with("*60* waiting  ·  oldest *2 d*"),
+            "{needs}"
+        );
         assert!(needs.ends_with("your DM project"));
         assert_eq!(
             subtitle(Tab::Mine, &snapshot, false, now),
@@ -1416,7 +1502,6 @@ mod tests {
             provider: Provider::Slack,
             token: "unused".into(),
             app_user_id: "BOT".into(),
-            project_id: Some(owner.project_id),
             app_version: crate::chat::slack::MANIFEST_VERSION,
             managed: true,
         };
@@ -1673,7 +1758,6 @@ mod tests {
                 provider: Provider::Slack,
                 token: "unused".into(),
                 app_user_id: "BOT".into(),
-                project_id: Some(owner.project_id),
                 app_version: 13,
                 managed: true,
             };

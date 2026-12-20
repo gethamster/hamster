@@ -15,6 +15,12 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn verdict_coverage_refresh_without_receipt_retains_reason() -> anyhow::Result<()> {
+        let server = crate::verdict_test_postgres::Server::start()?;
+        claim_exercise(&server.url).await
+    }
+
+    #[tokio::test]
     #[ignore = "requires an isolated TEST_DATABASE_URL"]
     async fn postgres_refresh_claim_requires_the_original_receipt_and_pending_review()
     -> anyhow::Result<()> {
@@ -120,6 +126,16 @@ mod tests {
         sqlx::query("UPDATE project_variables SET value='enforce'")
             .execute(&mut *tx)
             .await?;
+        sqlx::query("UPDATE team_validation_runs SET environment=jsonb_set(environment,'{verdictRevision}', $1)")
+            .bind(json!("different"))
+            .execute(&mut *tx).await?;
+        assert!(!queue_current(&mut tx, submission, false).await?);
+        let mismatch: Option<String> =
+            sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
+                .bind(submission)
+                .fetch_one(&mut *tx)
+                .await?;
+        assert!(mismatch.unwrap().contains("receipt revision"));
         sqlx::query("DELETE FROM team_validation_runs")
             .execute(&mut *tx)
             .await?;
@@ -129,7 +145,7 @@ mod tests {
                 .bind(submission)
                 .fetch_one(&mut *tx)
                 .await?;
-        assert!(failure.unwrap().contains("frozen contract"));
+        assert!(failure.unwrap().contains("receipt is missing"));
         assert!(claim(&mut tx, submission, binding).await?.is_none());
         tx.commit().await?;
         pool.close().await;
@@ -340,7 +356,7 @@ pub(super) async fn queue_current(
          JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' \
            AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
          JOIN team_validation_runs f ON f.thread_id=s.thread_id \
-           AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') \
+           AND f.operation_id='scope-freeze:' || NULLIF(w.scope_binding->'scope'->>'contentSha256','') \
            AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' \
            AND f.command->>1='freeze' AND f.exit_code=0 AND f.missing_toolchain IS NULL \
            AND f.environment->'verdictTrusted'='true'::jsonb \
@@ -361,30 +377,43 @@ pub(super) async fn queue_current(
         crate::team_work::wake_verdict_refresh(tx, thread).await?;
         Ok(true)
     } else {
-        // An enabled pending review with an accepted contract but no matching receipt
-        // needs an explicit blocker, not an apparently queued or current result.
-        let missing: Option<(String, String)> = sqlx::query_as(
-            "SELECT s.head_sha, w.scope_binding->'scope'->>'contentSha256' FROM source_submissions s \
-             JOIN team_work w ON w.thread_id=s.thread_id \
+        // Only enabled, pending reviews can request a refresh. Preserve the first
+        // unresolved prerequisite without creating a trusted freeze.
+        let missing: Option<(String, Option<String>, String)> = sqlx::query_as(
+            "SELECT s.head_sha, NULLIF(w.scope_binding->'scope'->>'contentSha256',''), \
+             CASE WHEN w.thread_id IS NULL OR w.state <> 'completed' THEN 'The thread work has not completed. Finish the work before trying again.' \
+              WHEN jsonb_typeof(w.scope_binding->'verdictContract') IS DISTINCT FROM 'object' \
+                OR NULLIF(w.scope_binding->'scope'->>'contentSha256','') IS NULL THEN 'No frozen contract is bound to this change. Bind a contract before trying again.' \
+              WHEN f.operation_id IS NULL THEN 'The original frozen contract receipt is missing. Check the delivery sandbox before trying again.' \
+              WHEN f.environment->>'workingDirectory' IS DISTINCT FROM '/sandbox/repos/' || \
+                 COALESCE(b.checkout_paths->>s.repository_id::text, CASE WHEN jsonb_array_length(b.repositories)=1 THEN regexp_replace(r.full_name, '^.*/', '') END) \
+                THEN 'The receipt checkout does not match this repository. Check the delivery sandbox before trying again.' \
+              WHEN f.environment->>'verdictScope' IS DISTINCT FROM w.scope_binding->'scope'->>'contentSha256' \
+                THEN 'The receipt scope does not match the frozen contract. Check the delivery sandbox before trying again.' \
+              WHEN f.environment->>'verdictRevision' IS DISTINCT FROM w.scope_binding->>'revision' \
+                THEN 'The receipt revision does not match the frozen contract. Check the delivery sandbox before trying again.' \
+              WHEN length(f.environment->>'verdictStoreSha256') IS DISTINCT FROM 64 \
+                THEN 'The receipt store hash is missing or invalid. Check the delivery sandbox before trying again.' \
+              ELSE 'The frozen contract receipt is not trusted. Check the delivery sandbox before trying again.' END \
+             FROM source_submissions s LEFT JOIN team_work w ON w.thread_id=s.thread_id \
+             LEFT JOIN thread_source_bindings b ON b.thread_id=s.thread_id \
+             LEFT JOIN our_git_repositories r ON r.id=s.repository_id \
+             LEFT JOIN team_validation_runs f ON f.thread_id=s.thread_id \
+               AND f.operation_id='scope-freeze:' || NULLIF(w.scope_binding->'scope'->>'contentSha256','') \
              JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' \
                AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
-             WHERE s.id=$1 AND s.state='pending' AND w.state='completed' \
-               AND jsonb_typeof(w.scope_binding->'verdictContract')='object' \
-               AND w.scope_binding->'scope'->>'contentSha256' IS NOT NULL FOR UPDATE OF s",
+             WHERE s.id=$1 AND s.state='pending' FOR UPDATE OF s",
         ).bind(submission).fetch_optional(&mut **tx).await?;
-        if let Some((head, pin)) = missing {
-            queue(
-                tx,
-                submission,
-                &Target {
-                    head,
-                    freeze: format!("scope-freeze:{pin}"),
-                },
-                false,
-            )
-            .await?;
-            sqlx::query("UPDATE verdict_refresh_jobs SET failure='The original frozen contract or its checkout is unavailable. Check the delivery sandbox before trying again.' WHERE submission_id=$1")
-                .bind(submission).execute(&mut **tx).await?;
+        if let Some((head, pin, reason)) = missing {
+            let freeze = pin
+                .map(|pin| format!("scope-freeze:{pin}"))
+                .unwrap_or_else(|| "unresolved".to_owned());
+            queue(tx, submission, &Target { head, freeze }, false).await?;
+            sqlx::query("UPDATE verdict_refresh_jobs SET failure=$2 WHERE submission_id=$1")
+                .bind(submission)
+                .bind(reason)
+                .execute(&mut **tx)
+                .await?;
         }
         Ok(false)
     }
@@ -406,7 +435,7 @@ pub(crate) async fn claim(
          JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' \
            AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') \
          JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id=j.freeze_id \
-           AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') \
+           AND f.operation_id='scope-freeze:' || NULLIF(w.scope_binding->'scope'->>'contentSha256','') \
            AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' \
            AND f.exit_code=0 AND f.missing_toolchain IS NULL \
            AND f.environment->'verdictTrusted'='true'::jsonb \

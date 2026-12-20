@@ -24,6 +24,7 @@
     "apps/agent/extensions/otlp-export",
     "apps/agent/extensions/secret-redact",
     "apps/agent/extensions/service-lifecycle",
+    "apps/cli/runner",
     "apps/studio",
     "dagger.json",
     "distribution/dependency-preparation",

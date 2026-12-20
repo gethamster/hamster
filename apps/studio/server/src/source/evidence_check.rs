@@ -287,20 +287,24 @@ pub(crate) fn assess(
 /// The live media items on `change` (an id as `read changes` gives it). A change that takes
 /// no media, or one that cannot be read just now, has none.
 pub(crate) async fn items_on(state: &AppState, change: &str) -> usize {
-    let Ok(target) = media::TargetRef::parse(&format!("change:{change}")) else {
-        return 0;
-    };
+    listed(state, change).await.unwrap_or(0)
+}
+
+/// [`items_on`], but `None` when the media could not be listed just now.
+async fn listed(state: &AppState, change: &str) -> Option<usize> {
+    let target = media::TargetRef::parse(&format!("change:{change}")).ok()?;
     match media::target_media(state, &target).await {
-        Ok(items) => items.len(),
+        Ok(items) => Some(items.len()),
         Err(error) => {
             tracing::warn!(%change, ?error, "The evidence check could not list the change's media");
-            0
+            None
         }
     }
 }
 
 /// The evidence check of `change` as it is now: its files, its media and its description.
-/// None for a change that takes no media (a live thread branch or a merged revision).
+/// None for a change that takes no media (a live thread branch or a merged revision), and
+/// when its media cannot be listed just now ([`checked`]).
 pub(crate) async fn of_change(
     state: &AppState,
     change: &str,
@@ -312,8 +316,18 @@ pub(crate) async fn of_change(
         .iter()
         .filter_map(|file| file["path"].as_str())
         .collect();
-    let items = items_on(state, change).await;
-    Some(assess(change, &paths, items, description))
+    checked(change, &paths, listed(state, change).await, description)
+}
+
+/// The check for `items` of media, or none when they are unknown: a failed lookup is not
+/// "no evidence", so it never shows as missing evidence.
+fn checked(
+    change: &str,
+    paths: &[&str],
+    items: Option<usize>,
+    description: Option<&str>,
+) -> Option<Value> {
+    items.map(|items| assess(change, paths, items, description))
 }
 
 /// The one raise the check refuses: screens changed, the raise gives no media, the change
@@ -340,6 +354,19 @@ pub(crate) fn refusal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Media that could not be listed gives no check, so a card shows no evidence line
+    /// instead of "No evidence"; a known count of none is still missing evidence.
+    #[test]
+    fn unknown_media_gives_no_check() {
+        let paths = ["src/routes/hello.rs"];
+        assert_eq!(checked("submission:s", &paths, None, None), None);
+        let none = checked("submission:s", &paths, Some(0), None).unwrap();
+        assert_eq!(
+            (&none["state"], &none["label"]),
+            (&json!("missing"), &json!("No evidence"))
+        );
+    }
 
     #[test]
     fn files_are_classified_by_what_they_change() {

@@ -276,68 +276,174 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
                 .as_deref()
                 .map(|text| headline(text.trim_start_matches(['>', ' ', '\n'])).0)
                 .filter(|text| !text.is_empty());
+            let url = links::thread(origin, &entry.thread_id.to_string());
             let mut row = Row::new(
                 format!("m:{}", entry.id),
-                Kind::Thread,
+                Kind::Message,
                 said.as_deref().unwrap_or(&entry.title),
-                links::thread(origin, &entry.thread_id.to_string()),
+                url.clone(),
             );
             row.thread = Some(entry.thread_id);
             row.person = Some(Person {
                 id: Some(entry.author),
                 name: entry.name,
             });
-            row.role = if mention { "mentioned you" } else { "looped you in" };
+            row.role = if mention {
+                "mentioned you"
+            } else {
+                "looped you in"
+            };
+            row.tag = Some(if mention { "mention" } else { "looped you in" });
             row.at = Some(entry.created_at);
             if said.is_some() {
                 row.facts
                     .push(format!("on {}", super::super::cut(&entry.title, 60)));
             }
-            row.primary = Some(Primary::Link("Open thread"));
+            row.on = Some((entry.title, url));
+            row.primary = Some(Primary::Reply);
             row
         })
         .collect())
 }
 
+/// Most messages Needs you reads, folded ones included.
+const MESSAGES: i64 = 100;
+
+/// Marks seen the member's granted access requests. Home never waits for a connection for this
+/// step: with none free it skips it, and a failure is logged. Either way Home goes on, and the
+/// Needs you filter hides a granted request anyway; the next read settles it.
+async fn settle_granted(pool: &sqlx::PgPool, grant: &Grant) {
+    let Some(mut conn) = pool.try_acquire() else {
+        tracing::debug!(
+            "Slack Home skipped marking granted access requests seen: no free connection"
+        );
+        return;
+    };
+    if let Err(error) =
+        crate::team_messages::settle_granted(&mut conn, grant.org_id, grant.actor_id).await
+    {
+        tracing::warn!(%error, "Slack Home could not mark granted access requests seen");
+    }
+}
+
 /// Teammates' messages that wait for the member, from every project of the organization they can
-/// read: a message is for its member, not a project. The words stay in Hamster, where they are
-/// sealed, so a row names only the sender.
-async fn messages(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult<Vec<Row>> {
-    type Waiting = (Uuid, Option<Uuid>, Uuid, String, DateTime<Utc>);
-    let waiting: Vec<Waiting> = sqlx::query_as(
+/// read: a message is for its member, not a project. Home is the member's own view, so a row
+/// shows the first line of what was written to them. Studio marks a message replied when the
+/// member writes back to its sender in the same project, on the same thread (or directly, when
+/// neither names a thread), so a pending one still waits; one older than [`DAYS`] is folded. Mark all seen reads this same list.
+/// An access request stays pending after a reply and leaves the list once its sender holds the
+/// access it asks for in its project, or is no longer a member; its button opens that project's
+/// access page for them.
+pub(super) async fn messages(
+    pool: &sqlx::PgPool,
+    origin: &str,
+    grant: &Grant,
+) -> AppResult<Vec<Row>> {
+    use sqlx::Row as _;
+    // A granted access request is marked seen here; the filter below stays as a fallback.
+    settle_granted(pool, grant).await;
+    let waiting = sqlx::query(
         "WITH waiting AS MATERIALIZED (
-            SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at FROM team_message_recipients r
-            JOIN team_messages t ON t.id=r.message_id
+            SELECT t.id,t.project_id,t.thread_id,t.sender_id,t.created_at,t.body,t.body_sealed,t.key_version,t.kind
+            FROM team_message_recipients r JOIN team_messages t ON t.id=r.message_id
             WHERE r.recipient_id=$2 AND r.state='pending' AND t.org_id=$1
-        ) SELECT w.id,w.thread_id,u.id,u.name,w.created_at FROM waiting w JOIN users u ON u.id=w.sender_id
-          WHERE w.project_id IN (
+        ) SELECT w.id,w.project_id,w.thread_id,w.created_at,w.body,w.body_sealed,w.key_version,w.kind,u.id AS sender,u.name,wt.title
+          FROM waiting w JOIN users u ON u.id=w.sender_id LEFT JOIN workspace_threads wt ON wt.id=w.thread_id
+          WHERE (w.kind='message' OR (authz_member_valid($1,w.sender_id)
+              AND NOT authz_permission_valid($1,w.sender_id,w.project_id,split_part(w.kind,':',2),false,ARRAY[]::uuid[])))
+            AND w.project_id IN (
             SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT project_id FROM waiting),'read') allowed(id))
-          ORDER BY w.created_at DESC,w.id LIMIT 30",
+            AND (w.thread_id IS NULL OR w.thread_id IN (
+              SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT thread_id FROM waiting WHERE thread_id IS NOT NULL),'read') allowed(id)))
+          ORDER BY w.created_at DESC,w.id LIMIT $3",
     )
     .bind(grant.org_id)
     .bind(grant.actor_id)
+    .bind(MESSAGES)
     .fetch_all(pool)
     .await?;
+    let cutoff = Utc::now() - chrono::Duration::days(DAYS);
     Ok(waiting
-        .into_iter()
-        .map(|(id, thread, sender, name, at)| {
+        .iter()
+        .map(|found| {
+            let id: Uuid = found.get("id");
+            let thread: Option<Uuid> = found.get("thread_id");
+            let name: String = found.get("name");
+            let at: DateTime<Utc> = found.get("created_at");
+            let body = crate::team_messages::body(id, found).unwrap_or_else(|error| {
+                tracing::info!(%error, "Slack Home shows a message without its words");
+                String::new()
+            });
+            let first = body
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or("");
+            let title = if first.is_empty() {
+                format!("Message from {name}")
+            } else {
+                first.to_owned()
+            };
             let read = json!({"messageId": id, "thread": {"threadId": thread}});
             let mut row = Row::new(
                 format!("i:{id}"),
                 Kind::Message,
-                &format!("Message from {name}"),
+                &title,
                 summary_open(origin, &[read]),
             );
             row.person = Some(Person {
-                id: Some(sender),
+                id: Some(found.get("sender")),
                 name,
             });
             row.role = "wrote to you";
             row.at = Some(at);
-            row.primary = Some(Primary::Link("Reply"));
+            row.older = at < cutoff;
+            row.thread = thread;
+            let access = found.get::<String, _>("kind") != crate::team_messages::PLAIN;
+            match (thread, found.get::<Option<String>, _>("title")) {
+                _ if access => {
+                    row.tag = Some("asks for access");
+                    row.url = give_access(origin, found.get("project_id"), found.get("sender"));
+                    row.primary = Some(Primary::Link(GIVE_ACCESS));
+                }
+                (Some(thread), title) => {
+                    row.on = Some((
+                        title.unwrap_or_else(|| "a thread".to_owned()),
+                        links::thread(origin, &thread.to_string()),
+                    ));
+                    row.primary = Some(Primary::Reply);
+                }
+                (None, _) => {
+                    row.tag = Some("FYI");
+                    row.primary = Some(Primary::GotIt);
+                }
+            }
             row
         })
         .collect())
+}
+
+/// The button an access request's row carries.
+pub(super) const GIVE_ACCESS: &str = "Give access";
+
+/// The project's access page, with the person who asked chosen in its Add access form.
+fn give_access(origin: &str, project: Uuid, member: Uuid) -> String {
+    let page = links::project_settings(origin, project, links::ProjectSettingsPage::Access);
+    format!("{page}?member={member}")
+}
+
+/// Who a review row names: the change's author, who raised it, not the owner of its thread.
+/// The owner stands in only for a change that names no author.
+fn change_author(change: &Value, owner: Option<Person>) -> Option<Person> {
+    let Some(name) = word(&change["author"]) else {
+        return owner;
+    };
+    // The change names its author by name; the owner's id is kept only when it is that person.
+    let id = owner.filter(|o| o.name == name).and_then(|o| o.id);
+    Some(Person {
+        id,
+        name: name.to_owned(),
+    })
 }
 
 fn owner(thread: &Value) -> Option<Person> {
@@ -356,6 +462,18 @@ fn moved(thread: &Value) -> Option<DateTime<Utc>> {
     .into_iter()
     .flatten()
     .max()
+}
+
+/// Whether the thread waits only on decisions Needs you already lists.
+fn waits_on(thread: &Value, documents: &HashSet<Uuid>) -> bool {
+    let waiting = &thread["teamWork"]["attention"]["waitingFor"];
+    waiting["kind"] == "knowledge_acceptance"
+        && waiting["documentIds"].as_array().is_some_and(|ids| {
+            !ids.is_empty()
+                && ids
+                    .iter()
+                    .all(|id| uuid(id).is_some_and(|id| documents.contains(&id)))
+        })
 }
 
 fn closed(thread: &Value) -> bool {
@@ -467,64 +585,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         .filter_map(|t| Some((uuid(&t["id"])?, t)))
         .collect();
 
-    let mut needs = Vec::new();
-    let mut covered = HashSet::new();
-    for item in decisions["mine"]["items"].as_array().into_iter().flatten() {
-        let Some(title) = word(&item["title"]) else {
-            continue;
-        };
-        if item["kind"] == "decision" && item["standing"] == "proposed" {
-            let (Some(doc), Some(revision)) = (uuid(&item["id"]), uuid(&item["revision"])) else {
-                continue;
-            };
-            let mut row = Row::new(
-                format!("d:{doc}:{revision}"),
-                Kind::Decision,
-                title,
-                links::document(origin, project, &doc.to_string()),
-            );
-            row.document = Some((doc, revision));
-            row.person = word(&item["recordedBy"]["actor"]).map(|name| Person {
-                id: uuid(&item["recordedBy"]["actorId"]),
-                name: name.to_owned(),
-            });
-            row.role = "proposed";
-            row.at = time(&item["recordedBy"]["at"]).or_else(|| time(&item["at"]));
-            if item["canDecide"] != true {
-                row.facts.push("you can't decide this one".to_owned());
-            }
-            row.primary = Some(Primary::Review);
-            needs.push(row);
-        } else if item["kind"] == "question" && item["state"] == "pending" {
-            let prompt = title.lines().next().unwrap_or(title);
-            let thread = uuid(&item["threadId"]);
-            let url = thread
-                .map(|t| links::thread(origin, &t.to_string()))
-                .or_else(|| word(&item["studioUrl"]).map(str::to_owned))
-                .unwrap_or_else(|| origin.to_owned());
-            let key = word(&item["id"]).unwrap_or(prompt);
-            let mut row = Row::new(
-                format!("q:{}", super::super::cut(key, 120)),
-                Kind::Question,
-                prompt,
-                url,
-            );
-            row.thread = thread;
-            if let Some(t) = thread.and_then(|t| by_id.get(&t)) {
-                row.person = owner(t);
-                row.role = "asked";
-                row.at = moved(t);
-                row.facts.push(format!(
-                    "on {}",
-                    super::super::cut(word(&t["title"]).unwrap_or("a thread"), 60)
-                ));
-            } else {
-                row.facts.push("from Chief".to_owned());
-            }
-            row.primary = Some(Primary::Link("Answer"));
-            needs.push(row);
-        }
-    }
+    let (mut needs, mut covered, documents) = asked(origin, project, &decisions, &by_id);
     for change in changes["changes"].as_array().into_iter().flatten() {
         let state_word = word(&change["state"]).unwrap_or("");
         if change["canApprove"] != true || matches!(state_word, "merged" | "rejected" | "closed") {
@@ -543,12 +604,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         row.change = Some(id.to_owned());
         row.thread = thread;
         let t = thread.and_then(|t| by_id.get(&t));
-        row.person = t.and_then(|t| owner(t)).or_else(|| {
-            word(&change["author"]).map(|name| Person {
-                id: None,
-                name: name.to_owned(),
-            })
-        });
+        row.person = change_author(change, t.and_then(|t| owner(t)));
         row.at = t.and_then(|t| moved(t));
         row.stage = Some(2);
         row.facts = change_facts(
@@ -559,26 +615,25 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             row.facts
                 .push(format!("{} → {base}", super::super::cut(branch, 40)));
         }
+        if let (Some(added), Some(removed)) =
+            (change["additions"].as_u64(), change["deletions"].as_u64())
+        {
+            row.facts.insert(0, format!("+{added} −{removed}"));
+        }
+        row.head = word(&change["headSha"]).map(str::to_owned);
+        row.on = t
+            .and_then(|t| word(&t["title"]))
+            .zip(thread)
+            .map(|(title, id)| (title.to_owned(), links::thread(origin, &id.to_string())));
         row.primary = Some(Primary::Review);
         covered.extend(thread);
         needs.push(row);
     }
-    for thread in &personal {
-        let Some(id) = uuid(&thread["id"]) else {
-            continue;
-        };
-        if thread["state"] != "Needs you" || closed(thread) || covered.contains(&id) {
-            continue;
-        }
-        if let Some(mut row) = thread_row(origin, thread, Kind::Thread) {
-            row.role = "waiting";
-            needs.push(row);
-        }
-    }
+    needs.extend(waiting(origin, &personal, &covered, &documents));
     needs.extend(mentions);
     needs.extend(messages);
-    // The longest wait first: that is the one to clear.
-    needs.sort_by_key(|r| r.at.map_or(i64::MAX, |at| at.timestamp()));
+    // Grouped, and newest first within a group.
+    needs.sort_by_key(|r| (super::model::Group::of(r.kind), std::cmp::Reverse(r.at)));
 
     let mut building: Vec<Row> = threads
         .iter()
@@ -647,6 +702,107 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         },
         merges: merged,
     })
+}
+
+/// Proposed decisions and pending questions for the member, with the threads they already
+/// cover and the decisions they list: a thread waiting on one of them gets no row of its own.
+fn asked(
+    origin: &str,
+    project: Uuid,
+    decisions: &Value,
+    by_id: &HashMap<Uuid, &Value>,
+) -> (Vec<Row>, HashSet<Uuid>, HashSet<Uuid>) {
+    let mut needs = Vec::new();
+    let mut covered = HashSet::new();
+    let mut documents = HashSet::new();
+    for item in decisions["mine"]["items"].as_array().into_iter().flatten() {
+        let Some(title) = word(&item["title"]) else {
+            continue;
+        };
+        if item["kind"] == "decision" && item["standing"] == "proposed" {
+            let (Some(doc), Some(revision)) = (uuid(&item["id"]), uuid(&item["revision"])) else {
+                continue;
+            };
+            let mut row = Row::new(
+                format!("d:{doc}:{revision}"),
+                Kind::Decision,
+                title,
+                links::document(origin, project, &doc.to_string()),
+            );
+            row.document = Some((doc, revision));
+            row.person = word(&item["recordedBy"]["actor"]).map(|name| Person {
+                id: uuid(&item["recordedBy"]["actorId"]),
+                name: name.to_owned(),
+            });
+            row.role = "proposed";
+            row.at = time(&item["recordedBy"]["at"]).or_else(|| time(&item["at"]));
+            if item["canDecide"] != true {
+                row.facts.push("you can't decide this one".to_owned());
+            }
+            row.primary = Some(Primary::Decide);
+            // The decision's thread waits on the same answer: one row, not two.
+            covered.extend(uuid(&item["threadId"]).or_else(|| uuid(&item["thread"]["threadId"])));
+            documents.insert(doc);
+            needs.push(row);
+        } else if item["kind"] == "question" && item["state"] == "pending" {
+            let prompt = title.lines().next().unwrap_or(title);
+            let thread = uuid(&item["threadId"]);
+            let url = thread
+                .map(|t| links::thread(origin, &t.to_string()))
+                .or_else(|| word(&item["studioUrl"]).map(str::to_owned))
+                .unwrap_or_else(|| origin.to_owned());
+            let key = word(&item["id"]).unwrap_or(prompt);
+            let mut row = Row::new(
+                format!("q:{}", super::super::cut(key, 120)),
+                Kind::Question,
+                prompt,
+                url,
+            );
+            row.thread = thread;
+            if let Some(t) = thread.and_then(|t| by_id.get(&t)) {
+                row.person = owner(t);
+                row.role = "asked";
+                row.at = moved(t);
+                row.facts.push(format!(
+                    "on {}",
+                    super::super::cut(word(&t["title"]).unwrap_or("a thread"), 60)
+                ));
+            } else {
+                row.facts.push("from Hamster".to_owned());
+            }
+            row.primary = Some(Primary::Link("Answer"));
+            covered.extend(thread);
+            needs.push(row);
+        }
+    }
+    (needs, covered, documents)
+}
+
+/// The member's own threads that wait on them for something no other row already shows.
+fn waiting(
+    origin: &str,
+    personal: &[Value],
+    covered: &HashSet<Uuid>,
+    documents: &HashSet<Uuid>,
+) -> Vec<Row> {
+    let mut needs = Vec::new();
+    for thread in personal {
+        let Some(id) = uuid(&thread["id"]) else {
+            continue;
+        };
+        if thread["state"] != "Needs you"
+            || closed(thread)
+            || covered.contains(&id)
+            || waits_on(thread, documents)
+        {
+            continue;
+        }
+        if let Some(mut row) = thread_row(origin, thread, Kind::Thread) {
+            row.role = "waiting";
+            needs.push(row);
+        }
+    }
+    needs
 }
 
 /// One Shipped card per thread, newest merge first: a thread merged more than once shows
@@ -754,7 +910,10 @@ mod tests {
             .collect();
         assert_eq!(project_out, vec![recent_only, shared]);
         assert!(
-            hydrated.project.iter().all(|t| t.get("joinedLocally").is_none()),
+            hydrated
+                .project
+                .iter()
+                .all(|t| t.get("joinedLocally").is_none()),
             "project threads must not get personal joinedLocally flags"
         );
 
@@ -764,6 +923,58 @@ mod tests {
             .filter_map(|t| Some((uuid(&t["id"])?, t["joinedLocally"].as_bool()?)))
             .collect();
         assert_eq!(personal_out, vec![(shared, true), (old_personal, false)]);
+    }
+
+    #[test]
+    fn a_thread_waiting_only_on_a_listed_decision_is_not_listed_again() {
+        let doc = Uuid::new_v4();
+        let waiting = |ids: Vec<Uuid>| {
+            json!({"teamWork":{"attention":{"waitingFor":
+            {"kind":"knowledge_acceptance","documentIds":ids}}}})
+        };
+        let listed: HashSet<Uuid> = [doc].into();
+        assert!(waits_on(&waiting(vec![doc]), &listed));
+        assert!(
+            !waits_on(&waiting(vec![doc, Uuid::new_v4()]), &listed),
+            "another decision still waits"
+        );
+        assert!(!waits_on(&waiting(vec![]), &listed));
+        assert!(!waits_on(&json!({}), &listed));
+    }
+
+    #[test]
+    fn a_decision_or_question_and_its_thread_give_one_row_each() {
+        let (doc, rev, on_decision, on_question) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let decisions = json!({"mine":{"items":[
+            {"kind":"decision","standing":"proposed","id":doc,"revision":rev,"title":"Ship it"},
+            {"kind":"question","state":"pending","id":"q1","title":"Which host?","threadId":on_question},
+        ]}});
+        let thread = |id: Uuid, waiting: Value| json!({"id":id,"title":"T","state":"Needs you","teamWork":{"attention":{"waitingFor":waiting}}});
+        let personal = vec![
+            thread(
+                on_decision,
+                json!({"kind":"knowledge_acceptance","documentIds":[doc]}),
+            ),
+            thread(on_question, json!({"kind":"question"})),
+        ];
+        let by_id: HashMap<Uuid, &Value> = personal
+            .iter()
+            .filter_map(|t| Some((uuid(&t["id"])?, t)))
+            .collect();
+        let (rows, covered, documents) = asked("https://h", Uuid::new_v4(), &decisions, &by_id);
+        assert_eq!(
+            rows.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [Kind::Decision, Kind::Question]
+        );
+        assert!(
+            waiting("https://h", &personal, &covered, &documents).is_empty(),
+            "neither thread gets a second row"
+        );
     }
 
     #[test]

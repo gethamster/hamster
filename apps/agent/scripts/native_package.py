@@ -34,8 +34,12 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 # Rust and native agent sources; this is not a general Python payload allowance.
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
 # A non-Rust file under src/ is authored source only when Rust under src/ compiles it in
-# by literal path (include_str!("validation/verdict_sqlite.py")); any other is refused.
+# by literal path, relative to the Rust file or to the Cargo manifest.
 EMBEDDED_SOURCE = re.compile(r'include_str!\(\s*"([^"\\]+)"\s*\)')
+MANIFEST_SOURCE = re.compile(
+    r'include_str!\(\s*concat!\(\s*env!\(\s*"CARGO_MANIFEST_DIR"\s*\)\s*,'
+    r'\s*"/src/([^"\\]+)"\s*,?\s*\)\s*\)'
+)
 HASH = re.compile(r"^[0-9a-f]{64}$")
 IDENTITY_PREFIX = "shared/identity/"
 # The agent kit's thread-writing rules, which the coding session's guide includes
@@ -182,8 +186,11 @@ def embedded_sources(src):
     src = src.absolute()
     found = set()
     for source in sorted(src.rglob("*.rs")) if src.is_dir() else ():
-        for target in EMBEDDED_SOURCE.findall(source.read_text(encoding="utf-8")):
-            path = pathlib.Path(os.path.normpath(source.parent / target))
+        rust = source.read_text(encoding="utf-8")
+        targets = [source.parent / target for target in EMBEDDED_SOURCE.findall(rust)]
+        targets.extend(src / target for target in MANIFEST_SOURCE.findall(rust) if not target.startswith("/"))
+        for target in targets:
+            path = pathlib.Path(os.path.normpath(target))
             if path.is_relative_to(src):
                 found.add(path)
     return found
@@ -495,6 +502,13 @@ def stage_root(directory):
         yield root
 
 
+def archive_member(member):
+    # Hosted build volumes propagate setgid to new directories. Never ship it.
+    if member.isdir():
+        member.mode &= ~stat.S_ISGID
+    return member
+
+
 def build(args):
     require(valid_execution({"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                             "modelProvider": args.model_provider, "modelId": args.model_id,
@@ -608,7 +622,7 @@ def build(args):
         archive = out / (stage.name + ".tar.gz")
         require(not archive.exists(), "Refuse to replace an existing package")
         with tarfile.open(archive, "w:gz") as tar:
-            tar.add(stage, arcname=stage.name)
+            tar.add(stage, arcname=stage.name, filter=archive_member)
         checksum = digest(archive)
         archive.with_suffix(archive.suffix + ".sha256").write_text(checksum + "  " + archive.name + "\n")
         print(json.dumps({"archive": str(archive), "sha256": checksum,

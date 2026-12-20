@@ -872,7 +872,15 @@ mod tests {
         drop(first);
         ctx.conversation_id = Some("second".into());
         let mut second = Project::at(dir.path().into(), &ctx).await?;
+        // A completed build can leave a retired object for the next caller.
+        // Even an unchanged page must drain the queue without a new snapshot.
+        let unused = second.root.join("published/unused.md");
+        std::fs::write(&unused, "old version")?;
+        sqlx::query("INSERT INTO retired VALUES('unused')")
+            .execute(&mut second.db)
+            .await?;
         second.sync(&client, "knowledge").await?;
+        assert!(!unused.exists());
         assert_eq!(server.received_requests().await.unwrap().len(), 3);
         assert_eq!(
             second

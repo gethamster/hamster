@@ -275,6 +275,8 @@ export const CARD_WORDS = {
   messageSent: "Your message",
   messageStates: { pending: "Waiting for you", replied: "Replied", acknowledged: "Got it" },
   recipientStates: { pending: "Waiting", replied: "Replied", acknowledged: "Got it" },
+  /** An access request its recipient settled by giving the access. */
+  accessGiven: "Access given",
   gotIt: "Got it",
   gettingIt: "Sending…",
   reply: "Reply",
@@ -461,7 +463,7 @@ function messageBody(value) {
   return {
     messageId: text(source.messageId),
     from: messagePerson(source.from),
-    recipients: list(source.to).map(object).map(item => ({ ...messagePerson(item), state: messageState(item.state) || "pending", respondedAt: text(item.respondedAt) })),
+    recipients: list(source.to).map(object).map(item => ({ ...messagePerson(item), state: messageState(item.state) || "pending", respondedAt: text(item.respondedAt), accessGiven: item.accessGiven === true })),
     body: text(source.body),
     replyTo: text(source.replyTo),
     sentAt: text(source.sentAt),
@@ -1523,6 +1525,24 @@ export function elapsed(since, now = Date.now()) {
 }
 
 /** Only Studio's own pages open through the host's external-link path. */
+/** Text with its Markdown links to this Studio (`studioUrl`'s origin) as parts a card renders as links, such as the
+ * Source settings link Studio adds to a delivery question. Any other link stays its text, as written. */
+export function proseParts(value, studioUrl) {
+  const source = text(value);
+  let origin = "";
+  try { origin = new URL(text(studioUrl)).origin; } catch { origin = ""; }
+  const parts = [];
+  let last = 0;
+  for (const match of source.matchAll(/\[([^\[\]\n]{1,200})\]\((https?:\/\/[^\s()<>]+)\)/g)) {
+    if (!origin || !isStudioUrl(match[2], origin)) continue;
+    if (match.index > last) parts.push({ text: source.slice(last, match.index) });
+    parts.push({ text: match[1], href: match[2] });
+    last = match.index + match[0].length;
+  }
+  if (last < source.length) parts.push({ text: source.slice(last) });
+  return parts;
+}
+
 export function isStudioUrl(url, origin) {
   try {
     const parsed = new URL(url);

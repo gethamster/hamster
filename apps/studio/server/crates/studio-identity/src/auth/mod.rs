@@ -15,6 +15,7 @@ mod identity_connections;
 mod identity_sessions;
 mod invitation_mail;
 pub(crate) mod limits;
+pub use limits::registration as registration_limit;
 pub mod local;
 mod local_link;
 pub(crate) mod tenant_roles;
@@ -358,6 +359,11 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
 /// The only pages a sign-in started at `/auth/login` may return to on this origin, checked
 /// when it starts; completion checks the stored page with `signin::return_path` only.
 pub fn sign_in_return(path: &str) -> Option<&str> {
+    if let Some(request) = path.strip_prefix("/build-runner?request=") {
+        return Uuid::try_parse(request)
+            .is_ok_and(|id| id.to_string() == request)
+            .then_some(path);
+    }
     consent_return(path)
         .or_else(|| preview_return(path))
         .or_else(|| device_return(path))

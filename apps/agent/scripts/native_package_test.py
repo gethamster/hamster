@@ -7,6 +7,7 @@ import pathlib
 import re
 import shutil
 import sys
+import tarfile
 import tempfile
 import tomllib
 import unittest
@@ -20,6 +21,12 @@ FIXTURE = "evals/fixtures/synthetic_oauth_provider.py"
 
 
 class BuildEnvironmentTests(unittest.TestCase):
+    def test_archive_strips_only_inherited_directory_setgid(self):
+        for kind, expected in ((tarfile.DIRTYPE, 0o755), (tarfile.REGTYPE, 0o2755)):
+            member = tarfile.TarInfo("entry")
+            member.type, member.mode = kind, 0o2755
+            self.assertEqual(package.archive_member(member).mode, expected)
+
     def test_compiler_cache_settings_survive_without_provider_credentials(self):
         with patch.dict(os.environ, {"SCCACHE_DIR": "/private/cache", "SCCACHE_CACHE_SIZE": "4G", "HTTPS_PROXY": "http://build-proxy:3128", "OPENAI_API_KEY": "not-a-build-input"}):
             env = package.clean_environment()
@@ -498,7 +505,8 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
                     # Test-only fixtures elsewhere in the repository are never packaged.
                     if path.is_relative_to(root):
                         embedded.add(path.relative_to(root).as_posix())
-        self.assertIn("src/validation/verdict_sqlite.py", embedded)
+        # The reader uses a literal path relative to CARGO_MANIFEST_DIR.
+        self.assertIn("src/validation/verdict_sqlite.py", inventory)
         self.assertEqual(sorted(embedded - inventory.keys()), [])
         with tempfile.TemporaryDirectory(prefix="native-embedded-") as temporary:
             snapshot = pathlib.Path(temporary) / "app"
@@ -520,7 +528,15 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             self.assertIn("src/checks/probe.sql", files)
             package.stage_source(root, root / "staged", files)
             self.assertEqual(package.source_files(root / "staged", generated=True), files)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            tree(root, 'const P: &str = include_str!(concat!(\n env!("CARGO_MANIFEST_DIR"),\n "/src/checks/probe.sql"\n));')
+            self.assertIn("src/checks/probe.sql", package.source_files(root))
         refused = {
+            "other environment": ('include_str!(concat!(env!("OUT_DIR"), "/src/checks/probe.sql"))',
+                                  "src/checks/probe.sql"),
+            "outside manifest src": ('include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/src/../evals/probe.py"))',
+                                     "evals/probe.py"),
             "named but not embedded": ('// checks/probe.sql\n', "src/checks/probe.sql"),
             "embedded by another name": ('const P: &str = include_str!("checks/other.sql");\n',
                                          "src/checks/probe.sql"),

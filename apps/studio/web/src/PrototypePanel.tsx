@@ -58,7 +58,7 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDeta
       </div>
     </div>
     <div hidden={view!=="preview"} className="prototype-running">
-      {activeUrl ? <iframe key={`${version.id}:${refresh}`} src={activeUrl} title={`Preview version ${version.number}`} referrerPolicy="no-referrer" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" style={{width:"100%",minHeight:520,border:0}}/> : <p className="prototype-summary" role="status">{version.preview?.status === "failed" ? "Preview failed." : "This version’s preview is unavailable."}</p>}
+      {activeUrl ? <iframe key={`${version.id}:${refresh}`} src={activeUrl} title={`Preview version ${version.number}`} referrerPolicy="no-referrer" sandbox="allow-scripts allow-forms allow-same-origin allow-popups" style={{width:"100%",minHeight:520,border:0}}/> : <PreviewMissing failed={version.preview?.status === "failed"} current={currentSelection} canRevise={!!command&&currentExecution} onShowChanges={()=>setView("changes")} onShowCurrent={()=>setSelectedVersion("")}/>}
       {(version.preview?.checks||[]).length>0&&<section className="lifecycle-section" aria-label="Acceptance checks"><PanelContentHeader title="Acceptance checks"/><DividedList>{version.preview.checks.map((check:any)=><CheckEvidenceRow key={check.id} label={check.label||check.name} status={check.status} evidence={check.evidence}/>)}</DividedList></section>}
     </div>
     <section hidden={view!=="changes"} className="prototype-changes" aria-label="Prototype changes">
@@ -70,6 +70,17 @@ export function PrototypePanel({thread,command,currentUserId}:{thread:ThreadDeta
     {acceptError&&<p role="alert">{acceptError}</p>}
     <LifecyclePanel thread={thread} command={command} currentUserId={currentUserId} versionId={version.id}/>
   </PageContent>;
+}
+/** Why no live preview shows, with the step that exists in that state: only the current version runs one,
+ * a failed start leaves the built changes to read (and Revise, when it can run), and a starting preview appears
+ * here by itself. */
+function PreviewMissing({failed,current,canRevise,onShowChanges,onShowCurrent}:{failed:boolean;current:boolean;canRevise:boolean;onShowChanges:()=>void;onShowCurrent:()=>void}) {
+  const [message,action,onAction]=!current
+    ? ["Only the current version has a live preview.","Show the current version",onShowCurrent]
+    : failed
+      ? [`The preview didn’t start. See what was built${canRevise?", or use Revise to describe a fix":""}.`,"See the changes",onShowChanges]
+      : ["The preview isn’t ready yet. It shows here when it starts.","See the changes",onShowChanges];
+  return <div className="prototype-summary flex flex-wrap items-center gap-2" role="status"><span>{message}</span><Button size="sm" variant="outline" onClick={onAction}>{action}</Button></div>;
 }
 function SourceFile({filename,source}:{filename:string;source:string}) {
  return <details className="prototype-source-file"><summary><ChevronRight size={13} className="prototype-file-chevron"/><FileCode2 size={14}/><span>{filename}</span></summary><div className="prototype-code" role="region" aria-label={`${filename} changes`} tabIndex={0}><pre><code>{source}</code></pre></div></details>;

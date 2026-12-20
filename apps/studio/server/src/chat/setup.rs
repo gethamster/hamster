@@ -1,4 +1,4 @@
-//! Connect, choose the project, disconnect: an organization admin manages the organization's
+//! Connect and disconnect: an organization admin manages the organization's
 //! own app for each provider (Settings → Organization → Agents). Credentials are taken once, proved with
 //! the provider, and kept in the secret store. Reads only say that they are set.
 use super::{Connected, Provider, ingress::request_url};
@@ -11,24 +11,18 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{get, put},
+    routing::get,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
 use studio_identity::auth::CurrentUser;
 use uuid::Uuid;
 
 pub fn router() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/api/v1/admin/organizations/{org}/chat/{provider}",
-            get(status).put(connect).delete(disconnect),
-        )
-        .route(
-            "/api/v1/admin/organizations/{org}/chat/{provider}/project",
-            put(choose_project),
-        )
+    Router::new().route(
+        "/api/v1/admin/organizations/{org}/chat/{provider}",
+        get(status).put(connect).delete(disconnect),
+    )
 }
 
 /// Checks the caller manages `org` and names a provider Studio has.
@@ -51,7 +45,190 @@ async fn status(
     Path((org, provider)): Path<(Uuid, String)>,
 ) -> AppResult<Json<Value>> {
     let provider = admin(&state, &user, org, &provider).await?;
+    // Settings shows this load's answer when Slack replies quickly; a slow Slack only delays the
+    // result to the next load, the check keeps running in the background. Between full checks a
+    // refused mark is still re-checked (once a minute), so one load clears it once Slack accepts
+    // the token again.
+    let check = check_token_soon(&state, org, provider);
+    let _ = tokio::time::timeout(TOKEN_CHECK_WAIT, async {
+        match check {
+            Some(check) => drop(check.await),
+            None => {
+                if let Ok(Some(install)) = active_install(&state, org, provider).await {
+                    recheck_refused_token(&state, &install).await;
+                }
+            }
+        }
+    })
+    .await;
     view(&state, org, provider).await.map(Json)
+}
+
+/// Slack's refusals that mean the install's bot token no longer works. A reconnect, a token check or
+/// any later Slack call that works with the same token clears them.
+const REFUSED_TOKEN_CODES: [&str; 4] = [
+    "invalid_auth",
+    "account_inactive",
+    "token_revoked",
+    "not_authed",
+];
+
+/// Whether `error` is Slack refusing the install's token itself (`REFUSED_TOKEN_CODES`).
+pub(crate) fn token_refused(error: &AppError) -> bool {
+    // Slack's code, as `slack::api::call` puts it in its error: "Slack refused {method} ({code})."
+    let text = error.to_string();
+    REFUSED_TOKEN_CODES
+        .iter()
+        .any(|code| text.contains(&format!("({code})")))
+}
+
+/// Marks the install broken when `error` is a refused token, so Settings asks for a reconnect.
+pub(crate) async fn note_refused_token(pool: &sqlx::PgPool, install: Uuid, error: &AppError) {
+    if token_refused(error)
+        && let Err(db) = set_token_refused(pool, install, true).await
+    {
+        tracing::warn!(%install, error = %db, "could not mark the chat install's token refused");
+    }
+}
+
+/// Clears the refused mark after a Slack call with the install's token worked again, so Settings
+/// and Channel routing recover without waiting for a token check. Costs one indexed no-op update
+/// while the token is fine.
+pub(crate) async fn note_token_works(pool: &sqlx::PgPool, install: Uuid) {
+    if let Err(db) = set_token_refused(pool, install, false).await {
+        tracing::warn!(%install, error = %db, "could not clear the chat install's refused token");
+    }
+}
+
+/// Records (`refused`) or clears that the provider refuses the install's token. A new install
+/// row (Replace credentials or a finished connect) starts clear.
+pub(crate) async fn set_token_refused(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    refused: bool,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE chat_installs SET token_refused_at=CASE WHEN $2 THEN now() END, updated_at=now() \
+         WHERE id=$1 AND revoked_at IS NULL AND (token_refused_at IS NULL) = $2",
+    )
+    .bind(install)
+    .bind(refused)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// How often opening Settings may ask Slack whether the install's token still works.
+const TOKEN_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// How long opening Settings waits for the token check before it answers.
+const TOKEN_CHECK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Asks Slack (`auth.test`) whether the install's token still works, at most once per
+/// `TOKEN_CHECK_INTERVAL` per organization in this process. Returns the running check, if one
+/// started, so Settings can wait for it up to `TOKEN_CHECK_WAIT`.
+fn check_token_soon(
+    state: &AppState,
+    org: Uuid,
+    provider: Provider,
+) -> Option<tokio::task::JoinHandle<()>> {
+    static LAST: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Uuid, std::time::Instant>>,
+    > = std::sync::LazyLock::new(Default::default);
+    if !matches!(provider, Provider::Slack) {
+        return None;
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = std::time::Instant::now();
+        if last
+            .get(&org)
+            .is_some_and(|at| now.duration_since(*at) < TOKEN_CHECK_INTERVAL)
+        {
+            return None;
+        }
+        last.insert(org, now);
+    }
+    let state = state.clone();
+    Some(tokio::spawn(async move {
+        if let Err(error) = check_token(&state, org, provider).await {
+            tracing::warn!(%org, %error, "could not check the chat install's token");
+        }
+    }))
+}
+
+/// How often the thread list sweep may ask Slack again about an install marked refused.
+const REFUSED_RECHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// For an install marked refused, asks Slack (`auth.test`) again, at most once per
+/// `REFUSED_RECHECK_INTERVAL` per install in this process, and clears the mark when the token
+/// works. The thread list sweep calls it for installs with a routing channel, and opening
+/// Settings calls it between full token checks. An install that is not marked costs one indexed read.
+pub(crate) async fn recheck_refused_token(state: &AppState, install: &super::Install) {
+    static LAST: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Uuid, std::time::Instant>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let refused = sqlx::query_scalar::<_, bool>(
+        "SELECT token_refused_at IS NOT NULL FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(install.id)
+    .fetch_optional(&state.pool)
+    .await;
+    if !matches!(refused, Ok(Some(true))) {
+        return;
+    }
+    {
+        let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = std::time::Instant::now();
+        if last
+            .get(&install.id)
+            .is_some_and(|at| now.duration_since(*at) < REFUSED_RECHECK_INTERVAL)
+        {
+            return;
+        }
+        last.insert(install.id, now);
+    }
+    // A transport failure or another refusal changes nothing.
+    if let Ok(response) =
+        super::slack::api::request(&install.token, "auth.test", json!({})).await
+        && response["ok"] == json!(true)
+    {
+        note_token_works(&state.pool, install.id).await;
+    }
+}
+
+async fn active_install(
+    state: &AppState,
+    org: Uuid,
+    provider: Provider,
+) -> AppResult<Option<super::Install>> {
+    let id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    match id {
+        Some(id) => super::install(state, id).await,
+        None => Ok(None),
+    }
+}
+
+async fn check_token(state: &AppState, org: Uuid, provider: Provider) -> AppResult<()> {
+    let Some(install) = active_install(state, org, provider).await? else {
+        return Ok(());
+    };
+    // A transport failure says nothing about the token, so it changes nothing.
+    let response = super::slack::api::request(&install.token, "auth.test", json!({})).await?;
+    let code = response["error"].as_str().unwrap_or_default();
+    if response["ok"] == json!(true) {
+        set_token_refused(&state.pool, install.id, false).await
+    } else if REFUSED_TOKEN_CODES.contains(&code) {
+        set_token_refused(&state.pool, install.id, true).await
+    } else {
+        Ok(())
+    }
 }
 
 /// Only an app Hamster made (`app_id` present) can be updated by Hamster.
@@ -63,7 +240,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     let origin = super::public_origin(state);
     let url = request_url(&origin, provider, org);
     let row = sqlx::query(
-        "SELECT i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
+        "SELECT i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.verified_at,i.created_at,i.token_refused_at IS NOT NULL AS token_refused,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -80,17 +257,20 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
             Vec::new()
         };
         json!({
+            "reinstallUrl": provider.reinstall_url(app_id.as_deref()),
             "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
             // Only an app Hamster made can be updated by Hamster.
             "updateAvailable": update_available,
             "appVersion": app_version,
             "manifestVersion": manifest_version,
             "updateNotes": update_notes,
+            "appId": app_id,
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),
+            // Slack refuses the bot token; only Replace credentials or a reconnect fixes it.
+            "tokenRefused": r.get::<bool, _>("token_refused"),
             "appUserId": r.get::<Option<String>, _>("app_user_id"),
-            "projectId": r.get::<Option<Uuid>, _>("project_id"),
             "directMessages": true,
             "verifiedAt": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"),
             "connectedAt": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
@@ -211,7 +391,6 @@ async fn connect(
                         client_id: p.client_id.as_deref(),
                         client_ref: copied_client_ref.as_deref(),
                     }),
-                    project: None,
                 },
             )
             .await?,
@@ -255,8 +434,6 @@ pub(super) struct Swap<'a> {
     pub verification_ref: Option<String>,
     pub connected: &'a Connected,
     pub app: Option<MadeApp<'a>>,
-    /// The project chosen while connecting; otherwise the replaced install's project is kept.
-    pub project: Option<Uuid>,
 }
 
 /// Saves a new active install in place of the old one. A replaced install for the same
@@ -271,7 +448,6 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         verification_ref,
         connected,
         app,
-        project,
     } = new;
     let replaced: Secrets = sqlx::query_as(
         "UPDATE chat_installs SET revoked_at=now(), updated_at=now() WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL RETURNING id,array_remove(ARRAY[token_reference,verification_reference,client_reference],NULL)",
@@ -282,7 +458,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .await?;
     let earlier: Vec<Uuid> = replaced.iter().map(|(id, _)| *id).collect();
     sqlx::query(
-        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,project_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($9,''),$5,$6,$7,$10,COALESCE($11,(SELECT project_id FROM chat_installs WHERE id=ANY($8) LIMIT 1)),$12,$13,$14,$15",
+        "INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,verification_reference,token_reference,app_id,app_version,client_id,client_reference,update_notified_version) SELECT $1,$2,$3,$4,NULLIF($8,''),$5,$6,$7,$9,$10,$11,$12,$13",
     )
     .bind(install)
     .bind(org)
@@ -291,10 +467,8 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(&connected.app_user_id)
     .bind(&verification_ref)
     .bind(&token_ref)
-    .bind(&earlier)
     .bind(&connected.workspace_name)
     .bind(app.as_ref().map(|a| a.id))
-    .bind(project)
     .bind(app.as_ref().map(|a| a.version))
     .bind(app.as_ref().and_then(|a| a.client_id))
     .bind(app.as_ref().and_then(|a| a.client_ref))
@@ -358,6 +532,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "slack_thread_list_events",
         "slack_thread_list_project_channels",
         "slack_alignment_project_channels",
+        "slack_alignment_cards",
     ] {
         sqlx::query(&format!(
             "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"
@@ -421,49 +596,6 @@ pub(super) async fn revoke_secrets(installs: Secrets) {
             }
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ProjectChoice {
-    project_id: Uuid,
-}
-
-/// The project asks from this provider run in. Each linked member must also be able to read
-/// it; a member who cannot is told so on their next message.
-async fn choose_project(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((org, provider)): Path<(Uuid, String)>,
-    Json(input): Json<ProjectChoice>,
-) -> AppResult<Json<Value>> {
-    let provider = admin(&state, &user, org, &provider).await?;
-    let updated: Option<(Uuid, Option<String>)> = sqlx::query_as(
-        "UPDATE chat_installs i SET project_id=p.id, updated_at=now() FROM projects p WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL AND p.id=$3 AND p.org_id=$1 AND p.archived_at IS NULL RETURNING i.id, i.thread_list_channel",
-    )
-    .bind(org)
-    .bind(provider.as_str())
-    .bind(input.project_id)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some((install_id, thread_list_channel)) = updated else {
-        return Err(AppError::Invalid(format!(
-            "Connect a {} app first, then choose an active project of this organization.",
-            provider.label()
-        )));
-    };
-    if thread_list_channel.is_some()
-        || super::thread_list::has_any_list_channel(&state.pool, install_id).await?
-    {
-        super::thread_list::ensure_list_feed(
-            &state,
-            install_id,
-            user.user_id,
-            Some(input.project_id),
-        )
-        .await?;
-    }
-    view(&state, org, provider).await.map(Json)
 }
 
 #[cfg(test)]
@@ -557,7 +689,6 @@ mod tests {
                 verification_ref: None,
                 connected: &connected,
                 app: None,
-                project: None,
             },
         )
         .await?;
@@ -594,6 +725,105 @@ mod tests {
         assert!(!update_available(None, 7, 8));
         assert!(update_available(Some("A1"), 7, 8));
         assert!(!update_available(Some("A1"), 8, 8));
+    }
+
+    #[test]
+    fn reinstall_links_only_a_plain_slack_app_id() {
+        use crate::chat::slack::reinstall_url;
+        assert_eq!(
+            reinstall_url(Some("A0CTQCFUN5R")),
+            "https://api.slack.com/apps/A0CTQCFUN5R/install-on-team"
+        );
+        assert_eq!(reinstall_url(None), "https://api.slack.com/apps");
+        assert_eq!(reinstall_url(Some("A1/../x")), "https://api.slack.com/apps");
+    }
+
+    #[test]
+    fn only_refusals_of_the_token_itself_mark_it_refused() {
+        for code in ["invalid_auth", "account_inactive", "token_revoked", "not_authed"] {
+            let error = AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
+            assert!(token_refused(&error), "{code}");
+        }
+        for code in ["missing_scope", "channel_not_found", "ratelimited"] {
+            let error = AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
+            assert!(!token_refused(&error), "{code}");
+        }
+        let unreachable =
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into());
+        assert!(!token_refused(&unreachable));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_refused_token_shows_until_cleared_or_replaced() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_setup_token_refused", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let member = crate::system_mcp::events::tests::member(&state, "Ada").await?;
+            let old = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference) VALUES($1,$2,'slack','T1','UBOT','token-ref')")
+                .bind(old)
+                .bind(member.org_id)
+                .execute(&pool)
+                .await?;
+            let refused = |v: Value| v["install"]["tokenRefused"].clone();
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), false);
+
+            // A transient failure marks nothing; a refused token does.
+            let busy = AppError::Unavailable("Slack refused conversations.list (ratelimited).".into());
+            note_refused_token(&pool, old, &busy).await;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), false);
+            let dead = AppError::Unavailable("Slack refused conversations.list (invalid_auth).".into());
+            note_refused_token(&pool, old, &dead).await;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), true);
+            // Marking again keeps the first time.
+            let first: Option<chrono::DateTime<chrono::Utc>> =
+                sqlx::query_scalar("SELECT token_refused_at FROM chat_installs WHERE id=$1").bind(old).fetch_one(&pool).await?;
+            note_refused_token(&pool, old, &dead).await;
+            let again: Option<chrono::DateTime<chrono::Utc>> =
+                sqlx::query_scalar("SELECT token_refused_at FROM chat_installs WHERE id=$1").bind(old).fetch_one(&pool).await?;
+            assert_eq!(first, again);
+
+            // A successful auth.test clears it.
+            set_token_refused(&pool, old, false).await?;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), false);
+
+            // Any later Slack call that works with the same token clears it too.
+            note_refused_token(&pool, old, &dead).await;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), true);
+            note_token_works(&pool, old).await;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), false);
+            // The warning links to where Slack issues a new token; a hand-made app gets the list.
+            assert_eq!(
+                view(&state, member.org_id, Provider::Slack).await?["install"]["reinstallUrl"],
+                "https://api.slack.com/apps"
+            );
+
+            // Replace credentials makes a new install row, which starts clear.
+            note_refused_token(&pool, old, &dead).await;
+            let connected = Connected {
+                workspace_id: "T1".into(),
+                workspace_name: "Acme".into(),
+                app_user_id: "UBOT".into(),
+            };
+            let mut tx = pool.begin().await?;
+            super::swap(
+                &mut tx,
+                Swap {
+                    org: member.org_id,
+                    provider: Provider::Slack,
+                    install: Uuid::new_v4(),
+                    token_ref: "new-token".into(),
+                    verification_ref: None,
+                    connected: &connected,
+                    app: None,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            assert_eq!(refused(view(&state, member.org_id, Provider::Slack).await?), false);
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]
@@ -638,7 +868,6 @@ mod tests {
                         client_id: Some("C123"),
                         client_ref: Some("client-ref-1"),
                     }),
-                    project: Some(member.project_id),
                 },
             )
             .await?;
@@ -687,7 +916,6 @@ mod tests {
                         client_id: preserved.client_id.as_deref(),
                         client_ref: Some("copied-client-ref"),
                     }),
-                    project: None,
                 },
             )
             .await?;
@@ -874,9 +1102,41 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_choose_project_starts_thread_list_feed_when_channel_was_saved_first()
-    -> anyhow::Result<()> {
-        studio_db::test_util::isolated("chat_choose_project_feed", |pool| async move {
+    async fn postgres_swap_gives_the_install_no_project() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_swap_no_project", |pool| async move {
+            // `listed` makes project "P" and an install with no project.
+            let first = listed(&pool, "T1").await?;
+            let project_of = |install: Uuid| {
+                sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT project_id FROM chat_installs WHERE id=$1",
+                )
+                .bind(install)
+                .fetch_one(&pool)
+            };
+            let second = swap_workspace(&pool, first.org, "T1").await?;
+            assert_eq!(project_of(second).await?, None);
+            // An install an older release bound to a project does not pass it on.
+            let p: Uuid =
+                sqlx::query_scalar("SELECT id FROM projects WHERE org_id=$1 AND name='P'")
+                    .bind(first.org)
+                    .fetch_one(&pool)
+                    .await?;
+            sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                .bind(second)
+                .bind(p)
+                .execute(&pool)
+                .await?;
+            let third = swap_workspace(&pool, first.org, "T1").await?;
+            assert_eq!(project_of(third).await?, None);
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_channel_save_keeps_the_live_sync_feed() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_list_feed_kept", |pool| async move {
             let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
             let owner = Uuid::new_v4();
             sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
@@ -903,79 +1163,27 @@ mod tests {
                     .await?;
                 projects.push(project);
             }
-            let install_id = Uuid::new_v4();
-            // Channel saved while project_id is still NULL -> no thread_list_connection yet.
-            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,NULL,'C9')")
-                .bind(install_id)
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,'C9')")
+                .bind(install)
                 .bind(org)
                 .execute(&pool)
                 .await?;
-
-            let user = CurrentUser {
-                user_id: owner,
-                session_id: Uuid::new_v4(),
+            let feed = || {
+                sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
+                )
+                .bind(install)
+                .fetch_one(&pool)
             };
-            let _ = choose_project(
-                State(state.clone()),
-                user,
-                Path((org, "slack".into())),
-                Json(ProjectChoice {
-                    project_id: projects[0],
-                }),
-            )
-            .await?;
-
-            let conn1: Option<Uuid> = sqlx::query_scalar(
-                "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
-            )
-            .bind(install_id)
-            .fetch_one(&pool)
-            .await?;
-            let conn1 = conn1.expect("choose_project should create thread_list_connection");
-            let conn1_project: Uuid =
-                sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
-                    .bind(conn1)
-                    .fetch_one(&pool)
-                    .await?;
-            assert_eq!(conn1_project, projects[0]);
-            let subs1: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list'",
-            )
-            .bind(conn1)
-            .fetch_one(&pool)
-            .await?;
-            assert_eq!(subs1, 2);
-
-            // Switching to a second project replaces the feed connection with one for project 2.
-            let _ = choose_project(
-                State(state.clone()),
-                user,
-                Path((org, "slack".into())),
-                Json(ProjectChoice {
-                    project_id: projects[1],
-                }),
-            )
-            .await?;
-            let conn2: Uuid = sqlx::query_scalar(
-                "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
-            )
-            .bind(install_id)
-            .fetch_one(&pool)
-            .await?;
-            assert_ne!(conn2, conn1);
-            let conn2_project: Uuid =
-                sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
-                    .bind(conn2)
-                    .fetch_one(&pool)
-                    .await?;
-            assert_eq!(conn2_project, projects[1]);
-            let subs2: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list'",
-            )
-            .bind(conn2)
-            .fetch_one(&pool)
-            .await?;
-            assert_eq!(subs2, 2);
+            // A feed an older release homed in the second project (its install project).
+            crate::chat::thread_list::ensure_list_feed(&state, install, owner, Some(projects[1]))
+                .await?;
+            let before = feed().await?.expect("the feed starts");
+            // A later channel save asks for no project: the live feed is kept, not rebuilt in
+            // the first project.
+            crate::chat::thread_list::ensure_list_feed(&state, install, owner, None).await?;
+            assert_eq!(feed().await?, Some(before));
             Ok(())
         })
         .await

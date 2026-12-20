@@ -268,8 +268,13 @@ check = "check"
             assert_eq!(change["verdict"]["verdict"], cli_status["verdict"]);
             assert_eq!(change["verdict"]["counts"], cli_status["counts"]);
             assert_eq!(
-                change["verdict"]["obligations"][0]["id"],
+                change["verdict"]["obligations"][0]["name"],
                 cli_status["obligations"][0]["id"]
+            );
+            assert!(
+                change["verdict"]["obligations"][0]["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("requirement:"))
             );
             assert_eq!(
                 change["verdict"]["obligations"][0]["status"],
@@ -4158,6 +4163,32 @@ fn signals_routes_take_the_pages_filters() {
 }
 
 #[test]
+fn a_refused_setting_says_what_the_page_needs() {
+    let recovery = |verb, path: &str, body, error| {
+        outcome(&call(verb, path, body), Err(error))["structuredContent"]["error"]["recovery"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let refused = recovery(
+        Verb::Update,
+        "settings/organization/people/suspend",
+        Some(r#"{"member":"x"}"#),
+        AppError::Forbidden,
+    );
+    assert!(refused.contains("doesn't offer this change"), "{refused}");
+    assert!(refused.contains("covers every project"), "{refused}");
+    assert!(!refused.contains("project administrator"), "{refused}");
+    let missing = recovery(
+        Verb::Read,
+        "settings/instance/updates",
+        None,
+        AppError::NotFound,
+    );
+    assert!(missing.contains("search settings/<scope>"), "{missing}");
+}
+
+#[test]
 fn a_lost_subscription_sign_in_says_to_start_again() {
     for (verb, path, body) in [
         (Verb::Read, format!("providers/subscription/{I}"), None),
@@ -4577,5 +4608,7 @@ fn row_settings_accept_variable_sized_forms_and_mark_person_written_fields() {
     for operation in ["settings.read", "settings.update"] {
         assert!(super::untrusted(operation).contains(&"label"));
         assert!(super::untrusted(operation).contains(&"value"));
+        assert!(super::untrusted(operation).contains(&"forms"));
+        assert!(super::untrusted(operation).contains(&"items"));
     }
 }

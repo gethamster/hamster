@@ -227,7 +227,7 @@ mod tests {
 
     fn change(checks: Value) -> Value {
         let mut change = json!({"id":format!("submission:{}", Uuid::new_v4()),
-            "threadId":Uuid::new_v4(), "threadTitle":"Release notes", "state":"pending",
+            "threadId":Uuid::new_v4(), "threadTitle":"Release notes", "state":"pending", "retryEligible":true,
             "headSha":"affe009c", "checks":checks});
         change["verdict"] = studio_core::verdict::status(&change, "thread").unwrap();
         change

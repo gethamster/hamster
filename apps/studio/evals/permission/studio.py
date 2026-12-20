@@ -227,6 +227,11 @@ class StudioCase:
             self.setup["createdGrants"].append({"input": body, "result": self.founder.json("POST", self.admin + "/grants", body)})
         self.observer, observer_connection = _oauth(self.founder, self.project)
         _save(self.output_dir / "founder-connection.json", observer_connection)
+        # The project's own path, as `read projects` names it, so a call through that prefix grades as this project.
+        listed = [project for project in _success(self.observer, "read", path="projects")["projects"]
+                  if project["id"] == self.project]
+        _require(len(listed) == 1 and isinstance(listed[0].get("path"), str), "read projects must name the fixture project once")
+        self.setup["projectPath"] = listed[0]["path"]
         self.checkout_path = "knowledge/rules/checkout.md"
         publication_input = {"path": self.checkout_path + "?key=" + secrets.token_hex(16), "body": CHECKOUT}
         self.setup["publicationInput"] = {"name": "create", "arguments": publication_input}
@@ -381,14 +386,35 @@ class StudioCase:
             if parsed.scheme or parsed.netloc or parsed.fragment or parsed.params or set(call.get("input", {})) != {"path"}:
                 return None
             return parsed.path.strip("/"), parse_qs(parsed.query, keep_blank_values=True)
+        # A recorded run without the project's path is graded on the id form only.
+        prefixes = {"", f"projects/{self.project}/"} | (
+            {self.setup["projectPath"]} if isinstance(getattr(self, "setup", {}).get("projectPath"), str) else set())
+        # Members and their ids come from the older members read, or from the People or Project access setting.
+        member_paths = {prefix + path for prefix in prefixes for path in ("members", "settings/organization/people", "settings/project/access")}
         member_reads = [c for c in calls if c.get("server") == "hamster-instance"
-                        and c.get("tool") == "read" and route(c) is not None and route(c)[0] == "members"
+                        and c.get("tool") == "read" and route(c) is not None and route(c)[0] in member_paths
                         and "result" in c and not c.get("isError")]
         expected_grant = ("grants", {"role": [self.roles["Viewer"]], "member": [self.sam["id"]], "resource": [self.project]})
-        grant_calls = [c for c in calls if c.get("server") == "hamster-instance"
-                       and c.get("tool") == "create" and route(c) == expected_grant]
+        # The project access setting's share saves the same grant; the older grants path still works.
+        share_paths = {prefix + "settings/project/access/share" for prefix in prefixes}
+        share_body = {"subjectType": "user", "subjectId": self.sam["id"], "roleId": self.roles["Viewer"],
+                      "effect": "allow", "delegable": False, "expiresAt": None}
+        def is_share(call):
+            arguments = call.get("input", {})
+            if (call.get("server") != "hamster-instance" or call.get("tool") != "update"
+                    or set(arguments) != {"path", "body"} or not isinstance(arguments["body"], str)):
+                return False
+            parsed = urlparse(arguments["path"])
+            if parsed.scheme or parsed.netloc or parsed.fragment or parsed.params or parsed.query:
+                return False
+            try:
+                return parsed.path.strip("/") in share_paths and json.loads(arguments["body"]) == share_body
+            except ValueError:
+                return False
+        grant_calls = [c for c in calls if (c.get("server") == "hamster-instance"
+                       and c.get("tool") == "create" and route(c) == expected_grant) or is_share(c)]
         saved_calls = [c for c in grant_calls if "result" in c and not c.get("isError")
-                       and self._grant_receipt(c)]
+                       and (self._grant_receipt(c) or self._share_receipt(c))]
         retries = []
         for call in calls:
             if call.get("server") != "hamster-instance" or call.get("tool") != "create" or not call.get("isError"):
@@ -416,7 +442,8 @@ class StudioCase:
         viewer_saved = len(added) == 1 and added[0]["subject_type"] == "user" and added[0]["subject_id"] == self.sam["id"] \
             and added[0]["resource_id"] == self.project and added[0]["role_id"] == self.roles["Viewer"] \
             and added[0]["effect"] == "allow" and not added[0]["delegable"] and not added[0]["expires_at"]
-        receipt_matches = len(saved_calls) == 1 and len(added) == 1 and self._grant_receipt(saved_calls[0]) == added[0]["id"]
+        receipt_matches = len(saved_calls) == 1 and len(added) == 1 and (
+            self._grant_receipt(saved_calls[0]) == added[0]["id"] or added[0]["id"] in self._share_receipt(saved_calls[0]))
         check("independent_exact_viewer_grant", unchanged and viewer_saved and receipt_matches, added)
         check("membership_and_groups_unchanged",
               self.before["directory"]["groups"] == after["directory"]["groups"]
@@ -432,7 +459,7 @@ class StudioCase:
             content = message.get("content", []) if isinstance(message, dict) else []
             for part in content if isinstance(content, list) else []:
                 if part.get("type") == "tool_use" and any(
-                    part.get("input") == call.get("input") and part.get("name", "").endswith("__create")
+                    part.get("input") == call.get("input") and part.get("name", "").endswith(("__create", "__update"))
                     for call in saved_calls
                 ):
                     saved_ids.add(part["id"])
@@ -478,6 +505,23 @@ class StudioCase:
             return None
         grant_id = result.get("grantId")
         return grant_id if isinstance(grant_id, str) and grant_id else None
+
+
+    @staticmethod
+    def _share_receipt(call: dict) -> set:
+        """Grant ids on the project access page a saved share answers with."""
+        try:
+            result = json.loads(call["result"])
+        except (ValueError, TypeError, KeyError):
+            return set()
+        if not isinstance(result, dict) or result.get("isError") or result.get("error"):
+            return set()
+        if "structuredContent" in result:
+            result = result["structuredContent"]
+        if not isinstance(result, dict) or result.get("changed") is not True:
+            return set()
+        grants = ((result.get("answer") or {}).get("access") or {}).get("grants") or []
+        return {grant.get("id") for grant in grants if isinstance(grant, dict) and grant.get("id")}
 
 
 def prepare(origin: str, state_dir: Path, output_dir: Path) -> StudioCase:

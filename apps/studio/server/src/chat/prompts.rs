@@ -389,8 +389,8 @@ fn proposal_item(data: &Value, document: Uuid) -> Item {
     // The excerpt is the title again when the proposal has no reason of its own.
     let reason = reason.filter(|r| !title.starts_with(r.trim_end_matches('…')));
     let context = match &by {
-        Some(by) => format!("Decision for you · proposed by {by}"),
-        None => "Decision for you".to_owned(),
+        Some(by) => format!("For you · proposed by {by}"),
+        None => "For you".to_owned(),
     };
     let mut card = json!({
         "kind": "decision",
@@ -805,16 +805,49 @@ fn approval_item(
     } else {
         json!([])
     };
+    // Who raised it and where it merges, so the card reads as code to merge, not a proposal.
+    // The repository by its own name: Our Git's owner is the installation, not a person.
+    let repository = change["repository"]
+        .as_str()
+        .and_then(|full| full.rsplit('/').next());
+    let context = [change["requestedBy"].as_str(), repository]
+        .into_iter()
+        .flatten()
+        .map(flat)
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let meta = change_meta(change);
+    let open_label = if change["studioUrl"]
+        .as_str()
+        .is_some_and(|url| !url.is_empty())
+    {
+        "Review changes"
+    } else {
+        concat!("Open in ", studio_core::product_name!())
+    };
+    let mut card = json!({"kind": "approval",
+        "context": context,
+        "at": at, "title": title, "body": body,
+        "source": (!meta.is_empty()).then_some(meta), "open": open_label});
+    if let Some(thread_title) = thread_title
+        .as_str()
+        .map(flat)
+        .filter(|title| !title.is_empty())
+    {
+        card["thread"] = if link.is_empty() {
+            json!({"title": thread_title})
+        } else {
+            json!({"title": thread_title, "url": link})
+        };
+    }
     let mut detail = json!({
         "text": summary,
         "link": open,
         "options": options,
         "freeform": false,
         "changeId": stable_id,
-        "card": {"kind": "approval",
-            "context": format!("Change to approve{}", on_thread(thread_title)),
-            "at": at, "title": title, "body": body,
-            "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
+        "card": card,
     });
     if let Some(sha) = head_sha {
         detail["headSha"] = json!(sha);
@@ -825,6 +858,40 @@ fn approval_item(
         request: stable_id,
         detail,
     }
+}
+
+/// A change card's second line: size, evidence and merge target, each only when known.
+fn change_meta(change: &Value) -> String {
+    // `evidence` from a review request, `evidenceCheck` from a `changes.get` payload.
+    let evidence = change["evidence"]
+        .as_str()
+        .or_else(|| {
+            let check = &change["evidenceCheck"];
+            (check["state"] != "notRequired")
+                .then(|| check["label"].as_str())
+                .flatten()
+        })
+        .map(flat)
+        .filter(|label| !label.is_empty());
+    [size(change), evidence, merge_target(change)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Where approving a change merges it: "Merges into main", or "Conflicts with main" while it
+/// is held on a conflict. `None` when the event does not name the base branch.
+fn merge_target(change: &Value) -> Option<String> {
+    let base = change["baseBranch"]
+        .as_str()
+        .map(flat)
+        .filter(|base| !base.is_empty())?;
+    Some(if change["heldReason"] == "conflict" {
+        format!("Conflicts with {base}")
+    } else {
+        format!("Merges into {base}")
+    })
 }
 
 /// How big a change is: "2 files, +81 −3". Accepts both event summaries (`fileCount`/`additions`/
@@ -859,7 +926,7 @@ fn size(change: &Value) -> Option<String> {
 /// A pending change's two inline review actions.
 static APPROVAL_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     json!([
-        {"id": "approve", "label": "Approve", "style": "primary"},
+        {"id": "approve", "label": "Approve and merge", "style": "primary"},
         {"id": "reject", "label": super::surface::label("reject"), "style": "danger"},
     ])
 });
@@ -1533,21 +1600,32 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
     if existing["quiet"] == true {
         merged["quiet"] = json!(true);
     }
-    // Preserve richer `card.context` (e.g. "Change to approve · on “…”") if incoming omitted thread.
+    // Preserve a richer `card.context` (author · repository) and the thread link when a sparser
+    // event (such as `review_requested`, which names no author) arrives.
     let existing_ctx = existing["card"]["context"].as_str().unwrap_or_default();
     let incoming_ctx = merged["card"]["context"].as_str().unwrap_or_default();
-    if existing_ctx.contains(" · on ") && !incoming_ctx.contains(" · on ") {
+    // A card stored before the code change wording ("Change to approve · on …") takes the new.
+    if existing_ctx.contains(incoming_ctx) && !existing_ctx.starts_with("Change to approve") {
         merged["card"]["context"] = json!(existing_ctx);
     }
-    // Preserve diff-size `card.source` if incoming omitted fileCount/additions/deletions.
-    let incoming_source_empty = merged["card"]["source"]
-        .as_str()
-        .map(str::trim)
-        .is_none_or(str::is_empty);
-    if incoming_source_empty
+    if !merged["card"]["thread"].is_object() && existing["card"]["thread"].is_object() {
+        merged["card"]["thread"] = existing["card"]["thread"].clone();
+    }
+    // Keep the stored `card.source` when the incoming one says nothing new: a sparser event
+    // (no size or evidence) never drops what the card already shows. Evidence belongs to a
+    // head, so a new head never keeps the old line.
+    let incoming_source = merged["card"]["source"].as_str().unwrap_or_default();
+    let incoming_head = merged["headSha"].as_str().unwrap_or_default();
+    let same_head = incoming_head.is_empty() || existing["headSha"] == incoming_head;
+    if same_head
         && let Some(existing_source) = existing["card"]["source"]
             .as_str()
             .filter(|s| !s.trim().is_empty())
+        && incoming_source
+            .split(" · ")
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .all(|part| existing_source.split(" · ").any(|have| have == part))
     {
         merged["card"]["source"] = json!(existing_source);
     }
@@ -1578,6 +1656,8 @@ fn merge_approval_detail(existing: &Value, incoming: &Value) -> (Value, bool) {
         || existing["card"]["body"] != merged["card"]["body"]
         || existing["card"]["source"] != merged["card"]["source"]
         || existing["card"]["context"] != merged["card"]["context"]
+        || existing["card"]["thread"] != merged["card"]["thread"]
+        || existing["card"]["open"] != merged["card"]["open"]
         || existing["link"] != merged["link"]
         || existing["headSha"] != merged["headSha"]
         || existing["options"] != merged["options"];
@@ -1653,7 +1733,7 @@ async fn refresh_changed(
 
 /// Records one prompt, once, within the hourly limit.
 ///
-/// For `approval` prompts ("Change to approve"), pushing new commits or receiving a duplicate
+/// For `approval` prompts ("Code change to merge"), pushing new commits or receiving a duplicate
 /// review event for the same change updates the existing open row in place (marking already-posted
 /// cards `dirty` for `chat.update`) instead of inserting a second DM card. If a previously closed
 /// approval row sees a new `headSha` (e.g. rejected then re-submitted), it reopens cleanly so a
@@ -1724,7 +1804,7 @@ pub(crate) async fn insert(
     })
 }
 
-/// Deduplicates and updates "Change to approve" DM cards in place for the same change.
+/// Deduplicates and updates "Code change to merge" DM cards in place for the same change.
 async fn insert_or_update_approval(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -2915,12 +2995,26 @@ async fn render_outcome(
     Ok(true)
 }
 
+/// The card's kind as a short label: a code change to merge never reads as a decision.
+pub(crate) fn card_tag(card: &Value) -> Option<&'static str> {
+    match card["kind"].as_str() {
+        Some("approval") => Some("Code change"),
+        Some("decision") => Some("Decision"),
+        _ => None,
+    }
+}
+
 /// What a card says where blocks do not show (a notification): its context (with thread title
 /// when present) and its title.
 pub(crate) fn card_text(card: &Value) -> String {
     let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
+    let tagged = [card_tag(card), words("context")]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
     let context = match (
-        words("context"),
+        (!tagged.is_empty()).then_some(tagged.as_str()),
         card["thread"]["title"]
             .as_str()
             .map(str::trim)
@@ -3995,7 +4089,12 @@ impl PreparedWaiting {
             counted(questions, false, "question", "questions"),
             counted(decisions, false, "decision", "decisions"),
             counted(reviews, false, "review", "reviews"),
-            counted(approvals, false, "change to approve", "changes to approve"),
+            counted(
+                approvals,
+                false,
+                "code change to merge",
+                "code changes to merge",
+            ),
             counted(mentions, false, "mention", "mentions"),
         ]
         .into_iter()
@@ -4007,7 +4106,7 @@ impl PreparedWaiting {
             let what = match kind.as_str() {
                 "proposal" => "Decision",
                 "review" => "Review",
-                "approval" => "Change to approve",
+                "approval" => "Code change to merge",
                 "comment_mention" => "Mention",
                 _ => "Question",
             };
@@ -5197,8 +5296,9 @@ async fn reconcile_approval_conflict(
                 card.insert("title".into(), json!(title));
                 card.insert("body".into(), json!(body));
             }
-            if let Some(diff_size) = size(&latest) {
-                card.insert("source".into(), json!(diff_size));
+            let meta = change_meta(&latest);
+            if !meta.is_empty() {
+                card.insert("source".into(), json!(meta));
             }
         }
         sqlx::query(
@@ -5514,10 +5614,7 @@ pub(crate) fn comment_mention_confirmation(detail: &Value) -> String {
             )
         }
         (Some(title), None) => {
-            format!(
-                "Posted your comment on {}.",
-                super::slack::escaped(title)
-            )
+            format!("Posted your comment on {}.", super::slack::escaped(title))
         }
         (None, Some(url)) => format!("Posted your comment on <{url}|the thread>."),
         (None, None) => "Posted your comment on the thread.".into(),
@@ -6433,6 +6530,51 @@ fn same_click_event(detail: &Value, event_id: &str) -> bool {
             || detail["outcome"]["event"].as_str() == Some(event_id))
 }
 
+/// What a click on a card with no project of its own acts in.
+enum Untargeted {
+    Project(Uuid),
+    /// The member can read several projects and chose none: they were asked which one.
+    Asked,
+    NoAccess,
+}
+
+/// The project for a click on a card with no project of its own, by the rule a direct message
+/// uses: the member's own DM project while they can read it, else their only readable project,
+/// else ask which one (with the command and the button, since a click has no message to send
+/// again). Never the grant's project as a silent default.
+async fn untargeted_project(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    active: &worker::ActiveLink,
+) -> AppResult<Untargeted> {
+    let readable =
+        super::project_routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
+    let chosen: Option<Uuid> =
+        sqlx::query_scalar("SELECT dm_project_id FROM chat_links WHERE id = $1")
+            .bind(active.link)
+            .fetch_optional(&state.pool)
+            .await?
+            .flatten();
+    if let Some(project) = chosen.filter(|id| readable.iter().any(|c| c.id == *id)) {
+        return Ok(Untargeted::Project(project));
+    }
+    match readable.as_slice() {
+        [] => Ok(Untargeted::NoAccess),
+        [only] => Ok(Untargeted::Project(only.id)),
+        several => {
+            let names: Vec<String> = several.iter().map(|c| c.name.clone()).collect();
+            worker::tell(
+                install,
+                message,
+                &super::project_routing::ask_project_for_click_text(&names),
+            )
+            .await?;
+            Ok(Untargeted::Asked)
+        }
+    }
+}
+
 /// Acts on a saved button click: answers the prompt as the member who clicked. Immediately
 /// updates the card with a transient progress state (removing buttons), records the answer, and
 /// shows the settled outcome directly without waiting for `show_next`.
@@ -6464,23 +6606,10 @@ pub(crate) async fn click(
     let target_proj = target_project(&state.pool, prompt.target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => {
-            let candidates = super::project_routing::readable_candidates(
-                state,
-                active.actor_id,
-                active.org_id,
-                None,
-            )
-            .await?;
-            if candidates.iter().any(|c| c.id == active.home_project_id) {
-                active.home_project_id
-            } else if let Some(default_id) = install.project_id
-                && candidates.iter().any(|c| c.id == default_id)
-            {
-                default_id
-            } else if let Some(first) = candidates.first() {
-                first.id
-            } else {
+        None => match untargeted_project(state, install, &message, &active).await? {
+            Untargeted::Project(project) => project,
+            Untargeted::Asked => return Ok(true),
+            Untargeted::NoAccess => {
                 if message.direct {
                     close_and_redact_dm_prompt(
                         state,
@@ -6498,7 +6627,7 @@ pub(crate) async fn click(
                 .await?;
                 return Ok(true);
             }
-        }
+        },
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
@@ -7038,23 +7167,10 @@ pub(crate) async fn click_set(
     let target_proj = target_project(&state.pool, target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => {
-            let candidates = super::project_routing::readable_candidates(
-                state,
-                active.actor_id,
-                active.org_id,
-                None,
-            )
-            .await?;
-            if candidates.iter().any(|c| c.id == active.home_project_id) {
-                active.home_project_id
-            } else if let Some(default_id) = install.project_id
-                && candidates.iter().any(|c| c.id == default_id)
-            {
-                default_id
-            } else if let Some(first) = candidates.first() {
-                first.id
-            } else {
+        None => match untargeted_project(state, install, &message, &active).await? {
+            Untargeted::Project(project) => project,
+            Untargeted::Asked => return Ok(true),
+            Untargeted::NoAccess => {
                 if message.direct {
                     close_and_redact_dm_set(
                         state,
@@ -7074,7 +7190,7 @@ pub(crate) async fn click_set(
                 .await?;
                 return Ok(true);
             }
-        }
+        },
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
@@ -7727,7 +7843,10 @@ async fn write_slack(
         SlackWrite::Switch(false) => (false, Some("none".to_owned())),
         SlackWrite::Switch(true) => {
             // On from Home only saves Balanced; a saved All or Balanced stays.
-            (true, (current.as_deref() == Some("none")).then(|| "balanced".to_owned()))
+            (
+                true,
+                (current.as_deref() == Some("none")).then(|| "balanced".to_owned()),
+            )
         }
     };
     sqlx::query("UPDATE chat_links SET dm_prompts=$2 WHERE install_id=$1 AND external_user_id=$3 AND revoked_at IS NULL")

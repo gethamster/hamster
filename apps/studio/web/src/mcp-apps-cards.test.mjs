@@ -6,7 +6,7 @@ import {
   cardMeta, cardProject, inProject, captureStoppedContext, followUpResult, hostShowsTitle, isChatGPTHost, isFullLayout, nextPollDelay, whyText, cardKind, expandsInPlace, isEntrypoint, pollStep, answerPath, answerOutcome, decideOutcome, hostRefused, toolCancelled, withStructuredContent,
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
-  changeAct, changeRows, changeStep, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
+  changeAct, changeRows, changeStep, proseParts, changesMerged, changesSaidMerged, THREAD_WORDS, threadActionPlan, threadNote, threadMeta,
   captureStudioUrl, settleChangeOutcome, mediaFromMeta, memberVideoUrl, pictureSource, previewToLoad,
   connectCall, connectContext, connectOutcome,
   messageReplyPath, questionCard, questionAnswerPath, questionAnswerOutcome, incidentCard,
@@ -33,6 +33,17 @@ test("on the old tool list, show_message still draws the message card when its r
   assert.equal(card.kind, "message", JSON.stringify(card));
   assert.equal(card.body, "Ship it?");
   assert.equal(card.yourState, "pending");
+});
+
+test("a sender's access request settled by its grant reads Access given, not Got it", () => {
+  const to = [
+    { memberId: "b", name: "Bo", state: "acknowledged", respondedAt: null, accessGiven: true },
+    { memberId: "c", name: "Cy", state: "acknowledged", respondedAt: null, connectionId: "k" },
+  ];
+  const result = ok({ kind: "message", messageId: "m1", from: { memberId: "a", name: "Ana" }, to, body: "Can I approve?", replyTo: null, sentAt: "2026-11-04T00:00:00Z", yourState: "", replies: [], untrusted: ["from", "to", "body", "replies"] });
+  const card = cardModel("message", result);
+  assert.deepEqual(card.recipients.map(person => person.accessGiven), [true, false]);
+  assert.equal(CARD_WORDS.accessGiven, "Access given");
 });
 
 test("a cancelled capture stays cancelled in its card and model context", () => {
@@ -1272,4 +1283,14 @@ test("Incident card shapes severity, status, summary, impact, and linked thread"
     messageReplyPath({ messageId: "m-1" }, "op-9"),
     "messages/m-1?key=mcp-app:reply-op-9",
   );
+});
+
+test("a question keeps Studio's own links as links and leaves others as written", () => {
+  const question = "Choose a branch in [the project's Source settings](https://acme.example/#settings/projects/p/source), or read [this](https://evil.example/x).";
+  assert.deepEqual(proseParts(question, "https://acme.example/threads/t1"), [
+    { text: "Choose a branch in " },
+    { text: "the project's Source settings", href: "https://acme.example/#settings/projects/p/source" },
+    { text: ", or read [this](https://evil.example/x)." },
+  ]);
+  assert.deepEqual(proseParts("No links.", ""), [{ text: "No links." }]);
 });
