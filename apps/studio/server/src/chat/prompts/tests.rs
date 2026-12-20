@@ -6137,6 +6137,30 @@ fn question_preface_shows_chiefs_words_and_never_the_questions_internal_context(
     assert_eq!(question_preface(&context_only), None);
     let empty = json!({"preface": "   ", "inputRequests": {"req-1": {"prompt": "Proceed?"}}});
     assert_eq!(question_preface(&empty), None);
+    let restated = json!({
+        "preface": "Which project should this thread go into?",
+        "inputRequests": {
+            "req-1": {"prompt": "Which project should the \"fix X\" thread go into?"}
+        }
+    });
+    assert_eq!(question_preface(&restated), None);
+    let same_words = json!({
+        "preface": "  Which project should this thread go into?  ",
+        "inputRequests": {
+            "req-1": {"prompt": "Which project should this thread go into?"}
+        }
+    });
+    assert_eq!(question_preface(&same_words), None);
+    let with_facts = json!({
+        "preface": "Deploy finished on staging. Want a delivery thread for the follow-up?",
+        "inputRequests": {
+            "req-1": {"prompt": "Want a delivery thread for the follow-up?"}
+        }
+    });
+    assert_eq!(
+        question_preface(&with_facts).as_deref(),
+        Some("Deploy finished on staging. Want a delivery thread for the follow-up?")
+    );
 }
 
 #[tokio::test]

@@ -297,7 +297,7 @@ pub(crate) fn message(
     }
     if chat.is_some_and(|c| c["homeFallback"] == true) {
         entries.push(format!(
-            "{PREFIX} This Slack thread's home project is only a fallback because the message did not name a project. Answer questions from what you can read. Before you create a thread, start delivery, or write knowledge, ask which project this is for and wait for the answer. Do not write into the fallback project."
+            "{PREFIX} This Slack thread's home project is only a fallback because the message did not name a project. Answer questions from what you can read. Before you create a thread, start delivery, or write knowledge, ask which project this is for with a question and wait for the answer. Do not also write that question as your reply. Do not write into the fallback project."
         ));
     }
     entries
@@ -679,6 +679,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(entries[1].contains("home project is only a fallback"));
         assert!(entries[1].contains("ask which project"));
+        assert!(entries[1].contains("Do not also write that question as your reply"));
         assert!(entries[1].contains("Answer questions"));
         let named = json!({"place":"channel","speaker":"Edwin Chow","homeFallback":false});
         let entries = message("external_agent", Some("slack"), None, Some(&named));

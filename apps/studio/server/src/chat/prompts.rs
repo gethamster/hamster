@@ -7530,13 +7530,38 @@ pub(crate) enum Asked {
 
 /// The preface shown before an `input_required` question: what Chief wrote for the person
 /// before asking (`result["preface"]`). The question's own `context` is background for agents
-/// and is never shown to the person (`ask_question`'s definition).
+/// and is never shown to the person (`ask_question`'s definition). A preface that only
+/// restates the question is dropped, so Slack keeps the card and does not also post the
+/// same ask as a line of text.
 pub(crate) fn question_preface(result: &Value) -> Option<String> {
-    result["preface"]
+    let preface = result["preface"]
         .as_str()
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
+        .filter(|text| !text.is_empty())?;
+    if preface_restates_question(preface, result) {
+        return None;
+    }
+    Some(preface.to_owned())
+}
+
+/// Whether `preface` is only the question the card already asks.
+fn preface_restates_question(preface: &str, result: &Value) -> bool {
+    let flat_preface = flat(preface);
+    if let Some(requests) = result["inputRequests"].as_object() {
+        for request in requests.values() {
+            let asked = request["prompt"].as_str().unwrap_or_default();
+            if !asked.is_empty() && flat_preface.eq_ignore_ascii_case(&flat(asked)) {
+                return true;
+            }
+        }
+    }
+    // A lone question is the card's job. Extra facts before it stay as the preface.
+    let sentences: Vec<&str> = flat_preface
+        .split(['.', '!', '?'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    sentences.len() == 1 && flat_preface.ends_with('?')
 }
 
 /// Asks the question of an ask that started in a chat thread there, and records it as a prompt
