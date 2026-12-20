@@ -628,7 +628,9 @@ CREATE TABLE public.agent_conversations (
     title_source text,
     started_by text DEFAULT 'studio'::text NOT NULL,
     started_client text,
-    coding_agent text
+    coding_agent text,
+    continuing_operation text,
+    continuing_until timestamp with time zone
 );
 
 --
