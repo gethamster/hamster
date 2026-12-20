@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spokenBy } from "./chief-speaker.mjs";
+import { spokenBy, unrecorded } from "./chief-speaker.mjs";
 
 const said = [
   { text: "Edwin Chow: Can you check the deploy?", speaker: "Edwin Chow", own: false },
@@ -26,4 +26,11 @@ test("typing someone else's name never shows the message as theirs", () => {
 test("a message with no record is shown as it is", () => {
   assert.deepEqual(spokenBy("Max Tuzzolino: hi", said), { words: "Max Tuzzolino: hi" });
   assert.deepEqual(spokenBy("Note: keep this", []), { words: "Note: keep this" });
+});
+
+test("a message sent after the record was read is reported, so the page reads it again", () => {
+  const sent = "Edwin Chow: sent after the page opened";
+  assert.deepEqual(unrecorded(["Edwin Chow: Can you check the deploy?", sent, sent], said), [sent]);
+  assert.deepEqual(unrecorded(["Max Tuzzolino: Which threads are open?"], said), []);
+  assert.deepEqual(unrecorded([], said), []);
 });

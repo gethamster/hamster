@@ -18,3 +18,16 @@ export function spokenBy(text, said) {
   if (record.own) return { speaker: "You", words };
   return name ? { speaker: name, words } : { words: text };
 }
+
+/**
+ * The messages with no sender record yet, each once: one sent after the page read the record
+ * (by a teammate, or from a chat thread) shows under its sender only after the page reads the
+ * record again.
+ * @param {readonly string[]} texts
+ * @param {readonly Said[]} said
+ * @returns {string[]}
+ */
+export function unrecorded(texts, said) {
+  const recorded = new Set(said.map(entry => entry.text));
+  return [...new Set(texts.filter(text => !recorded.has(text)))];
+}

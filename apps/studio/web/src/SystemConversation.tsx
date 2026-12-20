@@ -20,7 +20,7 @@ import { canApplyConversationResponse, evictCachedConversationSnapshot, readCach
 import { useChiefProgressLabel } from "./chief/chief-progress";
 import { createChiefStreamRecovery } from "./chief/chief-stream-recovery.mjs";
 import { starterLabel } from "./chief-search.mjs";
-import { spokenBy } from "./chief-speaker.mjs";
+import { spokenBy,unrecorded } from "./chief-speaker.mjs";
 type Said={text:string;speaker?:string|null;own?:boolean};
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -98,10 +98,26 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [postsToSlack,setPostsToSlack]=useState(()=>initialSnapshot?.postsToSlackThread===true);
   // A reader reads someone else's conversation: its messages are the starter's, not "You".
   const [starterName,setStarterName]=useState(()=>initialSnapshot?.starterName||"");
-  // The names a message may start with (`Name: words`, from a chat app), shown as its sender.
+  // Studio's record of who sent each message (`Name: words` from a chat thread or a teammate).
   const [said,setSaid]=useState<Said[]>(()=>initialSnapshot?.said||[]);
   const [cachedTitle,setCachedTitle]=useState(()=>initialSnapshot?.title||"");
   const {messages,threadAnchors,orphanThreadAnchors,mediaAnchors,orphanMediaAnchors,inlineCard,previousInlineCards}=projection;
+  // A shared conversation's message sent after the page read the sender record (a teammate's,
+  // or one typed in the chat thread) would show under the starter: read the record again, once
+  // for each such set of messages.
+  const saidRead=useRef("");
+  const missingSaid=participant||postsToSlack?unrecorded(messages.filter(message=>message.role==="user").map(message=>message.text),said):[];
+  const missingSaidKey=missingSaid.length?`${conversationId}\u0000${missingSaid.join("\u0000")}`:"";
+  useEffect(()=>{
+    if(!active||!conversationId||!missingSaidKey||saidRead.current===missingSaidKey)return;
+    const abort=new AbortController();const id=conversationId;
+    const timer=setTimeout(()=>{
+      request<Conversation>(`/api/v1/conversations/${encodeURIComponent(id)}`,{signal:abort.signal})
+        .then(conversation=>{saidRead.current=missingSaidKey;if(conversationIdRef.current===id)setSaid(conversation.said||[]);})
+        .catch(()=>{if(!abort.signal.aborted)saidRead.current=missingSaidKey;});
+    },400);
+    return ()=>{clearTimeout(timer);abort.abort();};
+  },[active,conversationId,missingSaidKey]);
   const chiefMedia=(items:ChiefMedia[]|undefined)=>{
     if(!items?.length)return null;
     return <MediaCard bare card={{
