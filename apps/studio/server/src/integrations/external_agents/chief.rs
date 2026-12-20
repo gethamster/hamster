@@ -433,22 +433,72 @@ fn received_ids(events: &[Value]) -> Vec<&str> {
     ids
 }
 
-/// How long a follow-up's start holds its conversation when its holder never releases it (a
-/// stopped Studio). Longer than a start's own confirmation wait, so a live start keeps it.
-const CONTINUING_LEASE_SECONDS: i32 = 90;
+/// How long a follow-up's hold lasts without renewal. Its holder renews it every third of
+/// this while the start runs (`Continuing`), so a slow start keeps it and a stopped Studio's
+/// hold ends within this long.
+static CONTINUING_LEASE_SECONDS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(90);
+
+/// Shortens the lease for a test of its renewal and expiry.
+#[cfg(test)]
+pub(crate) fn set_continuing_lease_for_test(seconds: u32) {
+    CONTINUING_LEASE_SECONDS.store(seconds, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn continuing_lease() -> f64 {
+    f64::from(CONTINUING_LEASE_SECONDS.load(std::sync::atomic::Ordering::SeqCst))
+}
 
 /// A follow-up's hold on its conversation from its idle check until its message is recorded.
 /// Two follow-ups with different keys (a new Slack DM and a reply in an older root, or two MCP
-/// calls) would otherwise both read "finished" and both start a turn. Dropping it releases the
-/// hold in the background, so the release never delays the turn.
-pub(super) struct Continuing {
+/// calls) would otherwise both read "finished" and both start a turn. While held it renews its
+/// lease in the background; dropping it stops the renewal and releases the hold in the
+/// background, so neither ever delays the turn.
+pub(crate) struct Continuing {
     pool: sqlx::PgPool,
     conversation: Uuid,
     token: String,
+    renewal: tokio::task::JoinHandle<()>,
+}
+
+impl Continuing {
+    /// Keeps a hold this caller has just taken (`token` in `continuing_operation`).
+    pub(crate) fn kept(pool: &sqlx::PgPool, conversation: Uuid, token: String) -> Self {
+        let renewal = {
+            let pool = pool.clone();
+            let token = token.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_secs_f64(continuing_lease() / 3.0)).await;
+                    match sqlx::query("UPDATE agent_conversations SET continuing_until=now()+make_interval(secs=>$3) WHERE id=$1 AND continuing_operation=$2")
+                        .bind(conversation)
+                        .bind(&token)
+                        .bind(continuing_lease())
+                        .execute(&pool)
+                        .await
+                    {
+                        Ok(done) if done.rows_affected() == 1 => {}
+                        // Another follow-up took over after this one's delivery was recorded.
+                        Ok(_) => return,
+                        Err(error) => {
+                            tracing::warn!(%error, %conversation, "follow-up hold not renewed; it may expire");
+                        }
+                    }
+                }
+            })
+        };
+        Self {
+            pool: pool.clone(),
+            conversation,
+            token,
+            renewal,
+        }
+    }
 }
 
 impl Drop for Continuing {
     fn drop(&mut self) {
+        self.renewal.abort();
         let pool = self.pool.clone();
         let conversation = self.conversation;
         let token = std::mem::take(&mut self.token);
@@ -456,14 +506,15 @@ impl Drop for Continuing {
             return;
         };
         runtime.spawn(async move {
-            // The lease ends on its own; a failed release only delays the next follow-up.
+            // The lease ends on its own; until then a follow-up hears that the conversation is
+            // busy or recovering (`continuation`).
             if let Err(error) = sqlx::query("UPDATE agent_conversations SET continuing_operation=NULL,continuing_until=NULL WHERE id=$1 AND continuing_operation=$2")
                 .bind(conversation)
                 .bind(&token)
                 .execute(&pool)
                 .await
             {
-                tracing::debug!(%error, %conversation, "follow-up hold not released; it expires");
+                tracing::warn!(%error, %conversation, "follow-up hold not released; it expires");
             }
         });
     }
@@ -500,18 +551,17 @@ async fn continuation(
     .bind(send)
     .bind(id)
     .bind(&token)
-    .bind(f64::from(CONTINUING_LEASE_SECONDS))
+    .bind(continuing_lease())
     .fetch_one(&state.pool)
     .await?;
-    let hold = claimed.then(|| Continuing {
-        pool: state.pool.clone(),
-        conversation: id,
-        token,
-    });
+    // A second call with the same key also passes here (`continuing_operation=$5`). Its send
+    // then meets the first one's reservation in `operations::begin`, which refuses a lease
+    // still being dispatched, or returns the finished receipt: the message is delivered once.
+    let hold = claimed.then(|| Continuing::kept(&state.pool, id, token));
     if !retried {
         if hold.is_none() {
             return Err(AppError::Conflict(
-                r#"Another follow-up to that conversation is starting. Wait for it (read discovery/<invocationId>) before continuing its conversation."#.into(),
+                r#"That conversation is starting another follow-up, or recovering from one that did not finish. Wait for it (read discovery/<invocationId>) and continue in a minute."#.into(),
             ));
         }
         if liveness::deliveries(state, id).await?.unconfirmed() {

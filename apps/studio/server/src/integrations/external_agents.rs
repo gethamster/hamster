@@ -902,6 +902,8 @@ pub(crate) mod decisions;
 pub(crate) mod features;
 #[cfg(test)]
 pub(crate) use chief::studio_ask;
+#[cfg(test)]
+pub(crate) use chief::{Continuing, set_continuing_lease_for_test};
 pub(crate) use chief::{
     ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED, cancel_ask,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,

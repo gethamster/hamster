@@ -10527,6 +10527,103 @@ pub(in crate::chat) mod tests {
                     .await?;
                 start("chat:expired", "1700.6", None).await?;
                 assert_eq!(harness.messages.lock().unwrap().len(), 4);
+                settle();
+                // A slow start renews its short lease while it is held, so the hold outlives
+                // the lease, and releases it when it ends.
+                crate::integrations::external_agents::set_continuing_lease_for_test(1);
+                let token = format!("{}:slow-start", grant.actor_id);
+                sqlx::query("UPDATE agent_conversations SET continuing_operation=$2,continuing_until=now()+interval '1 second' WHERE id=$1")
+                    .bind(id)
+                    .bind(&token)
+                    .execute(&pool)
+                    .await?;
+                let held =
+                    crate::integrations::external_agents::Continuing::kept(&pool, id, token.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                let renewed: bool = sqlx::query_scalar("SELECT continuing_until>now() AND continuing_operation=$2 FROM agent_conversations WHERE id=$1")
+                    .bind(id)
+                    .bind(&token)
+                    .fetch_one(&pool)
+                    .await?;
+                assert!(renewed, "the hold outlives its one-second lease while held");
+                assert!(matches!(
+                    start("chat:during", "1700.7", None).await,
+                    Err(super::AppError::Conflict(_))
+                ));
+                assert_eq!(harness.messages.lock().unwrap().len(), 4);
+                drop(held);
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while sqlx::query_scalar::<_, bool>("SELECT continuing_operation IS NOT NULL FROM agent_conversations WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(&pool)
+                        .await?
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    Ok::<_, sqlx::Error>(())
+                })
+                .await??;
+                start("chat:after", "1700.8", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 5);
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_slack_dm_redelivery_after_accept_keeps_one_turn() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let api = coalesce_slack_api(Default::default());
+            super::slack_fixture::with_linked_member("dm_redeliver", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, project, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+                let enqueue = |id: &'static str, ts: &str, text: &str| {
+                    let event = dm_event(id, "U_MEMBER", "D_TEST", ts, None, text);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(id).bind(event).execute(&pool)
+                };
+                let sent = || harness.messages.lock().unwrap().len();
+                enqueue("offer", "1700.1", "Offer to repeat a station name").await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+                let earlier: Uuid = sqlx::query_scalar("SELECT invocation_id FROM chat_asks WHERE last_event_id='offer'")
+                    .fetch_one(&pool).await?;
+                // The worker stops after Chief accepts the follow-up and before its ask row is
+                // written: here the insert fails, as a stopped worker never makes it.
+                sqlx::raw_sql(
+                    "CREATE FUNCTION stop_before_ask() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'worker stopped'; END $$;
+                     CREATE TRIGGER stop_before_ask BEFORE INSERT ON chat_asks FOR EACH ROW EXECUTE FUNCTION stop_before_ask();",
+                )
+                .execute(&pool)
+                .await?;
+                enqueue("yes", "1700.2", "yes").await?;
+                let _ = super::next_event(&state).await;
+                assert_eq!(sent(), 2, "Chief accepted the follow-up once");
+                let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_asks WHERE last_event_id='yes'")
+                    .fetch_one(&pool).await?;
+                assert_eq!(rows, 0);
+                let pending: String = sqlx::query_scalar("SELECT state FROM chat_events WHERE event_id='yes'")
+                    .fetch_one(&pool).await?;
+                assert_ne!(pending, "done", "the event stays for a retry");
+                // The same event again, with the same key: the start reads as a retry, sends
+                // nothing new and the ask row is written once.
+                sqlx::raw_sql("DROP TRIGGER stop_before_ask ON chat_asks; DROP FUNCTION stop_before_ask();")
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE event_id='yes'")
+                    .execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+                assert_eq!(sent(), 2, "the redelivered event is not a second turn");
+                let asks: Vec<Uuid> = sqlx::query_scalar("SELECT invocation_id FROM chat_asks WHERE last_event_id='yes'")
+                    .fetch_all(&pool).await?;
+                assert_eq!(asks, vec![earlier], "one ask row, on the continued conversation");
+                finish_open_asks(&state, &harness).await?;
+                let state_now: String = sqlx::query_scalar("SELECT state FROM chat_asks WHERE last_event_id='yes'")
+                    .fetch_one(&pool).await?;
+                assert_eq!(state_now, "answered");
                 Ok(())
             })
             .await
