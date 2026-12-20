@@ -490,28 +490,63 @@ async fn native_context(
         claims.organization_id,
     )
     .await?;
-    state
-        .authz
-        .check(claims.actor_id, claims.organization_id, id, "comment")
-        .await?;
     let resource = row
         .get::<Option<Uuid>, _>("thread_id")
         .or(row.get::<Option<Uuid>, _>("project_id"));
-    if let Some(resource) = resource {
+    // A participant's turn in someone else's Chief conversation (`readers`) acts as them: one
+    // participant check (their project access and the cached Slack thread membership),
+    // whatever the conversation's length or its number of participants, then their own
+    // context, not narrowed to the starter's.
+    let participant = participant_turn(state, claims, &row).await?;
+    // A call signed as the starter in a turn a participant sent comes from an agent that does
+    // not act as the speaker: refuse it (`conversations::turns`).
+    if !participant
+        && row.get::<Option<Uuid>, _>("thread_id").is_none()
+        && claims.actor_id == row.get::<Uuid, _>("creator_id")
+    {
+        crate::integrations::conversations::turns::refuse_starter_call_in_participant_turn(
+            state,
+            claims.organization_id,
+            id,
+            claims.actor_id,
+            claims.turn_id.as_deref(),
+        )
+        .await?;
+    }
+    if !participant {
         state
             .authz
-            .check(claims.actor_id, claims.organization_id, resource, "read")
+            .check(claims.actor_id, claims.organization_id, id, "comment")
             .await?;
+        if let Some(resource) = resource {
+            state
+                .authz
+                .check(claims.actor_id, claims.organization_id, resource, "read")
+                .await?;
+        }
     }
     // Context is disclosed to this conversation's readers, not everyone who
     // can read its project. Keep the project/thread as the work scope.
-    let mut context =
-        browser_context(state, claims.actor_id, claims.organization_id, Some(id)).await?;
+    let mut context = browser_context(
+        state,
+        claims.actor_id,
+        claims.organization_id,
+        (!participant).then_some(id),
+    )
+    .await?;
     context.resource_id = resource;
     context.conversation_id = Some(id);
     context.project_id = row.get("project_id");
     context.initiating_actor_id = row.get("creator_id");
     context.external_grant_id = claims.external_grant_id;
+    if participant {
+        // The session, its history and the Slack thread it answers in are the starter's (a
+        // Chief conversation is private to them) and the channel's, so a participant's turn
+        // reads only what the starter may read too, and the channel's audience below.
+        context.audience.push(context.initiating_actor_id);
+        context.audience.sort_unstable();
+        context.audience.dedup();
+    }
     chat_audience(state, &mut context, id).await?;
     // System has two agents, Chief and a thread's delivery agent, and neither starts child
     // sessions. A claim that names another agent or a parent session is refused.
@@ -536,6 +571,69 @@ async fn native_context(
             .to_vec();
     }
     Ok(context)
+}
+
+/// The context a tool call of `actor`'s turn in `conversation` acts with, as the agent's
+/// signed call reaches it.
+#[cfg(test)]
+pub(crate) async fn turn_context(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    actor: Uuid,
+) -> AppResult<ExecutionContext> {
+    turn_context_in(state, org, conversation, actor, None).await
+}
+
+/// [`turn_context`] for a call the agent signs with its turn `turn`.
+#[cfg(test)]
+pub(crate) async fn turn_context_in(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    actor: Uuid,
+    turn: Option<&str>,
+) -> AppResult<ExecutionContext> {
+    let claims = Claims {
+        organization_id: org,
+        conversation_id: conversation,
+        actor_id: actor,
+        session_id: "turn".into(),
+        turn_id: turn.map(str::to_owned),
+        external_grant_id: None,
+        root_session_id: None,
+        parent_session_id: None,
+        parent_call_id: None,
+        specialist: None,
+    };
+    native_context(state, &claims, true, None).await
+}
+
+/// Whether this call is a participant's turn in a Chief conversation someone else started,
+/// and they may take it (`readers::steers`): `Ok(false)` for the starter or a team thread
+/// conversation, which keep their grant checks; a refused participant is `Forbidden`.
+async fn participant_turn(
+    state: &AppState,
+    claims: &Claims,
+    row: &sqlx::postgres::PgRow,
+) -> AppResult<bool> {
+    if claims.actor_id == row.get::<Uuid, _>("creator_id")
+        || row.get::<Option<Uuid>, _>("thread_id").is_some()
+    {
+        return Ok(false);
+    }
+    match crate::integrations::conversations::readers::steers(
+        state,
+        claims.actor_id,
+        claims.organization_id,
+        claims.conversation_id,
+        row.get("project_id"),
+    )
+    .await?
+    {
+        Ok(()) => Ok(true),
+        Err(_) => Err(AppError::Forbidden),
+    }
 }
 
 /// An ask started from a shared chat conversation reads only what everyone there may read

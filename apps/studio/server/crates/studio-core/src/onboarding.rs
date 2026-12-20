@@ -96,6 +96,7 @@ pub fn classify_error(error: &crate::error::AppError) -> (&'static str, &'static
         AppError::InvitationLinkDead => ("rejected", "invitation_link_dead"),
         AppError::InvitationOtherAccount => ("rejected", "invitation_other_account"),
         AppError::ModelRefusal(_) => ("rejected", "model_refusal"),
+        AppError::SpeakerUnsupported => ("rejected", "starter_only_until_chief_updates"),
         AppError::BinderWaiting(_) => ("rejected", "binder_waiting"),
         AppError::AgentSessionEnded | AppError::AnswerSessionEnded => ("rejected", "session_ended"),
         AppError::TooMany(_) => ("rejected", "rate_limited"),

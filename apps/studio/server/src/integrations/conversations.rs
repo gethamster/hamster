@@ -36,10 +36,12 @@ pub(crate) mod reader_tool;
 pub(crate) mod readers;
 #[cfg(test)]
 mod readers_smoke;
+mod speaker;
 pub(crate) mod summary;
 #[cfg(test)]
 mod summary_smoke;
 pub mod transcripts;
+pub(crate) mod turns;
 #[cfg(test)]
 mod workspace_reads_smoke;
 
@@ -178,6 +180,8 @@ struct StreamQuery {
 pub struct Conversation {
     pub id: Uuid,
     pub org: Uuid,
+    /// The member who started it; the agent session is theirs.
+    pub creator: Uuid,
     pub thread: Option<Uuid>,
     pub project: Option<Uuid>,
     pub session: Option<String>,
@@ -193,17 +197,35 @@ pub struct Conversation {
     pub dream_run: Option<&'static str>,
     /// Present for minion-placed work: route and sign for its current generation.
     pub minion: Option<crate::team_work::minion::Route>,
-    /// Opened by a member who did not start this Chief conversation ([`readers`]): they may
-    /// read it only.
+    /// Opened by a member who did not start this Chief conversation ([`readers`]).
     pub reader: bool,
+    /// A reader who takes part in its Slack thread, so may also send turns in it
+    /// ([`readers::steers`]); a member the starter added only reads it.
+    pub steers: bool,
 }
 impl Conversation {
+    /// Whom the agent's session belongs to when `sender` sends a turn: the starter of a
+    /// Chief conversation, whoever sends in it (a participant's turn also carries them as
+    /// its signed speaker); the sender in a thread conversation. The agent namespaces each
+    /// delivery by it.
+    pub(crate) fn session_actor(&self, sender: Uuid) -> Uuid {
+        if self.thread.is_none() {
+            self.creator
+        } else {
+            sender
+        }
+    }
+
     fn projection(&self) -> Value {
         let scope = match self.thread {
             None => Some("personal"),
             _ => None,
         };
-        json!({"id":self.id,"orgId":self.org,"threadId":self.thread,"projectId":self.project,"scope":scope,"agentSessionId":self.session,"applicationId":self.application_id,"applicationRevision":self.application_revision,"access":if self.reader { "read" } else { "owner" }})
+        json!({"id":self.id,"orgId":self.org,"threadId":self.thread,"projectId":self.project,"scope":scope,"agentSessionId":self.session,"applicationId":self.application_id,"applicationRevision":self.application_revision,"access":match (self.reader, self.steers) {
+            (false, _) => "owner",
+            (true, true) => "participant",
+            (true, false) => "reader",
+        }})
     }
 }
 pub async fn load(
@@ -262,16 +284,26 @@ pub(crate) async fn authorized(
     let thread: Option<Uuid> = row.get("thread_id");
     // Chief belongs to its user. Team participation belongs to thread conversations. One
     // started in a shared Slack conversation, or shared by its starter, its other members
-    // may read (`readers`); only the starter acts in it.
+    // may read and message (`readers`): each message is a turn that acts with its sender's
+    // own permissions. Stopping it and its other actions stay the starter's.
     let reader = (thread.is_none() || thread == Some(org)) && creator != actor;
+    let mut steers = false;
     if reader {
-        if action != "read" || thread == Some(org) {
+        if !matches!(action, "read" | "comment") || thread == Some(org) {
             return Err(AppError::Forbidden);
         }
-        if readers::access(state, actor, org, id, row.get("project_id"))
+        // Anyone who may open it reads it; only a member of its Slack thread, whose
+        // messages carry their name, sends turns in it. A member the starter added reads.
+        let project = row.get("project_id");
+        steers = readers::steers(state, actor, org, id, project)
             .await?
-            .is_err()
-        {
+            .is_ok();
+        let allowed = steers
+            || (action == "read"
+                && readers::access(state, actor, org, id, project)
+                    .await?
+                    .is_ok());
+        if !allowed {
             return Err(AppError::Forbidden);
         }
     }
@@ -285,7 +317,7 @@ pub(crate) async fn authorized(
     {
         return Err(AppError::Forbidden);
     }
-    // A reader holds no grant on the private conversation: `readers::access` stood in for it.
+    // A reader holds no grant on the private conversation: `readers` stood in for it.
     if !reader {
         state.authz.check(actor, org, id, action).await?;
     }
@@ -369,6 +401,7 @@ pub(crate) async fn authorized(
     Ok(Conversation {
         id,
         org,
+        creator,
         thread: thread.filter(|thread| *thread != org),
         project: row.get("project_id"),
         session: row.get("harness_session_id"),
@@ -385,6 +418,7 @@ pub(crate) async fn authorized(
         ),
         minion: None,
         reader,
+        steers,
     })
 }
 
@@ -703,6 +737,32 @@ async fn ensure_internal(
     tx.commit().await?;
     Ok(id)
 }
+/// The sender's name when the Chief conversation `id` came from a Slack channel thread
+/// whose app is still connected (`readers`); `None` for any other conversation.
+pub(crate) async fn from_slack_thread(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT u.name FROM chat_ask_origins o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL JOIN users u ON u.id=$2 WHERE o.agent_conversation_id=$1 AND o.continued_elsewhere_at IS NULL AND btrim(u.name)<>''",
+    )
+    .bind(id)
+    .bind(actor)
+    .fetch_optional(&state.pool)
+    .await?)
+}
+
+async fn starter(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND creator_id=$2)",
+    )
+    .bind(id)
+    .bind(actor)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
 async fn message(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -711,16 +771,51 @@ async fn message(
     Json(input): Json<Message>,
 ) -> AppResult<Response> {
     let started = std::time::Instant::now();
-    // A message typed in Hamster makes a Slack-started conversation more than the Slack
-    // conversation: the channel's members no longer open it by being there (`readers`).
-    readers::record_continued_elsewhere(&state.pool, id, user.user_id).await?;
-    let result = if admission::requested(&headers) {
-        admission::accept(&state, user.user_id, id, &input).await
-    } else {
-        send(&state, user.user_id, id, &input.operation_id, &input.text)
-            .await
-            .map(|value| Json(value).into_response())
+    // A conversation from a Slack channel thread stays that thread's: a message typed here
+    // reaches Chief as `Name: words`, as one sent there does, and the answer goes back to
+    // the thread too (`chat::worker::follow_hamster_turn`).
+    let slack = from_slack_thread(&state, user.user_id, id).await?;
+    let (text, chat) = match &slack {
+        Some(speaker) => (
+            crate::chat::addressee::said(speaker, &input.text, &[]),
+            Some(json!({"place":"hamster","speaker":speaker})),
+        ),
+        None => (input.text.clone(), None),
     };
+    let input = Message {
+        operation_id: input.operation_id,
+        text,
+    };
+    // A participant's turn is sent at once (`send`); browser admission queues only the
+    // starter's own messages.
+    let participant = slack.is_some() && !starter(&state, user.user_id, id).await?;
+    let result = if admission::requested(&headers) && !participant {
+        admission::accept(&state, user.user_id, id, &input, chat.as_ref()).await
+    } else {
+        send_scoped(
+            &state,
+            user.user_id,
+            id,
+            &input.operation_id,
+            &input.text,
+            &[],
+            &[],
+            None,
+            MessageOrigin::Ordinary("human"),
+            chat.as_ref(),
+        )
+        .await
+        .map(|value| Json(value).into_response())
+    };
+    // The message is already with Chief: a failure to follow its answer into the Slack
+    // thread is logged, never reported as a failed send.
+    if slack.is_some()
+        && result.is_ok()
+        && let Err(error) =
+            crate::chat::worker::follow_hamster_turn(&state, id, &input.operation_id).await
+    {
+        tracing::warn!(%error, conversation = %id, operation = %input.operation_id, "the answer to a Hamster message will not post in its Slack thread");
+    }
     if crate::tenant_activity::admitted(&result) {
         let state = state.clone();
         let actor = user.user_id;
@@ -1177,6 +1272,31 @@ async fn send_upstream(
     let (mut restored, mut rerouted) = (false, false);
     let mut backoff = wait.map(Backoff::start);
     loop {
+        // A participant's turn goes only to an agent that acts on it as them (`speaker`),
+        // asked again for each attempt: a restored session or a new route may reach another
+        // agent. An agent that does not answer yet is waited for like an unreached delivery.
+        if conversation.reader {
+            match speaker::ensure(
+                &state.pool,
+                &Clients::configured(conversation.org)?,
+                &conversation,
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(AppError::AgentUnreachable) => {
+                    let waited = match backoff.as_mut() {
+                        Some(backoff) => backoff.pause().await,
+                        None => false,
+                    };
+                    if !waited {
+                        return Err(AppError::AgentUnreachable);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let attempt = send_upstream_once(
             state,
             actor,
@@ -1381,10 +1501,14 @@ async fn send_upstream_once(
         .bind(format!("agent-send:{}", conversation.id))
         .execute(&mut *tx)
         .await?;
-    state
-        .authz
-        .check(actor, conversation.org, conversation.id, "comment")
-        .await?;
+    // A participant holds no grant to recheck: their one participant check for this turn ran
+    // as the conversation was opened for it (`authorized`, `readers`).
+    if !conversation.reader {
+        state
+            .authz
+            .check(actor, conversation.org, conversation.id, "comment")
+            .await?;
+    }
     if let Some(provenance) = provenance {
         let source = provenance["sourceId"]
             .as_str()
@@ -1568,7 +1692,7 @@ async fn send_upstream_once(
     } else {
         None
     };
-    let chat: Option<Value> = if chat_client.is_some() {
+    let chat: Option<Value> = if chat_client.is_some() || source_kind == "human" {
         sqlx::query_scalar("SELECT request->'chat' FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4 AND action='agent_message'")
             .bind(conversation.org)
             .bind(actor)
@@ -1876,15 +2000,41 @@ async fn history_from(
     if conversation.reader {
         projection["starterName"] = json!(starter.filter(|n| !n.trim().is_empty()));
     }
-    // The names a message here may start with (`Name: words`, as a chat app sends a person's
-    // words): its starter and everyone who sent a message, so the page shows each under them.
-    let speakers: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT u.name FROM users u WHERE btrim(u.name)<>'' AND (u.id=(SELECT creator_id FROM agent_conversations WHERE id=$1) OR u.id IN (SELECT b.actor_id FROM backend_operations b WHERE b.resource_id=$1 AND b.action='agent_message'))",
+    // A conversation from a Slack channel thread stays that thread's: Chief's answers to
+    // messages typed here post there too, so the page says so beside the composer.
+    let posts_to_slack: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_ask_origins o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL WHERE o.agent_conversation_id=$1 AND o.continued_elsewhere_at IS NULL)",
     )
+    .bind(id)
+    .fetch_one(&state.pool)
+    .await?;
+    projection["postsToSlackThread"] = json!(posts_to_slack);
+    // Who sent each message, from Studio's own record of the sender (the turn it signed),
+    // never from the message's words: a message here may read `Name: words`, as a chat app
+    // sends a person's words, and the page shows it under its recorded sender only. The most
+    // recent 500, which covers every message a page shows. Only messages sent on to Chief:
+    // a refused or withdrawn one stays its sender's.
+    let said: Vec<(Option<String>, Option<String>, Uuid)> = sqlx::query_as(
+        "SELECT b.request->>'text',u.name,b.actor_id FROM backend_operations b LEFT JOIN users u ON u.id=b.actor_id WHERE b.org_id=$1 AND b.resource_id=$2 AND b.action='agent_message' AND b.state IN ('dispatching','unknown','complete') ORDER BY b.updated_at DESC LIMIT 500",
+    )
+    .bind(conversation.org)
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
-    projection["speakers"] = json!(speakers);
+    projection["said"] = json!(
+        said.into_iter()
+            .rev()
+            .filter_map(|(text, name, sender)| {
+                Some(json!({
+                    "text": text?,
+                    "speaker": name
+                        .map(|n| host_context::speaker_name(&n))
+                        .filter(|n| !n.is_empty()),
+                    "own": sender == actor,
+                }))
+            })
+            .collect::<Vec<_>>()
+    );
     projection["events"] = json!(page.events);
     projection["pendingMessages"] = json!(admission::pending(state, conversation, actor).await?);
     // Older stored events remain; fetch them with `?before=` (never from the harness).

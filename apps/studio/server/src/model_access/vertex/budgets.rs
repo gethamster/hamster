@@ -17,18 +17,24 @@ pub(super) async fn policy(
         (&owned_scope.0, &owned_scope.1)
     };
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
+    let participant = crate::integrations::conversations::readers::model_participant(
+        scoped,
+        context.actor_id,
+        context.organization_id,
+        conversation,
+    )
+    .await?;
     let mut tx = state.pool.begin().await?;
     super::super::admission_pool::bound_waits(&mut tx).await?;
-    scoped
-        .authz
-        .check_in_tx(
-            &mut tx,
-            context.actor_id,
-            context.organization_id,
-            conversation,
-            "comment",
-        )
-        .await?;
+    crate::integrations::conversations::readers::may_use_models(
+        scoped,
+        &mut tx,
+        context.actor_id,
+        context.organization_id,
+        conversation,
+        participant,
+    )
+    .await?;
     let connection = selected(scoped, &mut tx, cfg, context.organization_id).await?;
     let policy = permits::platform_policy(
         &mut tx,

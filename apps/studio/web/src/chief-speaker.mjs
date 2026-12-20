@@ -1,18 +1,33 @@
 /**
- * A message a chat app sent into a shared Chief conversation reads `Name: their words`. The page
- * shows it under the person's name with only their words: `speakers` are the names the
- * conversation's messages may start with (its starter and everyone who sent one), and a message
- * from `ownName` reads as "You". Text that starts with no such name is shown as it is.
+ * Who sent a message in a shared Chief conversation, from Studio's record of each message's
+ * sender (`said`, in the order sent), never from the message's own words. A message sent from a
+ * chat thread reads `Name: their words`; the page shows it under its recorded sender with only
+ * their words, and the viewer's own as "You". A message with no record, or words that name
+ * someone other than its recorded sender, is shown as it is.
+ * @typedef {{ text: string, speaker?: string | null, own?: boolean }} Said
  * @param {string} text
- * @param {readonly string[]} speakers
- * @param {string | undefined} ownName
+ * @param {readonly Said[]} said
  * @returns {{ speaker?: string, words: string }}
  */
-export function spokenBy(text, speakers, ownName) {
-  const longestFirst = [...speakers].filter(name => name.trim()).sort((a, b) => b.length - a.length);
-  for (const name of longestFirst) {
-    const prefix = `${name}: `;
-    if (text.startsWith(prefix)) return { speaker: name === ownName ? "You" : name, words: text.slice(prefix.length) };
-  }
-  return { words: text };
+export function spokenBy(text, said) {
+  const record = [...said].reverse().find(entry => entry.text === text);
+  if (!record) return { words: text };
+  const name = record.speaker?.trim() || undefined;
+  const prefix = name ? `${name}: ` : undefined;
+  const words = prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
+  if (record.own) return { speaker: "You", words };
+  return name ? { speaker: name, words } : { words: text };
+}
+
+/**
+ * The messages with no sender record yet, each once: one sent after the page read the record
+ * (by a teammate, or from a chat thread) shows under its sender only after the page reads the
+ * record again.
+ * @param {readonly string[]} texts
+ * @param {readonly Said[]} said
+ * @returns {string[]}
+ */
+export function unrecorded(texts, said) {
+  const recorded = new Set(said.map(entry => entry.text));
+  return [...new Set(texts.filter(text => !recorded.has(text)))];
 }
