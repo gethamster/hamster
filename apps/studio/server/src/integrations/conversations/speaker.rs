@@ -56,6 +56,7 @@ pub(super) async fn ensure(clients: &Clients, conversation: &Conversation) -> Ap
             let speaks = probe(clients, conversation)
                 .await
                 .ok_or(AppError::AgentUnreachable)?;
+            tracing::info!(conversation = %conversation.id, generation = %key, speaks, "checked whether the conversation's agent acts on a turn as its sender");
             remember(key, speaks);
             speaks
         }
