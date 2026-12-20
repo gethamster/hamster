@@ -41,12 +41,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         unsafe { std::env::set_var(name, value) }
     }
     let app = router().with_state(state);
-    let installer = get(&app, "/api/v1/build-runners/install.rs", "").await;
+    let installer = get(&app, "/install.sh", "").await;
     assert_eq!(installer.status(), StatusCode::OK);
-    let expected = installer.headers()["x-content-sha384"].clone();
-    let source = axum::body::to_bytes(installer.into_body(), 2 * 1024 * 1024).await?;
-    assert_eq!(expected, hex::encode(Sha384::digest(&source)));
-    assert!(std::str::from_utf8(&source)?.contains("const SOURCE_SHA384:"));
+    let script = axum::body::to_bytes(installer.into_body(), 65536).await?;
+    let script = std::str::from_utf8(&script)?;
+    assert!(script.contains("-----BEGIN PUBLIC KEY-----"));
+    assert!(!script.contains("@RELEASE_KEYS@"));
     let rng = SystemRandom::new();
     let alg = &ECDSA_P384_SHA384_ASN1_SIGNING;
     let pk = EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();

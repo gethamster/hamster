@@ -27,6 +27,7 @@
     "apps/agent/extensions/secret-redact",
     "apps/agent/extensions/service-lifecycle",
     "apps/cli/runner",
+    "distribution/native/release-active-public-key.pem",
     "apps/studio",
     "dagger.json",
     "distribution/dependency-preparation",
