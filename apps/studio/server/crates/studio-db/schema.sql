@@ -973,6 +973,50 @@ CREATE TABLE public.build_connection_projects (
 );
 
 --
+-- Name: build_runner_projects; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_projects (
+    runner_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    allow_releases boolean DEFAULT false NOT NULL
+);
+
+--
+-- Name: build_runner_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_requests (
+    id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    label text NOT NULL,
+    platform text NOT NULL,
+    public_key bytea NOT NULL,
+    challenge bytea NOT NULL,
+    code text,
+    decision text,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
+    CONSTRAINT build_runner_requests_decision_check CHECK ((decision = ANY (ARRAY['approved'::text, 'denied'::text])))
+);
+
+--
+-- Name: build_runners; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runners (
+    id uuid NOT NULL,
+    tenant_id text NOT NULL,
+    public_key bytea NOT NULL,
+    label text NOT NULL,
+    platform text NOT NULL,
+    state text DEFAULT 'active'::text NOT NULL,
+    approved_by uuid NOT NULL,
+    approved_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    CONSTRAINT build_runners_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
+);
+
+--
 -- Name: business_units; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5451,6 +5495,34 @@ ALTER TABLE ONLY public.build_connection_projects
     ADD CONSTRAINT build_connection_projects_pkey PRIMARY KEY (connection_id, project_id);
 
 --
+-- Name: build_runner_projects build_runner_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_projects
+    ADD CONSTRAINT build_runner_projects_pkey PRIMARY KEY (runner_id, project_id);
+
+--
+-- Name: build_runner_requests build_runner_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_requests
+    ADD CONSTRAINT build_runner_requests_pkey PRIMARY KEY (id);
+
+--
+-- Name: build_runners build_runners_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runners
+    ADD CONSTRAINT build_runners_pkey PRIMARY KEY (id);
+
+--
+-- Name: build_runners build_runners_tenant_id_public_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runners
+    ADD CONSTRAINT build_runners_tenant_id_public_key_key UNIQUE (tenant_id, public_key);
+
+--
 -- Name: business_units business_units_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7961,6 +8033,12 @@ CREATE INDEX browser_sessions_expiry ON public.browser_sessions USING btree (exp
 CREATE INDEX browser_sessions_user ON public.browser_sessions USING btree (user_id);
 
 --
+-- Name: build_runner_requests_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX build_runner_requests_expiry ON public.build_runner_requests USING btree (expires_at);
+
+--
 -- Name: chat_ambient_messages_open; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9500,6 +9578,27 @@ ALTER TABLE ONLY public.build_connection_projects
 
 ALTER TABLE ONLY public.build_connection_projects
     ADD CONSTRAINT build_connection_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: build_runner_projects build_runner_projects_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_projects
+    ADD CONSTRAINT build_runner_projects_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: build_runner_projects build_runner_projects_runner_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_projects
+    ADD CONSTRAINT build_runner_projects_runner_id_fkey FOREIGN KEY (runner_id) REFERENCES public.build_runners(id) ON DELETE CASCADE;
+
+--
+-- Name: build_runners build_runners_approved_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runners
+    ADD CONSTRAINT build_runners_approved_by_fkey FOREIGN KEY (approved_by) REFERENCES public.users(id);
 
 --
 -- Name: business_units business_units_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
