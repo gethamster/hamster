@@ -10530,7 +10530,7 @@ pub(in crate::chat) mod tests {
                 settle();
                 // A slow start renews its short lease while it is held, so the hold outlives
                 // the lease, and releases it when it ends.
-                crate::integrations::external_agents::set_continuing_lease_for_test(1);
+                let _times = crate::integrations::external_agents::ContinuingTimesForTest::set(1, 60);
                 let token = format!("{}:slow-start", grant.actor_id);
                 sqlx::query("UPDATE agent_conversations SET continuing_operation=$2,continuing_until=now()+interval '1 second' WHERE id=$1")
                     .bind(id)
@@ -10565,6 +10565,28 @@ pub(in crate::chat) mod tests {
                 .await??;
                 start("chat:after", "1700.8", None).await?;
                 assert_eq!(harness.messages.lock().unwrap().len(), 5);
+                settle();
+                // A start that hangs while its Studio stays up renews only up to its limit,
+                // then the hold expires and the conversation takes follow-ups again.
+                drop(_times);
+                let _times = crate::integrations::external_agents::ContinuingTimesForTest::set(1, 2);
+                let token = format!("{}:hung-start", grant.actor_id);
+                sqlx::query("UPDATE agent_conversations SET continuing_operation=$2,continuing_until=now()+interval '1 second' WHERE id=$1")
+                    .bind(id)
+                    .bind(&token)
+                    .execute(&pool)
+                    .await?;
+                let hung =
+                    crate::integrations::external_agents::Continuing::kept(&pool, id, token.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                assert!(matches!(
+                    start("chat:hung", "1700.9", None).await,
+                    Err(super::AppError::Conflict(_))
+                ));
+                tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+                start("chat:freed", "1701.0", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 6, "the hung start no longer holds it");
+                drop(hung);
                 Ok(())
             })
             .await

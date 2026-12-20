@@ -438,15 +438,41 @@ fn received_ids(events: &[Value]) -> Vec<&str> {
 /// hold ends within this long.
 static CONTINUING_LEASE_SECONDS: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(90);
+/// How long a holder renews at most. A live start is confirmed or refused well within this
+/// (`CHIEF_START_CONFIRM_MIN` and the settle wait), so a start that hangs while its Studio
+/// stays up gives the conversation back within this plus one lease.
+static CONTINUING_RENEW_SECONDS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(120);
 
-/// Shortens the lease for a test of its renewal and expiry.
+/// Shortens the lease and the renewal limit for a test, until the guard is dropped.
 #[cfg(test)]
-pub(crate) fn set_continuing_lease_for_test(seconds: u32) {
-    CONTINUING_LEASE_SECONDS.store(seconds, std::sync::atomic::Ordering::SeqCst);
+pub(crate) struct ContinuingTimesForTest;
+
+#[cfg(test)]
+impl ContinuingTimesForTest {
+    pub(crate) fn set(lease: u32, renew: u32) -> Self {
+        CONTINUING_LEASE_SECONDS.store(lease, std::sync::atomic::Ordering::SeqCst);
+        CONTINUING_RENEW_SECONDS.store(renew, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ContinuingTimesForTest {
+    fn drop(&mut self) {
+        CONTINUING_LEASE_SECONDS.store(90, std::sync::atomic::Ordering::SeqCst);
+        CONTINUING_RENEW_SECONDS.store(120, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 fn continuing_lease() -> f64 {
     f64::from(CONTINUING_LEASE_SECONDS.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+fn continuing_renewal_limit() -> Duration {
+    Duration::from_secs(u64::from(
+        CONTINUING_RENEW_SECONDS.load(std::sync::atomic::Ordering::SeqCst),
+    ))
 }
 
 /// A follow-up's hold on its conversation from its idle check until its message is recorded.
@@ -468,8 +494,13 @@ impl Continuing {
             let pool = pool.clone();
             let token = token.clone();
             tokio::spawn(async move {
+                let until = Instant::now() + continuing_renewal_limit();
                 loop {
                     tokio::time::sleep(Duration::from_secs_f64(continuing_lease() / 3.0)).await;
+                    if Instant::now() >= until {
+                        tracing::warn!(%conversation, "follow-up start still running; its hold is no longer renewed");
+                        return;
+                    }
                     match sqlx::query("UPDATE agent_conversations SET continuing_until=now()+make_interval(secs=>$3) WHERE id=$1 AND continuing_operation=$2")
                         .bind(conversation)
                         .bind(&token)
