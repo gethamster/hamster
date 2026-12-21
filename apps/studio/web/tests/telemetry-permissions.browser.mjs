@@ -28,6 +28,7 @@ async function open(canManageAccess, items, binding = { backendProjectId: 'backe
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints }));
   await page.route('**/telemetry/handoff', route => reply(route, { on: false, canManage: canManageAccess }));
+  await page.route('**/telemetry/incident-destinations', route => reply(route, { notifyAdmins: true, notifyAdders: true, channel: null, channelStopped: false, canManage: canManageAccess, slackConnected: false, channels: [], channelsError: null }));
   await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
   return { page, errors, telemetry: page.getByRole('region', { name: 'Telemetry', exact: true }) };

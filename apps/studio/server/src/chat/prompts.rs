@@ -1307,6 +1307,8 @@ pub(crate) async fn record(
     if items.is_empty()
         && all_updates
         && let Some(notice) = notice(&event)
+        // The incident's own DM already told them; the hand-off thread starting is the same news.
+        && !super::incident_notice::is_handoff_start(&state.pool, &event).await?
     {
         items.push(notice);
     }
@@ -2269,6 +2271,15 @@ async fn post(
             close(&state.pool, prompt.id, "closed").await?;
             return Ok(());
         };
+        // An incident notice goes only to someone still told about this project's incidents.
+        if prompt.kind == "notice"
+            && prompt.detail.get("incidents").is_some()
+            && !super::incident_notice::may_dm(&state.pool, install.id, &prompt.user, prompt.target)
+                .await?
+        {
+            close(&state.pool, prompt.id, "closed").await?;
+            return Ok(());
+        }
         if prompt.kind == "overflow" {
             let text = in_supabuild("More items wait for you. Open them", &origin);
             (text.clone(), text, Vec::new())
@@ -2717,7 +2728,7 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
         "UPDATE chat_prompts SET detail=detail-'dirty',attempts=attempts+1,updated_at=now() \
          WHERE id=(SELECT id FROM chat_prompts \
-           WHERE state='open' AND kind IN ('approval','proposal') AND detail @> '{{\"dirty\":true}}' \
+           WHERE state='open' AND kind IN ('approval','proposal','notice') AND detail @> '{{\"dirty\":true}}' \
              AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
              AND attempts<$1 AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts)) \
            ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \

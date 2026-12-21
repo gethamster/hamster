@@ -456,6 +456,8 @@ mod tests {
             offer_thread: true,
             repository: Some("gethamster/foundry".into()),
             audience_can_read: true,
+            incident_dms: vec![],
+            incident_channel: None,
         })
     }
 

@@ -60,6 +60,7 @@ pub mod command;
 pub mod comment_receipt;
 pub mod decision_view;
 pub mod feedback;
+pub mod incident_notice;
 pub mod ingress;
 pub mod link;
 pub mod media;

@@ -2655,6 +2655,15 @@ pub(crate) fn prompt_card_blocks(
         (None, Some(open)) => blocks.push(context(open)),
         (None, None) => {}
     }
+    // A footer that names a Settings page links to it: `{text, label, url}`.
+    let footer = &card["footer"];
+    if let (Some(text), Some(label), Some(url)) = (
+        footer["text"].as_str(),
+        footer["label"].as_str(),
+        footer["url"].as_str().filter(|u| u.starts_with("http")),
+    ) {
+        blocks.push(context(format!("{} {}.", escaped(text), slack_link(url, label))));
+    }
     blocks
 }
 

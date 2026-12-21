@@ -1216,6 +1216,32 @@ CREATE TABLE public.chat_channel_notices (
 );
 
 --
+-- Name: chat_channel_posts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_channel_posts (
+    install_id uuid NOT NULL,
+    channel_id text NOT NULL,
+    kind text NOT NULL,
+    target_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    message_ts text,
+    state text DEFAULT 'open'::text NOT NULL,
+    attempts bigint DEFAULT 0 NOT NULL,
+    claimed_until timestamp with time zone,
+    next_attempt_at timestamp with time zone,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_channel_posts_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT chat_channel_posts_channel_id_check CHECK (((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))),
+    CONSTRAINT chat_channel_posts_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
+    CONSTRAINT chat_channel_posts_kind_check CHECK (((char_length(kind) >= 1) AND (char_length(kind) <= 64))),
+    CONSTRAINT chat_channel_posts_message_ts_check CHECK (((message_ts IS NULL) OR ((char_length(message_ts) >= 1) AND (char_length(message_ts) <= 64)))),
+    CONSTRAINT chat_channel_posts_state_check CHECK (((char_length(state) >= 1) AND (char_length(state) <= 32)))
+);
+
+--
 -- Name: chat_channels; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1447,6 +1473,25 @@ CREATE TABLE public.chat_mutes (
     CONSTRAINT chat_mutes_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
     CONSTRAINT chat_mutes_muted_by_check CHECK (((char_length(muted_by) >= 1) AND (char_length(muted_by) <= 512))),
     CONSTRAINT chat_mutes_thread_id_check CHECK ((char_length(thread_id) <= 512))
+);
+
+--
+-- Name: chat_project_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_project_channels (
+    install_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    purpose text NOT NULL,
+    channel_id text,
+    channel_name text,
+    stopped_at timestamp with time zone,
+    updated_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_project_channels_channel_id_check CHECK (((channel_id IS NULL) OR ((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256)))),
+    CONSTRAINT chat_project_channels_channel_name_check CHECK (((channel_name IS NULL) OR ((char_length(channel_name) >= 1) AND (char_length(channel_name) <= 256)))),
+    CONSTRAINT chat_project_channels_purpose_check CHECK (((char_length(purpose) >= 1) AND (char_length(purpose) <= 64)))
 );
 
 --
@@ -3824,6 +3869,21 @@ CREATE TABLE public.signals_discovery_settings (
 );
 
 --
+-- Name: signals_event_cursors; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.signals_event_cursors (
+    project_id uuid NOT NULL,
+    consumer text NOT NULL,
+    cursor text NOT NULL,
+    claimed_until timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT signals_event_cursors_consumer_check CHECK (((char_length(consumer) >= 1) AND (char_length(consumer) <= 64))),
+    CONSTRAINT signals_event_cursors_cursor_check CHECK ((char_length(cursor) <= 256))
+);
+
+--
 -- Name: slack_alignment_cards; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4659,6 +4719,18 @@ CREATE TABLE public.telemetry_applications (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
     CONSTRAINT telemetry_applications_environment_check CHECK (((char_length(environment) >= 1) AND (char_length(environment) <= 128)))
+);
+
+--
+-- Name: telemetry_incident_destinations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telemetry_incident_destinations (
+    project_id uuid NOT NULL,
+    notify_admins boolean DEFAULT true NOT NULL,
+    notify_adders boolean DEFAULT true NOT NULL,
+    updated_by uuid,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -5750,6 +5822,13 @@ ALTER TABLE ONLY public.chat_channel_notices
     ADD CONSTRAINT chat_channel_notices_pkey PRIMARY KEY (install_id, conversation_id);
 
 --
+-- Name: chat_channel_posts chat_channel_posts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_posts
+    ADD CONSTRAINT chat_channel_posts_pkey PRIMARY KEY (install_id, channel_id, kind, target_id);
+
+--
 -- Name: chat_channels chat_channels_ambient_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5853,6 +5932,13 @@ ALTER TABLE ONLY public.chat_mute_notes
 
 ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_project_channels chat_project_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_project_channels
+    ADD CONSTRAINT chat_project_channels_pkey PRIMARY KEY (install_id, project_id, purpose);
 
 --
 -- Name: chat_project_clarifications chat_project_clarifications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7350,6 +7436,13 @@ ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
 
 --
+-- Name: signals_event_cursors signals_event_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_event_cursors
+    ADD CONSTRAINT signals_event_cursors_pkey PRIMARY KEY (project_id, consumer);
+
+--
 -- Name: slack_alignment_cards slack_alignment_cards_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7782,6 +7875,13 @@ ALTER TABLE ONLY public.telemetry_alerts
 
 ALTER TABLE ONLY public.telemetry_applications
     ADD CONSTRAINT telemetry_applications_pkey PRIMARY KEY (credential_id);
+
+--
+-- Name: telemetry_incident_destinations telemetry_incident_destinations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_incident_destinations
+    ADD CONSTRAINT telemetry_incident_destinations_pkey PRIMARY KEY (project_id);
 
 --
 -- Name: telemetry_setups telemetry_setups_credential_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -8261,6 +8361,18 @@ CREATE INDEX chat_asks_due ON public.chat_asks USING btree (next_check_at) WHERE
 CREATE INDEX chat_asks_open_invocation ON public.chat_asks USING btree (invocation_id) WHERE (state = ANY (ARRAY['working'::text, 'waiting'::text]));
 
 --
+-- Name: chat_channel_posts_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_channel_posts_created_idx ON public.chat_channel_posts USING btree (created_at);
+
+--
+-- Name: chat_channel_posts_open_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_channel_posts_open_idx ON public.chat_channel_posts USING btree (created_at) WHERE (state = 'open'::text);
+
+--
 -- Name: chat_decision_providers_org; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8325,6 +8437,12 @@ CREATE INDEX chat_link_offers_user ON public.chat_link_offers USING btree (insta
 --
 
 CREATE UNIQUE INDEX chat_links_one_active ON public.chat_links USING btree (install_id, external_user_id) WHERE (revoked_at IS NULL);
+
+--
+-- Name: chat_project_channels_install_channel_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_project_channels_install_channel_idx ON public.chat_project_channels USING btree (install_id, channel_id) WHERE (channel_id IS NOT NULL);
 
 --
 -- Name: chat_project_clarifications_user_lookup; Type: INDEX; Schema: public; Owner: -
@@ -9948,6 +10066,20 @@ ALTER TABLE ONLY public.chat_channel_notices
     ADD CONSTRAINT chat_channel_notices_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
+-- Name: chat_channel_posts chat_channel_posts_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_posts
+    ADD CONSTRAINT chat_channel_posts_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_channel_posts chat_channel_posts_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_posts
+    ADD CONSTRAINT chat_channel_posts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
 -- Name: chat_channels chat_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10065,6 +10197,27 @@ ALTER TABLE ONLY public.chat_mute_notes
 
 ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_project_channels chat_project_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_project_channels
+    ADD CONSTRAINT chat_project_channels_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_project_channels chat_project_channels_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_project_channels
+    ADD CONSTRAINT chat_project_channels_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_project_channels chat_project_channels_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_project_channels
+    ADD CONSTRAINT chat_project_channels_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
 --
 -- Name: chat_project_clarifications chat_project_clarifications_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -11852,6 +12005,13 @@ ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
 
 --
+-- Name: signals_event_cursors signals_event_cursors_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_event_cursors
+    ADD CONSTRAINT signals_event_cursors_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
 -- Name: slack_alignment_cards slack_alignment_cards_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -12431,6 +12591,20 @@ ALTER TABLE ONLY public.telemetry_applications
 
 ALTER TABLE ONLY public.telemetry_applications
     ADD CONSTRAINT telemetry_applications_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: telemetry_incident_destinations telemetry_incident_destinations_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_incident_destinations
+    ADD CONSTRAINT telemetry_incident_destinations_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: telemetry_incident_destinations telemetry_incident_destinations_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_incident_destinations
+    ADD CONSTRAINT telemetry_incident_destinations_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id) ON DELETE SET NULL;
 
 --
 -- Name: telemetry_setups telemetry_setups_credential_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
