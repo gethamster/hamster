@@ -202,6 +202,14 @@ async function errorRetry(width) {
     assert.equal(reads, initialReads + 1, "Retry reloads the Error list even when the list pane is hidden");
     assert.equal(await retry.count(), 0, "A successful read without the row is not a read failure");
     await capture(page, "error-missing");
+    const showList = detail.getByRole("button", { name: "Show list", exact: true });
+    if (width === 1280) {
+      assert.equal(await showList.count(), 0, "The desktop list is already visible");
+    } else {
+      await showList.click();
+      await page.getByRole("heading", { name: "Signals", exact: true }).waitFor();
+      assert.equal(await detail.isVisible(), false, "Show list returns to Errors without changing filters");
+    }
   } finally { await page.close(); }
 }
 
