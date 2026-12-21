@@ -87,7 +87,7 @@ pub(super) async fn worker_may_run(
 
 /// Why a hand-off cannot run now, by the first checks of each worker pass: its connection
 /// still reaches the project, and Signals can read from the saved cursor (or return the
-/// head before enrollment). A member's
+/// head before enrollment). A missing saved event is reported separately. A member's
 /// hand-off whose member lost the access it needs says so, even while its connection still
 /// works; when that cannot be read, the connection is checked as before. A slow or failed read
 /// means it is not running; it never fails the page.
