@@ -1098,6 +1098,25 @@ async fn attach_verdict(
     .await
 }
 
+/// Whether the project enforces Verdict and the recorded Verdict of submission `id` does not
+/// allow its merge, as its review shows it.
+pub(super) async fn verdict_blocks_merge(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<bool> {
+    if project_verdict_mode(state, project).await? != "enforce" {
+        return Ok(false);
+    }
+    let mut change = our_git::submission(state, org, project, id, false).await?;
+    attach_verdict(state, actor, org, project, &mut change).await?;
+    let verdict =
+        verdict_sources::project_status(state, actor, org, project, &change, "release").await;
+    Ok(verdict.is_none_or(|verdict| verdict["merge"]["allowed"] == false))
+}
+
 fn append_verdict(
     org: Uuid,
     project: Uuid,

@@ -447,7 +447,8 @@ pub(super) async fn approve(
 }
 
 /// Approve the exact submitted commit as `actor`, who needs `git_merge`. The merge worker
-/// (`merge::run`) merges it.
+/// (`merge::run`) merges it. Where the project enforces Verdict, a change whose Verdict does
+/// not allow its merge is refused.
 pub(super) async fn approve_as(
     state: &AppState,
     actor: Uuid,
@@ -456,6 +457,10 @@ pub(super) async fn approve_as(
     id: Uuid,
     input: Approval,
 ) -> AppResult<Value> {
+    // Read before the transaction: both lock the organization to check access. The merge
+    // worker reads it again.
+    let verdict_blocks =
+        super::changes::verdict_blocks_merge(state, actor, org, project, id).await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -493,6 +498,12 @@ pub(super) async fn approve_as(
         return Err(AppError::Conflict(
             "Hamster is bringing this change up to date with its base branch. Approve it when it returns for approval.".into(),
         ));
+    }
+    if verdict_blocks {
+        return Err(AppError::ConflictWithRecovery {
+            message: "Merge waits for the contract to pass.".into(),
+            recovery: format!("Review the evidence in {}.", studio_core::PRODUCT_NAME),
+        });
     }
     sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(actor).execute(&mut *tx).await?;
     // The approver follows the thread, so they hear the change merged, published and live.
