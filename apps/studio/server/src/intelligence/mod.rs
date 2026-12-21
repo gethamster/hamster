@@ -1331,6 +1331,7 @@ pub async fn execute(
     if capability.starts_with("workspace.action.") {
         return Err(AppError::Forbidden);
     }
+    guard_fallback_home_write(state, context, capability, &args).await?;
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;
     }
@@ -1500,4 +1501,27 @@ mod threads_card_suppression_tests {
             &json!({"silent": true})
         ));
     }
+}
+
+async fn guard_fallback_home_write(
+    state: &AppState,
+    context: &ExecutionContext,
+    capability: &str,
+    args: &Value,
+) -> AppResult<()> {
+    let Some(conversation) = context.conversation_id else {
+        return Ok(());
+    };
+    use crate::integrations::conversations::host_context;
+    if !host_context::fallback_home_guards_write(true, capability, args) {
+        return Ok(());
+    }
+    if host_context::conversation_home_fallback(&state.pool, context.organization_id, conversation)
+        .await?
+    {
+        return Err(AppError::Invalid(
+            "This Slack thread has no clear project. If the request points to a project, call again naming it. If nothing points to one and several readable projects fit, ask one question in the thread: \"This would start work. <best guess> looks most likely (<short reason>).\" with at most three options worded \"Start in <project>\", best guess first. Then call again naming the chosen project.".into(),
+        ));
+    }
+    Ok(())
 }

@@ -78,6 +78,7 @@ pub mod surface;
 pub mod thread_card;
 pub mod thread_list;
 pub mod unfurl;
+pub(crate) mod unknown_project;
 pub mod update;
 pub mod worker;
 
