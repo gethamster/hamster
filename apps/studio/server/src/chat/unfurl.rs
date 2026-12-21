@@ -1682,11 +1682,7 @@ async fn unfurl_incident(
 
     let title = incident_card_title(&inc);
 
-    let status = inc
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("open")
-        .to_ascii_lowercase();
+    let status = incident_display_status(&inc);
     let (status_label, card_state, emphasis) = match status.as_str() {
         "recovered" => ("Recovered", ThreadCardState::Done, StateEmphasis::Muted),
         "closed" | "resolved" => ("Closed", ThreadCardState::Done, StateEmphasis::Muted),
@@ -3960,6 +3956,13 @@ async fn flexpane_knowledge(
     })))
 }
 
+fn incident_display_status(incident: &Value) -> String {
+    if !incident["closed_at"].is_null() {
+        return "closed".to_owned();
+    }
+    incident["status"].as_str().unwrap_or("open").to_ascii_lowercase()
+}
+
 pub(super) fn incident_can_close(incident: &Value) -> bool {
     incident["closed_at"].is_null()
         && !incident["status"].as_str().is_some_and(|status| {
@@ -3996,11 +3999,7 @@ async fn flexpane_incident(
         };
 
     let title = incident_card_title(&inc);
-    let status = inc
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("open")
-        .to_ascii_lowercase();
+    let status = incident_display_status(&inc);
     let status_label = match status.as_str() {
         "recovered" => "Recovered",
         "closed" | "resolved" => "Closed",
@@ -9386,7 +9385,7 @@ mod tests {
                             .expect("closed incident flexpane");
                     assert_eq!(
                         closed_inc["entity_payload"]["fields"]["status"]["value"],
-                        "Recovered"
+                        "Closed"
                     );
                     assert_eq!(
                         closed_inc["entity_payload"]["actions"]["primary_actions"][0]["text"],
