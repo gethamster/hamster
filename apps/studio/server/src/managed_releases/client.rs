@@ -349,6 +349,14 @@ impl Client {
     }
 }
 
+pub(super) fn digest_header(digest: &str) -> AppResult<&'static str> {
+    match digest.len() {
+        96 => Ok("x-content-sha384"),
+        64 => Ok("x-content-sha256"),
+        _ => Err(AppError::NotFound),
+    }
+}
+
 impl Client {
     pub(crate) async fn artifact(
         &self,
@@ -374,7 +382,7 @@ impl Client {
         if response.status() != reqwest::StatusCode::OK
             || response
                 .headers()
-                .get("x-content-sha256")
+                .get(digest_header(digest)?)
                 .and_then(|value| value.to_str().ok())
                 != Some(digest)
         {
@@ -439,7 +447,7 @@ mod tests {
         use axum::{Router, body::Body, response::Response, routing::get};
         use futures::StreamExt;
 
-        let digest = "a".repeat(64);
+        let digest = "a".repeat(96);
         let size = 257 * 1024 * 1024;
         let expected_digest = digest.clone();
         let app = Router::new().route(
@@ -450,7 +458,7 @@ mod tests {
                         .chain(futures::stream::pending());
                 Response::builder()
                     .header("content-length", size)
-                    .header("x-content-sha256", expected_digest)
+                    .header("x-content-sha384", expected_digest)
                     .body(Body::from_stream(chunks))
                     .unwrap()
             }),

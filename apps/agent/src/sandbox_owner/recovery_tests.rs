@@ -1072,7 +1072,6 @@ async fn capacity_wait_stays_starting() {
     harness.owner.backoff.elapse("project-1");
     drive_owner_to_poll(&mut harness.owner, &desired_reads, 4).await;
 
-    let key = workspace_key("project-1");
     let activated = harness.sent("workspace_activate").await;
     assert_eq!(activated.len(), 1);
     assert_eq!(activated[0]["sandboxId"], sandbox);
@@ -1090,15 +1089,31 @@ async fn capacity_wait_stays_starting() {
         .any(|(name, _)| name == "tw-project1");
     assert!(looked_up);
 
+    confirm_workspace_ready(&mut harness, "tw-project1", &sandbox, 1).await;
+    let expected = json!({"action":"workspace_start_status","projectId":"project-1",
+        "generation":0,"phase":"requested","status":"starting"});
+    assert_eq!(
+        start_statuses(&harness.system).await,
+        [expected.clone(), expected]
+    );
+}
+
+async fn confirm_workspace_ready(
+    harness: &mut Harness,
+    name: &str,
+    sandbox: &str,
+    generation: u64,
+) {
+    let key = workspace_key("project-1");
     let agent = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/eve/v1/health"))
         .respond_with(ResponseTemplate::new(200))
         .mount(&agent)
         .await;
-    let mut binding = served(BINDING_4, 1);
+    let mut binding = served(BINDING_4, generation);
     binding["sandboxId"] = json!(sandbox);
-    binding["sandboxName"] = json!("tw-project1");
+    binding["sandboxName"] = json!(name);
     *harness.placement.serving.lock().unwrap() = Some(binding);
     let ready = harness.owner.booting[&key].ready.clone();
     harness
@@ -1114,13 +1129,89 @@ async fn capacity_wait_stays_starting() {
     harness.owner.settle_boots().await;
     let ready = harness.sent("workspace_ready").await;
     assert_eq!(ready.len(), 1);
-    assert_eq!(ready[0]["generation"], 1);
-    let expected = json!({"action":"workspace_start_status","projectId":"project-1",
-        "generation":0,"phase":"requested","status":"starting"});
-    assert_eq!(
-        start_statuses(&harness.system).await,
-        [expected.clone(), expected]
-    );
+    assert_eq!(ready[0]["generation"], generation);
+}
+
+#[tokio::test]
+async fn suspended_replacement_recovers_after_capacity_wait() {
+    for still_waiting in [false, true] {
+        let mut h = Harness::thread(None, vec![lifecycle("workspace_ready", 200)]).await;
+        let (key, mut wake) = activated_workspace(&mut h).await;
+        wake["generation"] = json!(3);
+        wake["phase"] = json!("suspended");
+        wake["sandboxName"] = json!("tw-project1");
+        *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+        *h.placement.unschedulable.lock().unwrap() = true;
+        // The old sandbox vanished. Access admitted its replacement but no node is ready.
+        h.owner.converge(&wake).await.unwrap();
+        complete_workspace_steps(&mut h, &wake).await.unwrap_err();
+        let pending = h.owner.store.get(&key).unwrap().clone();
+        assert!(pending.sandbox_id.is_none());
+        assert_eq!(pending.replaced.last().unwrap()["sandboxId"], SANDBOX);
+        let name = &pending.name;
+        if still_waiting {
+            h.owner.converge(&wake).await.unwrap_err();
+            assert!(h.owner.store.get(&key).unwrap().sandbox_id.is_some());
+        }
+        let sandbox = {
+            let mut sandboxes = h.placement.sandboxes.lock().unwrap();
+            let (id, phase) = sandboxes.get_mut(name).unwrap();
+            *phase = Phase::Ready;
+            id.clone()
+        };
+        *h.placement.unschedulable.lock().unwrap() = false;
+        h.owner.converge(&wake).await.unwrap();
+        let activations = h.sent("workspace_activate").await;
+        assert_eq!(activations.len(), 1);
+        assert_eq!(activations[0]["sandboxId"], sandbox);
+        confirm_workspace_ready(&mut h, name, &sandbox, 4).await;
+        let current = h.owner.store.get(&key).unwrap();
+        assert_eq!(current.creation_request_id, pending.creation_request_id);
+        assert_eq!(current.sandbox_id.as_deref(), Some(sandbox.as_str()));
+        assert_eq!(current.replaced.last().unwrap()["sandboxId"], SANDBOX);
+        let calls = h.placement.calls();
+        assert_eq!(calls.iter().filter(|c| c.starts_with("create ")).count(), 1);
+        assert!(!calls.iter().any(|c| c.starts_with("delete ")));
+    }
+}
+
+#[tokio::test]
+async fn suspended_replacement_requires_the_same_predecessor_and_launch() {
+    let mut h = Harness::thread(None, vec![]).await;
+    let key = retained_workspace_predecessor(&mut h);
+    let mut wake = active_workspace();
+    wake["phase"] = json!("suspended");
+    wake["sandboxName"] = json!("tw-project1");
+    let authority = workspace_authority(&wake, h.owner.config.runtime()).unwrap();
+    h.owner
+        .store
+        .update(&key, |r| Record {
+            authority: Some(authority),
+            generation: None,
+            ..r
+        })
+        .unwrap();
+    for (field, value) in [
+        ("sandboxName", json!("other")),
+        ("sandboxId", json!("other")),
+        ("generation", json!(2)),
+        ("organizationId", json!("other")),
+    ] {
+        let mut stale = wake.clone();
+        stale[field] = value;
+        h.owner.converge(&stale).await.unwrap_err();
+    }
+    h.owner
+        .store
+        .update(&key, |r| Record {
+            creation_request_id: None,
+            ..r
+        })
+        .unwrap();
+    h.owner.converge(&wake).await.unwrap_err();
+    assert!(h.placement.calls().is_empty());
+    assert!(h.placement.sandbox_authorities.lock().unwrap().is_empty());
+    assert!(h.sent("workspace_activate").await.is_empty());
 }
 
 async fn drive_owner_to_poll(

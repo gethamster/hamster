@@ -3,28 +3,21 @@ use axum::{extract::Request, middleware::Next, response::Response};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    io::Read,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     sync::OnceLock,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 use system_otlp_export::Exporter;
 use uuid::Uuid;
 mod agent;
+pub(crate) mod own;
 #[cfg(test)]
 mod scope_tests;
 pub(crate) use agent::native_agent;
 
-static EXPORT: OnceLock<Option<Exporter>> = OnceLock::new();
 static INFERENCE_EXPORT: OnceLock<Option<Exporter>> = OnceLock::new();
 
 fn exporter() -> Option<&'static Exporter> {
-    EXPORT
-        .get_or_init(|| {
-            let path = std::env::var_os("SYSTEM_TELEMETRY_TOKEN_FILE")?;
-            start_exporter(path).ok()
-        })
-        .as_ref()
+    own::get().map(|own| &own.traces)
 }
 
 fn inference_exporter() -> Option<&'static Exporter> {
@@ -60,19 +53,7 @@ fn start_exporter(path: OsString) -> anyhow::Result<Exporter> {
             && url.fragment().is_none(),
         "invalid telemetry origin"
     );
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW)
-        .open(path)?;
-    let metadata = file.metadata()?;
-    anyhow::ensure!(
-        metadata.is_file() && metadata.permissions().mode() & 0o777 == 0o600,
-        "telemetry credential must be private"
-    );
-    let mut token = String::new();
-    file.take(512).read_to_string(&mut token)?;
-    let token = token.trim().to_string();
-    anyhow::ensure!(token.len() == 43, "invalid telemetry token");
+    let token = own::read_token_file(&path.to_string_lossy())?;
     let client = system_otlp_export::client_from_env()?;
     let endpoint = format!("{}/v1/traces", origin.trim_end_matches('/'));
     let send = system_otlp_export::spawn(client, endpoint, token, "studio");
@@ -108,6 +89,7 @@ pub async fn observe(request: Request, next: Next) -> Response {
         .unwrap_or_else(|| "unmatched".into());
     let mut response = context.scope(next.run(request)).await;
     let elapsed = started.elapsed();
+    own::count_request(response.status().is_server_error());
     if counted {
         crate::platform_telemetry::request(response.status(), elapsed);
     }
@@ -118,8 +100,8 @@ pub async fn observe(request: Request, next: Next) -> Response {
     if let Ok(value) = format!("00-{trace}-{span}-01").parse() {
         response.headers_mut().insert("traceparent", value);
     }
-    if let Some(exporter) = exporter {
-        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":span,"parentSpanId":parent.unwrap_or_default(),"name":"studio.http.request","kind":2,"startTimeUnixNano":timestamp.to_string(),"endTimeUnixNano":(timestamp+elapsed.as_nanos()).to_string(),"attributes":[{"key":"http.request.method","value":{"stringValue":method}},{"key":"http.route","value":{"stringValue":route}},{"key":"http.response.status_code","value":{"intValue":response.status().as_u16().to_string()}}],"status":{"code":if response.status().is_server_error(){2}else{1}}}]}]}]});
+    if let (Some(exporter), Some(own)) = (exporter, own::get()) {
+        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":own.service}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":span,"parentSpanId":parent.unwrap_or_default(),"name":"studio.http.request","kind":2,"startTimeUnixNano":timestamp.to_string(),"endTimeUnixNano":(timestamp+elapsed.as_nanos()).to_string(),"attributes":[{"key":"http.request.method","value":{"stringValue":method}},{"key":"http.route","value":{"stringValue":route}},{"key":"http.response.status_code","value":{"intValue":response.status().as_u16().to_string()}}],"status":{"code":if response.status().is_server_error(){2}else{1}}}]}]}]});
         // A full queue drops the sample; the exporter counts and reports drops.
         let _ = exporter.try_send(body);
     }

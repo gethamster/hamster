@@ -44,6 +44,11 @@ struct Assertion {
     organization_id: String,
     conversation_id: String,
     actor_id: String,
+    /// Who sent this turn when it is not the conversation's starter (`actor_id`): a
+    /// participant of a shared conversation. The session stays the starter's; the turn's
+    /// tool calls act as the speaker, with their own permissions (agent-harness level 8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speaker_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     external_grant_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,7 +175,8 @@ impl Clients {
         }
         let studio = self.signals_project.ok_or(AppError::Forbidden)?.to_string();
         let (base, token) = self.platform_signals(tenant).ok_or(AppError::Forbidden)?;
-        let data = json_response(
+        let data = signals_read_response(
+            segments,
             self.http
                 .get(endpoint(&base, segments)?)
                 .bearer_auth(token)
@@ -253,10 +259,14 @@ impl Clients {
             ));
         }
         let now = chrono::Utc::now().timestamp().max(0) as u64;
+        // A participant of someone else's Chief conversation (`readers`) speaks in the
+        // starter's session; the agent acts on their turn as them.
+        let session_actor = conversation.session_actor(actor);
         let claim = Assertion {
             organization_id: conversation.org.to_string(),
             conversation_id: conversation.id.to_string(),
-            actor_id: actor.to_string(),
+            actor_id: session_actor.to_string(),
+            speaker_id: (session_actor != actor).then(|| actor.to_string()),
             external_grant_id: conversation.native_external_grant.or(external_grant_id),
             native_external_session: conversation
                 .native_external_grant
@@ -506,7 +516,8 @@ impl Clients {
             query.to_vec()
         };
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
-        let data = json_response(
+        let data = signals_read_response(
+            segments,
             self.http
                 .get(endpoint(&base, segments)?)
                 .bearer_auth(token)
@@ -524,6 +535,31 @@ impl Clients {
         }
     }
 }
+async fn signals_read_response(
+    segments: &[&str],
+    response: Result<reqwest::Response, reqwest::Error>,
+) -> AppResult<Value> {
+    let telemetry = windowed_telemetry_read(segments);
+    let unavailable = || {
+        AppError::Unavailable(if telemetry {
+            "Signals couldn't load telemetry. Try again in a few minutes or narrow the time range.".into()
+        } else {
+            "Signals couldn't load results. Try again in a few minutes.".into()
+        })
+    };
+    let (status, bytes) = receive(response).await.map_err(|failure| match failure {
+        Transport::TooLarge if telemetry => AppError::Unavailable(
+            "Signals returned too much telemetry. Narrow the time range.".into(),
+        ),
+        Transport::TooLarge => failure.into(),
+        _ => unavailable(),
+    })?;
+    interpret(status, &bytes).map_err(|error| match error {
+        AppError::Unavailable(_) | AppError::AgentSessionStarting => unavailable(),
+        other => other,
+    })
+}
+
 pub async fn json_response(
     response: Result<reqwest::Response, reqwest::Error>,
 ) -> AppResult<Value> {
@@ -765,14 +801,18 @@ pub(crate) fn signals_telemetry_off() -> bool {
     std::env::var("STUDIO_SIGNALS_TELEMETRY").as_deref() == Ok("off")
 }
 
+/// Whether a read is a trace, error or metric read over a time window.
+fn windowed_telemetry_read(segments: &[&str]) -> bool {
+    matches!(
+        segments,
+        ["v1", "telemetry", "traces" | "errors" | "metrics", ..]
+    )
+}
+
 /// The refusal a read gets while Signals telemetry is off: only trace, error and metric
 /// reads; findings, issues, incidents and sources go on.
 fn telemetry_read_while_off(segments: &[&str], off: bool) -> Option<AppError> {
-    (off && matches!(
-        segments,
-        ["v1", "telemetry", "traces" | "errors" | "metrics", ..]
-    ))
-    .then(signals_telemetry_off_error)
+    (off && windowed_telemetry_read(segments)).then(signals_telemetry_off_error)
 }
 
 /// The answer a trace, error or metric read gets while Signals telemetry is off.

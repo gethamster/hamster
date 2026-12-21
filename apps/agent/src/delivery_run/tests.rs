@@ -3289,6 +3289,7 @@ fn the_relay_takes_only_configured_hosted_models_and_other_routes_take_the_deliv
     ]));
     assert!(!route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "chatgpt"), relay]));
     assert!(!route(&[relay]));
+    assert!(!route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "unknown"), relay]));
     // Hosted instances: OpenShell's Vertex provider, no relay.
     assert!(route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "placeholder")]));
     // Self-hosted installs: the Delivery model with the sandbox's own credential.

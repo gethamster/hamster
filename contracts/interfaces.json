@@ -9,6 +9,18 @@
     "studio"
   ],
   "interfaces": {
+    "studio-build-runner-registration": {
+      "summary": "Studio serves a P-384 machine challenge, browser approval with explicit project and release grants, and a decision poll for the external hamster CLI. No credential is returned to the browser or poller.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
+    "studio-build-runner-sessions": {
+      "summary": "Studio authenticates a registered Mac with a fresh P-384 challenge, fences old sessions and reads heartbeats. The private managed runner-health projection reports release-approved Macs only in the authenticated project.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-knowledge-maintenance": {
       "summary": "Studio can reconcile supabuild.replaces_passages in accepted knowledge and returns an optional visible successor on historical document reads. Existing knowledge writers and readers retain their ordinary revision and acceptance operations.",
       "provider": "studio",
@@ -70,9 +82,9 @@
       "consumers": {}
     },
     "build-connection": {
-      "summary": "Trusted release controllers resolve project-selected build endpoints and Tailcat credentials through Studio. Level 2 adds ordered connections with endpoint capacity keys, concurrency and target platforms while retaining the first endpoint projection.",
+      "summary": "Trusted release controllers resolve project-selected build endpoints and Tailcat credentials through Studio. Level 2 adds ordered connections with endpoint capacity keys, concurrency and target platforms while retaining the first endpoint projection. Level 3 adds project-approved registered Mac runners and assignment-bound signed dispatch via the managed runner endpoint.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 2},
+      "serves": {"min": 1, "max": 3},
       "consumers": {}
     },
     "studio-release-holds": {
@@ -94,7 +106,7 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, info, connections with assertion headers; all levels cancel. L3: turn.failed data.failure. L4: ES384 proofs on P384 keys. L5: compatible endpoint selections. L6: signed knowledge review. L7: a call still rate limited after the wait fails with model_provider_rate_limited or team_model_calls_full. L8: signed speaker_id; tools act as the speaker. From L8 the agent reports its agent-harness serves on GET /version; an agent without it is older than L8, so Studio sends a participant's turn only to an agent reporting 8 and studio speaks stays 6.",
+      "summary": "Studio calls /eve/v1/session, info and connections with assertions. All levels cancel. L3 turn.failed data.failure. L4 P-384 ES384 proofs. L5 endpoint selection. L6 signed knowledge review. L7 model_provider_rate_limited or team_model_calls_full after waiting. L8 signed speaker_id governs tools. Studio speaks 6 and sends participant turns only when GET /version reports agent-harness 8.",
       "provider": "agent",
       "serves": {"min": 4, "max": 8},
       "consumers": {

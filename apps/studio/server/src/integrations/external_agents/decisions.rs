@@ -33,7 +33,152 @@ pub(crate) async fn read_native(
     context: &crate::intelligence::ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
-    overview(state, Viewer::Native(context), args).await
+    let Some(_) = context.conversation_id else {
+        return overview(state, Viewer::Native(context), args).await;
+    };
+    let allowed = crate::intelligence::projects::AllowedProjects::load(state, context).await?;
+    match allowed.projects() {
+        [] => overview(state, Viewer::Native(context), args).await,
+        [only] => {
+            // Slack callbacks bind authz to the conversation home. Enter the allowed
+            // project through `state_for` so a non-home read is not refused.
+            let scoped_state = allowed.state_for(state, only.id)?;
+            let scoped = allowed.context_for(context, only.id)?;
+            overview(&scoped_state, Viewer::Native(&scoped), args).await
+        }
+        _ => span_readable_projects(state, context, &allowed, args).await,
+    }
+}
+
+/// Outstanding decisions across every project this conversation may read, under the same
+/// audience rules as `projects.search`.
+async fn span_readable_projects(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    allowed: &crate::intelligence::projects::AllowedProjects,
+    args: &Value,
+) -> AppResult<Value> {
+    let query: Query = serde_json::from_value(args.clone()).map_err(|_| {
+        AppError::Invalid("Provide an optional group, limit, offset and snapshot.".into())
+    })?;
+    let names = ["mine", "waitingOnOthers", "recent"];
+    if query.group.as_deref().is_some_and(|g| !names.contains(&g))
+        || (query.offset > 0 && (query.group.is_none() || query.snapshot.is_none()))
+    {
+        return Err(AppError::Invalid(
+            "Use a returned nextRead to continue a decision group.".into(),
+        ));
+    }
+    let detail = compact::Detail::resolve(query.detail.as_deref(), true)
+        .ok_or_else(|| AppError::Invalid("Use detail summary or full.".into()))?;
+    let limit = query.limit.unwrap_or(detail.default_limit()).clamp(1, 100);
+    let collect = json!({
+        "detail": query.detail.clone().unwrap_or_else(|| "summary".into()),
+        "q": query.q,
+        "limit": 100,
+    });
+    let mut groups: BTreeMap<&str, Vec<Value>> =
+        names.into_iter().map(|name| (name, vec![])).collect();
+    let mut unavailable = Vec::new();
+    for project in allowed.projects() {
+        // Each project needs its own `within_project` state. Reusing the home-bound
+        // Slack callback state makes `authz.check` refuse every non-home read.
+        let proj_state = allowed.state_for(state, project.id)?;
+        let proj_ctx = allowed.context_for(context, project.id)?;
+        let page = overview(&proj_state, Viewer::Native(&proj_ctx), &collect).await?;
+        for name in names {
+            if let Some(items) = page[name]["items"].as_array() {
+                groups
+                    .get_mut(name)
+                    .expect("known group")
+                    .extend(items.iter().cloned().map(|mut item| {
+                        item["project"] = json!(project.name);
+                        item
+                    }));
+            }
+        }
+        if let Some(items) = page["unavailable"].as_array() {
+            unavailable.extend(items.iter().cloned());
+        }
+    }
+    for (name, items) in &mut groups {
+        items.sort_by(|a, b| {
+            if *name == "recent" {
+                b["at"]
+                    .as_str()
+                    .cmp(&a["at"].as_str())
+                    .then_with(|| a["id"].as_str().cmp(&b["id"].as_str()))
+            } else {
+                a["id"].as_str().cmp(&b["id"].as_str())
+            }
+        });
+    }
+    let snapshot = format!(
+        "{:x}",
+        Sha256::digest(
+            serde_json::to_vec(&json!({"groups": groups, "unavailable": unavailable}))
+                .map_err(anyhow::Error::from)?
+        )
+    );
+    if query
+        .snapshot
+        .as_ref()
+        .is_some_and(|prior| prior != &snapshot)
+    {
+        return Err(AppError::Conflict(
+            "Decisions changed while paging. Read decisions again for the current groups.".into(),
+        ));
+    }
+    let mut result = json!({
+        "projectIds": allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
+        "snapshot": snapshot,
+        "observedAt": chrono::Utc::now(),
+        "limit": limit,
+        "complete": unavailable.is_empty(),
+        "unavailable": unavailable,
+        "detail": "summary",
+        "guidance": compact::GUIDANCE,
+    });
+    if detail == compact::Detail::Full {
+        result["detail"] = json!("full");
+    }
+    let also: String = [
+        ("detail", query.detail.as_deref()),
+        ("q", query.q.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some(format!("&{name}={}", compact::encode(value?))))
+    .collect();
+    for name in names {
+        if query
+            .group
+            .as_deref()
+            .is_some_and(|selected| selected != name)
+        {
+            continue;
+        }
+        let items = groups.get(name).cloned().unwrap_or_default();
+        let offset = if query.group.is_some() {
+            query.offset
+        } else {
+            0
+        };
+        let total = items.len();
+        let page_items: Vec<Value> = items.into_iter().skip(offset).take(limit).collect();
+        let next = offset.saturating_add(limit);
+        result[name] = json!({
+            "items": page_items,
+            "total": total,
+            "offset": offset,
+            "complete": name == "recent" || unavailable.is_empty(),
+            "nextRead": if next < total {
+                call("read", format!("decisions?group={name}&offset={next}&limit={limit}&snapshot={snapshot}{also}"))
+            } else {
+                Value::Null
+            }
+        });
+    }
+    Ok(result)
 }
 
 pub(super) enum Viewer<'a> {
@@ -90,6 +235,12 @@ pub(super) async fn overview(
         compact::Detail::resolve(query.detail.as_deref(), matches!(viewer, Viewer::Native(_)))
             .ok_or_else(|| AppError::Invalid("Use detail summary or full.".into()))?;
     let words = compact::words(query.q.as_deref());
+    // A filter with no word to match would return everything as if it had matched.
+    if query.q.is_some() && words.is_empty() {
+        return Err(AppError::Invalid(
+            "Give q at least one word of two or more letters or digits.".into(),
+        ));
+    }
     if query.group.as_deref().is_some_and(|g| !names.contains(&g))
         || (query.offset > 0 && (query.group.is_none() || query.snapshot.is_none()))
     {
@@ -285,6 +436,9 @@ pub(super) async fn overview(
                 a["id"].as_str().cmp(&b["id"].as_str())
             }
         });
+        for item in items.iter_mut() {
+            item["projectId"] = json!(project);
+        }
     }
     if json!(crate::knowledge_files::head(state, project).await?) != revision {
         return Err(AppError::Conflict(
@@ -696,6 +850,8 @@ mod wave1c_tests {
             let storage = crate::knowledge_files::Storage::configured()?;
             let dec_a = Uuid::new_v4();
             let dec_b = Uuid::new_v4();
+            let dec_accepted = Uuid::new_v4();
+            let dec_rejected = Uuid::new_v4();
             let rev_id = Uuid::new_v4();
             let long_body = "x".repeat(16500);
             let scope_body = "---\ntype: scope\ntitle: Wave 1C Scope\nsupabuild:\n  status: accepted\n---\nScope text.\n";
@@ -706,6 +862,14 @@ mod wave1c_tests {
             let scope_ref = storage.seed_in_memory("scopes/wave1c.md", scope_body.as_bytes().to_vec());
             let dec_a_ref = storage.seed_in_memory("decisions/a.md", dec_a_body.as_bytes().to_vec());
             let dec_b_ref = storage.seed_in_memory("decisions/b.md", dec_b_body.as_bytes().to_vec());
+            let accepted_ref = storage.seed_in_memory(
+                "decisions/accepted.md",
+                b"---\ntype: decision\ntitle: Accepted choice\nsupabuild:\n  status: accepted\n---\nWe chose this.\n".to_vec(),
+            );
+            let rejected_ref = storage.seed_in_memory(
+                "decisions/rejected.md",
+                b"---\ntype: decision\ntitle: Rejected choice\nsupabuild:\n  status: rejected\n---\nWe did not choose this.\n".to_vec(),
+            );
             let manifest = json!({
                 "schema_version": 1,
                 "project_id": project,
@@ -714,7 +878,9 @@ mod wave1c_tests {
                 "files": [
                     {"id": scope_id, "path": "scopes/wave1c.md", "object": scope_ref},
                     {"id": dec_a, "path": "decisions/a.md", "object": dec_a_ref},
-                    {"id": dec_b, "path": "decisions/b.md", "object": dec_b_ref}
+                    {"id": dec_b, "path": "decisions/b.md", "object": dec_b_ref},
+                    {"id": dec_accepted, "path": "decisions/accepted.md", "object": accepted_ref},
+                    {"id": dec_rejected, "path": "decisions/rejected.md", "object": rejected_ref}
                 ]
             });
             let manifest_ref = storage.seed_in_memory("manifest-decisions.json", serde_json::to_vec(&manifest)?);
@@ -806,6 +972,23 @@ mod wave1c_tests {
             assert_eq!(only, vec![&json!(dec_b)], "{filtered}");
             assert_eq!(filtered["mine"]["total"], 1);
             assert!(read(&state, &alice_grant, &json!({"detail": "all"})).await.is_err());
+            // A filter with no usable word is refused, not read as no filter.
+            assert!(matches!(
+                read(&state, &alice_grant, &json!({"detail": "summary", "q": "a ?"})).await,
+                Err(AppError::Invalid(_))
+            ));
+
+            // The summary's recent group holds accepted decisions only; the full one keeps
+            // the rejected choice too.
+            let recent_ids = |view: &Value| -> Vec<Value> {
+                view["recent"]["items"].as_array().unwrap().iter().map(|i| i["id"].clone()).collect()
+            };
+            let summary_recent = recent_ids(&summary);
+            assert!(summary_recent.contains(&json!(dec_accepted)), "{summary}");
+            assert!(!summary_recent.contains(&json!(dec_rejected)), "{summary}");
+            let full_recent = recent_ids(&full);
+            assert!(full_recent.contains(&json!(dec_accepted)) && full_recent.contains(&json!(dec_rejected)), "{full}");
+            assert!(summary["recent"]["total"].as_u64() < full["recent"]["total"].as_u64());
 
             // Two-viewer private thread isolation on batched team_questions (external + native).
             let bob_view = read(&state, &bob_grant, &json!({})).await?;

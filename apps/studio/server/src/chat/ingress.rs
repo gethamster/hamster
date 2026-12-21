@@ -420,6 +420,10 @@ async fn handle(
             let event = &envelope["event"];
             if provider == Provider::Slack {
                 invalidate_slack_caches_for_event(event);
+                if let Some(channel) = super::slack::bot_joined_channel(&envelope, &app_user) {
+                    super::ambient::spawn_channel_notice(state, install, channel);
+                    return Ok(StatusCode::OK.into_response());
+                }
             }
             let (prewarm_user, handle_inline) = ingress_prewarm(event);
             if let Some(user) = prewarm_user {
@@ -683,6 +687,25 @@ mod tests {
             panic!("a slow command must not block the first reply");
         };
         assert_eq!(running.await.unwrap(), "late");
+    }
+
+    #[test]
+    fn bot_join_is_the_intro_occasion_and_a_mention_is_not() {
+        let join = serde_json::json!({
+            "event": {"type":"member_joined_channel","user":"UBOT","channel":"C1"}
+        });
+        let mention = serde_json::json!({
+            "event": {"type":"app_mention","user":"U1","channel":"C1","ts":"1.3","text":"<@UBOT> hi"}
+        });
+        assert_eq!(
+            crate::chat::slack::bot_joined_channel(&join, "UBOT"),
+            Some("C1")
+        );
+        assert_eq!(
+            crate::chat::slack::bot_joined_channel(&mention, "UBOT"),
+            None
+        );
+        assert!(crate::chat::slack::ambient_message(&mention, "UBOT").is_none());
     }
 
     #[test]

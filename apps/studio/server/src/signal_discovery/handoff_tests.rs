@@ -32,11 +32,19 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
     let mode = signals.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let routes = axum::Router::new().fallback(move || {
+    let routes = axum::Router::new().fallback(move |uri: axum::http::Uri| {
         let mode = *mode.lock().unwrap();
         async move {
             match mode {
-                "up" => Json(json!({"items":[],"next_cursor":""})).into_response(),
+                "cursor_missing" if uri.query().is_some_and(|query| query.contains("after=")) => {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+                "up" | "cursor_missing" => {
+                    let cursor = uri.query().unwrap_or_default().split('&')
+                        .find_map(|pair| pair.strip_prefix("after="))
+                        .unwrap_or_default();
+                    Json(json!({"items":[],"next_cursor":cursor})).into_response()
+                }
                 "slow" => {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     StatusCode::OK.into_response()
@@ -167,6 +175,32 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         let own = held().await?;
         assert_eq!(connection(own).await?, (owner, "incident-handoff".to_owned(), "Incident hand-off".to_owned(), true, true));
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&own));
+
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state,created_at)
+                     VALUES (gen_random_uuid(),$1,$2,'suggestion','trace','Investigate timeout','','{\"scope\":\"product\"}','suggested', now() - interval '1 hour')")
+            .bind(org).bind(project).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state)
+                     SELECT gen_random_uuid(),$1,$2,'failed:' || item,'feedback','Failed analysis','','{}','failed'
+                     FROM generate_series(1, 100) AS item")
+            .bind(org).bind(project).execute(&state.pool).await?;
+        let results = super::suggestions_for(&state, owner, org, project).await?;
+        let items = results["items"].as_array().expect("suggestions list");
+        assert_eq!(items.len(), 101);
+        assert_eq!(items.iter().filter(|item| item["status"] == "suggested").count(), 1);
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,state,created_at)
+                     SELECT gen_random_uuid(),$1,$2,'older:' || item,'feedback','Older suggestion','{}','suggested', now() - interval '2 hours'
+                     FROM generate_series(1, 100) AS item")
+            .bind(org).bind(project).execute(&state.pool).await?;
+        sqlx::query("UPDATE signals_discovery_jobs SET state='pending' WHERE project_id=$1 AND source_key='failed:1'")
+            .bind(project).execute(&state.pool).await?;
+        let results = super::suggestions_for(&state, owner, org, project).await?;
+        let items = results["items"].as_array().expect("suggestions list");
+        for (status, count) in [("suggested", 100), ("failed", 99), ("pending", 1)] {
+            assert_eq!(items.iter().filter(|item| item["status"] == status).count(), count);
+        }
+        sqlx::query("DELETE FROM signals_discovery_jobs WHERE project_id=$1")
+            .bind(project).execute(&state.pool).await?;
+
         turn_on(owner).await?;
         assert_eq!(held().await?, own, "turning it on again as the same member keeps its connection");
 
@@ -179,6 +213,18 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             assert_eq!((shown["active"].clone(), shown["stopped"].clone()), (json!(false), json!("signals")), "{down}: {shown}");
             assert!(started.elapsed() < Duration::from_secs(10), "{down}");
         }
+        *signals.lock().unwrap() = "up";
+
+        let stale_cursor = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,$3)")
+            .bind(project).bind(own).bind(&stale_cursor).execute(&state.pool).await?;
+        *signals.lock().unwrap() = "cursor_missing";
+        let shown = body(read(owner).await?).await?;
+        assert_eq!(shown["active"], false);
+        assert_eq!(shown["stopped"], "cursor");
+        let cursor: String = sqlx::query_scalar("DELETE FROM signals_discovery_cursors WHERE project_id=$1 RETURNING cursor")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, stale_cursor, "the status read must not reset the cursor");
         *signals.lock().unwrap() = "up";
 
         // Start work changes code, so it turns on only once a repository is selected in Source.

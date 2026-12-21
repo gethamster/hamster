@@ -88,7 +88,14 @@ pub(super) fn row(item: &Value, choice: Option<String>) -> Value {
             "id": item["id"], "kind": "question", "state": item["state"], "prompt": prompt,
             "waitingOn": names(&item["waitingOn"]),
         });
-        for key in ["threadId", "invocationId", "answerWith", "readWith"] {
+        for key in [
+            "threadId",
+            "invocationId",
+            "answerWith",
+            "readWith",
+            "projectId",
+            "project",
+        ] {
             if !item[key].is_null() {
                 row[key] = item[key].clone();
             }
@@ -100,6 +107,12 @@ pub(super) fn row(item: &Value, choice: Option<String>) -> Value {
         "standing": item["standing"], "choice": choice.unwrap_or_default(), "at": item["at"],
         "path": item["path"], "studioUrl": item["studioUrl"],
     });
+    if !item["projectId"].is_null() {
+        row["projectId"] = item["projectId"].clone();
+    }
+    if !item["project"].is_null() {
+        row["project"] = item["project"].clone();
+    }
     if item["standing"] == "proposed" {
         row["waitingOn"] = names(&item["waitingOn"]);
         row["canDecide"] = item["canDecide"].clone();
@@ -137,7 +150,7 @@ pub(super) fn encode(value: &str) -> String {
 }
 
 /// What the summary holds and how to read more, for the reading agent.
-pub(super) const GUIDANCE: &str = "One line per item. mine and waitingOnOthers hold open proposals and questions; recent holds accepted decisions, newest first. choice is the decision's first line; for its full text use knowledge_files with action read and the document path. In a summary answer, name the few most relevant items of each group with the group's total, and list every item only when asked. Use nextRead to page a group. Group totals count readable recorded items; when a group is incomplete, an empty list means no readable items were found, not that nobody is waiting.";
+pub(super) const GUIDANCE: &str = "One line per item. mine and waitingOnOthers hold open proposals and questions; recent holds accepted decisions only, newest first (rejected, superseded and other recorded items are in detail full). choice is the decision's first line; for its full text use knowledge_files with action read and the document path. In a summary answer, name the few most relevant items of each group with the group's total, and list every item only when asked. Use nextRead to page a group. Group totals count readable recorded items; when a group is incomplete, an empty list means no readable items were found, not that nobody is waiting.";
 
 #[cfg(test)]
 mod tests {

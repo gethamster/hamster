@@ -93,6 +93,27 @@ pub(super) fn wake_answers() {
     ANSWER_WAKE.notify_one();
 }
 
+/// A message typed in Hamster into the Chief conversation `conversation`, which a Slack
+/// channel thread follows (`conversations::readers`): the thread posts Chief's answer to it
+/// too, as for a message sent there. A turn the thread already follows keeps its place: its
+/// answer is read from the conversation's latest turn.
+pub(crate) async fn follow_hamster_turn(
+    state: &AppState,
+    conversation: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    let followed = sqlx::query("UPDATE chat_asks a SET stopped_at=NULL,state='working',last_event_id=$2,next_check_at=now(),started_at=now(),slack_stream_ts=NULL,slack_stream_attached=false,updated_at=now() FROM chat_ask_origins o WHERE o.agent_conversation_id=$1 AND a.install_id=o.install_id AND a.conversation_id=o.conversation_id AND a.thread_id=o.thread_id AND a.invocation_id=$1 AND a.state NOT IN ('working','posting')")
+        .bind(conversation)
+        .bind(format!("hamster:{operation}"))
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+    if followed > 0 {
+        wake_answers();
+    }
+    Ok(())
+}
+
 pub(super) fn wake_prompts() {
     PROMPTS_WAKE.notify_one();
     ALIGNMENT_WAKE.notify_one();
@@ -1543,7 +1564,7 @@ async fn act(
     }
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
-        return super::prompts::click(state, &install, click, event_id)
+        return Box::pin(super::prompts::click(state, &install, click, event_id))
             .await
             .map(EventOutcome::from_acted);
     }
@@ -1905,10 +1926,18 @@ async fn route(
     const WAITING_FOR_ANSWER: &str =
         "Open a new message to ask this while this thread is waiting for an answer.";
     // A reply under a prompt answers it, as the member who replied (`prompts`).
+    let mut card_project = None;
     if !suggested_ask
         && let Some(grant) = base_grant.as_ref()
-        && let Some(sentence) =
-            super::prompts::reply(state, install, &message, grant, event_id).await?
+        && let Some(sentence) = Box::pin(super::prompts::route_reply(
+            state,
+            install,
+            &message,
+            grant,
+            event_id,
+            &mut card_project,
+        ))
+        .await?
     {
         // A recorded answer is a reaction on the person's own reply; words only when Slack
         // took no reaction.
@@ -1987,17 +2016,19 @@ async fn route(
     let pinned_project: Option<Uuid> = ask
         .as_ref()
         .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"))
-        .or_else(|| alignment_card.as_ref().map(|card| card.project_id));
-    let renamed_project = match pinned_project {
-        Some(pinned) => super::project_routing::named_project(
-            state,
-            active.actor_id,
-            active.org_id,
-            &message.text,
-        )
-        .await?
-        .filter(|named| *named != pinned),
-        None => None,
+        .or_else(|| alignment_card.as_ref().map(|card| card.project_id))
+        .or(card_project);
+    let renamed_project = if let Some(pinned) = pinned_project.filter(|_| card_project.is_none()) {
+        let readable =
+            super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
+                .await?;
+        super::project_routing::explicit_project_override(&message.text, &readable)
+            .or_else(|| super::project_routing::bare_project_reply(&message.text, &readable))
+            .map(|idx| &readable[idx])
+            .filter(|named| named.id != pinned)
+            .map(|named| (named.id, named.name.clone()))
+    } else {
+        None
     };
     // A reply while a delivery question is open answers that question, rather than starting
     // another ask. The delivery decides whether the answer can be taken. A reply that moves the
@@ -2162,8 +2193,8 @@ async fn route(
         Vec::new()
     };
     // An eligible DM checks the live conversation (including a busy web turn)
-    // while Slack shows the status. Share one request so both the fallback
-    // and early-exit cleanup know whether Slack accepted it.
+    // while Slack shows the status. The answer lane must be able to pick
+    // up the new root even if the status request is still in flight.
     use futures::FutureExt;
     let recent_dm = recent_dm.filter(|turn| turn.link_id == active.link);
     let status = async {
@@ -2179,18 +2210,17 @@ async fn route(
             .is_ok()
     }
     .shared();
-    let (shown_status, outcome) = tokio::join!(status.clone(), async {
+    let (shown_status, (outcome, late_status)) = tokio::join!(status.clone(), async {
         let mut turn_channel = super::audience::TurnChannel::new();
         if !message.direct && pinned_project.is_none() && renamed_project.is_none() {
             turn_channel
                 .is_external(install, &message.conversation)
                 .await;
         }
-        // Keep the original status ordering for channels and explicit replies.
-        if recent_dm.is_none() {
-            status.clone().await;
-        }
-        route_chief_turn(
+        // Never post a public "asking" fallback behind an answer that may
+        // already be arriving. Other routes keep their status-first order.
+        let skip_fallback = recent_dm.is_some() || status.clone().await;
+        let outcome = route_chief_turn(
             state,
             install,
             event_id,
@@ -2200,13 +2230,29 @@ async fn route(
             recent_dm,
             pinned_project,
             renamed_project,
-            status,
+            skip_fallback,
             turn_channel,
         )
-        .await
+        .await;
+        (outcome, status.peek().is_none())
     });
     match outcome {
         Ok(true) => {
+            // A delayed status can arrive after the answer cleared it.
+            if late_status && shown_status {
+                let finished: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND last_event_id=$4 AND state NOT IN ('working','posting'))",
+                )
+                .bind(install.id)
+                .bind(&message.conversation)
+                .bind(&message.thread)
+                .bind(event_id)
+                .fetch_one(&state.pool)
+                .await?;
+                if finished {
+                    clear_working_status(install, &message.conversation, &message.thread).await;
+                }
+            }
             finish_coalesced_events(&state.pool, install.id, &absorbed_events).await?;
             Ok(EventOutcome::Done)
         }
@@ -2481,8 +2527,8 @@ pub(super) async fn route_chief_turn(
     ask: Option<sqlx::postgres::PgRow>,
     recent_dm: Option<DmTurn>,
     pinned_project: Option<Uuid>,
-    renamed_project: Option<Uuid>,
-    shown_status: impl Future<Output = bool>,
+    renamed_project: Option<(Uuid, String)>,
+    skip_fallback: bool,
     mut turn_channel: super::audience::TurnChannel,
 ) -> AppResult<bool> {
     let link = active.link;
@@ -2491,8 +2537,14 @@ pub(super) async fn route_chief_turn(
     } else {
         None
     };
-    let project = if let Some(pinned) = renamed_project.or(pinned_project) {
-        pinned
+    let (project, home_fallback, choices) = if let Some((id, _)) = &renamed_project {
+        (*id, false, Vec::new())
+    } else if let Some(pinned) = pinned_project {
+        (
+            pinned,
+            ask.as_ref().is_some_and(|row| row.get("home_fallback")),
+            Vec::new(),
+        )
     } else {
         let external = !message.direct
             && turn_channel
@@ -2506,7 +2558,7 @@ pub(super) async fn route_chief_turn(
             .as_ref()
             .and_then(|ctx| ctx.project_id)
             .or_else(|| recent_dm.as_ref().and_then(|turn| turn.project_id));
-        match super::project_routing::resolve_for_message(
+        let (route, choices) = super::project_routing::resolve_for_message(
             state,
             install,
             active.actor_id,
@@ -2516,11 +2568,15 @@ pub(super) async fn route_chief_turn(
             external,
             message,
         )
-        .await?
-        {
-            super::project_routing::RouteOutcome::Routed { project_id, .. } => project_id,
+        .await?;
+        match route {
+            super::project_routing::RouteOutcome::Routed { project_id, reason } => (
+                project_id,
+                matches!(reason, super::project_routing::RouteReason::Fallback),
+                choices,
+            ),
             super::project_routing::RouteOutcome::ChannelAccessDenied => {
-                tell(
+                say(
                     install,
                     message,
                     "You cannot read the project mapped to this channel. Ask an admin of this instance for access.",
@@ -2528,17 +2584,9 @@ pub(super) async fn route_chief_turn(
                 .await?;
                 return Ok(false);
             }
-            super::project_routing::RouteOutcome::AskProject(names) => {
-                tell(
-                    install,
-                    message,
-                    &super::project_routing::ask_project_text(&names, message.direct),
-                )
-                .await?;
-                return Ok(false);
-            }
-            super::project_routing::RouteOutcome::NoReadableProject => {
-                tell(
+            super::project_routing::RouteOutcome::AskProject(_)
+            | super::project_routing::RouteOutcome::NoReadableProject => {
+                say(
                     install,
                     message,
                     "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
@@ -2552,13 +2600,12 @@ pub(super) async fn route_chief_turn(
         return Ok(false);
     };
     // The provider's event id makes a retried event reuse the same ask.
-    let key = format!("chat:{event_id}");
-    // The speaker's own ask continues only while the conversation's audience is the one its
-    // reads were kept to; otherwise the turn starts a new ask, as for another speaker.
+    let mut key = format!("chat:{event_id}");
+    // The thread's ask continues only while the conversation's audience is the one its
+    // reads were kept to; otherwise the turn starts a new ask.
     let widened_or_narrowed = match &ask {
         Some(row)
-            if row.get::<bool, _>("last_speaker")
-                && row.get::<String, _>("last_event_id") != event_id
+            if row.get::<String, _>("last_event_id") != event_id
                 && !matches!(
                     row.get::<String, _>("state").as_str(),
                     "working" | "posting" | "waiting"
@@ -2577,17 +2624,50 @@ pub(super) async fn route_chief_turn(
         }
         _ => false,
     };
+    // Another participant spoke last: the thread steers one shared conversation, so their
+    // turn continues it and acts with their own permissions (`conversations::readers`).
+    // Only when Hamster refuses them (they cannot open it, or Chief's running agent is older
+    // than acting as its speaker) does their turn start their own ask, as below.
+    if let Some(row) = &ask
+        && !row.get::<bool, _>("last_speaker")
+        && !widened_or_narrowed
+        && renamed_project.is_none()
+    {
+        match continue_ask(
+            state,
+            install,
+            message,
+            &grant,
+            link,
+            row.get("invocation_id"),
+            &key,
+            event_id,
+            skip_fallback,
+            home_fallback,
+        )
+        .await
+        {
+            Err(error @ (AppError::Forbidden | AppError::NotFound | AppError::SpeakerUnsupported)) => {
+                tracing::info!(install = %install.id, ?error, "teammate cannot open the thread's Chief conversation; starting their own ask");
+                // Its own key: the refused turn may have reserved this one in the shared
+                // conversation, and a retried event takes the same path again.
+                key = format!("{key}:own");
+            }
+            steered => return steered,
+        }
+    }
     match ask {
         None => {
             let earlier = recent_dm.and_then(|turn| turn.in_project(project));
             let PreparedChief::Send {
                 mut text,
                 media_ids,
-                chat,
+                mut chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, earlier).await?
             else {
                 return Ok(false);
             };
+            mark_chat_project(&mut chat, home_fallback, &message.text, &choices);
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2639,7 +2719,7 @@ pub(super) async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status.await || stream.is_some(),
+                skip_fallback || stream.is_some(),
             )
             .await;
             let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,started_at,slack_stream_ts) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING")
@@ -2664,9 +2744,9 @@ pub(super) async fn route_chief_turn(
             }
             Ok(false)
         }
-        // Another participant spoke last. A Discovery ask belongs to the member who started
-        // it, so this turn is a new ask as the speaker, with the shared history compacted to
-        // the thread's posted messages; the chat ask moves to it.
+        // Another participant who cannot open the thread's conversation spoke last, or the
+        // audience moved: this turn is a new ask as the speaker, with the shared history
+        // compacted to the thread's posted messages; the chat ask moves to it.
         // A reply that names another project starts the ask there instead.
         Some(row)
             if !row.get::<bool, _>("last_speaker")
@@ -2676,11 +2756,15 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
-                chat,
+                mut chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
             };
+            mark_chat_project(&mut chat, home_fallback, &message.text, &choices);
+            if let Some((_, name)) = renamed_project {
+                chat["redoProject"] = json!(name);
+            }
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2720,7 +2804,7 @@ pub(super) async fn route_chief_turn(
                 install,
                 &message.conversation,
                 &message.thread,
-                shown_status.await || stream.is_some(),
+                skip_fallback || stream.is_some(),
             )
             .await;
             sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=$7,slack_stream_ts=$8,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
@@ -2742,7 +2826,8 @@ pub(super) async fn route_chief_turn(
                 earlier,
                 &key,
                 event_id,
-                shown_status.await,
+                skip_fallback,
+                home_fallback,
             )
             .await
         }
@@ -2757,6 +2842,28 @@ enum PreparedChief {
         /// Where the message came from and who sent it (`addressee::origin`).
         chat: Value,
     },
+}
+
+/// Give Chief the same choices routing already authorized. A conversation's
+/// home can be the only project in its connection even when the speaker has more.
+fn mark_chat_project(
+    chat: &mut Value,
+    fallback: bool,
+    text: &str,
+    choices: &[super::project_routing::ProjectCandidate],
+) {
+    mark_chat_home_fallback(chat, fallback);
+    if let Some(unknown) = super::unknown_project::unknown_project(text, choices) {
+        chat["unknownProject"] = unknown.to_chat_value();
+    } else if fallback && choices.len() > 1 {
+        chat["projectChoices"] = json!(choices.iter().take(3).map(|p| &p.name).collect::<Vec<_>>());
+    }
+}
+
+fn mark_chat_home_fallback(chat: &mut Value, fallback: bool) {
+    if let Some(object) = chat.as_object_mut() {
+        object.insert("homeFallback".into(), json!(fallback));
+    }
 }
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
@@ -3064,6 +3171,7 @@ const DM_TURN: &str = "
     SELECT r.prior IS NULL AS exact, a.link_id, a.invocation_id, a.state, a.last_event_id,
            a.stopped_at IS NOT NULL AS stopped, l.external_user_id=$4 AS last_speaker,
            l.external_user_id AS starter, c.project_id AS ask_project_id,
+           EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
            (l.external_user_id=$4 OR EXISTS(
                SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id
                AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id
@@ -3105,7 +3213,7 @@ async fn thread_ask(
     thread: &str,
     user: &str,
 ) -> AppResult<Option<sqlx::postgres::PgRow>> {
-    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install)
         .bind(conversation)
         .bind(thread)
@@ -3274,16 +3382,18 @@ async fn continue_ask(
     earlier: Uuid,
     key: &str,
     event_id: &str,
-    shown_status: bool,
+    skip_fallback: bool,
+    home_fallback: bool,
 ) -> AppResult<bool> {
     let PreparedChief::Send {
         text,
         media_ids,
-        chat,
+        mut chat,
     } = prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
     else {
         return Ok(false);
     };
+    mark_chat_home_fallback(&mut chat, home_fallback);
     let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier, "chat": chat});
     if !media_ids.is_empty() {
         args["mediaIds"] = json!(media_ids);
@@ -3314,7 +3424,7 @@ async fn continue_ask(
         install,
         &message.conversation,
         &message.thread,
-        shown_status || stream.is_some(),
+        skip_fallback || stream.is_some(),
     )
     .await;
     sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=$6,slack_stream_ts=$7,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
@@ -3352,7 +3462,7 @@ pub(crate) async fn carry_on(
     let ask = sqlx::query(
         "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,$2,$3,$4,$5,$6,'answered') \
          ON CONFLICT(install_id,conversation_id,thread_id) DO UPDATE SET state=CASE WHEN chat_asks.state='waiting' THEN 'answered' ELSE chat_asks.state END,updated_at=now() \
-         RETURNING state,last_event_id",
+         RETURNING state,last_event_id,EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=$7 AND op.resource_id=$5 AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback",
     )
     .bind(install.id)
     .bind(&message.conversation)
@@ -3360,6 +3470,7 @@ pub(crate) async fn carry_on(
     .bind(link)
     .bind(invocation)
     .bind(event_id)
+    .bind(grant.org_id)
     .fetch_one(&state.pool)
     .await?;
     record_ask_origin(state, install, message, invocation).await?;
@@ -3369,7 +3480,16 @@ pub(crate) async fn carry_on(
     }
     let key = format!("chat:{event_id}");
     continue_ask(
-        state, install, message, grant, link, invocation, &key, event_id, false,
+        state,
+        install,
+        message,
+        grant,
+        link,
+        invocation,
+        &key,
+        event_id,
+        false,
+        ask.get("home_fallback"),
     )
     .await
 }
@@ -3685,7 +3805,10 @@ async fn send_link_offer(
 
 /// Returns a readable grant for `active` (preferring its home project, falling back to the first
 /// readable non-archived project in the org if the home project was archived or lost access).
-async fn member_base_grant(state: &AppState, active: &ActiveLink) -> AppResult<Option<Grant>> {
+pub(super) async fn member_base_grant(
+    state: &AppState,
+    active: &ActiveLink,
+) -> AppResult<Option<Grant>> {
     match agent_access::home_grant(state, active.connection_id).await {
         Ok(grant) => return Ok(Some(grant)),
         Err(AppError::Forbidden | AppError::NotFound) => {}
@@ -4052,7 +4175,9 @@ pub(super) async fn run(
     args: Value,
 ) -> AppResult<Value> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
-    external_agents::call(
+    // The dispatcher contains every operation. Keep it off the nested Slack
+    // reply and decision futures, which otherwise overflow a Tokio worker stack.
+    Box::pin(external_agents::call(
         state,
         guard,
         grant,
@@ -4060,7 +4185,7 @@ pub(super) async fn run(
         &args,
         ASK_HOLD,
         |_, _| async {},
-    )
+    ))
     .await
 }
 
@@ -6140,21 +6265,15 @@ async fn chief_card_action_click(
             else {
                 return Ok(true);
             };
-            let Some(grant) = grant_for_project(
-                state,
-                install,
-                &reply_message,
-                &active,
-                active.home_project_id,
-            )
-            .await?
-            else {
+            // messages.respond resolves and checks the recipient and the message's
+            // own project in one transaction. The link only identifies the member.
+            let Some(grant) = member_base_grant(state, &active).await? else {
                 return Ok(true);
             };
             if !ensure_chief_card_member_proven(state, install, &grant, &reply_message).await? {
                 return Ok(true);
             }
-            let operation = format!("chat:chief_card_msg_ack:{event_id}");
+            let operation = format!("chat:chief_card_msg_ack:{message_id}:{}", grant.actor_id);
             match run(
                 state,
                 &grant,
@@ -6182,7 +6301,6 @@ async fn chief_card_action_click(
                     .await
                     {
                         tracing::warn!(%error, install = %install.id, "chief message card update failed");
-                        tell(install, &reply_message, &plain).await?;
                     }
                 }
                 Err(error) => {
@@ -10323,20 +10441,24 @@ pub(in crate::chat) mod tests {
                 assert!(super::next_event(&state).await?);
                 finish_open_asks(&state,&harness).await?;
                 enqueue("yes","1700.2",None,"yes").await?;
-                // The model must receive the follow-up while Slack is still
-                // accepting the status. No second status request is needed.
+                // Both delivery and the durable answer row must precede
+                // acknowledgement of a slow Slack status request.
                 let (routed, delivered) = tokio::join!(super::next_event(&state), async {
                     let delivered = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                         gate.0.notified().await;
-                        while sent() < 2 {
+                        while !sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE last_event_id='yes' AND state='working' AND next_check_at<=now())"
+                        ).fetch_one(&pool).await? {
                             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                         }
+                        assert_eq!(sent(), 2);
+                        Ok::<_, sqlx::Error>(())
                     }).await;
                     gate.1.notify_one();
                     delivered
                 });
                 assert!(routed?);
-                delivered?;
+                delivered??;
                 // Hold the lock taken by the participant FK across a claim on
                 // another connection. A second worker cannot take that lease.
                 let mut joining = pool.begin().await?;
@@ -10390,6 +10512,246 @@ pub(in crate::chat) mod tests {
                 assert_eq!(count,2);
                 Ok(())
             }).await
+        })
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_slack_dm_concurrent_roots_claim_one_turn() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let api = coalesce_slack_api(Default::default());
+            super::slack_fixture::with_linked_member("dm_claim", api, move |member| async move {
+                let super::slack_fixture::Member {
+                    state,
+                    pool,
+                    harness,
+                    project,
+                    install,
+                    grant,
+                    ..
+                } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install)
+                    .bind(project)
+                    .execute(&pool)
+                    .await?;
+                let offer = dm_event(
+                    "offer",
+                    "U_MEMBER",
+                    "D_TEST",
+                    "1700.1",
+                    None,
+                    "Offer a station",
+                );
+                sqlx::query(
+                    "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'offer',$2)",
+                )
+                .bind(install)
+                .bind(offer)
+                .execute(&pool)
+                .await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+                let id: Uuid = sqlx::query_scalar(
+                    "SELECT invocation_id FROM chat_asks WHERE state='answered'",
+                )
+                .fetch_one(&pool)
+                .await?;
+                let install = super::install(&state, install)
+                    .await?
+                    .expect("active install");
+                harness
+                    .scripted
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                let start =
+                    async |key: &'static str, ts: &'static str, root: Option<&'static str>| {
+                        let event = dm_event(key, "U_MEMBER", "D_TEST", ts, root, "yes");
+                        let message = super::read_message(&install, &event).expect("DM");
+                        let args = json!({
+                            "continueInvocationId": id,
+                            "idempotencyKey": key,
+                            "message": "yes",
+                            "chat": {"thread": message.thread},
+                        });
+                        super::streaming::begin(
+                            &state,
+                            &install,
+                            &message,
+                            &grant,
+                            args,
+                            &mut crate::chat::audience::TurnChannel::new(),
+                        )
+                        .await
+                    };
+                let (new, old) = tokio::join!(
+                    start("chat:new", "1700.2", None),
+                    start("chat:old", "1700.3", Some("1700.1")),
+                );
+                assert!(matches!(
+                    (new, old),
+                    (Ok(_), Err(super::AppError::Conflict(_)))
+                        | (Err(super::AppError::Conflict(_)), Ok(_))
+                ));
+                assert_eq!(
+                    harness.messages.lock().unwrap().len(),
+                    2,
+                    "offer plus one follow-up"
+                );
+                // Finish the winning turn. Its hold passes on once its delivery is recorded,
+                // even before the background release lands.
+                let settle = || {
+                    for events in harness.sessions.lock().unwrap().values_mut() {
+                        if events.last().is_some_and(|e| e["type"] == "message.received") {
+                            events.push(json!({"type":"message.completed","data":{"message":"Cedar Point"}}));
+                        }
+                        if events.last().is_some_and(|e| e["type"] == "message.completed") {
+                            events.push(json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+                        }
+                    }
+                };
+                settle();
+                start("chat:next", "1700.4", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 3);
+                settle();
+                // A hold left by a stopped Studio refuses a follow-up until it expires.
+                sqlx::query("UPDATE agent_conversations SET continuing_operation=$2,continuing_until=now()+interval '90 seconds' WHERE id=$1")
+                    .bind(id)
+                    .bind(format!("{}:stopped-studio", grant.actor_id))
+                    .execute(&pool)
+                    .await?;
+                assert!(matches!(
+                    start("chat:held", "1700.5", None).await,
+                    Err(super::AppError::Conflict(_))
+                ));
+                assert_eq!(harness.messages.lock().unwrap().len(), 3);
+                sqlx::query("UPDATE agent_conversations SET continuing_until=now()-interval '1 second' WHERE id=$1")
+                    .bind(id)
+                    .execute(&pool)
+                    .await?;
+                start("chat:expired", "1700.6", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 4);
+                settle();
+                // A slow start renews its short lease while it is held, so the hold outlives
+                // the lease, and releases it when it ends.
+                let _times = crate::integrations::external_agents::ContinuingTimesForTest::set(1, 60);
+                let token = format!("{}:slow-start", grant.actor_id);
+                sqlx::query("UPDATE agent_conversations SET continuing_operation=$2,continuing_until=now()+interval '1 second' WHERE id=$1")
+                    .bind(id)
+                    .bind(&token)
+                    .execute(&pool)
+                    .await?;
+                let held =
+                    crate::integrations::external_agents::Continuing::kept(&pool, id, token.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                let renewed: bool = sqlx::query_scalar("SELECT continuing_until>now() AND continuing_operation=$2 FROM agent_conversations WHERE id=$1")
+                    .bind(id)
+                    .bind(&token)
+                    .fetch_one(&pool)
+                    .await?;
+                assert!(renewed, "the hold outlives its one-second lease while held");
+                assert!(matches!(
+                    start("chat:during", "1700.7", None).await,
+                    Err(super::AppError::Conflict(_))
+                ));
+                assert_eq!(harness.messages.lock().unwrap().len(), 4);
+                drop(held);
+                tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                    while sqlx::query_scalar::<_, bool>("SELECT continuing_operation IS NOT NULL FROM agent_conversations WHERE id=$1")
+                        .bind(id)
+                        .fetch_one(&pool)
+                        .await?
+                    {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    Ok::<_, sqlx::Error>(())
+                })
+                .await??;
+                start("chat:after", "1700.8", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 5);
+                settle();
+                // A start that hangs while its Studio stays up renews only up to its limit,
+                // then the hold expires and the conversation takes follow-ups again.
+                drop(_times);
+                let _times = crate::integrations::external_agents::ContinuingTimesForTest::set(1, 2);
+                let token = format!("{}:hung-start", grant.actor_id);
+                sqlx::query("UPDATE agent_conversations SET continuing_operation=$2,continuing_until=now()+interval '1 second' WHERE id=$1")
+                    .bind(id)
+                    .bind(&token)
+                    .execute(&pool)
+                    .await?;
+                let hung =
+                    crate::integrations::external_agents::Continuing::kept(&pool, id, token.clone());
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                assert!(matches!(
+                    start("chat:hung", "1700.9", None).await,
+                    Err(super::AppError::Conflict(_))
+                ));
+                tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
+                start("chat:freed", "1701.0", None).await?;
+                assert_eq!(harness.messages.lock().unwrap().len(), 6, "the hung start no longer holds it");
+                drop(hung);
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_slack_dm_redelivery_after_accept_keeps_one_turn() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let api = coalesce_slack_api(Default::default());
+            super::slack_fixture::with_linked_member("dm_redeliver", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, project, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+                let enqueue = |id: &'static str, ts: &str, text: &str| {
+                    let event = dm_event(id, "U_MEMBER", "D_TEST", ts, None, text);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(id).bind(event).execute(&pool)
+                };
+                let sent = || harness.messages.lock().unwrap().len();
+                enqueue("offer", "1700.1", "Offer to repeat a station name").await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+                let earlier: Uuid = sqlx::query_scalar("SELECT invocation_id FROM chat_asks WHERE last_event_id='offer'")
+                    .fetch_one(&pool).await?;
+                // The worker stops after Chief accepts the follow-up and before its ask row is
+                // written: here the insert fails, as a stopped worker never makes it.
+                sqlx::raw_sql(
+                    "CREATE FUNCTION stop_before_ask() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'worker stopped'; END $$;
+                     CREATE TRIGGER stop_before_ask BEFORE INSERT ON chat_asks FOR EACH ROW EXECUTE FUNCTION stop_before_ask();",
+                )
+                .execute(&pool)
+                .await?;
+                enqueue("yes", "1700.2", "yes").await?;
+                let _ = super::next_event(&state).await;
+                assert_eq!(sent(), 2, "Chief accepted the follow-up once");
+                let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_asks WHERE last_event_id='yes'")
+                    .fetch_one(&pool).await?;
+                assert_eq!(rows, 0);
+                let pending: String = sqlx::query_scalar("SELECT state FROM chat_events WHERE event_id='yes'")
+                    .fetch_one(&pool).await?;
+                assert_ne!(pending, "done", "the event stays for a retry");
+                // The same event again, with the same key: the start reads as a retry, sends
+                // nothing new and the ask row is written once.
+                sqlx::raw_sql("DROP TRIGGER stop_before_ask ON chat_asks; DROP FUNCTION stop_before_ask();")
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE event_id='yes'")
+                    .execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+                assert_eq!(sent(), 2, "the redelivered event is not a second turn");
+                let asks: Vec<Uuid> = sqlx::query_scalar("SELECT invocation_id FROM chat_asks WHERE last_event_id='yes'")
+                    .fetch_all(&pool).await?;
+                assert_eq!(asks, vec![earlier], "one ask row, on the continued conversation");
+                finish_open_asks(&state, &harness).await?;
+                let state_now: String = sqlx::query_scalar("SELECT state FROM chat_asks WHERE last_event_id='yes'")
+                    .fetch_one(&pool).await?;
+                assert_eq!(state_now, "answered");
+                Ok(())
+            })
+            .await
         })
     }
 
@@ -10640,6 +11002,129 @@ pub(in crate::chat) mod tests {
                     "Turn 4 must contain Alpha second: {}",
                     msgs[3]
                 );
+                // The thread steers one shared conversation: the other member's turn continues
+                // it as them, and the starter's next turn continues it again.
+                let conversations: Vec<(Uuid, i64)> = sqlx::query_as(
+                    "SELECT c.id,(SELECT count(*) FROM backend_operations o WHERE o.resource_id=c.id AND o.action='agent_message' AND o.actor_id=$2) FROM agent_conversations c WHERE c.org_id=$1",
+                )
+                .bind(org).bind(other).fetch_all(&pool).await?;
+                assert_eq!(conversations.len(), 1, "one conversation for the thread: {conversations:?}");
+                assert_eq!(conversations[0].1, 1, "the other member's turn is theirs");
+                // The agent serves the signed speaker: the other member's turn is in the
+                // starter's session and acts as them.
+                let signed = harness.signed.lock().unwrap().clone();
+                assert_eq!(signed[2]["actor_id"], json!(member.actor.to_string()), "{signed:?}");
+                assert_eq!(signed[2]["speaker_id"], json!(other.to_string()), "{signed:?}");
+                assert!(signed[1].get("speaker_id").is_none(), "the starter's own turn has no speaker");
+                // Studio's second line: a call signed as the starter in the other member's
+                // turn (as an agent from before the speaker would sign it) is refused, and
+                // the starter's own turn keeps working.
+                let conversation = conversations[0].0;
+                let session: String =
+                    sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+                        .bind(conversation)
+                        .fetch_one(&pool)
+                        .await?;
+                let events = harness.events(&session);
+                let turn_of = |needle: &str| {
+                    events
+                        .iter()
+                        .find(|e| e["type"] == "message.received" && e["data"]["message"].to_string().contains(needle))
+                        .map(|e| {
+                            e["data"]["turnId"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| e["data"]["turnId"].to_string())
+                        })
+                        .expect("the turn")
+                };
+                let (theirs, starters) = (turn_of("Beta question"), turn_of("Alpha first"));
+                assert!(matches!(
+                    crate::intelligence::turn_context_in(&state, org, conversation, member.actor, Some(&theirs)).await,
+                    Err(crate::error::AppError::Forbidden)
+                ));
+                crate::intelligence::turn_context_in(&state, org, conversation, member.actor, Some(&starters)).await?;
+                Ok(())
+            })
+            .await
+        })
+    }
+
+    /// Mixed versions: Studio speaks the signed speaker, but the Chief workspace still runs an
+    /// agent from before it, which would act on a teammate's turn as the starter. The turn is
+    /// never sent there: in Slack it becomes the teammate's own ask, in their own session,
+    /// and in Hamster it is refused with a plain sentence.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_an_older_agent_never_runs_a_teammate_turn_as_the_starter() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("slack_older_agent", api, move |member| async move {
+                let starter = member.actor;
+                let super::slack_fixture::Member { state, pool, harness, org, project, install, .. } = member;
+                harness.older_agent.store(true, std::sync::atomic::Ordering::SeqCst);
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+                    .bind(install).bind(project).execute(&pool).await?;
+                let (other, grant) = super::slack_fixture::other_member(&state, org, project).await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OTHER',$3,$4)")
+                    .bind(Uuid::new_v4()).bind(install).bind(other).bind(grant.id).execute(&pool).await?;
+                let mention = |eid: &str, user: &str, ts: &str, thread: Option<&str>, text: &str| {
+                    let mut ev = json!({"type":"app_mention","channel":"C_TEAM","user":user,"text":format!("<@U_BOT> {text}"),"ts":ts});
+                    if let Some(t) = thread {
+                        ev["thread_ts"] = json!(t);
+                    }
+                    json!({"type":"event_callback","team_id":"T_TEST","api_app_id":"A_TEST","event_id":eid,"event_time":1_800_000_000,"event":ev})
+                };
+
+                // The starter's ask runs on the older agent as before.
+                let ev1 = mention("Ev1", "U_MEMBER", "1950.1", None, "Initial ask");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev1',$2)")
+                    .bind(install).bind(&ev1).execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+                let shared: Uuid = sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2")
+                    .bind(org).bind(starter).fetch_one(&pool).await?;
+
+                // The teammate replies in the thread: their turn becomes their own ask.
+                let ev2 = mention("Ev2", "U_OTHER", "1950.2", Some("1950.1"), "Teammate question");
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'Ev2',$2)")
+                    .bind(install).bind(&ev2).execute(&pool).await?;
+                assert!(super::next_event(&state).await?);
+                finish_open_asks(&state, &harness).await?;
+
+                let messages = harness.messages.lock().unwrap().clone();
+                let signed = harness.signed.lock().unwrap().clone();
+                assert_eq!(messages.len(), signed.len());
+                let teammate: Vec<&serde_json::Value> = messages
+                    .iter()
+                    .zip(&signed)
+                    .filter(|(message, _)| message.to_string().contains("Teammate question"))
+                    .map(|(_, signed)| signed)
+                    .collect();
+                assert_eq!(teammate.len(), 1, "the teammate's turn ran once: {messages:?}");
+                assert_eq!(teammate[0]["actor_id"], json!(other.to_string()), "in the teammate's own session, never the starter's: {signed:?}");
+                assert!(
+                    signed.iter().all(|context| context["actor_id"] != json!(starter.to_string()) || context.get("speaker_id").is_none()),
+                    "no turn in the starter's session carries a speaker: {signed:?}"
+                );
+                let own: Uuid = sqlx::query_scalar("SELECT id FROM agent_conversations WHERE org_id=$1 AND creator_id=$2")
+                    .bind(org).bind(other).fetch_one(&pool).await?;
+                assert_ne!(own, shared);
+
+                // In Hamster, the teammate's message is refused with a plain sentence, and
+                // nothing reaches the agent.
+                let before = harness.messages.lock().unwrap().len();
+                let refused = crate::integrations::conversations::send(&state, other, shared, "hamster-older", "Typed in Hamster").await;
+                let error = refused.expect_err("an older agent never takes a teammate's turn");
+                assert!(matches!(error, crate::error::AppError::SpeakerUnsupported), "{error:?}");
+                assert_eq!(error.answer().1["code"], "starter_only_until_chief_updates");
+                assert_eq!(harness.messages.lock().unwrap().len(), before);
+
+                // The starter steers as before.
+                let sent = crate::integrations::conversations::send(&state, starter, shared, "hamster-starter", "Starter follow-up").await;
+                assert!(sent.is_ok(), "{sent:?}");
+                assert_eq!(harness.messages.lock().unwrap().len(), before + 1);
                 Ok(())
             })
             .await

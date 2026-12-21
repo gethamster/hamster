@@ -1,8 +1,9 @@
-//! The one-time channel notice (features/slack-and-teams-team-bots.md, section 10): a channel
-//! is on for ambient engagement once the bot is in it, so the first kept message posts one
-//! notice there that the bot reads the channel. A row in `chat_channel_notices` is the proof it
-//! was posted; it is written only after the post succeeds, so a failed post is tried again on a
-//! later message.
+//! The one-time channel notice (features/slack-and-teams-team-bots.md, section 10): when the
+//! bot first joins a channel, it posts one notice there that it reads the channel. A row in
+//! `chat_channel_notices` is the proof it was posted; it is written only after the post
+//! succeeds, so a failed post is tried again on a later join or the next kept event. The notice is never posted as
+//! the reply to an @mention, and never when the channel already has an intro, including the
+//! decisions-channel or thread-sync channel intro.
 
 use super::super::channels::{self, Mode};
 use crate::{AppState, error::AppResult};
@@ -20,7 +21,7 @@ pub(super) fn spawn(state: &AppState, install: Uuid, conversation: &str) {
     let (state, conversation) = (state.clone(), conversation.to_owned());
     tokio::spawn(async move {
         if let Err(error) = post_once(&state, install, &conversation).await {
-            tracing::warn!(%install, %error, "channel notice not posted; a later message tries again");
+            tracing::warn!(%install, %error, "channel notice not posted; a later join or kept event tries again");
         }
     });
 }
@@ -45,9 +46,9 @@ async fn once(
     Ok(true)
 }
 
-/// Whether this channel already received the notice on this install or an earlier install
-/// for the same organization, provider and workspace (such as before a disconnect and fresh
-/// reinstall).
+/// Whether this channel already received the general notice, or already has a decisions-channel
+/// or thread-sync channel intro, on this install or an earlier install for the same
+/// organization, provider and workspace (such as before a disconnect and fresh reinstall).
 async fn already_posted(
     conn: &mut sqlx::PgConnection,
     install: Uuid,
@@ -63,6 +64,27 @@ async fn already_posted(
               AND prev.org_id = cur.org_id \
               AND prev.provider = cur.provider \
               AND prev.workspace_id = cur.workspace_id \
+        ) OR EXISTS( \
+            SELECT 1 \
+            FROM chat_installs cur \
+            JOIN chat_installs prev ON prev.org_id = cur.org_id \
+              AND prev.provider = cur.provider \
+              AND prev.workspace_id = cur.workspace_id \
+            WHERE cur.id = $1 \
+              AND ( \
+                ('alignment:' || $2) = ANY(COALESCE(prev.channel_intros, '{}')) \
+                OR ('list:' || $2) = ANY(COALESCE(prev.channel_intros, '{}')) \
+                OR prev.alignment_channel = $2 \
+                OR prev.thread_list_channel = $2 \
+                OR EXISTS( \
+                    SELECT 1 FROM slack_thread_list_project_channels pc \
+                    WHERE pc.install_id = prev.id AND pc.channel_id = $2 \
+                ) \
+                OR EXISTS( \
+                    SELECT 1 FROM slack_alignment_project_channels ac \
+                    WHERE ac.install_id = prev.id AND ac.channel_id = $2 \
+                ) \
+              ) \
         )",
     )
     .bind(install)
@@ -161,6 +183,12 @@ mod tests {
         assert!(NOTICE.contains("DM"));
         assert!(NOTICE.contains("Remove me from this channel"));
         assert!(!NOTICE.contains("Studio") && !NOTICE.contains("Supabuild"));
+        // An @mention is never the occasion for this notice: it is owed only for a channel
+        // that has not already been introduced.
+        assert!(!owed("C1", Mode::On, true));
+        assert!(!owed("D1", Mode::On, false));
+        // A later kept event retries only while no notice row exists.
+        assert!(owed("C2", Mode::On, false));
     }
 
     #[tokio::test]
@@ -200,6 +228,24 @@ mod tests {
                 .await?;
             assert!(already_posted(&mut conn, install_1, "C1").await?);
             assert!(!already_posted(&mut conn, install_1, "C2").await?);
+            // A decisions-channel intro already on C3 means the general notice is not owed.
+            sqlx::query(
+                "UPDATE chat_installs SET channel_intros=array_append(COALESCE(channel_intros,'{}'),'alignment:C3') WHERE id=$1",
+            )
+            .bind(install_1)
+            .execute(&mut *conn)
+            .await?;
+            assert!(already_posted(&mut conn, install_1, "C3").await?);
+            // A thread-list intro already on C4, or C4 configured as the list channel, skips
+            // the general notice.
+            sqlx::query(
+                "UPDATE chat_installs SET channel_intros=array_append(COALESCE(channel_intros,'{}'),'list:C4'), thread_list_channel='C5' WHERE id=$1",
+            )
+            .bind(install_1)
+            .execute(&mut *conn)
+            .await?;
+            assert!(already_posted(&mut conn, install_1, "C4").await?);
+            assert!(already_posted(&mut conn, install_1, "C5").await?);
             drop(conn);
 
             // 1. In-place app update (same workspace) migrates chat_channel_notices to the new install.

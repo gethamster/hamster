@@ -8,14 +8,15 @@
 //!    read (e.g. `"in Platform, ..."`), use it.
 //! 2. **Channel mapping:** in a non-DM channel, intersect the channel's mapped projects
 //!    (`slack_thread_list_project_channels` or `chat_installs.thread_list_channel`) with the
-//!    speaker's readable active projects. One → that project; several → ask; none → fall through.
+//!    speaker's readable active projects. One → that project; several → first by name; none →
+//!    fall through.
 //! 3. **Ongoing direct-message conversation:** its project, if readable.
 //! 4. **Direct-message default:** in a DM, the speaker's own `/hamster project` choice
 //!    (`chat_links.dm_project_id`), if readable.
-//! 5. **The only readable project.** Several → [`RouteOutcome::AskProject`], a private reply that
-//!    names only the speaker's readable projects; none → [`RouteOutcome::NoReadableProject`].
+//! 5. **First readable active project by name.** None → [`RouteOutcome::NoReadableProject`].
+//!    An ask never gets a which-project prompt.
 //!
-//! No decision-model call runs for Slack `@mentions` or DMs: Chief
+//! No decision-model call or clarification prompt runs for Slack `@mentions` or DMs: Chief
 //! searches across every project the conversation's audience can read via `projects.search` and
 //! `projects.read`. Ambient bursts (`resolve_for_ambient`) still use Jev because they run before
 //! any Chief turn.
@@ -76,6 +77,7 @@ pub(crate) enum RouteReason {
     ExplicitOverride,
     Conversation,
     DmDefault,
+    Fallback,
     JevConfident,
     JevBestGuess,
 }
@@ -89,6 +91,7 @@ impl RouteReason {
             Self::ExplicitOverride => "explicit_override",
             Self::Conversation => "conversation",
             Self::DmDefault => "dm_default",
+            Self::Fallback => "fallback",
             Self::JevConfident => "jev_confident",
             Self::JevBestGuess => "jev_best_guess",
         }
@@ -108,20 +111,9 @@ pub(crate) enum RouteOutcome {
     ChannelAccessDenied,
     /// The speaker cannot read any active project in the organization.
     NoReadableProject,
-    /// The message does not make the project clear and the speaker can read several: ask which,
-    /// listing these names (only projects the speaker can read), instead of guessing.
+    /// Ambient routing was unsure which project a burst belongs to. Asks never use this:
+    /// an unclear Slack question falls back to the first readable project.
     AskProject(Vec<String>),
-}
-
-/// Whether `org_id` has two or more non-archived projects.
-pub(crate) async fn multi_project_org(pool: &PgPool, org_id: Uuid) -> AppResult<bool> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM projects WHERE org_id = $1 AND archived_at IS NULL",
-    )
-    .bind(org_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(count >= 2)
 }
 
 /// Returns every non-archived org project whose effective thread-list channel on `install_id` is
@@ -190,22 +182,6 @@ pub(super) async fn readable_rows(
         }
     }
     Ok(readable)
-}
-
-/// The project the speaker explicitly names in `text` ("this lives in the System project",
-/// "in Platform, ..."), matched only against projects they can read, so a name they cannot read
-/// is never recognised. `None` in a single-project organization or when no project is named.
-pub(crate) async fn named_project(
-    state: &AppState,
-    actor_id: Uuid,
-    org_id: Uuid,
-    text: &str,
-) -> AppResult<Option<Uuid>> {
-    if !multi_project_org(&state.pool, org_id).await? {
-        return Ok(None);
-    }
-    let readable = readable_rows(state, actor_id, org_id, None).await?;
-    Ok(explicit_project_override(text, &readable).map(|idx| readable[idx].id))
 }
 
 /// Loads all non-archived projects in `org_id` (optionally restricted to `filter_ids`) with
@@ -600,22 +576,23 @@ pub(crate) fn decide_from_answers(
 }
 
 /// Deterministic home-project rule for an inbound Slack `@mention` or DM that is not pinned to an
-/// existing `chat_asks` thread (no model call). A Slack install has no project of its own, so when
-/// the message does not make the project clear and the speaker can read several, it asks:
+/// existing `chat_asks` thread (no model call, no clarification prompt). A Slack install has no
+/// project of its own; when the message does not make the project clear, the first readable
+/// active project by name is home:
 /// 0. In an external (Slack Connect) channel (`external && !direct`) with mapped projects: the
 ///    channel mapping is an allow-list, not a default. If none of the mapped projects are readable
 ///    by the speaker, return [`RouteOutcome::ChannelAccessDenied`]; otherwise resolve strictly
-///    within the readable mapped set (one -> that one; a name in the message; several -> ask).
+///    within the readable mapped set (one -> that one; a name in the message; several -> first
+///    by name).
 /// 1. Explicit project named in `message_text` (matched only against `all_readable`).
 /// 2. In an internal channel (`!direct`): mapped projects in `all_readable` (one -> that one;
-///    several -> ask among them; none -> fall through, since an internal channel mapping is a
+///    several -> first by name; none -> fall through, since an internal channel mapping is a
 ///    default rather than a fence).
 /// 3. `conversation_project_id`, the project of the ongoing direct-message conversation, if
 ///    readable.
 /// 4. In a direct message, `dm_default_project_id` (the speaker's own `/hamster project` choice)
 ///    if readable.
-/// 5. The only readable project; several -> [`RouteOutcome::AskProject`]; none ->
-///    [`RouteOutcome::NoReadableProject`].
+/// 5. First readable active project by name; none -> [`RouteOutcome::NoReadableProject`].
 pub(crate) fn resolve_home_project(
     message_text: &str,
     direct: bool,
@@ -647,7 +624,7 @@ pub(crate) fn resolve_home_project(
         if let Some(idx) = explicit_project_override(message_text, &owned) {
             return routed(owned[idx].id, RouteReason::ExplicitOverride);
         }
-        return one_or_ask(&mapped_readable, RouteReason::ChannelDirect);
+        return one_or_first(&mapped_readable, RouteReason::ChannelDirect);
     }
 
     // 1. Explicit project name in the message.
@@ -657,7 +634,7 @@ pub(crate) fn resolve_home_project(
 
     // 2. Channel-mapped readable projects (internal non-DM channels).
     if !mapped_readable.is_empty() {
-        return one_or_ask(&mapped_readable, RouteReason::ChannelDirect);
+        return one_or_first(&mapped_readable, RouteReason::ChannelDirect);
     }
 
     // 3. The ongoing direct-message conversation's project.
@@ -670,20 +647,25 @@ pub(crate) fn resolve_home_project(
         return routed(project_id, RouteReason::DmDefault);
     }
 
-    // 5. The only readable project, else ask.
-    let all: Vec<&ProjectCandidate> = all_readable.iter().collect();
-    one_or_ask(&all, RouteReason::SingleProject)
+    // 5. First readable active project by name. Candidates are loaded `ORDER BY name, id`.
+    let reason = if all_readable.len() == 1 {
+        RouteReason::SingleProject
+    } else {
+        RouteReason::Fallback
+    };
+    routed(all_readable[0].id, reason)
 }
 
 fn routed(project_id: Uuid, reason: RouteReason) -> RouteOutcome {
     RouteOutcome::Routed { project_id, reason }
 }
 
-/// The one candidate, or a question listing every candidate (all readable by the speaker).
-fn one_or_ask(candidates: &[&ProjectCandidate], reason: RouteReason) -> RouteOutcome {
+/// The one candidate, or the first by name when several mapped projects are readable.
+fn one_or_first(candidates: &[&ProjectCandidate], reason: RouteReason) -> RouteOutcome {
     match candidates {
+        [] => RouteOutcome::NoReadableProject,
         [only] => routed(only.id, reason),
-        _ => RouteOutcome::AskProject(candidates.iter().map(|c| c.name.clone()).collect()),
+        [first, ..] => routed(first.id, reason),
     }
 }
 
@@ -699,7 +681,7 @@ pub(crate) async fn resolve_for_message(
     conversation_project_id: Option<Uuid>,
     external: bool,
     message: &Message,
-) -> AppResult<RouteOutcome> {
+) -> AppResult<(RouteOutcome, Vec<ProjectCandidate>)> {
     let all_readable = readable_rows(state, actor_id, org_id, None).await?;
     let (mapped, dm_default) = if message.direct {
         let dm_default: Option<Uuid> =
@@ -715,7 +697,7 @@ pub(crate) async fn resolve_for_message(
                 .await?;
         (mapped, None)
     };
-    Ok(resolve_home_project(
+    let route = resolve_home_project(
         &message.text,
         message.direct,
         external,
@@ -723,42 +705,35 @@ pub(crate) async fn resolve_for_message(
         conversation_project_id,
         dm_default,
         &all_readable,
-    ))
-}
-
-/// The private reply when a message does not make its project clear. It names only projects the
-/// speaker can read (it goes to the speaker alone).
-pub(crate) fn ask_project_text(names: &[String], direct: bool) -> String {
-    let example = names.first().map(String::as_str).unwrap_or("Platform");
-    let mut text = format!(
-        "Which project is this about? You can read {}. Send your message again with the project name, for example \"in {example}, ...\".",
-        listed_projects(names)
     );
-    if direct {
-        text.push_str(&format!(
-            " To use one project for your direct messages, run `/hamster project {example}`."
-        ));
+    let mut choices = all_readable;
+    if external && !mapped.is_empty() {
+        choices.retain(|candidate| mapped.contains(&candidate.id));
     }
-    text
+    Ok((route, choices))
 }
 
-/// The private reply when a card button has no project of its own and the member has not chosen
-/// one: a click has no message to send again, so it names the command and the button.
-pub(crate) fn ask_project_for_click_text(names: &[String]) -> String {
-    format!(
-        "Which project is this for? You can read {}. Run `/hamster project <name>`, then press the button again.",
-        listed_projects(names)
-    )
-}
-
-/// Up to ten project names in bold, then how many more.
-fn listed_projects(names: &[String]) -> String {
-    const LISTED: usize = 10;
-    let mut listed: Vec<String> = names.iter().take(LISTED).map(|n| format!("*{n}*")).collect();
-    if names.len() > LISTED {
-        listed.push(format!("{} more", names.len() - LISTED));
+/// The project a thread reply names by itself ("Platform Operations", "use platform", "it's
+/// in System."): the whole reply is a readable project's name or slug, after an optional lead-in.
+/// This is how a person corrects a wrong pick without a prompt.
+pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    let lower = text.trim().to_lowercase();
+    let mut rest = lower.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    for lead in [
+        "it's in ", "its in ", "it is in ", "use ", "try ", "redo in ", "in ", "for ", "the ",
+        "project ",
+    ] {
+        while let Some(after) = rest.strip_prefix(lead) {
+            rest = after.trim_start().to_string();
+        }
     }
-    listed.join(", ")
+    let rest = rest.trim_end_matches(" project").trim();
+    if rest.is_empty() {
+        return None;
+    }
+    candidates
+        .iter()
+        .position(|c| c.name.trim().to_lowercase() == rest || c.slug.trim().to_lowercase() == rest)
 }
 
 /// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
@@ -888,7 +863,8 @@ const PROJECT_READ_TOOLS: &[&str] = &[
 ];
 
 /// Searches every project the conversation can search: with no hits it read no project.
-const CROSS_PROJECT_TOOLS: &[&str] = &["search"];
+/// `decisions_list` likewise spans every project the asker can read.
+const CROSS_PROJECT_TOOLS: &[&str] = &["search", "decisions_list"];
 
 /// One successful tool result of this turn.
 #[derive(Debug, Default)]
@@ -1001,8 +977,9 @@ async fn turn_tool_reads(
 ///    tool call of this turn returned ([`turn_tool_reads`]) with projects of any Studio threads,
 ///    knowledge docs, or projects linked in `result`. A project read ([`PROJECT_READ_TOOLS`])
 ///    whose successful result names no recorded source counts the project its input or result
-///    names, else `home_project_id`, the project the turn ran in; a cross-project search counts
-///    none.
+///    names, else `home_project_id`, the project the turn ran in; a cross-project search or
+///    decisions list counts none. When the home project was only a fallback and nothing was
+///    cited, the reply gets no footer.
 /// A reply that only names a project, with no tool read or link in this turn (small talk,
 /// "thanks!"), gets no footer.
 #[allow(clippy::too_many_arguments)]
@@ -1016,7 +993,18 @@ pub(crate) async fn cited_project_cue_for_reply(
     result: &Value,
     origin: &str,
 ) -> AppResult<ProjectCue> {
-    if !multi_project_org(&state.pool, org_id).await? {
+    // Read the conversation flag alongside the existing organization check.
+    let (multi_project, home_was_fallback): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND archived_at IS NULL OFFSET 1),
+                EXISTS(SELECT 1 FROM backend_operations
+                       WHERE org_id=$1 AND resource_id=$2 AND action='agent_message'
+                         AND request->'chat'->>'homeFallback'='true')",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !multi_project {
         return Ok(ProjectCue::default());
     }
     let readable = readable_rows(state, actor_id, org_id, None).await?;
@@ -1061,14 +1049,14 @@ pub(crate) async fn cited_project_cue_for_reply(
     // A project read that names no recorded source read the project it names, else the
     // turn's project; a cross-project search with no recorded hit read none.
     for read in tool_reads.iter().filter(|read| read.project_read) {
-        if read.ids.iter().any(|id| current.iter().any(|(source, _)| source == id)) {
+        if !read.cross_project && read.ids.iter().any(|id| current.iter().any(|(source, _)| source == id)) {
             continue;
         }
         if !read.projects.is_empty() {
             for id in &read.projects {
                 push_readable(*id, &mut cited);
             }
-        } else if !read.cross_project {
+        } else if !read.cross_project && !home_was_fallback {
             push_readable(home_project_id, &mut cited);
         }
     }
@@ -1316,7 +1304,6 @@ mod tests {
         let gamma = candidate("Gamma", "gamma", None, &[]);
         let all = vec![alpha.clone(), beta.clone(), gamma.clone()];
         let routed = |project_id: Uuid, reason| RouteOutcome::Routed { project_id, reason };
-        let ask = |names: &[&str]| RouteOutcome::AskProject(names.iter().map(|n| (*n).to_owned()).collect());
         let secret = Uuid::new_v4();
 
         // 0. No readable projects.
@@ -1327,28 +1314,52 @@ mod tests {
 
         // 1. Explicit named project wins over channel mapping and conversation.
         assert_eq!(
-            resolve_home_project("in Gamma, check deploys", false, false, &[alpha.id], Some(beta.id), None, &all),
+            resolve_home_project(
+                "in Gamma, check deploys",
+                false,
+                false,
+                &[alpha.id],
+                Some(beta.id),
+                None,
+                &all
+            ),
             routed(gamma.id, RouteReason::ExplicitOverride)
         );
 
         // 2a. Channel mapped to one readable project -> that project.
         assert_eq!(
-            resolve_home_project("what changed?", false, false, &[beta.id, secret], Some(gamma.id), None, &all),
+            resolve_home_project(
+                "what changed?",
+                false,
+                false,
+                &[beta.id, secret],
+                Some(gamma.id),
+                None,
+                &all
+            ),
             routed(beta.id, RouteReason::ChannelDirect)
         );
 
         // 2b. Channel mapped to several readable projects (the default sync channel maps every
-        // project without an override) -> ask among them, never the first by name.
+        // project without an override) -> first mapped readable by name.
         assert_eq!(
-            resolve_home_project("what changed?", false, false, &[gamma.id, beta.id], None, None, &all),
-            ask(&["Beta", "Gamma"])
+            resolve_home_project(
+                "what changed?",
+                false,
+                false,
+                &[gamma.id, beta.id],
+                None,
+                None,
+                &all
+            ),
+            routed(beta.id, RouteReason::ChannelDirect)
         );
 
         // 2c. Internal channel mapped only to an unreadable project -> falls through (default, not
-        // fence), and the unreadable project is never named.
+        // fence) to the first readable project, and the unreadable project is never named.
         assert_eq!(
             resolve_home_project("what changed?", false, false, &[secret], None, None, &all),
-            ask(&["Alpha", "Beta", "Gamma"])
+            routed(alpha.id, RouteReason::Fallback)
         );
 
         // 2d. External (Slack Connect) channel mapped only to an unreadable project ->
@@ -1361,23 +1372,55 @@ mod tests {
         }
 
         // 2e. External channel stays fenced to its mapped projects: a named unmapped project is
-        // ignored, a named mapped one is used, several mapped ones are asked among.
+        // ignored, a named mapped one is used, several mapped ones use the first by name.
         assert_eq!(
-            resolve_home_project("in Gamma, what changed?", false, true, &[beta.id], None, None, &all),
+            resolve_home_project(
+                "in Gamma, what changed?",
+                false,
+                true,
+                &[beta.id],
+                None,
+                None,
+                &all
+            ),
             routed(beta.id, RouteReason::ChannelDirect)
         );
         assert_eq!(
-            resolve_home_project("in Beta, what changed?", false, true, &[alpha.id, beta.id], None, None, &all),
+            resolve_home_project(
+                "in Beta, what changed?",
+                false,
+                true,
+                &[alpha.id, beta.id],
+                None,
+                None,
+                &all
+            ),
             routed(beta.id, RouteReason::ExplicitOverride)
         );
         assert_eq!(
-            resolve_home_project("what changed?", false, true, &[alpha.id, beta.id, secret], None, None, &all),
-            ask(&["Alpha", "Beta"])
+            resolve_home_project(
+                "what changed?",
+                false,
+                true,
+                &[alpha.id, beta.id, secret],
+                None,
+                None,
+                &all
+            ),
+            routed(alpha.id, RouteReason::ChannelDirect)
         );
 
         // 3. The ongoing DM conversation's project, while readable.
         assert_eq!(
-            resolve_home_project("and now?", true, false, &[], Some(gamma.id), Some(beta.id), &all),
+            resolve_home_project(
+                "and now?",
+                true,
+                false,
+                &[],
+                Some(gamma.id),
+                Some(beta.id),
+                &all
+            ),
             routed(gamma.id, RouteReason::Conversation)
         );
 
@@ -1389,53 +1432,75 @@ mod tests {
         // A DM default is not used in a channel.
         assert_eq!(
             resolve_home_project("hi", false, false, &[], None, Some(beta.id), &all),
-            ask(&["Alpha", "Beta", "Gamma"])
+            routed(alpha.id, RouteReason::Fallback)
         );
 
         // 5. The only readable project.
         assert_eq!(
-            resolve_home_project("hi", true, false, &[], None, None, std::slice::from_ref(&beta)),
+            resolve_home_project(
+                "hi",
+                true,
+                false,
+                &[],
+                None,
+                None,
+                std::slice::from_ref(&beta)
+            ),
             routed(beta.id, RouteReason::SingleProject)
         );
         assert_eq!(
-            resolve_home_project("hi", false, false, &[secret], None, None, std::slice::from_ref(&beta)),
+            resolve_home_project(
+                "hi",
+                false,
+                false,
+                &[secret],
+                None,
+                None,
+                std::slice::from_ref(&beta)
+            ),
             routed(beta.id, RouteReason::SingleProject)
         );
 
-        // 6. Several readable, nothing clear, no default (or an unreadable one) -> ask.
+        // 6. Several readable, nothing clear, no default (or an unreadable one) -> first by name.
         assert_eq!(
             resolve_home_project("hi", true, false, &[], None, None, &all),
-            ask(&["Alpha", "Beta", "Gamma"])
+            routed(alpha.id, RouteReason::Fallback)
         );
         assert_eq!(
             resolve_home_project("hi", true, false, &[], Some(secret), Some(secret), &all),
-            ask(&["Alpha", "Beta", "Gamma"])
+            routed(alpha.id, RouteReason::Fallback)
         );
-    }
-
-    #[test]
-    fn a_card_click_asks_for_the_command_and_the_button_not_a_new_message() {
-        let names = vec!["Atlas".to_owned(), "knowledge".to_owned()];
+        // A plain question never asks which project.
         assert_eq!(
-            ask_project_for_click_text(&names),
-            "Which project is this for? You can read *Atlas*, *knowledge*. Run `/hamster project <name>`, then press the button again."
+            resolve_home_project(
+                "any decisions waiting on me?",
+                false,
+                false,
+                &[],
+                None,
+                None,
+                &all
+            ),
+            routed(alpha.id, RouteReason::Fallback)
         );
-        assert!(!ask_project_for_click_text(&names).contains("Send your message again"));
     }
 
     #[test]
-    fn ask_project_text_names_only_the_given_projects_and_how_to_answer() {
-        let names: Vec<String> = ["Alpha", "Beta"].iter().map(|n| (*n).to_owned()).collect();
-        let dm = ask_project_text(&names, true);
-        assert!(dm.contains("*Alpha*, *Beta*"), "{dm}");
-        assert!(dm.contains("\"in Alpha, ...\""), "{dm}");
-        assert!(dm.contains("`/hamster project Alpha`"), "{dm}");
-        let channel = ask_project_text(&names, false);
-        assert!(!channel.contains("/hamster project"), "{channel}");
-        let many: Vec<String> = (0..12).map(|i| format!("P{i:02}")).collect();
-        let listed = ask_project_text(&many, false);
-        assert!(listed.contains("*P09*, 2 more"), "{listed}");
-        assert!(!listed.contains("P10"), "{listed}");
+    fn a_reply_that_only_names_a_readable_project_is_a_redo() {
+        let all = [
+            candidate("System", "system", None, &[]),
+            candidate("Platform Operations", "platform-operations", None, &[]),
+        ];
+        assert_eq!(bare_project_reply("Platform Operations", &all), Some(1));
+        assert_eq!(bare_project_reply("  use system. ", &all), Some(0));
+        assert_eq!(bare_project_reply("It's in platform-operations", &all), Some(1));
+        assert_eq!(bare_project_reply("the System project", &all), Some(0));
+        assert_eq!(bare_project_reply("Secret", &all), None);
+        assert_eq!(bare_project_reply("thanks, that works", &all), None);
+        assert_eq!(bare_project_reply("", &all), None);
+        // A plain follow-up mention in a thread is not a project reply, so it is never re-asked.
+        assert_eq!(bare_project_reply("@Hamster Live Stack you back?", &all), None);
+        assert_eq!(bare_project_reply("you back?", &all), None);
     }
 
     #[test]
@@ -1747,11 +1812,9 @@ mod tests {
             let route = |who: Uuid, conversation: Option<Uuid>, external: bool, m: Message| {
                 let (state, install) = (state.clone(), install.clone());
                 async move {
-                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await
+                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await.map(|(route, _)| route)
                 }
             };
-            let ask = |names: &[&str]| RouteOutcome::AskProject(names.iter().map(|n| (*n).to_owned()).collect());
-
             // 1. Channel mapped to Platform -> Platform.
             assert_eq!(
                 route(member, None, false, msg("C_PLATFORM", false, "status?")).await?,
@@ -1764,9 +1827,12 @@ mod tests {
                 RouteOutcome::Routed { project_id: system, reason: RouteReason::ExplicitOverride }
             );
 
-            // 3a. Internal channel mapped to unreadable Secret -> falls through, and the ask names
-            // only what the member can read (never Secret, never the grant's project as a default).
-            assert_eq!(route(member, None, false, msg("C_SECRET", false, "status?")).await?, ask(&["Platform", "System"]));
+            // 3a. Internal channel mapped to unreadable Secret -> falls through to the first
+            // readable project (never Secret, never the grant's project as a default).
+            assert_eq!(
+                route(member, None, false, msg("C_SECRET", false, "status?")).await?,
+                RouteOutcome::Routed { project_id: platform, reason: RouteReason::Fallback }
+            );
             // The default sync channel maps only projects without their own channel: here that is
             // System alone, so it answers there.
             assert_eq!(
@@ -1782,9 +1848,13 @@ mod tests {
                 RouteOutcome::ChannelAccessDenied
             );
 
-            // 4. A DM with no default and two readable projects asks; the ongoing conversation's
-            // project and then the member's own /hamster project choice answer it.
-            assert_eq!(route(member, None, false, msg("D1", true, "open a thread")).await?, ask(&["Platform", "System"]));
+            // 4. A DM with no default and two readable projects uses the first readable by name;
+            // the ongoing conversation's project and then the member's own /hamster project choice
+            // still win when they apply.
+            assert_eq!(
+                route(member, None, false, msg("D1", true, "any decisions waiting on me?")).await?,
+                RouteOutcome::Routed { project_id: platform, reason: RouteReason::Fallback }
+            );
             assert_eq!(
                 route(member, Some(system), false, msg("D1", true, "and now?")).await?,
                 RouteOutcome::Routed { project_id: system, reason: RouteReason::Conversation }
@@ -1796,7 +1866,10 @@ mod tests {
             );
             // A DM default the member can no longer read is not used.
             sqlx::query("UPDATE chat_links SET dm_project_id=$2 WHERE id=$1").bind(link).bind(secret).execute(&pool).await?;
-            assert_eq!(route(member, None, false, msg("D1", true, "hi")).await?, ask(&["Platform", "System"]));
+            assert_eq!(
+                route(member, None, false, msg("D1", true, "hi")).await?,
+                RouteOutcome::Routed { project_id: platform, reason: RouteReason::Fallback }
+            );
 
             // 5. User with no readable projects -> NoReadableProject.
             assert_eq!(route(nobody, None, false, msg("D2", true, "hi")).await?, RouteOutcome::NoReadableProject);
@@ -1823,7 +1896,10 @@ mod tests {
                 route(member, None, false, msg("C_DEFAULT", false, "in Atlas, status?")).await?,
                 RouteOutcome::Routed { project_id: atlas, reason: RouteReason::ExplicitOverride }
             );
-            assert_eq!(route(member, None, false, msg("D1", true, "hi")).await?, ask(&["Atlas", "Platform", "System"]));
+            assert_eq!(
+                route(member, None, false, msg("D1", true, "hi")).await?,
+                RouteOutcome::Routed { project_id: atlas, reason: RouteReason::Fallback }
+            );
 
             // 6. Zero chat_decisions rows of kind 'project_routing' were written.
             let decision_rows: i64 = sqlx::query_scalar(

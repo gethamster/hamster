@@ -124,6 +124,13 @@ pub enum AppError {
         "Chief's workspace agent is older than this Studio; reviews resume after the agent updates"
     )]
     KnowledgeReviewUnsupported,
+    /// A participant's turn in someone else's Chief conversation, whose running agent is
+    /// older than the signed speaker (agent-harness level 8): it would act as the starter,
+    /// so it is not sent. Not retryable until the agent updates.
+    #[error(
+        "Only the person who started this conversation can steer it until Chief updates. Start your own conversation with Chief to ask now."
+    )]
+    SpeakerUnsupported,
     /// No connection to the agent was made, or the relay in front of it had no agent to
     /// give the message to (a restart or a release); the message was not delivered.
     #[error("The agent did not receive the message. Retry with the same operation ID.")]
@@ -333,7 +340,9 @@ impl AppError {
             Self::Conflict(message) | Self::ConflictWithRecovery { message, .. } => {
                 (StatusCode::CONFLICT, message.clone())
             }
-            Self::ModelRefusal(_) => (StatusCode::CONFLICT, self.to_string()),
+            Self::ModelRefusal(_) | Self::SpeakerUnsupported => {
+                (StatusCode::CONFLICT, self.to_string())
+            }
             Self::BinderWaiting(_) | Self::MustLinkGitHub => {
                 (StatusCode::CONFLICT, self.to_string())
             }
@@ -386,6 +395,9 @@ impl AppError {
         }
         if matches!(self, Self::LoginExpired) {
             body["code"] = json!("login_expired");
+        }
+        if matches!(self, Self::SpeakerUnsupported) {
+            body["code"] = json!("starter_only_until_chief_updates");
         }
         if matches!(self, Self::AgentSessionStarting) {
             body["code"] = json!("agent_session_starting");

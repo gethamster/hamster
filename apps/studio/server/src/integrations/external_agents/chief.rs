@@ -133,6 +133,50 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     Ok(id)
 }
 
+/// The ask `args` names that a chat app's member follows and continues: their own, or one
+/// they take part in from its shared Slack thread (`conversations::readers::steers`). `true`
+/// when it is someone else's; the turn then acts with the member's own permissions. An ask
+/// they do not take part in (a direct message, a channel they are not in, a web ask, or one
+/// the starter only added them to read) is `NotFound`, as anyone else's ask is.
+pub(crate) async fn followed(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<(Uuid, bool)> {
+    match owned(state, grant, args).await {
+        Ok(id) => return Ok((id, false)),
+        Err(AppError::NotFound) if crate::chat::Provider::parse(&grant.client_id).is_some() => {}
+        Err(error) => return Err(error),
+    }
+    let id = args["invocationId"]
+        .as_str()
+        .and_then(|v| Uuid::parse_str(v).ok())
+        .ok_or(AppError::NotFound)?;
+    let shared: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND org_id=$2 AND project_id=$3 AND creation_operation LIKE 'mcp-invocation-%' AND thread_id IS NULL AND NOT isolated)")
+        .bind(id)
+        .bind(grant.org_id)
+        .bind(grant.project_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if !shared {
+        return Err(AppError::NotFound);
+    }
+    // Only an ask the member takes part in from its shared Slack thread: a direct message,
+    // a private channel they are not in or a web ask stays its starter's.
+    match crate::integrations::conversations::readers::steers(
+        state,
+        grant.actor_id,
+        grant.org_id,
+        id,
+        Some(grant.project_id),
+    )
+    .await?
+    {
+        Ok(()) => Ok((id, true)),
+        Err(_) => Err(AppError::NotFound),
+    }
+}
+
 /// The ask a cancel may stop, and the asker it is read and stopped as: the caller's own ask,
 /// or, for an admin of this instance, another member's ask in the connection's project.
 async fn cancellable(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, Grant)> {
@@ -433,23 +477,168 @@ fn received_ids(events: &[Value]) -> Vec<&str> {
     ids
 }
 
+/// How long a follow-up's hold lasts without renewal. Its holder renews it every third of
+/// this while the start runs (`Continuing`), so a slow start keeps it and a stopped Studio's
+/// hold ends within this long.
+static CONTINUING_LEASE_SECONDS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(90);
+/// How long a holder renews at most. A live start is confirmed or refused well within this
+/// (`CHIEF_START_CONFIRM_MIN` and the settle wait), so a start that hangs while its Studio
+/// stays up gives the conversation back within this plus one lease.
+static CONTINUING_RENEW_SECONDS: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(120);
+
+/// Shortens the lease and the renewal limit for a test, until the guard is dropped.
+#[cfg(test)]
+pub(crate) struct ContinuingTimesForTest;
+
+#[cfg(test)]
+impl ContinuingTimesForTest {
+    pub(crate) fn set(lease: u32, renew: u32) -> Self {
+        CONTINUING_LEASE_SECONDS.store(lease, std::sync::atomic::Ordering::SeqCst);
+        CONTINUING_RENEW_SECONDS.store(renew, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+#[cfg(test)]
+impl Drop for ContinuingTimesForTest {
+    fn drop(&mut self) {
+        CONTINUING_LEASE_SECONDS.store(90, std::sync::atomic::Ordering::SeqCst);
+        CONTINUING_RENEW_SECONDS.store(120, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn continuing_lease() -> f64 {
+    f64::from(CONTINUING_LEASE_SECONDS.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+fn continuing_renewal_limit() -> Duration {
+    Duration::from_secs(u64::from(
+        CONTINUING_RENEW_SECONDS.load(std::sync::atomic::Ordering::SeqCst),
+    ))
+}
+
+/// A follow-up's hold on its conversation from its idle check until its message is recorded.
+/// Two follow-ups with different keys (a new Slack DM and a reply in an older root, or two MCP
+/// calls) would otherwise both read "finished" and both start a turn. While held it renews its
+/// lease in the background; dropping it stops the renewal and releases the hold in the
+/// background, so neither ever delays the turn.
+pub(crate) struct Continuing {
+    pool: sqlx::PgPool,
+    conversation: Uuid,
+    token: String,
+    renewal: tokio::task::JoinHandle<()>,
+}
+
+impl Continuing {
+    /// Keeps a hold this caller has just taken (`token` in `continuing_operation`).
+    pub(crate) fn kept(pool: &sqlx::PgPool, conversation: Uuid, token: String) -> Self {
+        let renewal = {
+            let pool = pool.clone();
+            let token = token.clone();
+            tokio::spawn(async move {
+                let until = Instant::now() + continuing_renewal_limit();
+                loop {
+                    tokio::time::sleep(Duration::from_secs_f64(continuing_lease() / 3.0)).await;
+                    if Instant::now() >= until {
+                        tracing::warn!(%conversation, "follow-up start still running; its hold is no longer renewed");
+                        return;
+                    }
+                    match sqlx::query("UPDATE agent_conversations SET continuing_until=now()+make_interval(secs=>$3) WHERE id=$1 AND continuing_operation=$2")
+                        .bind(conversation)
+                        .bind(&token)
+                        .bind(continuing_lease())
+                        .execute(&pool)
+                        .await
+                    {
+                        Ok(done) if done.rows_affected() == 1 => {}
+                        // Another follow-up took over after this one's delivery was recorded.
+                        Ok(_) => return,
+                        Err(error) => {
+                            tracing::warn!(%error, %conversation, "follow-up hold not renewed; it may expire");
+                        }
+                    }
+                }
+            })
+        };
+        Self {
+            pool: pool.clone(),
+            conversation,
+            token,
+            renewal,
+        }
+    }
+}
+
+impl Drop for Continuing {
+    fn drop(&mut self) {
+        self.renewal.abort();
+        let pool = self.pool.clone();
+        let conversation = self.conversation;
+        let token = std::mem::take(&mut self.token);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        runtime.spawn(async move {
+            // The lease ends on its own; until then a follow-up hears that the conversation is
+            // busy or recovering (`continuation`).
+            if let Err(error) = sqlx::query("UPDATE agent_conversations SET continuing_operation=NULL,continuing_until=NULL WHERE id=$1 AND continuing_operation=$2")
+                .bind(conversation)
+                .bind(&token)
+                .execute(&pool)
+                .await
+            {
+                tracing::warn!(%error, %conversation, "follow-up hold not released; it expires");
+            }
+        });
+    }
+}
+
 /// The conversation a follow-up continues: the caller's own earlier ask, which must have
 /// finished unless this key already sent the follow-up (a retry delivers it at most once).
+/// A new follow-up also holds the conversation (`Continuing`) until its message is recorded.
+/// The hold is taken in the same statement as the retry check, so it adds no round trip, and
+/// it comes before the idle check: a second follow-up either finds the hold or finds the first
+/// one's delivery and its working turn. A hold whose follow-up already has its delivery
+/// recorded protects nothing more, so it passes on before its background release lands.
 async fn continuation(
     state: &AppState,
     grant: &Grant,
     args: &Value,
     send: &str,
-) -> AppResult<Uuid> {
-    let id = owned(state, grant, args).await?;
-    let retried: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4)")
-        .bind(grant.org_id)
-        .bind(grant.actor_id)
-        .bind(send)
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
+) -> AppResult<(Uuid, bool, Option<Continuing>)> {
+    let (id, participant) = followed(state, grant, args).await?;
+    let token = format!("{}:{send}", grant.actor_id);
+    let (retried, claimed): (bool, bool) = sqlx::query_as(
+        "WITH prior AS (SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND resource_id=$4) AS retried),
+         claim AS (UPDATE agent_conversations SET continuing_operation=$5,continuing_until=now()+make_interval(secs=>$6)
+                   WHERE id=$4 AND NOT (SELECT retried FROM prior)
+                     AND (continuing_until IS NULL OR continuing_until<now() OR continuing_operation=$5
+                          OR EXISTS(SELECT 1 FROM backend_operations o WHERE o.org_id=$1
+                                    AND o.actor_id=split_part(continuing_operation,':',1)::uuid
+                                    AND o.operation_id=substr(continuing_operation,38) AND o.resource_id=$4))
+                   RETURNING 1)
+         SELECT (SELECT retried FROM prior), EXISTS(SELECT 1 FROM claim)",
+    )
+    .bind(grant.org_id)
+    .bind(grant.actor_id)
+    .bind(send)
+    .bind(id)
+    .bind(&token)
+    .bind(continuing_lease())
+    .fetch_one(&state.pool)
+    .await?;
+    // A second call with the same key also passes here (`continuing_operation=$5`). Its send
+    // then meets the first one's reservation in `operations::begin`, which refuses a lease
+    // still being dispatched, or returns the finished receipt: the message is delivered once.
+    let hold = claimed.then(|| Continuing::kept(&state.pool, id, token));
     if !retried {
+        if hold.is_none() {
+            return Err(AppError::Conflict(
+                r#"That conversation is starting another follow-up, or recovering from one that did not finish. Wait for it (read discovery/<invocationId>) and continue in a minute."#.into(),
+            ));
+        }
         if liveness::deliveries(state, id).await?.unconfirmed() {
             return Err(AppError::Conflict(
                 "An earlier message in that conversation is not confirmed yet. Retry that ask with its own path, key and body, then continue.".into(),
@@ -468,7 +657,7 @@ async fn continuation(
             ));
         }
     }
-    Ok(id)
+    Ok((id, participant, hold))
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
@@ -1623,20 +1812,16 @@ pub(super) async fn execute(
             let continued = args
                 .get("continueInvocationId")
                 .is_some_and(|v| !v.is_null());
+            // Held until this arm ends: past the send, whose delivery then blocks the next.
+            let mut _continuing = None;
+            let mut participant = false;
             let conversation = match args.get("continueInvocationId").filter(|v| !v.is_null()) {
                 Some(earlier) => {
-                    let id = continuation(state, grant, &json!({ "invocationId": earlier }), &send)
-                        .await?;
-                    // A follow-up from outside a chat app (MCP) makes a Slack-started
-                    // conversation more than the Slack conversation (`readers`).
-                    if crate::chat::Provider::parse(&grant.client_id).is_none() {
-                        super::super::conversations::readers::record_continued_elsewhere(
-                            &state.pool,
-                            id,
-                            grant.actor_id,
-                        )
-                        .await?;
-                    }
+                    let (id, followed_by_participant, hold) =
+                        continuation(state, grant, &json!({ "invocationId": earlier }), &send)
+                            .await?;
+                    _continuing = hold;
+                    participant = followed_by_participant;
                     id
                 }
                 None => {
@@ -1667,7 +1852,11 @@ pub(super) async fn execute(
                     .execute(&state.pool)
                     .await?;
             }
-            scoped(state, grant, conversation).await?;
+            // A participant holds no grant on the starter's conversation: `followed` kept it
+            // to the connection's project, and sending opens it as theirs (`readers`).
+            if !participant {
+                scoped(state, grant, conversation).await?;
+            }
             if !crate::team_work::workspace::placed(state, conversation).await?
                 && let Err(error) =
                     crate::team_work::workspace::ensure(state, grant.project_id).await
@@ -1682,6 +1871,23 @@ pub(super) async fn execute(
                 .get("chat")
                 .filter(|c| c.is_object())
                 .filter(|_| crate::chat::Provider::parse(&grant.client_id).is_some());
+            // A follow-up from outside the chat app (another agent, over MCP) in a conversation
+            // from a Slack channel thread stays that thread's, as one typed in Hamster does:
+            // it reads `Name: words`, and Chief's answer posts in the thread too.
+            let from_slack = if chat.is_none() && continued {
+                super::super::conversations::from_slack_thread(state, grant.actor_id, conversation)
+                    .await?
+            } else {
+                None
+            };
+            let hamster_chat = from_slack
+                .as_deref()
+                .map(|speaker| json!({"place":"hamster","speaker":speaker}));
+            let text = match from_slack.as_deref() {
+                Some(speaker) => crate::chat::addressee::said(speaker, &text, &[]),
+                None => text,
+            };
+            let chat = chat.or(hamster_chat.as_ref());
             let send_result = if media_ids.is_empty() && chat.is_none() {
                 super::super::conversations::send(state, grant.actor_id, conversation, &send, &text)
                     .await
@@ -1732,6 +1938,11 @@ pub(super) async fn execute(
                 if !queued {
                     return Err(error);
                 }
+            } else if from_slack.is_some()
+                && let Err(error) =
+                    crate::chat::worker::follow_hamster_turn(state, conversation, &send).await
+            {
+                tracing::warn!(%error, %conversation, "the answer to an agent's follow-up will not post in its Slack thread");
             }
             invocation(state, grant, conversation, Some(&send)).await
         }
@@ -1752,8 +1963,8 @@ pub(super) async fn execute(
                 .ok_or(AppError::NotFound)?;
             Ok(json!({"invocationId":id,"question":question}))
         }
-        "chief.get" => match owned(state, grant, args).await {
-            Ok(id) => invocation(state, grant, id, None).await,
+        "chief.get" => match followed(state, grant, args).await {
+            Ok((id, _)) => invocation(state, grant, id, None).await,
             Err(AppError::NotFound) => {
                 teammate_view(
                     state,

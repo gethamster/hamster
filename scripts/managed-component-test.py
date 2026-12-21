@@ -211,6 +211,22 @@ class ManagedComponentTests(unittest.TestCase):
                 actual = json.loads((root / 'output.provenance.json').read_text())
                 self.assertEqual(actual['platform'], plan['platform'])
                 self.assertEqual(actual['executables'], ['bin/releases'])
+                if os_name == 'darwin':
+                    registered = copy.deepcopy(receipt)
+                    outcome = registered['result']['outcome']
+                    for row in outcome['artifacts']:
+                        row['sha384'] = hashlib.sha384((artifacts / row['name']).read_bytes()).hexdigest()
+                    outcome['checks'][0]['evidence_sha384'] = 'e' * 96
+                    def import_registered(target):
+                        path.write_text(json.dumps(registered))
+                        managed.import_component(plan, 'releases', path, hashlib.sha384(path.read_bytes()).hexdigest(),
+                                                 artifacts, 'releases', root / target)
+                    import_registered('registered')
+                    dual = json.loads((root / 'registered.provenance.json').read_text())['inputs']
+                    self.assertTrue(all('sha256' in item and 'sha384' in item for item in dual))
+                    outcome['artifacts'][0]['sha384'] = '0' * 96
+                    with self.assertRaisesRegex(ValueError, 'Retained artifact differs'):
+                        import_registered('tampered')
                 # A valid receipt for the other architecture cannot disguise its bytes.
                 plan['platform']['os'] = 'darwin' if os_name == 'linux' else 'linux'
                 receipt['build']['configuration']['platform'] = plan['platform']['os'] + '/arm64'

@@ -13,10 +13,18 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn serve() -> anyhow::Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("studio=info")),
+    // As `studio serve`: the error layer captures warnings and errors for telemetry.
+    use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer().with_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("studio=info")),
+            ),
+        )
+        .with(
+            studio::platform_telemetry::ErrorLayer
+                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
         )
         .try_init();
     studio::sandbox_access::require()?;
@@ -239,6 +247,8 @@ async fn serve() -> anyhow::Result<()> {
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
+    // As `studio serve`: Studio's own OTLP export, when the OTEL_* variables configure it.
+    studio::telemetry::start_own_export();
     // Merged changes the local Releases host published or deployed, told on their threads.
     tokio::spawn(studio::telemetry::watch_releases(state.clone()));
     tokio::spawn(studio::managed_releases::thread_holds::run(state.clone()));

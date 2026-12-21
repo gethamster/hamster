@@ -51,6 +51,8 @@ export type ChatThreadList = {
   unlinked?: number;
   /** Optional per-project overrides (specific private channel or Off). */
   projectChannels?: ProjectThreadListChannel[];
+  /** Alignment only: projects that cannot inherit the Default decisions channel. */
+  restrictedProjects?: string[];
 };
 export const loadChatThreadList = (
   org: string,

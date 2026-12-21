@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -30,8 +30,15 @@ mod browse;
 mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
+mod setup_guide;
 mod signal_releases;
 pub(crate) mod trace_snapshot;
+
+pub(crate) use setup_guide::{
+    KnownCredentials, contains_token_key, not_configured_message, setup_guide, setup_guide_with,
+};
+#[cfg(test)]
+pub(crate) use setup_guide::{GuideFacts, SetupState, receipt as guide_receipt};
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
@@ -66,7 +73,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/telemetry/incidents/{incident}/close",
             post(close_incident),
         )
-        .route("/otlp/v1/{signal}", post(ingest))
+        .route(
+            "/otlp/v1/{signal}",
+            post(ingest).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
 }
 pub(crate) async fn scope(
     state: &AppState,
@@ -158,6 +168,10 @@ async fn list(
     let items = records(&state, user.user_id, org, project, view).await?;
     let mut data = endpoints(&state)?;
     data["items"] = json!(items);
+    if view.unwrap_or("credentials") == "credentials" {
+        let endpoint = data["endpoint"].as_str().unwrap_or_default();
+        data["envLines"] = json!(setup_guide::env_lines(endpoint));
+    }
     Ok(private(data))
 }
 fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
@@ -381,7 +395,10 @@ async fn ingest(
         )
     })?;
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
-    let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
+    let forwarded_headers = [header::CONTENT_TYPE, header::RETRY_AFTER]
+        .into_iter()
+        .filter_map(|key| upstream.headers().get(&key).cloned().map(|value| (key, value)))
+        .collect::<HeaderMap>();
     let mut upstream = upstream;
     let mut body = Vec::new();
     while let Some(chunk) = upstream.chunk().await.map_err(|_| {
@@ -395,9 +412,7 @@ async fn ingest(
         body.extend_from_slice(&chunk)
     }
     let mut response = (status, body).into_response();
-    if let Some(value) = content_type {
-        response.headers_mut().insert(header::CONTENT_TYPE, value);
-    }
+    response.headers_mut().extend(forwarded_headers);
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -484,4 +499,10 @@ async fn close_incident(
         )
         .await?,
     ))
+}
+
+/// Starts Studio's own OTLP export when the standard OpenTelemetry variables configure it.
+/// Call once inside the server's runtime, before serving.
+pub fn start_own_export() {
+    crate::telemetry_http::own::start();
 }

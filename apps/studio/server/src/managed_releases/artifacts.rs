@@ -9,9 +9,11 @@ pub(super) async fn download(
     Path((org, project, build, digest)): Path<(Uuid, Uuid, String, String)>,
     Query(query): Query<RepositoryQuery>,
 ) -> AppResult<Response> {
-    if [&build, &digest]
-        .iter()
-        .any(|value| value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    if build.len() != 64
+        || !matches!(digest.len(), 64 | 96)
+        || [&build, &digest]
+            .iter()
+            .any(|value| !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
     {
         return Err(AppError::NotFound);
     }
@@ -35,7 +37,7 @@ pub(super) async fn download(
     Response::builder()
         .header("content-type", "application/octet-stream")
         .header("content-length", size)
-        .header("x-content-sha256", digest)
+        .header(client::digest_header(&digest)?, digest)
         .header("content-disposition", "attachment")
         .header("cache-control", "private, no-store")
         .header("x-content-type-options", "nosniff")

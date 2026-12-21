@@ -224,33 +224,7 @@ async fn ingest_signals(
     else {
         return Ok(());
     };
-    let value = client
-        .signals_read_query(
-            &backend,
-            &tenant,
-            &["v1", "events"],
-            &[("after", cursor.as_str())],
-        )
-        .await?;
-    let page: Page = serde_json::from_value(value)
-        .map_err(|_| AppError::Unavailable("Signals returned invalid events.".into()))?;
-    if page.items.len() > 200
-        || page
-            .items
-            .iter()
-            .any(|event| event.tenant_id != tenant || event.project_id != backend)
-        || page
-            .items
-            .last()
-            .map(|event| event.event_id.to_string())
-            .unwrap_or_else(|| cursor.clone())
-            != page.next_cursor
-        || (!page.items.is_empty() && cursor == page.next_cursor)
-    {
-        return Err(AppError::Unavailable(
-            "Signals returned events outside the requested cursor or project.".into(),
-        ));
-    }
+    let page = event_page(&client, (&tenant, &backend), &cursor).await?;
     if page.items.is_empty() {
         return Ok(());
     }
@@ -315,6 +289,70 @@ async fn ingest_signals(
     Ok(())
 }
 
+async fn event_page(
+    client: &Clients,
+    (tenant, backend): (&str, &str),
+    cursor: &str,
+) -> AppResult<Page> {
+    let value = client
+        .signals_read_query(
+            &backend,
+            &tenant,
+            &["v1", "events"],
+            &[("after", cursor)],
+        )
+        .await?;
+    let page: Page = serde_json::from_value(value)
+        .map_err(|_| AppError::Unavailable("Signals returned invalid events.".into()))?;
+    if page.items.len() > 200
+        || page
+            .items
+            .iter()
+            .any(|event| event.tenant_id != tenant || event.project_id != backend)
+        || page
+            .items
+            .last()
+            .map(|event| event.event_id.to_string())
+            .unwrap_or_else(|| cursor.to_owned())
+            != page.next_cursor
+        || (!page.items.is_empty() && cursor == page.next_cursor)
+    {
+        return Err(AppError::Unavailable(
+            "Signals returned events outside the requested cursor or project.".into(),
+        ));
+    }
+    Ok(page)
+}
+
+async fn saved_cursor(state: &AppState, project: Uuid, grant_id: Uuid) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT cursor FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2",
+    )
+    .bind(project)
+    .bind(grant_id)
+    .fetch_optional(&state.pool)
+    .await?)
+}
+
+pub(super) async fn check_feed(
+    state: &AppState,
+    client: &Clients,
+    binding: (&str, &str),
+    project: Uuid,
+    grant_id: Uuid,
+) -> AppResult<bool> {
+    if let Some(cursor) = saved_cursor(state, project, grant_id).await? {
+        return match event_page(client, binding, &cursor).await {
+            Ok(_) => Ok(true),
+            Err(AppError::NotFound) if !cursor.is_empty() => Ok(false),
+            Err(error) => Err(error),
+        };
+    } else {
+        event_head(client, binding).await?;
+    }
+    Ok(true)
+}
+
 /// Initialize from the current scoped head, then consume committed event order.
 async fn enrolled_cursor(
     state: &AppState,
@@ -324,14 +362,7 @@ async fn enrolled_cursor(
     grant_id: Uuid,
     worker_started_at: DateTime<Utc>,
 ) -> AppResult<Option<String>> {
-    if let Some(cursor) = sqlx::query_scalar(
-        "SELECT cursor FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2",
-    )
-    .bind(project)
-    .bind(grant_id)
-    .fetch_optional(&state.pool)
-    .await?
-    {
+    if let Some(cursor) = saved_cursor(state, project, grant_id).await? {
         return Ok(Some(cursor));
     }
 
@@ -938,11 +969,16 @@ async fn upstream_evidence(state: &AppState, actor: Uuid, job: &Job) -> AppResul
 /// error groups Signals stored when it opened, from a fleet report or the project's own
 /// application (`evidence.product`, with the failing route).
 fn incident_evidence(value: &Value, metric: Value) -> Value {
-    let incident = json!({
+    let mut incident = json!({
         "id":value["id"],"kind":value["kind"],"status":value["status"],"service":value["service"],
         "scope":value["scope"],"environment":value["environment"],"opened_at":value["opened_at"],
         "last_failure_at":value["last_failure_at"]
     });
+    for key in ["model", "provider"] {
+        if let Some(name) = value[key].as_str().filter(|name| !name.is_empty()) {
+            incident[key] = json!(clipped(name, 200));
+        }
+    }
     let mut evidence = json!({"incident":incident,"metric":metric});
     let product = &value["evidence"]["product"];
     let errors = if product.is_object() {
@@ -1385,6 +1421,33 @@ mod tests {
                 &json!({"limitations":"Signals could not read details for the recorded incident."})
             ),
             None
+        );
+    }
+
+    #[test]
+    fn chief_request_keeps_the_model_and_provider_from_an_inference_incident() {
+        let incident = json!({
+            "kind": "inference.failed",
+            "scope": "inference",
+            "service": "broker",
+            "model": "example-inference-model",
+            "provider": "example-provider",
+        });
+        let reference = json!({"scope":"inference"});
+        let request = instructions(
+            "incident",
+            &reference,
+            &incident_evidence(&incident, Value::Null),
+        );
+        let (_, evidence) = request.rsplit_once("\n\n").unwrap();
+        let evidence: Value = serde_json::from_str(evidence).unwrap();
+        assert_eq!(
+            evidence["data"]["incident"]["model"],
+            "example-inference-model"
+        );
+        assert_eq!(
+            evidence["data"]["incident"]["provider"],
+            "example-provider"
         );
     }
 

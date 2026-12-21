@@ -199,8 +199,9 @@ starts the Git service (WALGIT) as its own child process. `cargo dev` downloads
 the pinned Git service package for this machine from the System releases with the
 GitHub CLI (`gh auth login` first; macOS on Apple silicon only today) and checks
 its digest. The repositories are in the `supabuild-dev-our-git` bucket of the
-stack's RustFS. Git 2.47 or newer must be on `PATH`. It is optional: if it cannot
-be prepared, the stack runs without it. Choose
+stack's RustFS. Git 2.47 or newer must be on `PATH`. If the bundled GNU sort
+requires a newer macOS, the Git service uses `gsort` from `PATH`. Install it
+with `brew install coreutils` if needed. The stack can run without Our Git. Choose
 **Our Git** under a project's **Source** settings to create a
 repository or pick one, and its threads clone and push to it. Sandboxes cannot
 reach Studio's loopback address, and an Our Git credential may not go to a

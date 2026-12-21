@@ -57,7 +57,7 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def verdict(artifacts):
+def verdict(artifacts, target=None):
     """The verified oss-verdict build the controller supplied, or None when it supplied none.
 
     `oss-verdict` is an ordinary Releases application build of that project. The worker
@@ -72,7 +72,7 @@ def verdict(artifacts):
     receipt_bytes = (root / 'receipt.json').read_bytes()
     receipt = json.loads(receipt_bytes)
     build, outcome = receipt['build'], receipt['result']['outcome']
-    target = {'x86_64': 'linux/amd64', 'aarch64': 'linux/arm64', 'arm64': 'linux/arm64'}.get(platform.machine())
+    target = 'linux/arm64' if target else {'x86_64': 'linux/amd64', 'aarch64': 'linux/arm64', 'arm64': 'linux/arm64'}.get(platform.machine())
     require(platform.system() == 'Linux' and build['state'] == 'succeeded' and outcome['status'] == 'succeeded'
             and build['configuration']['platform'] == target
             and re.fullmatch('[a-f0-9]{40}', build['source']['commit_sha']),
@@ -104,14 +104,14 @@ def settings():
     return values
 
 
-def build(inputs, identity, output, cache, artifacts=None):
+def build(inputs, identity, output, cache, artifacts=None, target=None):
     values = settings()
-    delivered = verdict(artifacts)
+    delivered = verdict(artifacts, target)
     compiler = subprocess.check_output(['rustc', '-vV'], text=True)
     sdk_heads = subprocess.check_output(['git', 'bundle', 'list-heads', str(inputs / 'sdk.bundle'), 'HEAD'], text=True).split()
     require(len(sdk_heads) == 2 and re.fullmatch('[a-f0-9]{40}', sdk_heads[0]), 'SDK bundle must contain its exact HEAD')
     key = {'source': identity, 'sdk_commit': sdk_heads[0], 'compiler': compiler,
-           'platform': [platform.system(), platform.machine()], 'configuration': values}
+           'platform': [platform.system(), 'aarch64' if target else platform.machine()], 'configuration': values}
     # Only a build given oss-verdict names it, so every other build keeps its identity.
     if delivered is not None:
         key['oss_verdict'] = delivered['identity']
@@ -122,6 +122,8 @@ def build(inputs, identity, output, cache, artifacts=None):
     # stage path the binary records always matches the target that linked it.
     # The commit reaches the package only in manifest.json and the build receipt.
     configuration = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+    if target:
+        configuration += '-' + target
     root = cache / 'managed-agent' / identifier
     root.mkdir(parents=True, exist_ok=True)
     with (root / 'build.lock').open('a') as lock:
@@ -149,6 +151,7 @@ def build(inputs, identity, output, cache, artifacts=None):
                                 '--context-window', values['CONTEXT_WINDOW_TOKENS'], '--output', str(artifacts),
                                 '--target-dir', str(cache / ('agent-target-' + configuration)),
                                 '--stage-dir', str(cache / ('agent-stage-' + configuration)),
+                                *(['--target', target] if target else []),
                                 *(['--verdict', str(delivered['directory'])] if delivered is not None else [])],
                                cwd=source, env=env, check=True)
                 shutil.copyfile(source / 'LICENSE', artifacts / 'LICENSE')
@@ -174,6 +177,7 @@ def build(inputs, identity, output, cache, artifacts=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--target', choices=['aarch64-unknown-linux-gnu'])
     parser.add_argument('--inputs', type=Path, default=os.environ.get('RELEASE_SOURCE_INPUTS'))
     parser.add_argument('--identity', default=os.environ.get('RELEASE_SOURCE_IDENTITY'))
     parser.add_argument('--output', type=Path, required=True)
@@ -183,7 +187,7 @@ def main():
     args = parser.parse_args()
     require(args.inputs is not None and args.identity is not None and args.cache is not None, 'Verified source inputs and cache are required')
     build(args.inputs.resolve(), json.loads(args.identity), args.output.resolve(), args.cache.resolve(),
-          args.artifact_inputs.resolve() if args.artifact_inputs is not None else None)
+          args.artifact_inputs.resolve() if args.artifact_inputs is not None else None, args.target)
 
 
 if __name__ == '__main__':

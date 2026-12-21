@@ -203,6 +203,10 @@ where
                             serde_json::from_value(args)?,
                         )
                         .await
+                    } else if name == "decisions_list" {
+                        crate::decisions_list::read(args, |args| client.execute(capability, args))
+                            .await
+                            .and_then(|result| crate::delivery_tools::tool_result(name, result))
                     } else if capability == "outreach.prepare" {
                         crate::channels::outreach::prepare(client, args).await
                     } else {
@@ -652,7 +656,7 @@ fn native_tool_definitions(
         "decisions_list",
         "collaboration.decisions",
         Collaboration,
-        "Read outstanding decisions and questions in the current project: mine first, waitingOnOthers separately, and recent accepted decisions, newest first. Each item is one line: its title, the choice, standing, date, who it waits on, its knowledge path and link; read a decision's file for its full text. No work is started or steered. Use this for 'what decisions are outstanding?', 'what did we decide about X?' and summaries of recent decisions rather than assembling a separate research answer. Only information readable by the conversation's whole audience is returned. Use group, offset, limit and snapshot from nextRead to page; if the snapshot changed, refresh from the start."
+        "Read outstanding decisions and questions across every project this conversation can read: mine first, waitingOnOthers separately, and recent accepted decisions, newest first. By default, each item is one line: its title, the choice, standing, date, who it waits on, its project, its knowledge path and link; read a decision's file for its full text. No work is started or steered. Use this for 'what decisions are outstanding?', 'what did we decide about X?' and summaries of recent decisions rather than assembling a separate research answer. Only information readable by the conversation's whole audience is returned. Give q with a few words to keep only the items about a topic. Prefer q to paging through everything. Use detail full for complete items with their bodies and all recent decisions, including rejected and superseded ones. Use group, offset, limit and snapshot from nextRead to page; if the snapshot changed, refresh from the start."
     );
     tool!(
         crate::knowledge_files::Status,
@@ -996,7 +1000,7 @@ fn native_tool_definitions(
             "workspace_setup_help",
             "workspace.setup_help",
             Orientation,
-            "Return clickable Hamster Settings links and step-by-step instructions for workspace setup topics: slack, agent_kit (or claude_code, codex, cursor, antigravity), invite (or members, access), models, webhooks, or source. Omit topic for an overview of all setup links. Use this whenever a member asks how to connect Slack or a local coding agent, invite teammates, grant access, configure models or webhooks, or find Settings."
+            "Return clickable Hamster Settings links and step-by-step instructions for workspace setup topics: slack, agent_kit (or claude_code, codex, cursor, antigravity), invite (or members, access), models, webhooks, source, or telemetry. Omit topic for an overview of all setup links. Use this whenever a member asks how to connect Slack or a local coding agent, invite teammates, grant access, configure models or webhooks, set up telemetry or alerts, ask whether Signals is connected, or find Settings. For telemetry, reply with the returned `answer` word for word and nothing else: it is OpenTelemetry, never an SDK, and it never includes a token."
         );
     }
     tool!(
