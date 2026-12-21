@@ -8,7 +8,7 @@ use super::*;
 use crate::telemetry::{
     self,
     host::{self, Host},
-    setups::{self, NewSetup, Setup},
+    setups::{self, NewSetup, Reading, Setup},
 };
 use studio_core::PRODUCT_NAME;
 
@@ -16,6 +16,9 @@ pub(crate) use watch::run as watch;
 
 pub(crate) const SET_UP: &str = "hamster_telemetry_set_up";
 pub(crate) const NOT_NOW: &str = "hamster_telemetry_not_now";
+/// What a member who is not a project admin sees, only them, when they press Not now.
+pub(crate) const NOT_NOW_REFUSED: &str =
+    "Only a project admin can dismiss this offer. It stays for them.";
 pub(crate) const CHECK: &str = "hamster_telemetry_check";
 pub(crate) const REVOKE: &str = "hamster_telemetry_revoke";
 const NAME_MAX: usize = 128;
@@ -637,11 +640,19 @@ pub(super) async fn act(
     };
     if action == NOT_NOW {
         let project = id(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
-        if grant(state, install.id, user, project, person.connection)
-            .await
-            .is_err()
-        {
+        let Ok(grant) = grant(state, install.id, user, project, person.connection).await else {
             return Ok(());
+        };
+        // The card is the admins' offer: anyone else is told privately and it stays.
+        if admin_refusal(state, &grant, project).await?.is_some() {
+            return api::post_private(
+                &install.token,
+                &channel,
+                user,
+                Some(&thread_ts),
+                NOT_NOW_REFUSED,
+            )
+            .await;
         }
         let text = "Not now. Ask me again any time to set up error telemetry.";
         let blocks = vec![json!({"type":"context","elements":[{"type":"plain_text","text":text}]})];

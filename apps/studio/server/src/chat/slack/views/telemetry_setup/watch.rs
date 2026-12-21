@@ -20,43 +20,93 @@ pub(crate) async fn run(state: AppState) {
     }
 }
 
-/// One pass: expired keys out, then every waiting application checked once.
+/// How long a setup Signals cannot be read for is kept, before the watcher stops quietly.
+const GIVE_UP_DAYS: i32 = 7;
+
+/// One pass: expired keys out, then each waiting application read once. Every pod runs
+/// passes; a pass claims a row by moving its `next_check_at` one [`EVERY`] ahead, so across
+/// all pods Signals is read about once per setup per [`EVERY`], longest due first.
 pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     setups::drop_keys(state, None).await?;
-    let waiting: Vec<(Uuid, bool)> = sqlx::query_as(
-        "SELECT id, created_at <= now()-make_interval(hours=>$1) FROM telemetry_setups \
-         WHERE first_batch_at IS NULL AND revoked_at IS NULL AND timed_out_at IS NULL \
-         ORDER BY created_at LIMIT 200",
-    )
-    .bind(TIMEOUT_HOURS)
-    .fetch_all(&state.pool)
-    .await?;
-    for (id, overdue) in waiting {
+    for (id, overdue, stale) in due(state).await? {
         let Some(setup) = setups::by_id(state, id).await? else {
             continue;
         };
-        if let Err(error) = check_one(state, &setup, overdue).await {
+        if let Err(error) = check_one(state, &setup, overdue, stale).await {
             tracing::warn!(%error, setup = %id, "telemetry setup not checked");
         }
     }
     Ok(())
 }
 
-async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<()> {
-    let received = match setups::last_received(state, setup).await {
-        Ok(received) => received,
-        // A setup Studio can no longer read still ends at the timeout, so it never stays
-        // waiting and holds a place in every later pass.
-        Err(error) if overdue => {
-            tracing::warn!(%error, setup = %setup.id, "telemetry setup unread at timeout");
-            None
+/// Claims the waiting setups this pass reads: each id, whether it is past the timeout, and
+/// whether it is past [`GIVE_UP_DAYS`].
+pub(crate) async fn due(state: &AppState) -> AppResult<Vec<(Uuid, bool, bool)>> {
+    Ok(sqlx::query_as(
+        "UPDATE telemetry_setups t SET next_check_at=now()+make_interval(secs=>$1) FROM ( \
+           SELECT id FROM telemetry_setups \
+           WHERE first_batch_at IS NULL AND timed_out_at IS NULL AND revoked_at IS NULL \
+             AND next_check_at <= now() \
+           ORDER BY next_check_at LIMIT 200 FOR UPDATE SKIP LOCKED) due \
+         WHERE t.id=due.id \
+         RETURNING t.id, t.created_at <= now()-make_interval(hours=>$2), \
+                   t.created_at <= now()-make_interval(days=>$3)",
+    )
+    .bind((EVERY.as_secs() - 30) as f64)
+    .bind(TIMEOUT_HOURS)
+    .bind(GIVE_UP_DAYS)
+    .fetch_all(&state.pool)
+    .await?)
+}
+
+/// What one read means for a waiting setup.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// Revoked elsewhere: the setup ends and its key is dropped, with no reply.
+    Close,
+    /// Reply in Slack once, claiming this column.
+    Reply(&'static str),
+    /// Nothing to say yet, or Signals could not be read: the next pass reads again.
+    Wait,
+    /// Unread for a week: no longer watched, with no reply.
+    GiveUp,
+}
+
+/// `None` is a failed read. A failed read is never "nothing received": it never times out.
+pub(crate) fn step(read: Option<&Reading>, overdue: bool, stale: bool) -> Step {
+    match read {
+        Some(Reading::Revoked) => Step::Close,
+        Some(Reading::Received(_)) => Step::Reply("first_batch_at"),
+        Some(Reading::Waiting) if overdue => Step::Reply("timed_out_at"),
+        Some(Reading::Waiting) => Step::Wait,
+        None if stale => Step::GiveUp,
+        None => Step::Wait,
+    }
+}
+
+async fn check_one(state: &AppState, setup: &Setup, overdue: bool, stale: bool) -> AppResult<()> {
+    let read = setups::last_received(state, setup).await;
+    if let Err(error) = &read {
+        tracing::warn!(%error, setup = %setup.id, "telemetry setup unread; trying again next pass");
+    }
+    let read = read.ok();
+    let column = match step(read.as_ref(), overdue, stale) {
+        Step::Close => return setups::mark_revoked(state, setup.id).await,
+        Step::Wait => return Ok(()),
+        Step::GiveUp => {
+            sqlx::query(
+                "UPDATE telemetry_setups SET timed_out_at=COALESCE(timed_out_at,now()) WHERE id=$1",
+            )
+            .bind(setup.id)
+            .execute(&state.pool)
+            .await?;
+            return Ok(());
         }
-        Err(error) => return Err(error),
+        Step::Reply(column) => column,
     };
-    let column = match (&received, overdue) {
-        (Some(_), _) => "first_batch_at",
-        (None, true) => "timed_out_at",
-        (None, false) => return Ok(()),
+    let received = match read {
+        Some(Reading::Received(at)) => Some(at),
+        _ => None,
     };
     // Claimed before Slack is told, so two Studio processes never reply twice.
     let claimed = sqlx::query(&format!(
@@ -71,7 +121,11 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<
     if !claimed {
         return Ok(());
     }
-    let Some(install) = crate::chat::install(state, setup.install).await? else {
+    // A removed Slack install has no thread left to answer in.
+    let Some(install_id) = setup.install else {
+        return Ok(());
+    };
+    let Some(install) = crate::chat::install(state, install_id).await? else {
         return Ok(());
     };
     let link = telemetry::telemetry_link(state, setup.project);
@@ -161,7 +215,16 @@ pub(crate) fn timed_out(setup: &Setup, link: &str) -> (String, Vec<Value>) {
 pub(super) async fn check_message(state: &AppState, setup: &Setup) -> String {
     let link = telemetry::telemetry_link(state, setup.project);
     match setups::last_received(state, setup).await {
-        Ok(Some(at)) => {
+        Ok(Reading::Revoked) => {
+            if let Err(error) = setups::mark_revoked(state, setup.id).await {
+                tracing::warn!(%error, setup = %setup.id, "revoked telemetry setup not closed");
+            }
+            format!(
+                "The key for *{}* was revoked, so I stopped watching it. <{link}|Settings → Telemetry> shows its applications.",
+                setup.name
+            )
+        }
+        Ok(Reading::Received(at)) => {
             let _ = sqlx::query(
                 "UPDATE telemetry_setups SET first_batch_at=COALESCE(first_batch_at,now()) WHERE id=$1",
             )
@@ -170,7 +233,7 @@ pub(super) async fn check_message(state: &AppState, setup: &Setup) -> String {
             .await;
             first_batch(&setup.name, &at, &link)
         }
-        Ok(None) => format!(
+        Ok(Reading::Waiting) => format!(
             "Still nothing from *{}*. <{link}|Settings → Telemetry> shows Last received.",
             setup.name
         ),

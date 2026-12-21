@@ -53,6 +53,16 @@ pub(crate) async fn create(
         .and_then(|id| Uuid::parse_str(id).ok())
     {
         record_creator(state, actor, org, project, credential, environment, name).await?;
+        sqlx::query(
+            "INSERT INTO telemetry_applications(credential_id,project_id,environment,created_by) \
+             VALUES($1,$2,$3,$4) ON CONFLICT (credential_id) DO NOTHING",
+        )
+        .bind(credential)
+        .bind(project)
+        .bind(environment)
+        .bind(actor)
+        .execute(&state.pool)
+        .await?;
     }
     Ok(result)
 }

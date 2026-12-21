@@ -110,7 +110,7 @@ fn setup() -> Setup {
             "https://vercel.com/d?to=x".into(),
         )),
         thread: None,
-        install: Uuid::new_v4(),
+        install: Some(Uuid::new_v4()),
         channel: "C1".into(),
         thread_ts: "1.0".into(),
     }
@@ -129,6 +129,55 @@ fn after_the_timeout_hamster_names_causes_and_offers_check_again_and_a_confirmed
     let revoke = &blocks[1]["elements"][1];
     assert_eq!(revoke["confirm"]["confirm"]["text"], "Revoke key");
     assert_eq!(revoke["value"], setup_id_of(&blocks));
+}
+
+/// Signals' record decides the setup: a revoke ends it even after a batch, a batch is the
+/// first batch, and nothing yet keeps it waiting.
+#[test]
+fn a_key_revoked_in_settings_ends_the_waiting_setup() {
+    use crate::telemetry::setups::{Reading, reading};
+    let at = "2026-12-21T18:27:29Z";
+    assert_eq!(
+        reading(&json!({"revoked_at": "2026-12-21T19:00:00Z", "last_received_at": at})),
+        Reading::Revoked
+    );
+    assert_eq!(
+        reading(&json!({"revoked_at": "", "last_received_at": at})),
+        Reading::Received(at.into())
+    );
+    assert_eq!(
+        reading(&json!({"revoked_at": "", "last_received_at": ""})),
+        Reading::Waiting
+    );
+    assert_eq!(reading(&json!({})), Reading::Waiting);
+}
+
+/// When Signals cannot be read, the setup is unknown: no timeout reply, no closing, and the
+/// next pass reads again. Only a week unread ends the watch, quietly.
+#[test]
+fn an_unreadable_signals_never_sends_the_timeout() {
+    use crate::telemetry::setups::Reading;
+    use watch::{Step, step};
+    assert_eq!(step(None, true, false), Step::Wait);
+    assert_eq!(step(None, false, false), Step::Wait);
+    assert_eq!(step(None, true, true), Step::GiveUp);
+    assert_eq!(
+        step(Some(&Reading::Waiting), true, false),
+        Step::Reply("timed_out_at")
+    );
+    assert_eq!(step(Some(&Reading::Waiting), false, false), Step::Wait);
+    assert_eq!(
+        step(Some(&Reading::Received("t".into())), false, false),
+        Step::Reply("first_batch_at")
+    );
+    assert_eq!(step(Some(&Reading::Revoked), true, false), Step::Close);
+}
+
+/// Not now stays with the admins: anyone else is told privately, in Hamster's name.
+#[test]
+fn not_now_from_a_non_admin_is_refused_quietly() {
+    assert!(NOT_NOW_REFUSED.starts_with("Only a project admin"));
+    assert!(!NOT_NOW_REFUSED.contains("Chief"));
 }
 
 /// The thread asks its pull request to say it is safe to merge before the key is set.
@@ -247,6 +296,57 @@ async fn postgres_submit_checks_manage_access_again_as_the_linked_member() -> an
                 .await?
                 .is_some()
         );
+
+        // One read per setup per pass across all pods: a second pass right after finds nothing.
+        let waiting = Uuid::new_v4();
+        let revoked = Uuid::new_v4();
+        let mut credentials = Vec::new();
+        for (id, revoked_at) in [(waiting, "NULL"), (revoked, "now()")] {
+            let credential = Uuid::new_v4();
+            credentials.push(credential);
+            sqlx::query(
+                "INSERT INTO telemetry_applications(credential_id,project_id,environment,created_by) VALUES($1,$2,'staging',$3)",
+            )
+            .bind(credential)
+            .bind(project)
+            .bind(owner.actor_id)
+            .execute(&state.pool)
+            .await?;
+            sqlx::query(&format!(
+                "INSERT INTO telemetry_setups(id,operation,org_id,project_id,created_by,credential_id,name,key_ref,key_expires_at,channel,thread_ts,revoked_at,created_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,'card-check',$7,now()+interval '1 day','C1','1.1',{revoked_at},now()-interval '25 hours')"
+            ))
+            .bind(id)
+            .bind(id.to_string())
+            .bind(owner.org_id)
+            .bind(project)
+            .bind(owner.actor_id)
+            .bind(credential)
+            .bind(format!("studio-secret-{id}"))
+            .execute(&state.pool)
+            .await?;
+        }
+        let read = setups::by_id(&state, waiting).await?.expect("setup");
+        assert_eq!(read.environment, "staging", "the environment is the application's");
+        assert_eq!(read.install, None, "a setup outlives its Slack install");
+        assert_eq!(watch::due(&state).await?, vec![(waiting, true, false)]);
+        assert!(watch::due(&state).await?.is_empty(), "claimed for this pass");
+        sqlx::query("UPDATE telemetry_setups SET next_check_at=now()")
+            .execute(&state.pool)
+            .await?;
+        assert_eq!(watch::due(&state).await?, vec![(waiting, true, false)]);
+
+        // A revoke from Settings marks the application and ends its setup.
+        setups::close_for_credential(&state, credentials[0]).await?;
+        let (app_revoked, setup_revoked): (bool, bool) = sqlx::query_as(
+            "SELECT a.revoked_at IS NOT NULL, s.revoked_at IS NOT NULL FROM telemetry_applications a \
+             JOIN telemetry_setups s USING (credential_id) WHERE s.id=$1",
+        )
+        .bind(waiting)
+        .fetch_one(&state.pool)
+        .await?;
+        assert!(app_revoked && setup_revoked);
+
         Ok(())
     })
     .await

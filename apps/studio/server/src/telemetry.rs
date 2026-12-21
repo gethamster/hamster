@@ -292,7 +292,7 @@ pub(crate) async fn revoke_credential(
     client
         .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
         .await?;
-    client
+    let revoked = client
         .signals(
             &backend,
             &tenant,
@@ -300,7 +300,11 @@ pub(crate) async fn revoke_credential(
             &operation.to_string(),
             &json!({}),
         )
-        .await
+        .await?;
+    // A Slack setup waiting on this key ends with it, wherever it was revoked; the watcher
+    // also catches a revoke Studio did not make.
+    setups::close_for_credential(state, credential).await?;
+    Ok(revoked)
 }
 
 pub(crate) fn require_local_producer(

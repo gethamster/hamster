@@ -4644,6 +4644,20 @@ CREATE TABLE public.telemetry_alerts (
 );
 
 --
+-- Name: telemetry_applications; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telemetry_applications (
+    credential_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    environment text NOT NULL,
+    created_by uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    revoked_at timestamp with time zone,
+    CONSTRAINT telemetry_applications_environment_check CHECK (((char_length(environment) >= 1) AND (char_length(environment) <= 64)))
+);
+
+--
 -- Name: telemetry_setups; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4655,7 +4669,6 @@ CREATE TABLE public.telemetry_setups (
     created_by uuid NOT NULL,
     credential_id uuid NOT NULL,
     name text NOT NULL,
-    environment text NOT NULL,
     repository text,
     host text,
     host_label text,
@@ -4663,14 +4676,14 @@ CREATE TABLE public.telemetry_setups (
     thread_id uuid,
     key_ref text,
     key_expires_at timestamp with time zone NOT NULL,
-    install_id uuid NOT NULL,
+    install_id uuid,
     channel text NOT NULL,
     thread_ts text NOT NULL,
     first_batch_at timestamp with time zone,
     timed_out_at timestamp with time zone,
     revoked_at timestamp with time zone,
+    next_check_at timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT telemetry_setups_environment_check CHECK (((char_length(environment) >= 1) AND (char_length(environment) <= 64))),
     CONSTRAINT telemetry_setups_host_url_check CHECK ((host_url ~ '^https://'::text)),
     CONSTRAINT telemetry_setups_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 128))),
     CONSTRAINT telemetry_setups_operation_check CHECK (((char_length(operation) >= 1) AND (char_length(operation) <= 256)))
@@ -7759,6 +7772,20 @@ ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
 
 --
+-- Name: telemetry_applications telemetry_applications_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_applications
+    ADD CONSTRAINT telemetry_applications_pkey PRIMARY KEY (credential_id);
+
+--
+-- Name: telemetry_setups telemetry_setups_credential_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_setups
+    ADD CONSTRAINT telemetry_setups_credential_id_key UNIQUE (credential_id);
+
+--
 -- Name: telemetry_setups telemetry_setups_operation_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9111,6 +9138,12 @@ CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_de
 CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
 
 --
+-- Name: telemetry_applications_project_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX telemetry_applications_project_idx ON public.telemetry_applications USING btree (project_id) WHERE (revoked_at IS NULL);
+
+--
 -- Name: telemetry_setups_keys_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9120,7 +9153,7 @@ CREATE INDEX telemetry_setups_keys_idx ON public.telemetry_setups USING btree (c
 -- Name: telemetry_setups_waiting_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX telemetry_setups_waiting_idx ON public.telemetry_setups USING btree (created_at) WHERE ((first_batch_at IS NULL) AND (revoked_at IS NULL));
+CREATE INDEX telemetry_setups_waiting_idx ON public.telemetry_setups USING btree (next_check_at) WHERE ((first_batch_at IS NULL) AND (timed_out_at IS NULL) AND (revoked_at IS NULL));
 
 --
 -- Name: thread_activity_one_pickup; Type: INDEX; Schema: public; Owner: -
@@ -12379,6 +12412,34 @@ ALTER TABLE ONLY public.telemetry_alerts
 
 ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: telemetry_applications telemetry_applications_created_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_applications
+    ADD CONSTRAINT telemetry_applications_created_by_fkey FOREIGN KEY (created_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: telemetry_applications telemetry_applications_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_applications
+    ADD CONSTRAINT telemetry_applications_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: telemetry_setups telemetry_setups_credential_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_setups
+    ADD CONSTRAINT telemetry_setups_credential_id_fkey FOREIGN KEY (credential_id) REFERENCES public.telemetry_applications(credential_id) ON DELETE CASCADE;
+
+--
+-- Name: telemetry_setups telemetry_setups_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_setups
+    ADD CONSTRAINT telemetry_setups_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE SET NULL;
 
 --
 -- Name: telemetry_setups telemetry_setups_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

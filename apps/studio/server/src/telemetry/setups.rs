@@ -63,12 +63,15 @@ pub(crate) struct Setup {
     /// The host page the key goes on, as (label, URL).
     pub host_page: Option<(String, String)>,
     pub thread: Option<Uuid>,
-    pub install: Uuid,
+    /// None once the Slack install it came from is gone.
+    pub install: Option<Uuid>,
     pub channel: String,
     pub thread_ts: String,
 }
 
-const COLUMNS: &str = "id,org_id,project_id,credential_id,name,environment,host,host_label,host_url,thread_id,install_id,channel,thread_ts";
+/// A setup with its application's environment. `s` is the setup row.
+const SELECT: &str = "SELECT s.id,s.org_id,s.project_id,s.credential_id,s.name,a.environment,s.host,s.host_label,s.host_url,s.thread_id,s.install_id,s.channel,s.thread_ts \
+     FROM s JOIN telemetry_applications a ON a.credential_id=s.credential_id";
 
 fn from_row(row: &sqlx::postgres::PgRow) -> Setup {
     Setup {
@@ -91,7 +94,7 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Setup {
 
 pub(crate) async fn by_operation(state: &AppState, operation: &str) -> AppResult<Option<Setup>> {
     Ok(sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM telemetry_setups WHERE operation=$1"
+        "WITH s AS (SELECT * FROM telemetry_setups WHERE operation=$1) {SELECT}"
     ))
     .bind(operation)
     .fetch_optional(&state.pool)
@@ -102,7 +105,7 @@ pub(crate) async fn by_operation(state: &AppState, operation: &str) -> AppResult
 
 pub(crate) async fn by_id(state: &AppState, id: Uuid) -> AppResult<Option<Setup>> {
     Ok(sqlx::query(&format!(
-        "SELECT {COLUMNS} FROM telemetry_setups WHERE id=$1"
+        "WITH s AS (SELECT * FROM telemetry_setups WHERE id=$1) {SELECT}"
     ))
     .bind(id)
     .fetch_optional(&state.pool)
@@ -169,9 +172,9 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
     let key_ref =
         sealed::store_with(&mut *tx, keys, new.actor, Uuid::new_v4(), token, None).await?;
     let inserted = sqlx::query(&format!(
-        "INSERT INTO telemetry_setups(id,operation,org_id,project_id,created_by,credential_id,name,environment,repository,host,key_ref,key_expires_at,install_id,channel,thread_ts,host_label,host_url) \
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(hours=>$12),$13,$14,$15,$16,$17) \
-         ON CONFLICT (operation) DO NOTHING RETURNING {COLUMNS}"
+        "WITH s AS (INSERT INTO telemetry_setups(id,operation,org_id,project_id,created_by,credential_id,name,repository,host,key_ref,key_expires_at,install_id,channel,thread_ts,host_label,host_url) \
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,now()+make_interval(hours=>$11),$12,$13,$14,$15,$16) \
+         ON CONFLICT (operation) DO NOTHING RETURNING *) {SELECT}"
     ))
     .bind(id)
     .bind(&new.operation)
@@ -180,7 +183,6 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
     .bind(new.actor)
     .bind(credential)
     .bind(&new.name)
-    .bind(&new.environment)
     .bind(&new.repository)
     .bind(new.host.as_ref().map(Host::name))
     .bind(&key_ref)
@@ -238,12 +240,35 @@ pub(crate) async fn drop_keys(state: &AppState, only: Option<Uuid>) -> AppResult
     Ok(rows.len() as u64)
 }
 
+/// Ends every setup on `credential` after its application was revoked.
+pub(crate) async fn close_for_credential(state: &AppState, credential: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE telemetry_applications SET revoked_at=COALESCE(revoked_at,now()) WHERE credential_id=$1",
+    )
+    .bind(credential)
+    .execute(&state.pool)
+    .await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM telemetry_setups WHERE credential_id=$1 AND revoked_at IS NULL",
+    )
+    .bind(credential)
+    .fetch_all(&state.pool)
+    .await?;
+    for id in ids {
+        mark_revoked(state, id).await?;
+    }
+    Ok(())
+}
+
 /// Marks a setup revoked and deletes its key, after its application was revoked.
 pub(crate) async fn mark_revoked(state: &AppState, setup: Uuid) -> AppResult<()> {
-    sqlx::query("UPDATE telemetry_setups SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1")
-        .bind(setup)
-        .execute(&state.pool)
-        .await?;
+    sqlx::query(
+        "WITH s AS (UPDATE telemetry_setups SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1 RETURNING credential_id) \
+         UPDATE telemetry_applications a SET revoked_at=COALESCE(a.revoked_at,now()) FROM s WHERE a.credential_id=s.credential_id",
+    )
+    .bind(setup)
+    .execute(&state.pool)
+    .await?;
     drop_keys(state, Some(setup)).await?;
     Ok(())
 }
@@ -260,9 +285,10 @@ async fn keys(
         .check(user.user_id, org, project, "manage_access")
         .await?;
     let rows = sqlx::query(
-        "SELECT id,name,environment,repository,host,host_label,host_url,key_ref,key_expires_at FROM telemetry_setups \
-         WHERE org_id=$1 AND project_id=$2 AND created_by=$3 AND key_ref IS NOT NULL \
-         AND key_expires_at>now() AND revoked_at IS NULL ORDER BY created_at",
+        "SELECT s.id,s.name,a.environment,s.repository,s.host,s.host_label,s.host_url,s.key_ref,s.key_expires_at \
+         FROM telemetry_setups s JOIN telemetry_applications a ON a.credential_id=s.credential_id \
+         WHERE s.org_id=$1 AND s.project_id=$2 AND s.created_by=$3 AND s.key_ref IS NOT NULL \
+         AND s.key_expires_at>now() AND s.revoked_at IS NULL ORDER BY s.created_at",
     )
     .bind(org)
     .bind(project)
@@ -322,8 +348,28 @@ async fn stored(
     Ok(private(json!({ "stored": true })))
 }
 
-/// Last received for one application, read with Studio's own Signals grant.
-pub(crate) async fn last_received(state: &AppState, setup: &Setup) -> AppResult<Option<String>> {
+/// What Signals says about one application's key.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Reading {
+    /// The first batch arrived; Signals' Last received time.
+    Received(String),
+    Waiting,
+    /// Revoked, in Settings → Telemetry or elsewhere.
+    Revoked,
+}
+
+/// Reads a Signals credential record. A revoked key wins over an earlier batch.
+pub(crate) fn reading(item: &Value) -> Reading {
+    let set = |field: &str| item[field].as_str().filter(|value| !value.is_empty());
+    match (set("revoked_at"), set("last_received_at")) {
+        (Some(_), _) => Reading::Revoked,
+        (None, Some(at)) => Reading::Received(at.to_owned()),
+        (None, None) => Reading::Waiting,
+    }
+}
+
+/// One application's state, read with Studio's own Signals grant.
+pub(crate) async fn last_received(state: &AppState, setup: &Setup) -> AppResult<Reading> {
     let (tenant, backend) =
         crate::integrations::telemetry_scope(&state.pool, setup.org, setup.project).await?;
     let client = super::Clients::configured(setup.org)?.within_signals_project(setup.project);
@@ -331,8 +377,5 @@ pub(crate) async fn last_received(state: &AppState, setup: &Setup) -> AppResult<
     let item: Value = client
         .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
         .await?;
-    Ok(item["last_received_at"]
-        .as_str()
-        .filter(|at| !at.is_empty())
-        .map(str::to_owned))
+    Ok(reading(&item))
 }
