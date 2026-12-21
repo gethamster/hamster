@@ -6268,7 +6268,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             assert_eq!(posts.len(), 2, "expected preface post + Block Kit card post");
             assert_eq!(posts[0]["thread_ts"], "1700.0001");
             assert!(
-                posts[0]["text"]
+                posts[0]["markdown_text"]
                     .as_str()
                     .unwrap_or_default()
                     .contains("Deploy finished on staging")
@@ -9354,10 +9354,10 @@ fn project_buttons_suggest_first_choice_and_keep_the_missing_project_explanation
     let choices = json!([{"label":"Start in System"}, {"label":"Start in Platform"}]);
     assert_eq!(
         project_suggestion("This would start work. Which project?", &choices),
-        "This would start work. System looks most likely."
+        Some("This would start work. System looks most likely.".into())
     );
     let explained = "This would start work. System looks most likely (there is no project called Foundry).";
-    assert_eq!(project_suggestion(explained, &choices), explained);
+    assert_eq!(project_suggestion(explained, &choices).as_deref(), Some(explained));
     let answer = json!([{"label":"Yes"}, {"label":"No"}]);
-    assert_eq!(project_suggestion("Open a thread?", &answer), "Open a thread?");
+    assert!(project_suggestion("Open a thread?", &answer).is_none());
 }

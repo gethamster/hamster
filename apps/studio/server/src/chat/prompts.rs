@@ -7557,17 +7557,17 @@ fn preface_restates_question(preface: &str, result: &Value) -> bool {
 
 /// Chief orders project buttons by fit. Keep its explanation, but replace an
 /// open-ended question above those buttons with the first recommendation.
-fn project_suggestion<'a>(asked: &'a str, options: &'a Value) -> std::borrow::Cow<'a, str> {
-    let Some(buttons) = options.as_array() else {
-        return asked.into();
-    };
-    let project = |button: &'a Value| button["label"].as_str()?.strip_prefix("Start in ");
-    if buttons.len() < 2 || !buttons.iter().all(|button| project(button).is_some()) {
-        return asked.into();
+fn project_suggestion(asked: &str, options: &Value) -> Option<String> {
+    fn name(button: &Value) -> Option<&str> {
+        button["label"].as_str()?.strip_prefix("Start in ")
     }
-    let first = project(&buttons[0]).unwrap_or_default();
+    let buttons = options.as_array()?;
+    if buttons.len() < 2 || !buttons.iter().all(|button| name(button).is_some()) {
+        return None;
+    }
+    let first = name(buttons.first()?)?;
     if asked.contains("looks most likely") && !asked.trim_end().ends_with('?') {
-        return asked.into();
+        return Some(asked.to_owned());
     }
     let explanation = if asked.trim_end().ends_with('?') {
         asked.rsplit_once(". ").map_or("", |(prefix, _)| prefix)
@@ -7582,7 +7582,7 @@ fn project_suggestion<'a>(asked: &'a str, options: &'a Value) -> std::borrow::Co
     if !explanation.is_empty() {
         text.push_str(&format!(" {explanation}."));
     }
-    text.into()
+    Some(text)
 }
 
 /// Asks the question of an ask that started in a chat thread there, and records it as a prompt
@@ -7610,8 +7610,9 @@ pub(crate) async fn ask_in_thread(
     let opts = options(&request["options"]);
     let has_options = opts.as_array().is_some_and(|o| !o.is_empty());
     let freeform = discovery_freeform_allowed(request, has_options);
-    let asked = project_suggestion(asked, &opts);
-    let (title, body) = headline(&asked);
+    let suggestion = project_suggestion(asked, &opts);
+    let asked = suggestion.as_deref().unwrap_or(asked);
+    let (title, body) = headline(asked);
     let card = json!({
         "context": concat!(studio_core::product_name!(), " needs your input"),
         "title": title,
@@ -7664,7 +7665,13 @@ pub(crate) async fn ask_in_thread(
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
     let fits = !super::slack::prompt_blocks("", prompt_id, opts_slice).is_empty();
     let use_card = actions && fits;
-    let preface = question_preface(result);
+    // The project choice is the entire turn. A model preface may repeat
+    // the unedited question, leaving a second, open-ended request in Slack.
+    let preface = if suggestion.is_some() {
+        None
+    } else {
+        question_preface(result)
+    };
     if let Some(ref preface_text) = preface
         && (use_card || preface_text.chars().count() > PREFACE_INLINE_MAX)
         && !preface_posted
