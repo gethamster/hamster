@@ -99,11 +99,14 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<
         }
     };
     if posted.is_err() {
-        // Let the next pass reply instead.
+        // Let a later pass reply instead, for one more day: a channel Hamster has left or an
+        // app removed from Slack never takes the reply, and must not stay waiting.
         sqlx::query(&format!(
-            "UPDATE telemetry_setups SET {column}=NULL WHERE id=$1"
+            "UPDATE telemetry_setups SET {column}=NULL WHERE id=$1 \
+             AND created_at > now()-make_interval(hours=>$2)"
         ))
         .bind(setup.id)
+        .bind(TIMEOUT_HOURS * 2)
         .execute(&state.pool)
         .await?;
     }

@@ -121,14 +121,8 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
         ));
     }
     let (keys, _) = sealed::ready()?;
-    // One submit at a time per operation: a second worker on the same Slack event waits
-    // here and then finds the row, so it never takes Signals' token-less replay for an orphan.
-    // The sealed key and its row commit together, so neither outlives the other.
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(&new.operation)
-        .execute(&mut *tx)
-        .await?;
+    // ponytail: chat events are claimed one at a time with a 5-minute lease, so two workers
+    // only run one submit together after a 5-minute hang. Add a claim row if that shows up.
     if let Some(done) = by_operation(state, &new.operation).await? {
         return Ok(done);
     }
@@ -147,6 +141,9 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
         .and_then(|id| Uuid::parse_str(id).ok())
         .ok_or_else(|| AppError::Unavailable("Signals did not name the new application.".into()))?;
     let Some(token) = created["token"].as_str().filter(|t| !t.is_empty()) else {
+        if let Some(done) = by_operation(state, &new.operation).await? {
+            return Ok(done);
+        }
         // A replay answers without the key: it is lost, so the application must not stay.
         let operation = Uuid::new_v5(
             &Uuid::NAMESPACE_OID,
@@ -166,6 +163,9 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
         ));
     };
     let id = Uuid::new_v4();
+    // The sealed key and its row commit together, so neither outlives the other. No network
+    // call runs inside this transaction.
+    let mut tx = state.pool.begin().await?;
     let key_ref =
         sealed::store_with(&mut *tx, keys, new.actor, Uuid::new_v4(), token, None).await?;
     let inserted = sqlx::query(&format!(
