@@ -244,6 +244,7 @@ async fn backfill() -> anyhow::Result<()> {
 }
 
 async fn serve() -> anyhow::Result<()> {
+    crate::telemetry::start_own_export();
     let config = Arc::new(Config::from_env()?);
     let db_pool = crate::db_watch::PoolConfig::from_env()?;
     studio_core::column_seal::require_secret(config.harness_service_secret.as_deref())?;
