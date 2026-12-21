@@ -938,11 +938,16 @@ async fn upstream_evidence(state: &AppState, actor: Uuid, job: &Job) -> AppResul
 /// error groups Signals stored when it opened, from a fleet report or the project's own
 /// application (`evidence.product`, with the failing route).
 fn incident_evidence(value: &Value, metric: Value) -> Value {
-    let incident = json!({
+    let mut incident = json!({
         "id":value["id"],"kind":value["kind"],"status":value["status"],"service":value["service"],
         "scope":value["scope"],"environment":value["environment"],"opened_at":value["opened_at"],
         "last_failure_at":value["last_failure_at"]
     });
+    for key in ["model", "provider"] {
+        if let Some(name) = value[key].as_str().filter(|name| !name.is_empty()) {
+            incident[key] = json!(clipped(name, 200));
+        }
+    }
     let mut evidence = json!({"incident":incident,"metric":metric});
     let product = &value["evidence"]["product"];
     let errors = if product.is_object() {
@@ -1385,6 +1390,33 @@ mod tests {
                 &json!({"limitations":"Signals could not read details for the recorded incident."})
             ),
             None
+        );
+    }
+
+    #[test]
+    fn chief_request_keeps_the_model_and_provider_from_an_inference_incident() {
+        let incident = json!({
+            "kind": "inference.failed",
+            "scope": "inference",
+            "service": "broker",
+            "model": "example-inference-model",
+            "provider": "example-provider",
+        });
+        let reference = json!({"scope":"inference"});
+        let request = instructions(
+            "incident",
+            &reference,
+            &incident_evidence(&incident, Value::Null),
+        );
+        let (_, evidence) = request.rsplit_once("\n\n").unwrap();
+        let evidence: Value = serde_json::from_str(evidence).unwrap();
+        assert_eq!(
+            evidence["data"]["incident"]["model"],
+            "example-inference-model"
+        );
+        assert_eq!(
+            evidence["data"]["incident"]["provider"],
+            "example-provider"
         );
     }
 
