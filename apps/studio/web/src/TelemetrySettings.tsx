@@ -28,9 +28,9 @@ const fallbackEnvLines = (endpoint: string, grpc: string) => [
   'OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>',
   'OTEL_SERVICE_NAME=<your app>',
 ];
-function configurationFromGuide(lines: string[], token: string, protocol: string, endpoint: string, grpc: string, service: string) {
+function guideLinesForProtocol(lines: string[], protocol: string, endpoint: string, grpc: string) {
   return lines.map(line => {
-    let value = line.replaceAll('<your token>', token).replaceAll('<your app>', service);
+    let value = line;
     if (protocol === 'grpc') {
       if (value.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT=')) value = `OTEL_EXPORTER_OTLP_ENDPOINT=${grpc}`;
       if (value.startsWith('OTEL_EXPORTER_OTLP_PROTOCOL=')) value = 'OTEL_EXPORTER_OTLP_PROTOCOL=grpc';
@@ -38,7 +38,12 @@ function configurationFromGuide(lines: string[], token: string, protocol: string
       value = `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}`;
     }
     return value;
-  }).join('\n');
+  });
+}
+function configurationFromGuide(lines: string[], token: string, protocol: string, endpoint: string, grpc: string, service: string) {
+  return guideLinesForProtocol(lines, protocol, endpoint, grpc)
+    .map(line => line.replaceAll('<your token>', token).replaceAll('<your app>', service))
+    .join('\n');
 }
 /** `canManageAccess`: the member may add and revoke application credentials; any member of the project reads them. */
 export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId: string; projectId: string; canManageAccess: boolean }) {
@@ -97,7 +102,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     try { await runAction(work, { toastId, onFormError: message => { if (current === generation.current) setFormError(message); }, onUncertain: message => { if (current === generation.current) setUncertain(message); } }); }
     finally { if (current === generation.current) setBusy(false); }
   }
-  const envLines = (data ?? issued.current)?.envLines ?? ((data ?? issued.current) ? fallbackEnvLines((data ?? issued.current)!.endpoint, (data ?? issued.current)!.grpc_endpoint) : []);
+  const envSource = data ?? issued.current;
+  const envLines = envSource ? guideLinesForProtocol(envSource.envLines ?? fallbackEnvLines(envSource.endpoint, envSource.grpc_endpoint), protocol, envSource.endpoint, envSource.grpc_endpoint) : [];
   const snippet = issued.current && token ? configurationFromGuide(issued.current.envLines ?? fallbackEnvLines(issued.current.endpoint, issued.current.grpc_endpoint), token, protocol, issued.current.endpoint, issued.current.grpc_endpoint, name || 'my-application') : '';
   const items = data ? [...data.items, ...data.confirmed] : [];
   const setupEndpoints = data ?? (token ? issued.current : null);

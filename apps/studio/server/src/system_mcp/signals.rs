@@ -364,11 +364,8 @@ async fn merge_guide(
     receipt["threadBrief"] = guide["threadBrief"].clone();
     if let Some(next) = receipt.get_mut("nextStep") {
         next["studioUrl"] = guide["link"].clone();
-        if guide["state"] == "not_connected" {
-            let link = guide["link"].as_str().unwrap_or_default();
-            next["action"] = json!(format!(
-                "Signals is not connected. An installation administrator connects it. [Settings → Telemetry]({link}) shows the state."
-            ));
+        if let Some(summary) = guide["summary"].as_str() {
+            next["action"] = json!(summary);
         }
     }
     debug_assert!(!telemetry::contains_token_key(receipt));

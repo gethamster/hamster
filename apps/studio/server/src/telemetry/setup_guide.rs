@@ -125,7 +125,7 @@ async fn gather(
             .unwrap_or_else(|| "this project".into());
     let origin = state.config.origin();
     let link = links::project_settings(origin, project, ProjectSettingsPage::Telemetry);
-    let signals_link = format!("{origin}/#projects/{project}/signals");
+    let signals_link = format!("{origin}/#signals&view=incidents&project={project}");
     let endpoints = super::endpoints(state).unwrap_or_else(|_| {
         json!({"endpoint": format!("{}/otlp", origin.trim_end_matches('/')), "grpc_endpoint": origin})
     });
@@ -168,7 +168,12 @@ async fn gather(
         grpc_endpoint,
         can_add,
         who_can_add,
-        offer_thread: audience_can_read && repository.is_some(),
+        offer_thread: audience_can_read
+            && repository.is_some()
+            && matches!(
+                setup_state,
+                SetupState::NoApplication | SetupState::WaitingFirstBatch | SetupState::Sending
+            ),
         repository: if audience_can_read { repository } else { None },
         audience_can_read,
     })
@@ -493,7 +498,7 @@ mod tests {
             state,
             project_name: "Foundry".into(),
             link: "https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000001/telemetry".into(),
-            signals_link: "https://foundry.tryhamster.com/#projects/00000000-0000-0000-0000-000000000001/signals".into(),
+            signals_link: "https://foundry.tryhamster.com/#signals&view=incidents&project=00000000-0000-0000-0000-000000000001".into(),
             endpoint: "https://foundry.tryhamster.com/otlp".into(),
             grpc_endpoint: "https://foundry.tryhamster.com".into(),
             can_add,
@@ -581,7 +586,7 @@ mod tests {
         assert!(answer.contains("[Settings → Telemetry](https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000001/telemetry)"));
         assert!(answer.contains("Do not paste it here"));
         assert!(answer.contains("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>"));
-        assert!(answer.contains("[Signals](https://foundry.tryhamster.com/#projects/00000000-0000-0000-0000-000000000001/signals)"));
+        assert!(answer.contains("[Signals](https://foundry.tryhamster.com/#signals&view=incidents&project=00000000-0000-0000-0000-000000000001)"));
         assert!(
             answer.contains(
                 "Want me to open a thread that adds OpenTelemetry to `gethamster/foundry`?"
@@ -842,6 +847,7 @@ mod postgres_tests {
         let not_connected_admin = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(not_connected_admin["state"], "not_connected");
         assert_eq!(not_connected_admin["link"], expected_link(project));
+        assert_eq!(not_connected_admin["offerThread"], false);
         assert!(!contains_token_key(&not_connected_admin));
         let not_connected_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(not_connected_member["state"], "not_connected");
@@ -910,6 +916,7 @@ mod postgres_tests {
         let platform_admin = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(platform_admin["state"], "platform_source");
         assert_eq!(platform_admin["canAdd"], false);
+        assert_eq!(platform_admin["offerThread"], false);
         let platform_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(platform_member["state"], "platform_source");
 
