@@ -3964,6 +3964,13 @@ async fn flexpane_knowledge(
     })))
 }
 
+pub(super) fn incident_can_close(incident: &Value) -> bool {
+    incident["closed_at"].is_null()
+        && !incident["status"].as_str().is_some_and(|status| {
+            status.eq_ignore_ascii_case("closed") || status.eq_ignore_ascii_case("resolved")
+        })
+}
+
 async fn flexpane_incident(
     state: &AppState,
     install_org_id: Uuid,
@@ -4050,8 +4057,7 @@ async fn flexpane_incident(
     }
 
     let canonical_url = incident_url_for_origin(public_origin, project_id, incident_id);
-    let is_open = !matches!(status.as_str(), "closed" | "resolved");
-    let can_close = is_open
+    let can_close = incident_can_close(&inc)
         && state
             .authz
             .check(actor_id, org_id, project_id, "manage_access")
@@ -5355,6 +5361,16 @@ mod tests {
             .execute(pool)
             .await?;
         Ok(id)
+    }
+
+    #[test]
+    fn recovered_incidents_cannot_be_closed_twice() {
+        assert!(incident_can_close(&json!({"status": "recovered"})));
+        assert!(!incident_can_close(&json!({
+            "status": "recovered",
+            "closed_at": "2026-12-21T00:01:00Z",
+        })));
+        assert!(!incident_can_close(&json!({"status": "closed"})));
     }
 
     #[tokio::test]
@@ -8509,7 +8525,8 @@ mod tests {
                                 "project_id": p,
                                 "scope": "product",
                                 "title": "API latency spike",
-                                "status": st,
+                                "status": if st == "closed" { "recovered" } else { &st },
+                                "closed_at": (st == "closed").then_some("2026-12-15T00:05:00Z"),
                                 "severity": "high",
                                 "service": "api",
                                 "environment": "production",
@@ -9340,7 +9357,7 @@ mod tests {
                             .expect("closed incident flexpane");
                     assert_eq!(
                         closed_inc["entity_payload"]["fields"]["status"]["value"],
-                        "Closed"
+                        "Recovered"
                     );
                     assert_eq!(
                         closed_inc["entity_payload"]["actions"]["primary_actions"][0]["text"],
