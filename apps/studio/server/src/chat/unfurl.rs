@@ -1602,6 +1602,32 @@ async fn unfurl_knowledge(
     Ok(Some(UnfurlEntry { card, entity }))
 }
 
+pub(super) fn incident_headline(incident: &Value) -> String {
+    if let Some(title) = incident["title"].as_str().or(incident["summary"].as_str())
+        .map(str::trim).filter(|title| !title.is_empty())
+    {
+        return title.to_owned();
+    }
+    let evidence = &incident["evidence"];
+    let product = &evidence["product"];
+    if product.is_object() {
+        let route = product["route"].as_str().filter(|route| !route.is_empty());
+        let target = route.or_else(|| {
+            product["errors"].as_array()?.iter().find_map(|error| {
+                error["error_type"].as_str().filter(|name| !name.is_empty())
+            })
+        });
+        let service = incident["service"].as_str().filter(|name| !name.is_empty());
+        let headline = [service, target].into_iter().flatten().collect::<Vec<_>>().join(": ");
+        if !headline.is_empty() {
+            return headline;
+        }
+    } else if let Some(name) = evidence["name"].as_str().filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    crate::signal_discovery::incident_title(incident["service"].as_str())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn unfurl_incident(
     state: &AppState,
@@ -3962,32 +3988,6 @@ async fn flexpane_knowledge(
         custom_fields,
         actions,
     })))
-}
-
-pub(super) fn incident_headline(incident: &Value) -> String {
-    if let Some(title) = incident["title"].as_str().or(incident["summary"].as_str())
-        .map(str::trim).filter(|title| !title.is_empty())
-    {
-        return title.to_owned();
-    }
-    let evidence = &incident["evidence"];
-    let product = &evidence["product"];
-    if product.is_object() {
-        let route = product["route"].as_str().filter(|route| !route.is_empty());
-        let target = route.or_else(|| {
-            product["errors"].as_array()?.iter().find_map(|error| {
-                error["error_type"].as_str().filter(|name| !name.is_empty())
-            })
-        });
-        let service = incident["service"].as_str().filter(|name| !name.is_empty());
-        let headline = [service, target].into_iter().flatten().collect::<Vec<_>>().join(": ");
-        if !headline.is_empty() {
-            return headline;
-        }
-    } else if let Some(name) = evidence["name"].as_str().filter(|name| !name.is_empty()) {
-        return name.to_owned();
-    }
-    crate::signal_discovery::incident_title(incident["service"].as_str())
 }
 
 async fn flexpane_incident(
