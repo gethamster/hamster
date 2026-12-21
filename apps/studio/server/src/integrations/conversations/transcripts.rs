@@ -419,7 +419,7 @@ pub(crate) async fn sync(
             .await?;
         return Ok(Sync::Copied(0));
     }
-    let copied = store(
+    let (copied, failure) = store(
         &state.pool,
         conversation.id,
         conversation.dream_run,
@@ -429,7 +429,7 @@ pub(crate) async fn sync(
         route,
     )
     .await?;
-    crate::provider_models::outage::note_stored_failures(state, conversation.id, &events).await;
+    crate::provider_models::outage::note_stored_failure(state, conversation.id, failure).await;
     Ok(Sync::Copied(copied))
 }
 
@@ -464,7 +464,8 @@ fn stream_request(
 }
 
 /// Stores events read from absolute index `start` and advances the generation's cursor.
-/// Copies are idempotent, so concurrent readers of the same session agree.
+/// Copies are idempotent, so concurrent readers of the same session agree. Also returns a
+/// long-lasting team-model failure among the events this call inserted.
 async fn store(
     pool: &PgPool,
     conversation: Uuid,
@@ -473,10 +474,10 @@ async fn store(
     start: i64,
     events: &[Value],
     route: Option<Uuid>,
-) -> AppResult<u64> {
+) -> AppResult<(u64, Option<String>)> {
     let indexes: Vec<i64> = (0..events.len() as i64).map(|i| start + i).collect();
     let Some(&last) = indexes.last() else {
-        return Ok(0);
+        return Ok((0, None));
     };
     let mut tx = pool.begin().await?;
     let inserted: Vec<i64> = sqlx::query_scalar("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT $1,$2,i,e FROM unnest($3::bigint[],$4::jsonb[]) AS t(i,e) ON CONFLICT DO NOTHING RETURNING harness_index")
@@ -504,14 +505,17 @@ async fn store(
     tx.commit().await?;
     log_failed_turns(conversation, generation, start, events, &inserted);
     persist_failed_turns(pool, conversation, start, events, &inserted).await;
-    if inserted.iter().any(|&index| {
-        usize::try_from(index - start)
-            .ok()
-            .and_then(|offset| events.get(offset))
-            .is_some_and(|event| event["type"] == "turn.completed")
-    }) {
+    let new_events = || {
+        inserted.iter().filter_map(|&index| {
+            usize::try_from(index - start)
+                .ok()
+                .and_then(|offset| events.get(offset))
+        })
+    };
+    if new_events().any(|event| event["type"] == "turn.completed") {
         let _ = crate::provider_models::outage::end_if_team_success(pool, conversation).await;
     }
+    let failure = crate::provider_models::outage::stored_failure(new_events());
     if copied > 0 && has_answer_signal(start, events, &inserted) {
         crate::chat::worker::notify_invocation_updated(pool, conversation).await;
     }
@@ -522,7 +526,7 @@ async fn store(
     {
         tracing::warn!("Managed tenant workspace activity could not be recorded");
     }
-    Ok(copied)
+    Ok((copied, failure))
 }
 
 /// Whether any newly inserted transcript event signals that a waiting chat ask may now have an
@@ -820,7 +824,7 @@ impl Live {
 
     async fn store_batch(&mut self, batch: &[Value]) -> AppResult<()> {
         let start = self.stored_cursor() - (batch.len() - self.held.len()) as i64;
-        store(
+        let (_, failure) = store(
             &self.state.pool,
             self.conversation.id,
             self.conversation.dream_run,
@@ -830,10 +834,10 @@ impl Live {
             self.conversation.minion.as_ref().map(|route| route.binding),
         )
         .await?;
-        crate::provider_models::outage::note_stored_failures(
+        crate::provider_models::outage::note_stored_failure(
             &self.state,
             self.conversation.id,
-            batch,
+            failure,
         )
         .await;
         Ok(())
@@ -867,7 +871,7 @@ impl Drop for Live {
         let generation = self.generation;
         let route = self.conversation.minion.as_ref().map(|route| route.binding);
         runtime.spawn(async move {
-            if let Err(error) = store(
+            match store(
                 &state.pool,
                 conversation,
                 dream_run,
@@ -878,10 +882,17 @@ impl Drop for Live {
             )
             .await
             {
-                tracing::debug!(%error, "streamed pieces left for the next transcript copy");
-            } else {
-                crate::provider_models::outage::note_stored_failures(&state, conversation, &batch)
+                Err(error) => {
+                    tracing::debug!(%error, "streamed pieces left for the next transcript copy");
+                }
+                Ok((_, failure)) => {
+                    crate::provider_models::outage::note_stored_failure(
+                        &state,
+                        conversation,
+                        failure,
+                    )
                     .await;
+                }
             }
         });
     }
@@ -1321,7 +1332,7 @@ mod tests {
                 .bind(install_id).bind(link_id).bind(conv_answered).execute(&pool).await?;
 
             // Non-terminal event must not pull next_check_at forward.
-            let copied = store(&pool, conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
+            let (copied, _) = store(&pool, conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_delta: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1332,7 +1343,7 @@ mod tests {
             assert!(!due_after_delta, "non-terminal delta should not wake open ask");
 
             // Terminal event pulls open working ask's next_check_at to now().
-            let copied = store(&pool, conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
+            let (copied, _) = store(&pool, conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_complete: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",

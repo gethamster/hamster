@@ -74,21 +74,25 @@ pub(crate) struct Offer {
 }
 
 /// Copy for this viewer after a long-lasting team-model failure. Does not send a DM.
+/// `admin_only` says only the viewer sees it; otherwise an admin gets the member copy.
 pub(crate) async fn offer(
     state: &AppState,
     org: Uuid,
     viewer: Uuid,
     reason: &str,
     slack: bool,
+    admin_only: bool,
 ) -> AppResult<Option<Offer>> {
     let Some(text) =
-        crate::provider_models::outage::notice_for(state, org, viewer, reason, slack).await?
+        crate::provider_models::outage::notice_for(state, org, viewer, reason, slack, admin_only)
+            .await?
     else {
         return Ok(None);
     };
-    let admin = crate::auth::identity::installation_administrator(&state.pool, viewer)
-        .await
-        .unwrap_or(false);
+    let admin = admin_only
+        && crate::auth::identity::installation_administrator(&state.pool, viewer)
+            .await
+            .unwrap_or(false);
     Ok(Some(Offer { text, admin }))
 }
 
@@ -102,7 +106,7 @@ pub(crate) async fn offer_for_conversation(
         .bind(conversation)
         .fetch_one(&state.pool)
         .await?;
-    offer(state, org, viewer, reason, false).await
+    offer(state, org, viewer, reason, false, true).await
 }
 
 pub(crate) fn offer_json(offer: Option<Offer>) -> Value {
@@ -161,8 +165,8 @@ async fn last_prompt(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Strin
         .unwrap_or_else(|| "Continue.".into()))
 }
 
-/// After a failed Discovery ask, attach this viewer's recovery copy. A long-lasting
-/// failure also claims the one admin DM.
+/// After a failed Discovery ask, attach this viewer's recovery copy. Only reads: the admin
+/// DM is sent where the failure is stored, never from a read of the ask.
 pub(crate) async fn attach_to_failed_ask(
     state: &AppState,
     conversation: Uuid,
@@ -180,8 +184,7 @@ pub(crate) async fn attach_to_failed_ask(
         .bind(conversation)
         .fetch_one(&state.pool)
         .await?;
-    let _ = crate::provider_models::outage::ensure_notified(state, org, &reason).await;
-    let Some(offer) = offer(state, org, viewer, &reason, false).await? else {
+    let Some(offer) = offer(state, org, viewer, &reason, false, true).await? else {
         return Ok(());
     };
     result["modelFallback"] = offer_json(Some(offer.clone()));
@@ -230,10 +233,16 @@ async fn conversation_outage(
         .bind(id)
         .fetch_one(&state.pool)
         .await?;
-    let notice =
-        crate::provider_models::outage::notice_for(&state, org, user.user_id, &query.reason, false)
-            .await?
-            .unwrap_or_default();
+    let notice = crate::provider_models::outage::notice_for(
+        &state,
+        org,
+        user.user_id,
+        &query.reason,
+        false,
+        true,
+    )
+    .await?
+    .unwrap_or_default();
     Ok(Json(json!({ "notice": notice })))
 }
 

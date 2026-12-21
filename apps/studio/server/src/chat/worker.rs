@@ -4324,8 +4324,38 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
     text
 }
 
-fn fallback_buttons(conversation: Uuid) -> Vec<Value> {
-    vec![json!({
+/// The failed-ask reply with the recovery copy once. The ask's message can carry the asker's
+/// own copy (with an admin's Settings link); it is dropped for the copy this conversation
+/// may show.
+fn failed_reply(
+    error: &Value,
+    attached: Option<&str>,
+    streamed: bool,
+    offer: Option<&crate::provider_models::fallback::Offer>,
+) -> String {
+    let mut error = error.clone();
+    if let (Some(attached), Some(message)) = (attached, error["message"].as_str()) {
+        let message = message
+            .strip_suffix(attached)
+            .unwrap_or(message)
+            .trim_end()
+            .to_owned();
+        error["message"] = json!(message);
+    }
+    let text = failed_ask(&error, streamed);
+    match offer {
+        Some(offer) => format!(
+            "{text}\n{}",
+            crate::provider_models::fallback::slack_text(&offer.text)
+        ),
+        None => text,
+    }
+}
+
+/// The Try again post under a failed ask: the button and a short label. The recovery copy is
+/// already in the failed-ask reply above it.
+fn fallback_buttons(conversation: Uuid) -> (&'static str, Vec<Value>) {
+    let blocks = vec![json!({
         "type": "actions",
         "elements": [{
             "type": "button",
@@ -4333,7 +4363,8 @@ fn fallback_buttons(conversation: Uuid) -> Vec<Value> {
             "text": {"type": "plain_text", "text": crate::provider_models::fallback::TRY_AGAIN},
             "value": conversation.to_string(),
         }],
-    })]
+    })];
+    (crate::provider_models::fallback::TRY_AGAIN, blocks)
 }
 
 async fn model_fallback_click(
@@ -4700,25 +4731,29 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 turn_prompt.as_deref(),
             )
             .await;
-            let mut text = failed_ask(&result["error"], streamed);
             let reason = result["error"]["failure"]["code"]
                 .as_str()
                 .unwrap_or_default();
-            let _ = crate::provider_models::outage::ensure_notified(state, grant.org_id, reason).await;
+            let _ =
+                crate::provider_models::outage::ensure_notified(state, grant.org_id, reason).await;
+            // The admin's Settings link goes only to a 1:1 DM; a channel reads the member copy.
             let offer = crate::provider_models::fallback::offer(
                 state,
                 grant.org_id,
                 grant.actor_id,
                 reason,
                 true,
+                install.provider.private_conversation(&ask.conversation),
             )
             .await
             .ok()
             .flatten();
-            if let Some(offer) = &offer {
-                let shown = crate::provider_models::fallback::slack_text(&offer.text);
-                text = format!("{text}\n{shown}");
-            }
+            let text = failed_reply(
+                &result["error"],
+                result["modelFallback"]["text"].as_str(),
+                streamed,
+                offer.as_ref(),
+            );
             let posted = ask
                 .post_once_with(
                     state,
@@ -4732,15 +4767,15 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     None,
                 )
                 .await?;
-            if let (Some(thread), Some(offer)) = (posted, offer)
+            if let (Some(thread), Some(_)) = (posted, offer)
                 && buttons(&install)
             {
-                let blocks = fallback_buttons(invocation);
+                let (label, blocks) = fallback_buttons(invocation);
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
                     &thread,
-                    &crate::provider_models::fallback::slack_text(&offer.text),
+                    label,
                     blocks,
                 )
                 .await
@@ -7398,6 +7433,25 @@ pub(in crate::chat) mod tests {
             super::failed_ask(&liveness, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
+    }
+
+    /// In a channel, an admin's failed ask carries the member copy once and never the
+    /// Settings link the ask's own message held; the Try again post repeats nothing.
+    #[test]
+    fn a_failed_ask_in_a_channel_shows_the_member_copy_once() {
+        let attached = "[Choose another provider](https://studio.example/#settings/instance-inference?tab=models)";
+        let error = serde_json::json!({"message": format!("The team's model failed. {attached}")});
+        let member = crate::provider_models::fallback::Offer {
+            text: "Only an admin can switch the team to another provider. I've told them: Ada.".into(),
+            admin: false,
+        };
+        let text = super::failed_reply(&error, Some(attached), false, Some(&member));
+        assert!(!text.contains("#settings"), "{text}");
+        assert!(!text.contains("Choose another provider"), "{text}");
+        assert_eq!(text.matches(&member.text).count(), 1, "{text}");
+        let (label, blocks) = super::fallback_buttons(uuid::Uuid::new_v4());
+        assert_eq!(label, "Try again");
+        assert_eq!(blocks[0]["elements"][0]["text"]["text"], "Try again");
     }
 
     /// The 2 Dec Foundry ask: a 68-byte Slack thread reply, composed with Studio's own quotes

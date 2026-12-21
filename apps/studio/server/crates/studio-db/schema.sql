@@ -3413,7 +3413,8 @@ CREATE TABLE public.organizations (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     external_prototype_sharing_enabled boolean DEFAULT false NOT NULL,
     external_prototype_sharing_override boolean,
-    model_outage_notified_at timestamp with time zone
+    model_outage_notified_at timestamp with time zone,
+    model_outage_told text[]
 );
 
 --
@@ -5953,7 +5954,7 @@ ALTER TABLE ONLY public.chat_project_clarifications
 --
 
 ALTER TABLE public.chat_prompts
-    ADD CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'review'::text, 'approval'::text, 'comment_mention'::text, 'overflow'::text, 'relink'::text, 'notice'::text, 'test'::text, 'model_fallback'::text]))) NOT VALID;
+    ADD CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'review'::text, 'approval'::text, 'comment_mention'::text, 'overflow'::text, 'relink'::text, 'notice'::text, 'test'::text]))) NOT VALID;
 
 --
 -- Name: chat_prompts chat_prompts_pkey; Type: CONSTRAINT; Schema: public; Owner: -

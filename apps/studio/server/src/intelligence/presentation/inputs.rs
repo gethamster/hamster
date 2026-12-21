@@ -285,9 +285,6 @@ pub(super) async fn native_inputs(
             continue;
         }
         let request: Value = row.get("native_request");
-        if request["kind"] == "model_fallback" {
-            continue;
-        }
         let sensitive = contains_private_fields(&request["action"]["input"]);
         let reason = if sensitive {
             Some("This action contains private fields and cannot be reviewed here.")
