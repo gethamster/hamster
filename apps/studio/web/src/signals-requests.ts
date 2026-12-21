@@ -86,11 +86,9 @@ export function useSignalRead<T>(
   return { data, error, refused, loading: !!url && !data && !error, refresh, refreshAfter };
 }
 
-const signalRefreshMs = 60_000;
-
 export function useWindowedSignalRead<T>(url: string | null, hours?: number) {
   const key = url && hours != null ? `${url}#${hours}` : url;
-  return useSignalRead(key, hours == null ? 0 : signalRefreshMs, async (_, options) => {
+  return useSignalRead(key, 0, async (_, options) => {
     const window = hours == null ? undefined : signalWindow(hours);
     const separator = url!.includes("?") ? "&" : "?";
     const readUrl = window ? `${url}${separator}${new URLSearchParams(window)}` : url!;

@@ -32,7 +32,8 @@ async function fixture(width, options) {
   const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme: "dark" });
   page.setDefaultTimeout(10000);
   page.on("pageerror", error => console.error(error.message));
-  await page.clock.setFixedTime(now);
+  if (options.advanceClock) await page.clock.install({ time: now });
+  else await page.clock.setFixedTime(now);
   await page.route("**/api/**", route => body(route, []));
   await page.route("**/auth/session", route => body(route, {
     user: { id: "viewer", name: "Viewer" }, csrfToken: "fixture",
@@ -136,6 +137,30 @@ async function tracePages(width) {
   } finally { await page.close(); }
 }
 
+async function keepPagedErrorOpen(width) {
+  let reads = 0;
+  const page = await fixture(width, {
+    advanceClock: true,
+    list(route, path, params) {
+      reads++;
+      return params.has("cursor") ? body(route, { items: [entries.errors] })
+        : body(route, { items: [], next_cursor: "page-2" });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=errors`);
+    await page.getByRole("button", { name: "Load more", exact: true }).click();
+    await page.getByRole("button", { name: "Open Could not renew lease", exact: true }).click();
+    const detail = page.getByRole("region", { name: "Error details" });
+    await detail.waitFor();
+    const initialReads = reads;
+    await page.clock.runFor(2 * minute);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.equal(reads, initialReads, "An idle view does not reload the first page");
+    assert.equal(await detail.isVisible(), true, "An open detail from page two stays open");
+  } finally { await page.close(); }
+}
+
 async function errorRetry(width) {
   let reads = 0;
   let retrying = false;
@@ -180,6 +205,7 @@ try {
       ...Object.keys(labels).flatMap(view => [1, 24].map(range => [`${view} ${range}h`, () => movingWindow(width, view, range)])),
       ["absolute metric evidence", () => metricEvidence(width)],
       ["trace pagination", () => tracePages(width)], ["error detail retry", () => errorRetry(width)],
+      ["keep paged error open", () => keepPagedErrorOpen(width)],
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
       ["manager recovered incident", () => incidentClose(width, true, "recovered")],
