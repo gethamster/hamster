@@ -30,8 +30,15 @@ mod browse;
 mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
+mod setup_guide;
 mod signal_releases;
 pub(crate) mod trace_snapshot;
+
+pub(crate) use setup_guide::{
+    KnownCredentials, contains_token_key, not_configured_message, setup_guide, setup_guide_with,
+};
+#[cfg(test)]
+pub(crate) use setup_guide::{GuideFacts, SetupState, receipt as guide_receipt};
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
@@ -158,6 +165,10 @@ async fn list(
     let items = records(&state, user.user_id, org, project, view).await?;
     let mut data = endpoints(&state)?;
     data["items"] = json!(items);
+    if view.unwrap_or("credentials") == "credentials" {
+        let endpoint = data["endpoint"].as_str().unwrap_or_default();
+        data["envLines"] = json!(setup_guide::env_lines(endpoint));
+    }
     Ok(private(data))
 }
 fn grpc_endpoint(default: &str, configured: Option<&str>) -> AppResult<String> {
