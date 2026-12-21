@@ -3414,7 +3414,8 @@ CREATE TABLE public.organizations (
     external_prototype_sharing_enabled boolean DEFAULT false NOT NULL,
     external_prototype_sharing_override boolean,
     model_outage_notified_at timestamp with time zone,
-    model_outage_told text[]
+    model_outage_told text[],
+    model_outage_connection uuid
 );
 
 --

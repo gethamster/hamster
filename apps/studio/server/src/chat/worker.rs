@@ -4734,8 +4734,6 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             let reason = result["error"]["failure"]["code"]
                 .as_str()
                 .unwrap_or_default();
-            let _ =
-                crate::provider_models::outage::ensure_notified(state, grant.org_id, reason).await;
             // The admin's Settings link goes only to a 1:1 DM; a channel reads the member copy.
             let offer = crate::provider_models::fallback::offer(
                 state,

@@ -1,7 +1,7 @@
 //! One Slack DM to each instance admin for a team-model outage. The send is claimed
 //! before the first DM, so two failures at once produce one round of DMs. A page
-//! read never sends. A model call that completes on a non-personal provider after the
-//! claim clears it; a call on someone's personal provider does not.
+//! read never sends. The claim records the connection whose call failed; only a call that
+//! completes on that same connection after the claim clears it.
 
 use super::fallback::long_lasting_reason;
 use crate::{AppState, error::AppResult};
@@ -11,6 +11,8 @@ use uuid::Uuid;
 pub(crate) const TOLD_PREFIX: &str =
     "Only an admin can switch the team to another provider. I've told them: ";
 pub(crate) const ASK_PREFIX: &str = "Ask ";
+/// An admin who asked where others read the reply: they got the DM, so no names and no link.
+pub(crate) const TOLD_YOU: &str = "Only an admin can switch the team to another provider. I've sent you a direct message about it.";
 
 fn models_url(origin: &str) -> String {
     crate::system_mcp::links::SettingsPage::instance_models_url(origin)
@@ -78,6 +80,9 @@ pub(crate) async fn notice_for(
         return Ok(Some(admin_line(slack, state.config.origin())));
     }
     let told = told_names(&state.pool, org).await.unwrap_or_default();
+    if !admin_only && !told.is_empty() && told_includes(&state.pool, viewer, &told).await {
+        return Ok(Some(TOLD_YOU.into()));
+    }
     if !told.is_empty() {
         return Ok(Some(member_line(true, &join_names(&told))));
     }
@@ -87,12 +92,18 @@ pub(crate) async fn notice_for(
     Ok(Some(member_line(false, &names)))
 }
 
-/// Claim the outage and DM linked instance admins once. A later failure sees the claim.
-pub(crate) async fn ensure_notified(state: &AppState, org: Uuid, reason: &str) -> AppResult<bool> {
+/// Claim the outage for the connection whose call in `conversation` failed, and DM linked
+/// instance admins once. A later failure sees the claim.
+pub(crate) async fn ensure_notified(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    reason: &str,
+) -> AppResult<bool> {
     if !long_lasting_reason(reason) {
         return Ok(false);
     }
-    if !claim(&state.pool, org).await? {
+    if !claim(&state.pool, org, conversation).await? {
         return recorded(&state.pool, org).await;
     }
     let error = error_plain(reason);
@@ -101,20 +112,26 @@ pub(crate) async fn ensure_notified(state: &AppState, org: Uuid, reason: &str) -
         release(&state.pool, org).await?;
         return Ok(false);
     }
-    sqlx::query("UPDATE organizations SET model_outage_told=$2 WHERE id=$1")
-        .bind(org)
-        .bind(&told)
-        .execute(&state.pool)
-        .await?;
+    // A claim that ended meanwhile keeps no names.
+    sqlx::query(
+        "UPDATE organizations SET model_outage_told=$2 \
+         WHERE id=$1 AND model_outage_notified_at IS NOT NULL",
+    )
+    .bind(org)
+    .bind(&told)
+    .execute(&state.pool)
+    .await?;
     Ok(true)
 }
 
 /// A turn of `conversation` completed: end the open outage when one of its model calls
-/// completed on a non-personal provider after the claim. A personal provider serving its
-/// owner says nothing about the team's model.
+/// completed after the claim on the connection that failed. Another connection (someone's
+/// personal provider, another job's team provider) says nothing about the failed one. A claim
+/// that found no failed call keeps the narrower rule: any non-personal connection.
 pub(crate) async fn end_if_team_success(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<()> {
     sqlx::query(
-        "UPDATE organizations o SET model_outage_notified_at=NULL, model_outage_told=NULL \
+        "UPDATE organizations o SET model_outage_notified_at=NULL, model_outage_told=NULL, \
+                model_outage_connection=NULL \
          FROM agent_conversations c \
          WHERE c.id=$1 AND o.id=c.org_id AND o.model_outage_notified_at IS NOT NULL \
            AND EXISTS(SELECT 1 FROM model_call_permits p \
@@ -122,7 +139,10 @@ pub(crate) async fn end_if_team_success(pool: &sqlx::PgPool, conversation: Uuid)
                       WHERE p.conversation_id=c.id \
                         AND p.completion->>'outcome'='completed' \
                         AND p.created_at>o.model_outage_notified_at \
-                        AND pc.scope IS DISTINCT FROM 'personal')",
+                        AND CASE WHEN o.model_outage_connection IS NULL \
+                                 THEN pc.scope IS DISTINCT FROM 'personal' \
+                                 ELSE COALESCE(p.provider_connection_id, p.connection_id) \
+                                      = o.model_outage_connection END)",
     )
     .bind(conversation)
     .execute(pool)
@@ -158,7 +178,20 @@ pub(crate) async fn note_stored_failure(
     else {
         return;
     };
-    let _ = ensure_notified(state, org, &reason).await;
+    let _ = ensure_notified(state, org, conversation, &reason).await;
+}
+
+/// Whether `viewer`'s own name is among the admins the DM reached.
+async fn told_includes(pool: &sqlx::PgPool, viewer: Uuid, told: &[String]) -> bool {
+    let name: Option<String> = sqlx::query_scalar(
+        "SELECT COALESCE(NULLIF(btrim(name), ''), 'an admin') FROM users WHERE id=$1",
+    )
+    .bind(viewer)
+    .fetch_optional(pool)
+    .await
+    .ok()
+    .flatten();
+    name.is_some_and(|name| told.contains(&name))
 }
 
 async fn told_names(pool: &sqlx::PgPool, org: Uuid) -> AppResult<Vec<String>> {
@@ -181,12 +214,18 @@ async fn recorded(pool: &sqlx::PgPool, org: Uuid) -> AppResult<bool> {
         .map_err(Into::into)
 }
 
-async fn claim(pool: &sqlx::PgPool, org: Uuid) -> AppResult<bool> {
+/// Claims the outage and records the connection of `conversation`'s latest model call, the
+/// one that failed. Names from an earlier outage are cleared.
+async fn claim(pool: &sqlx::PgPool, org: Uuid, conversation: Uuid) -> AppResult<bool> {
     let claimed = sqlx::query(
-        "UPDATE organizations SET model_outage_notified_at=now() \
+        "UPDATE organizations SET model_outage_notified_at=now(), model_outage_told=NULL, \
+                model_outage_connection=(SELECT COALESCE(provider_connection_id, connection_id) \
+                    FROM model_call_permits WHERE conversation_id=$2 \
+                    ORDER BY created_at DESC LIMIT 1) \
          WHERE id=$1 AND model_outage_notified_at IS NULL",
     )
     .bind(org)
+    .bind(conversation)
     .execute(pool)
     .await?
     .rows_affected();
@@ -194,7 +233,7 @@ async fn claim(pool: &sqlx::PgPool, org: Uuid) -> AppResult<bool> {
 }
 
 async fn release(pool: &sqlx::PgPool, org: Uuid) -> AppResult<()> {
-    sqlx::query("UPDATE organizations SET model_outage_notified_at=NULL, model_outage_told=NULL WHERE id=$1")
+    sqlx::query("UPDATE organizations SET model_outage_notified_at=NULL, model_outage_told=NULL, model_outage_connection=NULL WHERE id=$1")
         .bind(org)
         .execute(pool)
         .await?;
@@ -338,16 +377,16 @@ mod tests {
         assert!(!dm.contains("foundry.tryhamster.com"), "{dm}");
     }
 
-    /// One org with an open outage claim that told Ada, and a conversation in it. Foreign
-    /// keys are off for the fixture rows only.
-    async fn outage_fixture(pool: &sqlx::PgPool) -> anyhow::Result<(Uuid, Uuid)> {
+    /// One org with an open outage claim that told Ada, on the failed connection `failed`, and
+    /// a conversation in it. Foreign keys are off for the fixture rows only.
+    async fn outage_fixture(pool: &sqlx::PgPool, failed: Uuid) -> anyhow::Result<(Uuid, Uuid)> {
         let (org, conversation) = (Uuid::new_v4(), Uuid::new_v4());
         let mut conn = pool.acquire().await?;
         sqlx::query("SET session_replication_role = replica")
             .execute(&mut *conn)
             .await?;
-        sqlx::query("INSERT INTO organizations(id,name,slug,model_outage_notified_at,model_outage_told) VALUES($1,'Outage',$1::text,now()-interval '1 minute',ARRAY['Ada'])")
-            .bind(org).execute(&mut *conn).await?;
+        sqlx::query("INSERT INTO organizations(id,name,slug,model_outage_notified_at,model_outage_told,model_outage_connection) VALUES($1,'Outage',$1::text,now()-interval '1 minute',ARRAY['Ada'],$2)")
+            .bind(org).bind(failed).execute(&mut *conn).await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation) VALUES($1,$2,$1,'outage')")
             .bind(conversation).bind(org).execute(&mut *conn).await?;
         sqlx::query("RESET session_replication_role")
@@ -356,21 +395,36 @@ mod tests {
         Ok((org, conversation))
     }
 
-    /// A completed model call of `conversation` on a new provider connection of `scope`.
-    async fn completed_call(
+    /// A provider connection of `scope`, with id `connection`.
+    async fn connection_of(
         pool: &sqlx::PgPool,
-        org: Uuid,
-        conversation: Uuid,
+        connection: Uuid,
         scope: &str,
     ) -> anyhow::Result<()> {
-        let connection = Uuid::new_v4();
-        let owner = (scope == "personal").then_some(conversation);
+        let owner = (scope == "personal").then(Uuid::new_v4);
         let mut conn = pool.acquire().await?;
         sqlx::query("SET session_replication_role = replica")
             .execute(&mut *conn)
             .await?;
-        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,label,provider_name,profile_name) VALUES($1,'outage','openrouter','api-key','openrouter',$2,$3,'Outage',$1::text,$1::text)")
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,label,provider_name,profile_name) VALUES($1,'outage','openrouter','api-key',$1::text,$2,$3,'Outage',$1::text,$1::text)")
             .bind(connection).bind(scope).bind(owner).execute(&mut *conn).await?;
+        sqlx::query("RESET session_replication_role")
+            .execute(&mut *conn)
+            .await?;
+        Ok(())
+    }
+
+    /// A completed model call of `conversation` on provider connection `connection`.
+    async fn completed_call(
+        pool: &sqlx::PgPool,
+        org: Uuid,
+        conversation: Uuid,
+        connection: Uuid,
+    ) -> anyhow::Result<()> {
+        let mut conn = pool.acquire().await?;
+        sqlx::query("SET session_replication_role = replica")
+            .execute(&mut *conn)
+            .await?;
         sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_revision,provider,model_id,request_hash,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,provider_connection_id,completion) VALUES(gen_random_uuid(),gen_random_uuid(),'outage',$1,$2,$2,'s','{}'::jsonb,gen_random_uuid(),1,'openrouter.chat','m',repeat('a',64),md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),now()+interval '1 hour',now()+interval '1 hour',1024,1024,1024,$3,'{\"outcome\":\"completed\"}'::jsonb)")
             .bind(org).bind(conversation).bind(connection).execute(&mut *conn).await?;
         sqlx::query("RESET session_replication_role")
@@ -379,16 +433,20 @@ mod tests {
         Ok(())
     }
 
-    /// A turn on someone's personal provider keeps the claim, so the outage sends no second
-    /// round of DMs. A turn on the team's provider ends it. A channel reads the member copy
-    /// with the admins the DM reached.
+    /// A turn on someone's personal provider, or on another team connection, keeps the claim,
+    /// so the outage sends no second round of DMs. A turn on the connection that failed ends
+    /// it. A channel reads the member copy with the admins the DM reached.
     #[tokio::test]
     #[ignore = "requires isolated TEST_DATABASE_URL"]
     async fn postgres_only_a_team_turn_ends_the_outage() -> anyhow::Result<()> {
         let scratch = studio_db::test_util::TestSchema::create("model_outage", 4).await?;
         let pool = scratch.pool();
         let result = async {
-            let (org, conversation) = outage_fixture(&pool).await?;
+            let (failed, other_team, personal) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            connection_of(&pool, failed, "instance").await?;
+            connection_of(&pool, other_team, "instance").await?;
+            connection_of(&pool, personal, "personal").await?;
+            let (org, conversation) = outage_fixture(&pool, failed).await?;
             let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
             let shown = notice_for(
                 &state,
@@ -402,16 +460,35 @@ mod tests {
             .unwrap_or_default();
             assert_eq!(shown, format!("{TOLD_PREFIX}Ada."));
             assert!(!shown.contains("#settings"), "{shown}");
+            // Ada asking in a channel is not told that Ada was told.
+            let ada = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Ada')")
+                .bind(ada)
+                .execute(&pool)
+                .await?;
+            let own = notice_for(&state, org, ada, "team_model_out_of_credit", true, false)
+                .await?
+                .unwrap_or_default();
+            assert_eq!(own, TOLD_YOU);
 
-            completed_call(&pool, org, conversation, "personal").await?;
+            completed_call(&pool, org, conversation, personal).await?;
             end_if_team_success(&pool, conversation).await?;
             assert!(
                 recorded(&pool, org).await?,
                 "a personal turn cleared the claim"
             );
-            assert!(!claim(&pool, org).await?, "the outage was claimed twice");
+            completed_call(&pool, org, conversation, other_team).await?;
+            end_if_team_success(&pool, conversation).await?;
+            assert!(
+                recorded(&pool, org).await?,
+                "another team connection cleared the claim"
+            );
+            assert!(
+                !claim(&pool, org, conversation).await?,
+                "the outage was claimed twice"
+            );
 
-            completed_call(&pool, org, conversation, "instance").await?;
+            completed_call(&pool, org, conversation, failed).await?;
             end_if_team_success(&pool, conversation).await?;
             assert!(!recorded(&pool, org).await?, "a team turn kept the claim");
             assert!(told_names(&pool, org).await?.is_empty());
