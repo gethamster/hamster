@@ -91,7 +91,7 @@ lowercase commit hash from `service.version`.
 Signals has Traces, Metrics, Errors, Incidents, and Alerts tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
-Errors shows grouped errors and their codes across the telemetry scopes you can read.
+Errors shows error groups and their codes.
 Incidents links to evidence and the later Discovery thread for that issue.
 Alerts shows your alert rules for the current project.
 
