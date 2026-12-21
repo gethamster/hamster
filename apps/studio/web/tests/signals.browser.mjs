@@ -226,7 +226,7 @@ try {
   assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("view"), "alerts");
   const contextualForm = page.getByRole("form", { name: "Create alert", exact: true });
   await contextualForm.getByText("Studio · queue · qa", { exact: true }).waitFor();
-  await contextualForm.getByText("HTTP 503 response count", { exact: true }).waitFor();
+  await contextualForm.getByText("Spans with HTTP status 503", { exact: true }).waitFor();
   assert.equal(await contextualForm.getByLabel("Service", { exact: true }).count(), 0);
   assert.equal(await contextualForm.getByRole("combobox", { name: "Project", exact: true }).count(), 0);
   assert.equal(await contextualForm.getByLabel("Count above", { exact: true }).inputValue(), "0");
