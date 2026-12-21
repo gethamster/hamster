@@ -108,6 +108,12 @@ pub(crate) fn sanitize_error(message: &str, limit: usize) -> String {
     capture::sanitized(message, limit)
 }
 
+/// An error message fit to leave Studio in its own telemetry: credentials removed by the
+/// build-log redactor, then by the platform error sanitizer.
+pub(crate) fn sanitize_own_error(message: &str) -> String {
+    capture::sanitized(&crate::log_redact::redact(message), 768)
+}
+
 fn is_valid_signals_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     (1..=128).contains(&bytes.len())
