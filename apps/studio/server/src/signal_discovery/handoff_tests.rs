@@ -168,11 +168,11 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!(connection(own).await?, (owner, "incident-handoff".to_owned(), "Incident hand-off".to_owned(), true, true));
         assert_eq!(worker::grants(&state).await?.get(&project), Some(&own));
 
-        sqlx::query("INSERT INTO signals_discovery_jobs(org_id,project_id,source_key,kind,title,summary,reference,state,created_at)
-                     VALUES ($1,$2,'suggestion','trace','Investigate timeout','','{\"scope\":\"product\"}','suggested', now() - interval '1 hour')")
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state,created_at)
+                     VALUES (gen_random_uuid(),$1,$2,'suggestion','trace','Investigate timeout','','{\"scope\":\"product\"}','suggested', now() - interval '1 hour')")
             .bind(org).bind(project).execute(&state.pool).await?;
-        sqlx::query("INSERT INTO signals_discovery_jobs(org_id,project_id,source_key,kind,title,summary,reference,state)
-                     SELECT $1,$2,'failed:' || item,'feedback','Failed analysis','','{}','failed'
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state)
+                     SELECT gen_random_uuid(),$1,$2,'failed:' || item,'feedback','Failed analysis','','{}','failed'
                      FROM generate_series(1, 100) AS item")
             .bind(org).bind(project).execute(&state.pool).await?;
         let results = super::suggestions_for(&state, owner, org, project).await?;
