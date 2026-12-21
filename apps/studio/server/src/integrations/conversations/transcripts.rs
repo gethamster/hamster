@@ -419,8 +419,9 @@ pub(crate) async fn sync(
             .await?;
         return Ok(Sync::Copied(0));
     }
-    let (copied, failure) = store(
+    let copied = store(
         &state.pool,
+        state.config.origin(),
         conversation.id,
         conversation.dream_run,
         generation.number,
@@ -429,7 +430,6 @@ pub(crate) async fn sync(
         route,
     )
     .await?;
-    crate::provider_models::outage::note_stored_failure(state, conversation.id, failure).await;
     Ok(Sync::Copied(copied))
 }
 
@@ -464,20 +464,23 @@ fn stream_request(
 }
 
 /// Stores events read from absolute index `start` and advances the generation's cursor.
-/// Copies are idempotent, so concurrent readers of the same session agree. Also returns a
-/// long-lasting team-model failure among the events this call inserted.
+/// Copies are idempotent, so concurrent readers of the same session agree. A long-lasting
+/// team-model failure among the inserted events queues the admins' DM before the waiting reply
+/// is woken, so the reply can say who was told.
+#[allow(clippy::too_many_arguments)]
 async fn store(
     pool: &PgPool,
+    origin: &str,
     conversation: Uuid,
     dream_run: Option<&str>,
     generation: i64,
     start: i64,
     events: &[Value],
     route: Option<Uuid>,
-) -> AppResult<(u64, Option<String>)> {
+) -> AppResult<u64> {
     let indexes: Vec<i64> = (0..events.len() as i64).map(|i| start + i).collect();
     let Some(&last) = indexes.last() else {
-        return Ok((0, None));
+        return Ok(0);
     };
     let mut tx = pool.begin().await?;
     let inserted: Vec<i64> = sqlx::query_scalar("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT $1,$2,i,e FROM unnest($3::bigint[],$4::jsonb[]) AS t(i,e) ON CONFLICT DO NOTHING RETURNING harness_index")
@@ -513,6 +516,7 @@ async fn store(
         })
     };
     let failure = crate::provider_models::outage::stored_failure(new_events());
+    crate::provider_models::outage::note_stored_failure(pool, origin, conversation, failure).await;
     if copied > 0 && has_answer_signal(start, events, &inserted) {
         crate::chat::worker::notify_invocation_updated(pool, conversation).await;
     }
@@ -523,7 +527,7 @@ async fn store(
     {
         tracing::warn!("Managed tenant workspace activity could not be recorded");
     }
-    Ok((copied, failure))
+    Ok(copied)
 }
 
 /// Whether any newly inserted transcript event signals that a waiting chat ask may now have an
@@ -821,8 +825,9 @@ impl Live {
 
     async fn store_batch(&mut self, batch: &[Value]) -> AppResult<()> {
         let start = self.stored_cursor() - (batch.len() - self.held.len()) as i64;
-        let (_, failure) = store(
+        store(
             &self.state.pool,
+            self.state.config.origin(),
             self.conversation.id,
             self.conversation.dream_run,
             self.generation,
@@ -831,12 +836,6 @@ impl Live {
             self.conversation.minion.as_ref().map(|route| route.binding),
         )
         .await?;
-        crate::provider_models::outage::note_stored_failure(
-            &self.state,
-            self.conversation.id,
-            failure,
-        )
-        .await;
         Ok(())
     }
 
@@ -868,8 +867,9 @@ impl Drop for Live {
         let generation = self.generation;
         let route = self.conversation.minion.as_ref().map(|route| route.binding);
         runtime.spawn(async move {
-            match store(
+            if let Err(error) = store(
                 &state.pool,
+                state.config.origin(),
                 conversation,
                 dream_run,
                 generation,
@@ -879,17 +879,7 @@ impl Drop for Live {
             )
             .await
             {
-                Err(error) => {
-                    tracing::debug!(%error, "streamed pieces left for the next transcript copy");
-                }
-                Ok((_, failure)) => {
-                    crate::provider_models::outage::note_stored_failure(
-                        &state,
-                        conversation,
-                        failure,
-                    )
-                    .await;
-                }
+                tracing::debug!(%error, "streamed pieces left for the next transcript copy");
             }
         });
     }
@@ -1329,7 +1319,7 @@ mod tests {
                 .bind(install_id).bind(link_id).bind(conv_answered).execute(&pool).await?;
 
             // Non-terminal event must not pull next_check_at forward.
-            let (copied, _) = store(&pool, conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
+            let copied = store(&pool, "", conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_delta: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1340,7 +1330,7 @@ mod tests {
             assert!(!due_after_delta, "non-terminal delta should not wake open ask");
 
             // Terminal event pulls open working ask's next_check_at to now().
-            let (copied, _) = store(&pool, conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
+            let copied = store(&pool, "", conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_complete: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1351,7 +1341,7 @@ mod tests {
             assert!(due_after_complete, "turn.completed must pull open ask next_check_at to now()");
 
             // Already-answered ask must stay untouched.
-            let _ = store(&pool, conv_answered, None, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
+            let _ = store(&pool, "", conv_answered, None, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
             let due_answered: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
             )

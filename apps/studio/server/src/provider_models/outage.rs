@@ -1,8 +1,8 @@
 //! One Slack DM to each linked instance admin per team-model outage, sent as a `notice` in
-//! `chat_prompts`. The outage is named by the connection whose call failed and the last call
-//! that completed on it before the failure: every failure of one outage names the same notice,
-//! so `chat_prompts_once` keeps it to one DM per admin, and the next success on that connection
-//! starts a new outage. A call on any other connection (someone's personal provider, another
+//! `chat_prompts`. The outage is named by the connection whose call failed and the first failed
+//! call on it since a call there last completed: every failure of one outage names the same
+//! notice, so `chat_prompts_once` keeps it to one DM per admin, and the next success on that
+//! connection starts a new outage. A call on any other connection (someone's personal provider, another
 //! job's team provider) changes nothing. A page read never sends.
 
 use super::fallback::long_lasting_reason;
@@ -85,17 +85,24 @@ pub(crate) struct Outage {
 }
 
 /// The outage `conversation`'s latest unfinished or failed model call belongs to: its
-/// connection and the last call that completed on that connection before it.
+/// connection and the first failed call on that connection with no completed call started
+/// between it and this one. Ordering is by start: a call that started before the outage and
+/// finished during it does not move the key.
 pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Outage> {
     let row = sqlx::query(
         "SELECT f.connection, \
-                (SELECT ok.call_id FROM model_call_permits ok \
-                 WHERE COALESCE(ok.provider_connection_id, ok.connection_id)=f.connection \
-                   AND ok.completion->>'outcome'='completed' AND ok.created_at<f.created_at \
-                 ORDER BY ok.created_at DESC LIMIT 1) AS since_call, \
+                COALESCE((SELECT first.call_id FROM model_call_permits first \
+                 WHERE COALESCE(first.provider_connection_id, first.connection_id)=f.connection \
+                   AND first.completion->>'outcome'='failed' AND first.created_at<=f.created_at \
+                   AND NOT EXISTS (SELECT 1 FROM model_call_permits ok \
+                     WHERE COALESCE(ok.provider_connection_id, ok.connection_id)=f.connection \
+                       AND ok.completion->>'outcome'='completed' \
+                       AND ok.created_at>first.created_at AND ok.created_at<=f.created_at) \
+                 ORDER BY first.created_at LIMIT 1), f.call_id) AS first_call, \
                 EXISTS(SELECT 1 FROM provider_connections pc \
                        WHERE pc.id=f.connection AND pc.scope='personal') AS personal \
-         FROM (SELECT COALESCE(provider_connection_id, connection_id) AS connection, created_at \
+         FROM (SELECT COALESCE(provider_connection_id, connection_id) AS connection, \
+                      call_id, created_at \
                FROM model_call_permits \
                WHERE conversation_id=$1 \
                  AND completion->>'outcome' IS DISTINCT FROM 'completed' \
@@ -106,13 +113,10 @@ pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppRes
     .await?;
     Ok(match row {
         Some(row) => {
-            let since: Option<Uuid> = row.get("since_call");
+            let first: Uuid = row.get("first_call");
             Outage {
                 connection: row.get::<Option<Uuid>, _>("connection").unwrap_or_default(),
-                request: format!(
-                    "model-outage:{}",
-                    since.map_or_else(|| "first".into(), |id| id.to_string())
-                ),
+                request: format!("model-outage:{first}"),
                 personal: row.get("personal"),
             }
         }
@@ -125,9 +129,9 @@ pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppRes
     })
 }
 
-/// The copy for this viewer. Reads the sent notices and does not send a DM.
-/// `admin_only` says only the viewer sees the copy; elsewhere an admin gets the member copy,
-/// so the Settings link never reaches a non-admin.
+/// The copy for this viewer, and whether it is the admin copy. Reads the queued notices and
+/// does not send a DM. `admin_only` says only the viewer sees the copy; elsewhere an admin gets
+/// the member copy, so the Settings link never reaches a non-admin.
 pub(crate) async fn notice_for(
     state: &AppState,
     conversation: Uuid,
@@ -135,7 +139,7 @@ pub(crate) async fn notice_for(
     reason: &str,
     slack: bool,
     admin_only: bool,
-) -> AppResult<Option<String>> {
+) -> AppResult<Option<(String, bool)>> {
     if !long_lasting_reason(reason) {
         return Ok(None);
     }
@@ -148,19 +152,20 @@ pub(crate) async fn notice_for(
             .await
             .unwrap_or(false);
     if admin {
-        return Ok(Some(admin_line(slack, state.config.origin())));
+        return Ok(Some((admin_line(slack, state.config.origin()), true)));
     }
-    let told = told_names(&state.pool, &outage).await.unwrap_or_default();
-    if !admin_only && !told.is_empty() && told_includes(&state.pool, viewer, &told).await {
-        return Ok(Some(TOLD_YOU.into()));
+    let told = told(&state.pool, &outage).await.unwrap_or_default();
+    if !admin_only && told.iter().any(|(actor, _)| *actor == viewer) {
+        return Ok(Some((TOLD_YOU.into(), false)));
     }
     if !told.is_empty() {
-        return Ok(Some(member_line(true, &join_names(&told))));
+        let names: Vec<String> = told.into_iter().map(|(_, name)| name).collect();
+        return Ok(Some((member_line(true, &join_names(&names)), false)));
     }
     let names = admin_names(state)
         .await
         .unwrap_or_else(|_| "an instance admin".into());
-    Ok(Some(member_line(false, &names)))
+    Ok(Some((member_line(false, &names), false)))
 }
 
 /// The long-lasting team-model failure among newly stored events, if any.
@@ -174,51 +179,51 @@ pub(crate) fn stored_failure<'a>(
     })
 }
 
-/// After newly stored transcript events, queue the outage's DM to each linked instance admin.
+/// After newly stored transcript events, queue the outage's DM to each linked instance admin,
+/// before the stored failure wakes a waiting reply, so that reply already names them.
 /// A notice already queued for this outage is not queued again.
 pub(crate) async fn note_stored_failure(
-    state: &AppState,
+    pool: &sqlx::PgPool,
+    origin: &str,
     conversation: Uuid,
     reason: Option<String>,
 ) {
     let Some(reason) = reason else {
         return;
     };
-    if let Err(error) = notify_admins(state, conversation, &reason).await {
+    let queued = match crate::auth::identity::IdentityConfig::from_env() {
+        Ok(Some(config)) => {
+            notify_admins(pool, origin, &config.issuer, conversation, &reason).await
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = queued {
         tracing::warn!(%error, %conversation, "team-model outage DM not queued");
     }
 }
 
-/// Whether `viewer`'s own name is among the admins the DM reached.
-async fn told_includes(pool: &sqlx::PgPool, viewer: Uuid, told: &[String]) -> bool {
-    let name: Option<String> = sqlx::query_scalar(
-        "SELECT COALESCE(NULLIF(btrim(name), ''), 'an admin') FROM users WHERE id=$1",
-    )
-    .bind(viewer)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten();
-    name.is_some_and(|name| told.contains(&name))
-}
-
-/// The admins whose DM for `outage` was posted.
-pub(crate) async fn told_names(pool: &sqlx::PgPool, outage: &Outage) -> AppResult<Vec<String>> {
-    sqlx::query_scalar(
-        "SELECT DISTINCT COALESCE(NULLIF(btrim(u.name), ''), 'an admin') \
+/// The admins (actor id, name) whose DM for `outage` is posted or queued to post. A notice
+/// past the hourly cap is `quiet`, never posted, so it does not count.
+async fn told(pool: &sqlx::PgPool, outage: &Outage) -> AppResult<Vec<(Uuid, String)>> {
+    let rows = sqlx::query(
+        "SELECT DISTINCT u.id, COALESCE(NULLIF(btrim(u.name), ''), 'an admin') AS name \
          FROM chat_prompts p \
          JOIN chat_links l ON l.install_id=p.install_id AND l.external_user_id=p.external_user_id \
            AND l.revoked_at IS NULL \
          JOIN users u ON u.id=l.actor_id \
          WHERE p.kind='notice' AND p.target_id=$1 AND p.request_id=$2 \
-           AND p.message_ts IS NOT NULL \
-         ORDER BY 1",
+           AND NOT p.detail ? 'quiet' \
+         ORDER BY 2, 1",
     )
     .bind(outage.connection)
     .bind(&outage.request)
     .fetch_all(pool)
-    .await
-    .map_err(Into::into)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get("id"), row.get("name")))
+        .collect())
 }
 
 async fn admin_names(state: &AppState) -> AppResult<String> {
@@ -257,11 +262,14 @@ fn join_names(names: &[String]) -> String {
 
 /// Queues the outage's notice for each instance admin linked to Slack in the conversation's
 /// organization. The Slack prompt poster sends it.
-async fn notify_admins(state: &AppState, conversation: Uuid, reason: &str) -> AppResult<()> {
-    let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
-        return Ok(());
-    };
-    let outage = outage_of(&state.pool, conversation).await?;
+async fn notify_admins(
+    pool: &sqlx::PgPool,
+    origin: &str,
+    issuer: &str,
+    conversation: Uuid,
+    reason: &str,
+) -> AppResult<()> {
+    let outage = outage_of(pool, conversation).await?;
     if outage.personal {
         return Ok(());
     }
@@ -272,7 +280,7 @@ async fn notify_admins(state: &AppState, conversation: Uuid, reason: &str) -> Ap
         kind: "notice",
         target: outage.connection,
         request: outage.request,
-        detail: admin_dm(error_plain(reason), &since, state.config.origin()),
+        detail: admin_dm(error_plain(reason), &since, origin),
     };
     let rows = sqlx::query(
         "SELECT DISTINCT l.install_id, l.external_user_id \
@@ -285,13 +293,13 @@ async fn notify_admins(state: &AppState, conversation: Uuid, reason: &str) -> Ap
          WHERE c.id=$1",
     )
     .bind(conversation)
-    .bind(&config.issuer)
-    .fetch_all(&state.pool)
+    .bind(issuer)
+    .fetch_all(pool)
     .await?;
     for row in rows {
         let install: Uuid = row.get("install_id");
         let user: String = row.get("external_user_id");
-        crate::chat::prompts::insert(&state.pool, install, &user, &item).await?;
+        crate::chat::prompts::insert(pool, install, &user, &item).await?;
     }
     Ok(())
 }
@@ -366,24 +374,36 @@ mod tests {
     }
 
     /// A model call of `conversation` on connection `connection`, `completed` or still open.
+    /// One model call in `conversation` on `connection`; `outcome` is `completed`, `failed`
+    /// or `""` (still running). Returns its call id.
     async fn call(
         pool: &sqlx::PgPool,
         conversation: Uuid,
         connection: Uuid,
-        completed: bool,
-    ) -> anyhow::Result<()> {
-        let completion = if completed {
-            "'{\"outcome\":\"completed\"}'::jsonb"
+        outcome: &str,
+    ) -> anyhow::Result<Uuid> {
+        let id = Uuid::new_v4();
+        let completion = if outcome.is_empty() {
+            "NULL".to_owned()
         } else {
-            "NULL"
+            format!("'{{\"outcome\":\"{outcome}\"}}'::jsonb")
         };
-        fixture(pool, &format!("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_revision,provider,model_id,request_hash,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,provider_connection_id,completion,created_at) VALUES(gen_random_uuid(),gen_random_uuid(),'outage',gen_random_uuid(),$1,$1,'s','{{}}'::jsonb,gen_random_uuid(),1,'openrouter.chat','m',repeat('a',64),md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),now()+interval '1 hour',now()+interval '1 hour',1024,1024,1024,$2,{completion},clock_timestamp())"), &[conversation, connection]).await
+        fixture(pool, &format!("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_revision,provider,model_id,request_hash,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,provider_connection_id,completion,created_at) VALUES(gen_random_uuid(),$3,'outage',gen_random_uuid(),$1,$1,'s','{{}}'::jsonb,gen_random_uuid(),1,'openrouter.chat','m',repeat('a',64),md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),now()+interval '1 hour',now()+interval '1 hour',1024,1024,1024,$2,{completion},clock_timestamp())"), &[conversation, connection, id]).await?;
+        Ok(id)
+    }
+
+    async fn notices(pool: &sqlx::PgPool) -> anyhow::Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE kind='notice'")
+                .fetch_one(pool)
+                .await?,
+        )
     }
 
     /// A call on someone's personal provider or on another team connection keeps the outage,
     /// so its DM is not sent again; a success on the connection that failed starts a new one.
-    /// Members read the names of the admins whose DM was posted; an admin in a channel reads
-    /// that they got a DM.
+    /// Members read the names of the admins whose DM is posted or queued; an admin in a channel
+    /// reads that they got a DM. A member's own provider failing sends nothing.
     #[tokio::test]
     #[ignore = "requires isolated TEST_DATABASE_URL"]
     async fn postgres_only_a_success_on_the_failed_connection_ends_the_outage() -> anyhow::Result<()>
@@ -393,48 +413,61 @@ mod tests {
         let result = async {
             let (failed, other_team, personal) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
             let (asker, member) = (Uuid::new_v4(), Uuid::new_v4());
-            call(&pool, asker, failed, true).await?;
-            call(&pool, asker, failed, false).await?;
+            call(&pool, asker, failed, "completed").await?;
+            // Started before the outage, finishes during it: must not move the outage key.
+            let slow = call(&pool, asker, failed, "").await?;
+            call(&pool, asker, failed, "failed").await?;
             let outage = outage_of(&pool, asker).await?;
             assert_eq!(outage.connection, failed);
+            fixture(&pool, "UPDATE model_call_permits SET completion='{\"outcome\":\"completed\"}' WHERE call_id=$1", &[slow]).await?;
 
-            call(&pool, member, personal, true).await?;
-            call(&pool, member, other_team, true).await?;
-            call(&pool, member, failed, false).await?;
-            assert_eq!(outage_of(&pool, member).await?, outage, "another connection ended the outage");
+            call(&pool, member, personal, "completed").await?;
+            call(&pool, member, other_team, "completed").await?;
+            call(&pool, member, failed, "failed").await?;
+            assert_eq!(outage_of(&pool, member).await?, outage, "another connection or a late finish ended the outage");
 
-            // Ada's DM for this outage was posted; Lin's is still queued.
-            let (ada, lin, install) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-            fixture(&pool, "INSERT INTO users(id,name) VALUES($1,'Ada'),($2,'Lin')", &[ada, lin]).await?;
-            fixture(&pool, "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES(gen_random_uuid(),$3,'UADA',$1,gen_random_uuid()),(gen_random_uuid(),$3,'ULIN',$2,gen_random_uuid())", &[ada, lin, install]).await?;
-            for (user, posted) in [("UADA", "'1.1'"), ("ULIN", "NULL")] {
-                fixture(&pool, &format!("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,message_ts) VALUES(gen_random_uuid(),$1,'{user}','notice',$2,'{}',{posted})", outage.request), &[install, failed]).await?;
-            }
-            assert_eq!(told_names(&pool, &outage).await?, vec!["Ada".to_owned()]);
+            // The DM reaches admins through their Slack link to the conversation's org.
+            let (org, install, ada, lin, mo) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            fixture(&pool, "INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation) VALUES($1,$2,$1,'op')", &[member, org]).await?;
+            fixture(&pool, "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','ref',1)", &[install, org]).await?;
+            fixture(&pool, "INSERT INTO users(id,name) VALUES($1,'Ada'),($2,'Lin'),($3,'Ada')", &[ada, lin, mo]).await?;
+            fixture(&pool, "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES(gen_random_uuid(),$4,'UADA',$1,gen_random_uuid()),(gen_random_uuid(),$4,'ULIN',$2,gen_random_uuid()),(gen_random_uuid(),$4,'UMO',$3,gen_random_uuid())", &[ada, lin, mo, install]).await?;
+            fixture(&pool, "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$1,'iss','ada'),($2,$2,'iss','lin')", &[ada, lin]).await?;
+            fixture(&pool, "INSERT INTO identity_administrators(identity_id) VALUES($1),($2)", &[ada, lin]).await?;
+            notify_admins(&pool, ORIGIN, "iss", member, "team_model_out_of_credit").await?;
+            notify_admins(&pool, ORIGIN, "iss", asker, "team_model_out_of_credit").await?;
+            assert_eq!(notices(&pool).await?, 2, "one queued DM per linked admin, not per failure");
+
+            // Queued DMs count as told, before the poster sends them; a capped (quiet) one does not.
+            fixture(&pool, "UPDATE chat_prompts SET detail=detail||'{\"quiet\":true}' WHERE external_user_id='ULIN'", &[]).await?;
             let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
-            let shown = notice_for(&state, member, Uuid::new_v4(), "team_model_out_of_credit", true, false)
-                .await?
-                .unwrap_or_default();
-            assert_eq!(shown, format!("{TOLD_PREFIX}Ada."));
-            let own = notice_for(&state, member, ada, "team_model_out_of_credit", true, false)
-                .await?
-                .unwrap_or_default();
-            assert_eq!(own, TOLD_YOU);
+            let shown = notice_for(&state, member, Uuid::new_v4(), "team_model_out_of_credit", true, false).await?;
+            assert_eq!(shown, Some((format!("{TOLD_PREFIX}Ada."), false)));
+            let own = notice_for(&state, member, ada, "team_model_out_of_credit", true, false).await?;
+            assert_eq!(own, Some((TOLD_YOU.to_owned(), false)));
+            // Mo shares Ada's name but was not told.
+            let namesake = notice_for(&state, member, mo, "team_model_out_of_credit", true, false).await?;
+            assert_eq!(namesake, Some((format!("{TOLD_PREFIX}Ada."), false)));
 
             // A member's own provider failing is not the team's outage: no copy, no DM.
             let owner = Uuid::new_v4();
             fixture(&pool, "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,label,provider_name,profile_name) VALUES($1,'outage','anthropic','api-key','inference','personal',$2,'Mine','anthropic','p')", &[personal, owner]).await?;
             let mine = Uuid::new_v4();
-            call(&pool, mine, personal, false).await?;
+            fixture(&pool, "INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation) VALUES($1,$2,$1,'op')", &[mine, org]).await?;
+            call(&pool, mine, personal, "failed").await?;
             assert!(outage_of(&pool, mine).await?.personal);
             assert_eq!(notice_for(&state, mine, owner, "team_model_key_invalid", true, false).await?, None);
+            notify_admins(&pool, ORIGIN, "iss", mine, "team_model_key_invalid").await?;
+            assert_eq!(notices(&pool).await?, 2, "a personal failure queued an admin DM");
 
-            call(&pool, member, failed, true).await?;
-            call(&pool, member, failed, false).await?;
+            call(&pool, member, failed, "completed").await?;
+            call(&pool, member, failed, "failed").await?;
             let next = outage_of(&pool, member).await?;
             assert_eq!(next.connection, failed);
             assert_ne!(next.request, outage.request, "a success on the failed connection kept the outage");
-            assert!(told_names(&pool, &next).await?.is_empty());
+            assert!(told(&pool, &next).await?.is_empty());
+            notify_admins(&pool, ORIGIN, "iss", member, "team_model_out_of_credit").await?;
+            assert_eq!(notices(&pool).await?, 4, "a new outage DMs again");
             anyhow::Ok(())
         }
         .await;

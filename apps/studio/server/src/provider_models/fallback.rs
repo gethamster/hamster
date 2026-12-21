@@ -83,7 +83,7 @@ pub(crate) async fn offer(
     slack: bool,
     admin_only: bool,
 ) -> AppResult<Option<Offer>> {
-    let Some(text) = crate::provider_models::outage::notice_for(
+    let notice = crate::provider_models::outage::notice_for(
         state,
         conversation,
         viewer,
@@ -91,15 +91,8 @@ pub(crate) async fn offer(
         slack,
         admin_only,
     )
-    .await?
-    else {
-        return Ok(None);
-    };
-    let admin = admin_only
-        && crate::auth::identity::installation_administrator(&state.pool, viewer)
-            .await
-            .unwrap_or(false);
-    Ok(Some(Offer { text, admin }))
+    .await?;
+    Ok(notice.map(|(text, admin)| Offer { text, admin }))
 }
 
 pub(crate) async fn offer_for_conversation(
@@ -236,6 +229,7 @@ async fn conversation_outage(
         true,
     )
     .await?
+    .map(|(text, _)| text)
     .unwrap_or_default();
     Ok(Json(json!({ "notice": notice })))
 }
