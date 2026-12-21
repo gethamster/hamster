@@ -110,7 +110,8 @@ type Page<T> = Partial<Record<Collection, T[]>> & { next_cursor?: string | null 
 const automaticPageLimit = 3;
 
 export function useSignalPages<T>(
-  url: string | null, collection: Collection = "items", hours?: number, visible?: (item: T) => boolean,
+  url: string | null, collection: Collection = "items", hours?: number,
+  hasMatch?: (items: T[]) => boolean, showMoreErrorInline?: (items: T[]) => boolean,
 ) {
   const active = useContext(SignalActivity);
   const [more, setMore] = useState<{
@@ -153,7 +154,9 @@ export function useSignalPages<T>(
         const message = userMessage(cause);
         const outcome = failedReadOutcome(cause, { shown: true, started: true });
         setMore({ ...state, error: message, refused: outcome === "refused" });
-        if (outcome === "toast") toast.error(message, { id: "signals:load-more" });
+        if (outcome === "toast" && !showMoreErrorInline?.(items)) {
+          toast.error(message, { id: "signals:load-more" });
+        }
       }
     } finally {
       if (pending.current === controller) {
@@ -164,7 +167,7 @@ export function useSignalPages<T>(
   }
 
   const pageInFlight = !!loadingMore && !!pending.current;
-  const shouldLoadAutomatically = !!(active && cursor && visible && !items.some(visible) && !current?.error
+  const shouldLoadAutomatically = !!(active && cursor && hasMatch && !hasMatch(items) && !current?.error
     && (current?.automaticPages ?? 0) < automaticPageLimit);
   const checkingMore = (pageInFlight && loadingMore === "automatic") || (!pageInFlight && shouldLoadAutomatically);
   const loadAutomatically = useEffectEvent(() => { void loadPage(true); });
