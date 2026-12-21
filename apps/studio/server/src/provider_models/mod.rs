@@ -6,6 +6,7 @@ pub(crate) mod credentials;
 pub(crate) mod decisions;
 pub(crate) mod endpoints;
 pub(crate) mod fallback;
+pub(crate) mod outage;
 pub(crate) mod rate_limit_hint;
 mod reasoning;
 pub(crate) mod saved_openrouter;

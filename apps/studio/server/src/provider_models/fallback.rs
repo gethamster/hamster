@@ -39,6 +39,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/conversations/{id}/model-fallback/retry",
             post(conversation_retry),
         )
+        .route(
+            "/api/v1/conversations/{id}/model-outage",
+            get(conversation_outage),
+        )
 }
 
 pub(crate) fn long_lasting_reason(reason: &str) -> bool {
@@ -869,6 +873,18 @@ pub(crate) async fn attach_to_failed_ask(
         .or_else(|| result["error"]["message"].as_str())
         .unwrap_or("I can't run this right now: I can't reach the team's model.")
         .to_owned();
+    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
+        .bind(conversation)
+        .fetch_one(&state.pool)
+        .await?;
+    if let Some(notice) =
+        crate::provider_models::outage::notice_for(state, org, &reason, false).await?
+        && let Some(text) = result["error"]["message"].as_str()
+    {
+        let told = format!("{text} {notice}");
+        result["error"]["message"] = json!(told);
+        result["outageNotice"] = json!(notice);
+    }
     let Some(offer) =
         offer_for_conversation(state, conversation, asker, &reason, &sentence).await?
     else {
@@ -881,6 +897,28 @@ pub(crate) async fn attach_to_failed_ask(
         result["error"]["message"] = json!(offer.text);
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct OutageQuery {
+    reason: String,
+}
+
+async fn conversation_outage(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Query(query): Query<OutageQuery>,
+) -> AppResult<Json<Value>> {
+    crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
+    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await?;
+    let notice = crate::provider_models::outage::notice_for(&state, org, &query.reason, false)
+        .await?
+        .unwrap_or_default();
+    Ok(Json(json!({ "notice": notice })))
 }
 
 pub(crate) async fn mcp_answer(

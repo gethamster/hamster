@@ -3412,7 +3412,8 @@ CREATE TABLE public.organizations (
     auth_revision bigint DEFAULT 1 NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     external_prototype_sharing_enabled boolean DEFAULT false NOT NULL,
-    external_prototype_sharing_override boolean
+    external_prototype_sharing_override boolean,
+    model_outage_notified_at timestamp with time zone
 );
 
 --

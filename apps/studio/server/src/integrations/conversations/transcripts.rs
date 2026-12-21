@@ -503,6 +503,14 @@ async fn store(
     tx.commit().await?;
     log_failed_turns(conversation, generation, start, events, &inserted);
     persist_failed_turns(pool, conversation, start, events, &inserted).await;
+    if inserted.iter().any(|&index| {
+        usize::try_from(index - start)
+            .ok()
+            .and_then(|offset| events.get(offset))
+            .is_some_and(|event| event["type"] == "turn.completed")
+    }) {
+        let _ = crate::provider_models::outage::end_if_team_success(pool, conversation).await;
+    }
     if copied > 0 && has_answer_signal(start, events, &inserted) {
         crate::chat::worker::notify_invocation_updated(pool, conversation).await;
     }

@@ -4807,6 +4807,16 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             } else {
                 None
             };
+            if let Ok(Some(notice)) = crate::provider_models::outage::notice_for(
+                state,
+                grant.org_id,
+                result["error"]["failure"]["code"].as_str().unwrap_or_default(),
+                true,
+            )
+            .await
+            {
+                text = format!("{text} {notice}");
+            }
             if let Some(offer) = &offer {
                 let shown = crate::provider_models::fallback::slack_text(&offer.text);
                 text = format!("{text}\n{shown}");
