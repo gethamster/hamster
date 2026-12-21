@@ -114,7 +114,8 @@ member is active and may still read the project, create its Threads and run its
 agents. A member who is deactivated or can no longer read the project, create its
 Threads or run its agents stops the hand-off on the next pass. Turning it off clears
 its saved place, marks jobs still waiting for analysis or a thread as failed, and
-ends the connection unless Thread work was started under it. A replaced or turned-off
+ends the connection unless Thread work was started under it. Turning it on again
+starts at the latest event without replaying the gap. A replaced or turned-off
 connection that Thread work was started under stays listed until it lapses, so
 that work's retries and previews keep working. Once it is on, any member who
 presses **Investigate** runs Chief as the member who turned it on. An operator
@@ -122,13 +123,11 @@ can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
-on every pass, so neither needs a restart. The card says **Stopped** if the member
-loses access, the connection ends, or the Signals check fails or takes more than
-3 seconds. The hand-off stops analyzing new incidents. Studio checks the latest
-project event before it has saved its place, then checks that it can read from
-that saved place. If Signals reports that the saved place can’t be found, the
-hand-off stops without skipping ahead. This check is the same for operator-run
-hand-offs, which can’t be changed in Settings.
+on every pass, so neither needs a restart. Settings shows **Stopped** if access
+or the connection is lost, or if its Signals check fails or takes over 3 seconds.
+It checks the latest project event until a place is saved, then checks from
+there. A failed check does not move the saved place or stop work already queued.
+The same check applies to operator-run hand-offs, which Settings cannot change.
 
 An incident joins
 its issue's thread (with Start work on, until that thread's change merges;
@@ -214,39 +213,53 @@ work: a member starts the Thread. A report can then be started twice, once from
 ### Recover the suggestions index after an interrupted build
 
 PostgreSQL can leave `signals_discovery_jobs_suggested_recent` invalid after
-an interrupted build. The migration can then report success without making
-it usable. Suggestions still load, but the query may run slower.
+an interrupted build. The migration can report success without a usable index,
+which can slow the suggestions query.
 
-Stop other migration or index work on this database before repairing it.
-Check the index and the receipt in Studio’s schema:
+Stop other migration or index work. In `psql`, verify the database and role
+against the Studio deployment. Set `studio_schema` to the exact schema used by
+Studio, then inspect the index and receipt:
 
 ```sql
-SELECT named.oid::regclass AS object_name, i.indisvalid,
-       i.indrelid::regclass AS table_name, pg_get_indexdef(i.indexrelid) AS definition
+SELECT current_database(), current_user;
+\set studio_schema public
+SELECT n.nspname AS index_schema, named.relname, i.indisvalid,
+       tn.nspname AS table_schema, t.relname AS table_name,
+       pg_get_indexdef(i.indexrelid) AS definition
 FROM pg_class AS named
+JOIN pg_namespace AS n ON n.oid = named.relnamespace
 LEFT JOIN pg_index AS i ON i.indexrelid = named.oid
-WHERE named.oid = to_regclass('signals_discovery_jobs_suggested_recent');
+LEFT JOIN pg_class AS t ON t.oid = i.indrelid
+LEFT JOIN pg_namespace AS tn ON tn.oid = t.relnamespace
+WHERE n.nspname = :'studio_schema'
+  AND named.relname = 'signals_discovery_jobs_suggested_recent';
 
-SELECT success FROM _sqlx_migrations WHERE version = 20261221114907;
+SELECT success FROM :"studio_schema"._sqlx_migrations WHERE version = 20261221114907;
 ```
 
-Leave a valid, matching index alone. If the name resolves to an unexpected
-object, table or definition, stop. Drop only the confirmed invalid index with
-`DROP INDEX CONCURRENTLY signals_discovery_jobs_suggested_recent`, outside a
-transaction and with a bounded lock wait. If it is absent, skip the drop.
-
-- **No successful receipt:** run `studio migrate` again.
-- **Successful receipt:** run the following outside a transaction. Do not edit
-  the receipt.
+Stop if the receipt shows `success = false`, or if the object belongs to a
+different table or has an unexpected definition. Leave a valid, matching
+index alone. If an index is absent, skip the drop. If it is invalid, run these
+statements separately, outside a transaction, in the same `psql` session:
 
 ```sql
+SET lock_timeout = '10s';
+DROP INDEX CONCURRENTLY :"studio_schema".signals_discovery_jobs_suggested_recent;
+```
+
+- **No receipt:** run `studio migrate` again on the affected deployment.
+- **Successful receipt:** rebuild the index outside a transaction in the same
+  maintenance session. Do not edit the receipt.
+
+```sql
+SET lock_timeout = '10s';
 CREATE INDEX CONCURRENTLY signals_discovery_jobs_suggested_recent
-    ON signals_discovery_jobs (project_id, created_at DESC, id DESC)
+    ON :"studio_schema".signals_discovery_jobs (project_id, created_at DESC, id DESC)
     WHERE kind <> 'incident' AND state = 'suggested';
 ```
 
-Check that the index is valid and matches this definition, and that the migration
-receipt is successful. If the build fails, inspect the index again before retrying.
+Verify the index is valid, the definition matches, and the receipt is successful.
+If the build fails, inspect the index again before retrying.
 
 ## GitHub intake
 
