@@ -49,8 +49,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   const state = !handoff ? '' : !handoff.on ? (handoff.canManage
     ? 'Runs with your project access.'
     : 'Off. Ask a member who manages this project’s access to turn this on.')
-    : handoff.stopped === 'cursor' ? `Stopped: lost its place in Signals.${!handoff.operator && handoff.canManage
-      ? ' Turn off and on to restart from the latest event.' : ''}`
+    : handoff.stopped === 'cursor' ? 'Signals no longer has the saved event. Incident hand-off will check open incidents and restart automatically.'
     : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project.'
     : handoff.operator ? (handoff.active ? 'Running, managed by this installation.'
       : 'Stopped: this installation’s agent connection expired or no longer reaches this project. Ask your instance operator.')

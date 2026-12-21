@@ -14,8 +14,9 @@ Applications send OTLP HTTP or gRPC to the Studio origin. Studio forwards produc
 authentication to Signals. The producer credential fixes tenant, project, scope
 (`system`, `inference`, or `product`), and environment. Payload attributes cannot
 change that binding. The private collector batches exports, persists its bounded
-queue, retries ClickHouse outages, and reports rejected/dropped exports. Accepted
-ingestion means collector acceptance, not confirmed ClickHouse persistence.
+queue, and retries ClickHouse outages. Its rejection and drop counts cover the
+collector, not individual apps. An accepted batch may not yet be stored in
+ClickHouse.
 
 ClickHouse retains OTLP data for 30 days. Signals' SQLite store retains issues,
 occurrences, incident periods, investigation results, and existing release
@@ -46,8 +47,10 @@ share this instance's tenant depends on Signals answering each read with the
 requested project's own reader.
 In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
-immediately. Tokens are shown once. Both HTTP and gRPC configurations use
-standard `OTEL_EXPORTER_OTLP_*` variables.
+immediately. Tokens are shown once. Configure a standard OpenTelemetry exporter with the `OTEL_EXPORTER_OTLP_*` variables. No Hamster library is needed.
+
+After deploying, make one request, wait a minute, reload Telemetry for Last received, then find the service or trace ID in Traces.
+If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.
 **Last received** shows when the collector accepted a batch, with updates at
 most once a minute. It does not confirm that Signals opened an incident.
 Revocation rejects later exports and leaves historical telemetry in place.
@@ -112,9 +115,9 @@ asks from Slack. A connection lasts 30 days and never renews, so Studio makes th
 next one once the current one has less than 15 days left, and only while the
 member is active and may still read the project, create its Threads and run its
 agents. A member who is deactivated or can no longer read the project, create its
-Threads or run its agents stops the hand-off on the next pass. Turning it off drops
-the project's event cursor, ends incidents still waiting for analysis and ends
-the connection, unless Thread work was started under it. A replaced or turned-off
+Threads or run its agents stops the hand-off on the next pass. Turning it off clears
+its saved place, marks jobs still waiting for analysis or a thread as failed, and
+ends the connection unless Thread work was started under it. A replaced or turned-off
 connection that Thread work was started under stays listed until it lapses, so
 that work's retries and previews keep working. Once it is on, any member who
 presses **Investigate** runs Chief as the member who turned it on. An operator
@@ -122,18 +125,22 @@ can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
-on every pass, so neither needs a restart. The card says **Stopped**, and why, when
-the member no longer has the access the hand-off needs, when its connection was
-revoked or has ended, or when Signals does not answer the project's event head
-within 3 seconds; its new incidents are then not analyzed. An operator's hand-off
-reports its own connection and Signals the same way.
-Studio begins at the project's committed Signals event cursor. An incident joins
-its issue's thread (with Start work on, until that thread's change merges;
-below). With no thread to join, an incident opens one only when Chief's analysis
-recommends work; an incident with insufficient evidence, or whose analysis could
-not complete, keeps its outcome on the incident alone. Joining does not change the thread's opening text. Studio keeps the
-outcome of each analysis, including when it could not complete one. The incident
-page shows that saved outcome: work recommended, insufficient evidence, could
+on every pass, so neither needs a restart. Settings shows **Stopped** if access
+or the connection is lost, or if its Signals check fails or takes over 3 seconds.
+It checks the latest project event until a place is saved, then checks from
+there. A failed check does not move the saved place or stop work already queued.
+If Signals no longer has the saved event, Studio checks for incidents that opened
+while the hand-off was on and are still open. It queues them without duplicating
+existing jobs, then resumes from the current event. If the check fails, Studio
+keeps its saved place and tries again on a later pass. This also applies to
+operator-run hand-offs, which Settings cannot change.
+
+An incident joins its issue's thread (with Start work on, until that thread's
+change merges; see below). If the issue has no thread, Studio opens its first
+thread only when **Start work** is on and Chief's analysis recommends work.
+Otherwise, the result stays on the incident. Joining does not change the thread's
+opening text. Studio keeps each analysis outcome, even if the analysis could not
+finish. The incident page shows the outcome: work recommended, insufficient evidence, could
 not complete, or not recorded, with Chief's first summary paragraph under a
 recommended or insufficient-evidence outcome whether the incident opened its
 thread, joined one, or opened none. The Discovery thread opens with the analysis,
@@ -207,6 +214,57 @@ on (a member's **Incident hand-off**, or an entry in
 Thread; otherwise the queued report waits and **Feedback** still lists it. Neither starts
 work: a member starts the Thread. A report can then be started twice, once from
 **Feedback** and once from its suggestion; both carry the same `feedbackId`.
+
+### Recover the suggestions index after an interrupted build
+
+PostgreSQL can leave `signals_discovery_jobs_suggested_recent` invalid after
+an interrupted build. The migration can report success without a usable index,
+which can slow the suggestions query.
+
+Stop other migration or index work. In `psql`, verify the database and role
+against the Studio deployment. Set `studio_schema` to the exact schema used by
+Studio, then inspect the index and receipt:
+
+```sql
+SELECT current_database(), current_user;
+\set studio_schema public
+SELECT n.nspname AS index_schema, named.relname, i.indisvalid,
+       tn.nspname AS table_schema, t.relname AS table_name,
+       pg_get_indexdef(i.indexrelid) AS definition
+FROM pg_class AS named
+JOIN pg_namespace AS n ON n.oid = named.relnamespace
+LEFT JOIN pg_index AS i ON i.indexrelid = named.oid
+LEFT JOIN pg_class AS t ON t.oid = i.indrelid
+LEFT JOIN pg_namespace AS tn ON tn.oid = t.relnamespace
+WHERE n.nspname = :'studio_schema'
+  AND named.relname = 'signals_discovery_jobs_suggested_recent';
+
+SELECT success FROM :"studio_schema"._sqlx_migrations WHERE version = 20261221114907;
+```
+
+Stop if the receipt shows `success = false`, or if the object belongs to a
+different table or has an unexpected definition. Leave a valid, matching
+index alone. If an index is absent, skip the drop. If it is invalid, run these
+statements separately, outside a transaction, in the same `psql` session:
+
+```sql
+SET lock_timeout = '10s';
+DROP INDEX CONCURRENTLY :"studio_schema".signals_discovery_jobs_suggested_recent;
+```
+
+- **No receipt:** run `studio migrate` again on the affected deployment.
+- **Successful receipt:** rebuild the index outside a transaction in the same
+  maintenance session. Do not edit the receipt.
+
+```sql
+SET lock_timeout = '10s';
+CREATE INDEX CONCURRENTLY signals_discovery_jobs_suggested_recent
+    ON :"studio_schema".signals_discovery_jobs (project_id, created_at DESC, id DESC)
+    WHERE kind <> 'incident' AND state = 'suggested';
+```
+
+Verify the index is valid, the definition matches, and the receipt is successful.
+If the build fails, inspect the index again before retrying.
 
 ## GitHub intake
 

@@ -88,8 +88,11 @@ try {
   assert.equal(data.items[0].enabled, false);
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const edit = page.getByRole('form', { name: 'Edit Lock recovery' });
+  const clientCallsHint = edit.getByText('Includes calls this service makes.', { exact: true });
+  assert.equal(await clientCallsHint.count(), 0);
   await edit.getByRole('combobox', { name: 'Condition', exact: true }).click();
-  await page.getByRole('option', { name: 'HTTP response count', exact: true }).click();
+  await page.getByRole('option', { name: 'HTTP status count', exact: true }).click();
+  await clientCallsHint.waitFor();
   await edit.getByLabel('HTTP status', { exact: true }).fill('423');
   await edit.getByLabel('Count above', { exact: true }).fill('50');
   await edit.getByLabel('Sustained for (minutes)', { exact: true }).fill('10');
