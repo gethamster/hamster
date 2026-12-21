@@ -27,11 +27,12 @@ const incidents = [
 ];
 const body = (route, data, status = 200) => route.fulfill({ status, json: data });
 const captureDir = process.env.SIGNALS_STATE_SCREENSHOTS;
+const pageErrors = [];
 
 async function fixture(width, options) {
   const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme: "dark" });
   page.setDefaultTimeout(10000);
-  page.on("pageerror", error => console.error(error.message));
+  page.on("pageerror", error => pageErrors.push(error));
   if (options.advanceClock) await page.clock.install({ time: now });
   else await page.clock.setFixedTime(now);
   await page.route("**/api/**", route => body(route, []));
@@ -82,11 +83,7 @@ async function movingWindow(width, view, range) {
     retrying = true;
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await page.locator('.signals-results[aria-busy="false"]').waitFor();
-    if (process.env.SIGNALS_BASELINE) {
-      await page.getByText(`No matching ${view}.`, { exact: true }).waitFor();
-    } else {
-      await page.getByRole("table", { name: labels[view], exact: true }).waitFor();
-    }
+    await page.getByRole("table", { name: labels[view], exact: true }).waitFor();
     await capture(page, `relative-${view}-${range}`);
     assert.deepEqual(ends.at(-1), { start: future - range * hour, end: future });
   } finally { await page.close(); }
@@ -245,6 +242,41 @@ async function errorRetry(width) {
   } finally { await page.close(); }
 }
 
+async function errorContinuation(width, failing) {
+  const cursors = [];
+  let failed = false;
+  const page = await fixture(width, {
+    list(route, path, params) {
+      if (path !== "errors") return body(route, { items: [] });
+      const cursor = params.get("cursor");
+      if (cursor) cursors.push(cursor);
+      if (failing) {
+        if (cursor && !failed) {
+          failed = true;
+          return body(route, { error: "More results could not load." }, 500);
+        }
+        return body(route, cursor ? { items: [entries.errors] } : { items: [], next_cursor: "2" });
+      }
+      return body(route, { items: [], next_cursor: cursor === "5" ? null : String(Number(cursor ?? 1) + 1) });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=errors&signal=error-1`);
+    const detail = page.locator('[data-panel-id="detail"]');
+    const action = detail.getByRole("button", { name: failing ? "Retry" : "Load more", exact: true });
+    const missing = detail.getByText("Error not in these results.", { exact: true });
+    await action.or(missing).waitFor();
+    await capture(page, failing ? "error-continuation-retry" : "error-continuation-cap");
+    assert.equal(await missing.count(), 0, "The selected error might still be in the remaining results");
+    const initialCursors = failing ? ["2"] : ["2", "3", "4"];
+    assert.deepEqual(cursors, initialCursors);
+    await action.click();
+    await (failing ? detail.getByText("Could not renew lease", { exact: true }).first() : missing).waitFor();
+    assert.deepEqual(cursors, [...initialCursors, failing ? "2" : "5"]);
+    assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("signal"), "error-1");
+  } finally { await page.close(); }
+}
+
 async function incidentClose(width, manager, status) {
   const page = await fixture(width, { manager });
   try {
@@ -256,6 +288,7 @@ async function incidentClose(width, manager, status) {
 }
 
 const failures = [];
+let matched = 0;
 try {
   for (const width of [1280, 390]) {
     const scenarios = [
@@ -268,6 +301,8 @@ try {
       ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
       ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],
+      ["error continuation retry", () => errorContinuation(width, true)],
+      ["error continuation cap", () => errorContinuation(width, false)],
       ["keep paged error open", () => keepPagedErrorOpen(width)],
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
@@ -275,6 +310,7 @@ try {
     ];
     for (const [name, run] of scenarios) {
       if (process.env.SIGNALS_CASE && !name.includes(process.env.SIGNALS_CASE)) continue;
+      matched++;
       try { await run(); }
       catch (error) {
         const failure = new Error(`${width}px ${name}: ${error.message}`);
@@ -283,7 +319,8 @@ try {
       }
     }
   }
-  if (failures.length) throw new AggregateError(failures, "Signals state regressions");
+  assert.ok(matched, `No Signals state scenario matched ${process.env.SIGNALS_CASE}`);
+  if (pageErrors.length || failures.length) throw new AggregateError([...failures, ...pageErrors], "Signals state regressions");
 } finally {
   await browser.close();
   await server.close();

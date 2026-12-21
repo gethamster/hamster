@@ -112,9 +112,9 @@ asks from Slack. A connection lasts 30 days and never renews, so Studio makes th
 next one once the current one has less than 15 days left, and only while the
 member is active and may still read the project, create its Threads and run its
 agents. A member who is deactivated or can no longer read the project, create its
-Threads or run its agents stops the hand-off on the next pass. Turning it off drops
-the project's event cursor, ends incidents still waiting for analysis and ends
-the connection, unless Thread work was started under it. A replaced or turned-off
+Threads or run its agents stops the hand-off on the next pass. Turning it off clears
+its saved place, marks jobs still waiting for analysis or a thread as failed, and
+ends the connection unless Thread work was started under it. A replaced or turned-off
 connection that Thread work was started under stays listed until it lapses, so
 that work's retries and previews keep working. Once it is on, any member who
 presses **Investigate** runs Chief as the member who turned it on. An operator
@@ -122,12 +122,15 @@ can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
-on every pass, so neither needs a restart. The card says **Stopped**, and why, when
-the member no longer has the access the hand-off needs, when its connection was
-revoked or has ended, or when Signals does not answer the project's event head
-within 3 seconds; its new incidents are then not analyzed. An operator's hand-off
-reports its own connection and Signals the same way.
-Studio begins at the project's committed Signals event cursor. An incident joins
+on every pass, so neither needs a restart. The card says **Stopped** if the member
+loses access, the connection ends, or the Signals check fails or takes more than
+3 seconds. The hand-off stops analyzing new incidents. Studio checks the latest
+project event before it has saved its place, then checks that it can read from
+that saved place. If Signals reports that the saved place can’t be found, the
+hand-off stops without skipping ahead. This check is the same for operator-run
+hand-offs, which can’t be changed in Settings.
+
+An incident joins
 its issue's thread (with Start work on, until that thread's change merges;
 below). With no thread to join, an incident opens one only when Chief's analysis
 recommends work; an incident with insufficient evidence, or whose analysis could
@@ -207,6 +210,43 @@ on (a member's **Incident hand-off**, or an entry in
 Thread; otherwise the queued report waits and **Feedback** still lists it. Neither starts
 work: a member starts the Thread. A report can then be started twice, once from
 **Feedback** and once from its suggestion; both carry the same `feedbackId`.
+
+### Recover the suggestions index after an interrupted build
+
+PostgreSQL can leave `signals_discovery_jobs_suggested_recent` invalid after
+an interrupted build. The migration can then report success without making
+it usable. Suggestions still load, but the query may run slower.
+
+Stop other migration or index work on this database before repairing it.
+Check the index and the receipt in Studio’s schema:
+
+```sql
+SELECT named.oid::regclass AS object_name, i.indisvalid,
+       i.indrelid::regclass AS table_name, pg_get_indexdef(i.indexrelid) AS definition
+FROM pg_class AS named
+LEFT JOIN pg_index AS i ON i.indexrelid = named.oid
+WHERE named.oid = to_regclass('signals_discovery_jobs_suggested_recent');
+
+SELECT success FROM _sqlx_migrations WHERE version = 20261221114907;
+```
+
+Leave a valid, matching index alone. If the name resolves to an unexpected
+object, table or definition, stop. Drop only the confirmed invalid index with
+`DROP INDEX CONCURRENTLY signals_discovery_jobs_suggested_recent`, outside a
+transaction and with a bounded lock wait. If it is absent, skip the drop.
+
+- **No successful receipt:** run `studio migrate` again.
+- **Successful receipt:** run the following outside a transaction. Do not edit
+  the receipt.
+
+```sql
+CREATE INDEX CONCURRENTLY signals_discovery_jobs_suggested_recent
+    ON signals_discovery_jobs (project_id, created_at DESC, id DESC)
+    WHERE kind <> 'incident' AND state = 'suggested';
+```
+
+Check that the index is valid and matches this definition, and that the migration
+receipt is successful. If the build fails, inspect the index again before retrying.
 
 ## GitHub intake
 
