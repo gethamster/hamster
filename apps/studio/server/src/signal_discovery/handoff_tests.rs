@@ -39,7 +39,12 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
                 "cursor_missing" if uri.query().is_some_and(|query| query.contains("after=")) => {
                     StatusCode::NOT_FOUND.into_response()
                 }
-                "up" | "cursor_missing" => Json(json!({"items":[],"next_cursor":""})).into_response(),
+                "up" | "cursor_missing" => {
+                    let cursor = uri.query().unwrap_or_default().split('&')
+                        .find_map(|pair| pair.strip_prefix("after="))
+                        .unwrap_or_default();
+                    Json(json!({"items":[],"next_cursor":cursor})).into_response()
+                }
                 "slow" => {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     StatusCode::OK.into_response()
