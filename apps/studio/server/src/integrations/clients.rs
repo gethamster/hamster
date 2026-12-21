@@ -175,7 +175,7 @@ impl Clients {
         }
         let studio = self.signals_project.ok_or(AppError::Forbidden)?.to_string();
         let (base, token) = self.platform_signals(tenant).ok_or(AppError::Forbidden)?;
-        let data = json_response(
+        let data = signals_read_response(
             self.http
                 .get(endpoint(&base, segments)?)
                 .bearer_auth(token)
@@ -515,7 +515,7 @@ impl Clients {
             query.to_vec()
         };
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
-        let data = json_response(
+        let data = signals_read_response(
             self.http
                 .get(endpoint(&base, segments)?)
                 .bearer_auth(token)
@@ -533,6 +533,17 @@ impl Clients {
         }
     }
 }
+async fn signals_read_response(
+    response: Result<reqwest::Response, reqwest::Error>,
+) -> AppResult<Value> {
+    json_response(response).await.map_err(|error| match error {
+        AppError::Unavailable(_) => AppError::Unavailable(
+            "Signals couldn't read telemetry. Retry shortly or narrow the time range.".into(),
+        ),
+        other => other,
+    })
+}
+
 pub async fn json_response(
     response: Result<reqwest::Response, reqwest::Error>,
 ) -> AppResult<Value> {
