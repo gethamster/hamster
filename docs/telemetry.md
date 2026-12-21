@@ -47,7 +47,7 @@ requested project's own reader.
 In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Configure a standard OpenTelemetry exporter with the `OTEL_EXPORTER_OTLP_*` variables. No Hamster library is needed.
-After deploying, make one request, reload Telemetry for Last received, then find the service or trace ID in Traces.
+After deploying, make one request, wait a minute, reload Telemetry for Last received, then find the service or trace ID in Traces.
 **Last received** shows when the collector accepted a batch, with updates at
 most once a minute. It does not confirm that Signals opened an incident.
 Revocation rejects later exports and leaves historical telemetry in place.

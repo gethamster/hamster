@@ -483,7 +483,7 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         ),
     };
     let env_step = format!(
-        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}\nAfter deploying, make one request, reload Telemetry for Last received, then find the service or trace ID in Traces.",
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}\nAfter deploying, make one request, wait a minute, reload Telemetry for Last received, then find the service or trace ID in Traces.",
         facts.grpc_endpoint
     );
     let incident_step = format!(
@@ -682,7 +682,7 @@ mod tests {
         assert!(answer.contains("Foundry has no application sending telemetry yet"));
         assert!(answer.contains("standard OpenTelemetry (OTLP)"));
         assert!(answer.contains("you need no special library"));
-        assert!(answer.contains("After deploying, make one request, reload Telemetry for Last received, then find the service or trace ID in Traces."));
+        assert!(answer.contains("After deploying, make one request, wait a minute, reload Telemetry for Last received, then find the service or trace ID in Traces."));
         assert!(answer.contains(&format!(
             "Add an application in [Settings → Telemetry]({LINK})"
         )));
