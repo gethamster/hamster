@@ -88,6 +88,13 @@ impl Stub {
             .unwrap_or_default()
     }
 
+    /// The conversations whose message does not show `count` incidents.
+    fn missing(&self, count: usize, conversations: &[&'static str]) -> Vec<&'static str> {
+        let title = format!("{count} production incidents opened");
+        let lacks = |c: &&&'static str| !self.shown(c).contains(&title);
+        conversations.iter().filter(lacks).copied().collect()
+    }
+
     fn opens(&self, incident: Value) {
         self.events.lock().unwrap().push((Uuid::new_v4(), incident));
     }
@@ -365,12 +372,9 @@ async fn postgres_an_incident_during_the_first_post_shows_everywhere() -> anyhow
         world.stub.gate.add_permits(2);
         assert!(dm.await?? && post.await??);
         world.work().await?;
+        assert_eq!(world.stub.missing(2, &["DOWNER", "C1"]), [""; 0]);
         for conversation in ["DOWNER", "C1"] {
             let shown = world.stub.shown(conversation);
-            assert!(
-                shown.contains("2 production incidents opened"),
-                "{conversation}: {shown}"
-            );
             assert!(
                 !shown.contains(&first.to_string()),
                 "{conversation} links one incident: {shown}"
@@ -412,17 +416,11 @@ async fn postgres_a_long_slack_outage_loses_no_incident() -> anyhow::Result<()> 
         world.stub.outage.store(false, SeqCst);
         world.wait().await?;
         world.work().await?;
-        for conversation in ["DOWNER", "DEDITOR", "C1"] {
-            let shown = world.stub.shown(conversation);
-            assert!(
-                shown.contains("2 production incidents opened"),
-                "{conversation}: {shown}"
-            );
-            assert_eq!(
-                world.stub.sent("chat.postMessage", conversation).len(),
-                1,
-                "{conversation}"
-            );
+        let everyone = ["DOWNER", "DEDITOR", "C1"];
+        assert_eq!(world.stub.missing(2, &everyone), [""; 0]);
+        for conversation in everyone {
+            let posts = world.stub.sent("chat.postMessage", conversation).len();
+            assert_eq!(posts, 1, "{conversation}");
         }
         // An outage while the count is edited loses nothing either.
         world.stub.outage.store(true, SeqCst);
@@ -434,13 +432,7 @@ async fn postgres_a_long_slack_outage_loses_no_incident() -> anyhow::Result<()> 
         world.stub.outage.store(false, SeqCst);
         world.wait().await?;
         world.work().await?;
-        for conversation in ["DOWNER", "DEDITOR", "C1"] {
-            let shown = world.stub.shown(conversation);
-            assert!(
-                shown.contains("3 production incidents opened"),
-                "{conversation}: {shown}"
-            );
-        }
+        assert_eq!(world.stub.missing(3, &everyone), [""; 0]);
         Ok(())
     })
     .await
