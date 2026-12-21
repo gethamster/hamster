@@ -62,10 +62,8 @@ impl<S: Subscriber> Layer<S> for ErrorLayer {
         if let Some(file) = metadata.file() {
             error.stacktrace = Some(format!("{}:{}", file, metadata.line().unwrap_or_default()));
         }
-        // Errors about telemetry itself stay local, so a failing receiver cannot feed itself.
         if *metadata.level() == tracing::Level::ERROR
-            && !metadata.target().contains("telemetry")
-            && !metadata.target().contains("otlp")
+            && crate::telemetry_http::own::exports_target(metadata.target())
             && crate::telemetry_http::own::exports_errors()
         {
             crate::telemetry_http::own::error_log(crate::telemetry_http::own::ErrorLog {

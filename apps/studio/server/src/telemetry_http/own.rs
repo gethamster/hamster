@@ -1,10 +1,10 @@
 //! Studio's own OTLP export, configured by the standard OpenTelemetry variables:
 //! request spans, error logs and a request counter, each on its own bounded queue.
 //!
-//! Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set with a credential. With the bearer token in
-//! `OTEL_EXPORTER_OTLP_HEADERS` (the lines Settings > Telemetry gives out), all three signals
-//! go out. With only the platform producers' `SYSTEM_TELEMETRY_TOKEN_FILE`, Studio sends the
-//! request spans it always sent, unchanged. A full queue drops the request; a slow or failing
+//! Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set with a credential. A platform producer
+//! environment names `SYSTEM_TELEMETRY_TOKEN_FILE`: Studio sends the request spans it always
+//! sent, unchanged. Without it, the bearer token in `OTEL_EXPORTER_OTLP_HEADERS` (the lines
+//! Settings > Telemetry gives out) sends all three signals. A full queue drops the request; a slow or failing
 //! receiver never holds a caller.
 use serde_json::{Value, json};
 use std::{
@@ -61,25 +61,23 @@ pub(super) fn config(
         "invalid telemetry origin"
     );
     let origin = origin.trim_end_matches('/').to_owned();
-    let headers = get("OTEL_EXPORTER_OTLP_HEADERS");
-    let Some(token) = headers
-        .as_deref()
-        .and_then(system_otlp_export::authorization)
-    else {
-        // The platform producers' path, exactly as before: request spans as `studio`.
-        return match get("SYSTEM_TELEMETRY_TOKEN_FILE") {
-            Some(path) => Ok(Some(Config {
-                origin,
-                token: read_token_file(&path)?,
-                service: "studio".into(),
-                standard: false,
-            })),
-            None if headers.is_some() => {
-                anyhow::bail!("OTEL_EXPORTER_OTLP_HEADERS has no usable Authorization value")
-            }
-            None => Ok(None),
-        };
+    // A platform producer environment names its token file (and, written by
+    // configure-telemetry.py, repeats the same token in the header): request spans as
+    // `studio`, exactly as before.
+    if let Some(path) = get("SYSTEM_TELEMETRY_TOKEN_FILE") {
+        return Ok(Some(Config {
+            origin,
+            token: read_token_file(&path)?,
+            service: "studio".into(),
+            standard: false,
+        }));
+    }
+    let Some(headers) = get("OTEL_EXPORTER_OTLP_HEADERS") else {
+        return Ok(None);
     };
+    let token = system_otlp_export::authorization(&headers).ok_or_else(|| {
+        anyhow::anyhow!("OTEL_EXPORTER_OTLP_HEADERS has no usable Authorization value")
+    })?;
     // ponytail: JSON on the wire for both HTTP protocols; OTLP/HTTP receivers (the Studio
     // proxy and the Signals collector) take either encoding by Content-Type.
     if let Some(protocol) = get("OTEL_EXPORTER_OTLP_PROTOCOL") {
@@ -245,6 +243,13 @@ pub(super) fn error_log_request(service: &str, error: &ErrorLog<'_>, at: u128) -
     }]}]})
 }
 
+/// Whether an ERROR event from `target` goes out as an error log. Errors about telemetry
+/// itself, and the HTTP layer's per-response failures (the request span already carries
+/// them, and the OTLP proxy's own 503s would feed back), stay local.
+pub(crate) fn exports_target(target: &str) -> bool {
+    !target.contains("telemetry") && !target.contains("otlp") && !target.starts_with("tower_http")
+}
+
 /// Whether error logs are exported, so callers sanitize only when they are.
 pub(crate) fn exports_errors() -> bool {
     get().is_some_and(|own| own.logs.is_some())
@@ -341,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn the_standard_variables_configure_export_and_headers_win() {
+    fn the_standard_variables_configure_export() {
         let headers = format!("Authorization=Bearer%20{TOKEN}");
         let config = with(&[
             (
@@ -351,7 +356,6 @@ mod tests {
             ("OTEL_EXPORTER_OTLP_HEADERS", &headers),
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
             ("OTEL_SERVICE_NAME", "foundry"),
-            ("SYSTEM_TELEMETRY_TOKEN_FILE", "/ignored"),
         ])
         .unwrap()
         .unwrap();
@@ -365,10 +369,16 @@ mod tests {
             }
         );
         assert!(!format!("{config:?}").contains(TOKEN));
-        // The platform path is unchanged: spans only, as `studio`, whatever else is set.
+    }
+
+    #[test]
+    fn a_platform_producer_environment_is_unchanged() {
+        // As configure-telemetry.py writes it: the token file plus the same token in the
+        // header. Spans only, as `studio`, whatever else is set.
+        let headers = format!("Authorization=Bearer%20{TOKEN}");
         let file = with(&[
             ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1/otlp"),
-            ("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=a"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", &headers),
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
             ("OTEL_SERVICE_NAME", "renamed"),
             ("SYSTEM_TELEMETRY_TOKEN_FILE", "/private/token"),
@@ -397,6 +407,18 @@ mod tests {
         .unwrap_err();
         for error in [grpc, bad_header] {
             assert!(!format!("{error:#}").contains(TOKEN), "{error:#}");
+        }
+    }
+
+    #[test]
+    fn errors_that_could_feed_back_stay_local() {
+        assert!(exports_target("studio_core::error"));
+        for target in [
+            "tower_http::trace::on_failure",
+            "studio::telemetry",
+            "system_otlp_export",
+        ] {
+            assert!(!exports_target(target), "{target}");
         }
     }
 

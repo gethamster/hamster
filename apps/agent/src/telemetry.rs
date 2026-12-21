@@ -43,13 +43,14 @@ pub fn integration() -> adam::Export {
                 && parsed.fragment().is_none(),
             "invalid telemetry endpoint"
         );
-        // The standard header wins; the platform producers' private token file is the fallback.
-        let token = match std::env::var("OTEL_EXPORTER_OTLP_HEADERS")
-            .ok()
-            .and_then(|headers| system_otlp_export::authorization(&headers))
-        {
-            Some(token) => token,
-            None => token_file()?,
+        // A platform producer environment names its private token file, as before; without
+        // one, the standard header carries the token.
+        let token = match std::env::var_os("SYSTEM_TELEMETRY_TOKEN_FILE") {
+            Some(_) => token_file()?,
+            None => {
+                system_otlp_export::authorization(&std::env::var("OTEL_EXPORTER_OTLP_HEADERS")?)
+                    .ok_or_else(|| anyhow::anyhow!("invalid telemetry header"))?
+            }
         };
         let token = token.as_str();
         let processor = span_processor(
