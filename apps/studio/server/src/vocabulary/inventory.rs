@@ -454,6 +454,51 @@ async fn sources(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<So
     Ok(found)
 }
 
+/// The files of one of the project's repositories at its base branch head, read the way the
+/// scan reads them (bounded size, build output skipped). `None` when the repository is not
+/// the project's or cannot be read right now.
+pub(crate) async fn repository_files(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    repo: &str,
+) -> AppResult<Option<MemoryTree>> {
+    let Some(source) = sources(state, org, project)
+        .await?
+        .into_iter()
+        .find(|s| s.repo == repo)
+    else {
+        return Ok(None);
+    };
+    match source.location {
+        Location::GitHub {
+            repository,
+            full_name,
+            branch,
+            ..
+        } => {
+            let app = crate::github::GitHubApp::configured().await?;
+            let Some((grant, commit)) =
+                github_head(&state.pool, &app, org, project, repository, &full_name, &branch)
+                    .await?
+            else {
+                return Ok(None);
+            };
+            Ok(github_tree(&app, &grant, &full_name, &commit).await.ok())
+        }
+        Location::OurGit(source) => {
+            let Some(commit) = source.tip().await? else {
+                return Ok(None);
+            };
+            our_git_tree(&source, &commit).await.map(Some)
+        }
+        Location::Local { root } => tokio::task::spawn_blocking(move || read_tree(&root))
+            .await
+            .map_err(anyhow::Error::from)?
+            .map(Some),
+    }
+}
+
 /// Whether the project has any source an inventory can be computed from.
 pub async fn has_sources(state: &AppState, org: Uuid, project: Uuid) -> AppResult<bool> {
     Ok(!sources(state, org, project).await?.is_empty())

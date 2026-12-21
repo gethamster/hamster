@@ -8,6 +8,7 @@ pub(crate) mod prototype_handoff;
 pub(in crate::chat) mod question;
 pub(in crate::chat) mod share;
 mod shortcut;
+pub(crate) mod telemetry_setup;
 
 use super::{api, cut};
 use crate::{
@@ -152,6 +153,12 @@ enum Request {
         project: Uuid,
         incident: Uuid,
     },
+    /// Set it up under a telemetry answer: add an application as this member.
+    TelemetrySetUp {
+        project: Uuid,
+        /// The `(channel, thread_ts)` of the card, where the reply goes.
+        source: Option<(String, String)>,
+    },
 }
 
 fn offered() -> bool {
@@ -184,6 +191,7 @@ pub(super) fn handles(key: &str) -> bool {
         )
         || share::handles(key)
         || prototype_handoff::handles(key)
+        || telemetry_setup::handles(key)
         || home::handles(key)
 }
 
@@ -308,10 +316,14 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
         );
         return Ok(());
     }
+    if telemetry_setup::acts_inline(action) {
+        return telemetry_setup::act(state, &install, user, action, raw).await;
+    }
     if !matches!(
         action,
         GLOBAL
             | MESSAGE
+            | telemetry_setup::SET_UP
             | CARD
             | REVIEW
             | MENTION_REPLY
@@ -481,6 +493,8 @@ async fn load(
         flexpane::comment_form(state, install, user, &person, raw).await
     } else if action == super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID {
         flexpane::close_incident_form(state, install, user, &person, raw).await
+    } else if action == telemetry_setup::SET_UP {
+        telemetry_setup::form(state, install, user, &person, raw).await
     } else if matches!(action, GLOBAL | MESSAGE) {
         shortcut::form(state, install, user, &person, raw).await
     } else if home::inbox::opens_form(action, raw) {
@@ -620,6 +634,7 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
             flexpane::comment_fields(values)
         }
         Request::CloseIncident { .. } => flexpane::close_incident_fields(values),
+        Request::TelemetrySetUp { .. } => telemetry_setup::fields(values),
         Request::MessageReply { .. } => home::inbox::fields(values),
         Request::ReviewChange { .. } => Ok(json!({})),
     };
@@ -684,7 +699,8 @@ pub(crate) async fn submit(
         | Request::MentionReply { project, .. }
         | Request::MessageReply { project, .. }
         | Request::ReviewChange { project, .. }
-        | Request::CloseIncident { project, .. } => *project,
+        | Request::CloseIncident { project, .. }
+        | Request::TelemetrySetUp { project, .. } => *project,
         // Only a cloud build is queued; a local send finished when the modal was submitted.
         Request::SendPrototypeLocal { project, .. } if fields["destination"] == "cloud" => *project,
         Request::SharePrototype { .. } | Request::SendPrototypeLocal { .. } => return Ok(false),
@@ -762,6 +778,9 @@ pub(crate) async fn submit(
                 state, install, event_id, &grant, user, incident, fields,
             )
             .await
+        }
+        Request::TelemetrySetUp { source, .. } => {
+            telemetry_setup::submit(state, install, event_id, &grant, source, fields).await
         }
     }
 }

@@ -4644,6 +4644,39 @@ CREATE TABLE public.telemetry_alerts (
 );
 
 --
+-- Name: telemetry_setups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.telemetry_setups (
+    id uuid NOT NULL,
+    operation text NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    created_by uuid NOT NULL,
+    credential_id uuid NOT NULL,
+    name text NOT NULL,
+    environment text NOT NULL,
+    repository text,
+    host text,
+    host_label text,
+    host_url text,
+    thread_id uuid,
+    key_ref text,
+    key_expires_at timestamp with time zone NOT NULL,
+    install_id uuid NOT NULL,
+    channel text NOT NULL,
+    thread_ts text NOT NULL,
+    first_batch_at timestamp with time zone,
+    timed_out_at timestamp with time zone,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT telemetry_setups_environment_check CHECK (((char_length(environment) >= 1) AND (char_length(environment) <= 64))),
+    CONSTRAINT telemetry_setups_host_url_check CHECK ((host_url ~ '^https://'::text)),
+    CONSTRAINT telemetry_setups_name_check CHECK (((char_length(name) >= 1) AND (char_length(name) <= 128))),
+    CONSTRAINT telemetry_setups_operation_check CHECK (((char_length(operation) >= 1) AND (char_length(operation) <= 256)))
+);
+
+--
 -- Name: thread_activity; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -7726,6 +7759,20 @@ ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
 
 --
+-- Name: telemetry_setups telemetry_setups_operation_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_setups
+    ADD CONSTRAINT telemetry_setups_operation_key UNIQUE (operation);
+
+--
+-- Name: telemetry_setups telemetry_setups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_setups
+    ADD CONSTRAINT telemetry_setups_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_activity thread_activity_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9056,6 +9103,18 @@ CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_de
 --
 
 CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
+
+--
+-- Name: telemetry_setups_keys_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX telemetry_setups_keys_idx ON public.telemetry_setups USING btree (created_by, project_id) WHERE (key_ref IS NOT NULL);
+
+--
+-- Name: telemetry_setups_waiting_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX telemetry_setups_waiting_idx ON public.telemetry_setups USING btree (created_at) WHERE ((first_batch_at IS NULL) AND (revoked_at IS NULL));
 
 --
 -- Name: thread_activity_one_pickup; Type: INDEX; Schema: public; Owner: -
@@ -12314,6 +12373,13 @@ ALTER TABLE ONLY public.telemetry_alerts
 
 ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: telemetry_setups telemetry_setups_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.telemetry_setups
+    ADD CONSTRAINT telemetry_setups_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
 -- Name: thread_activity thread_activity_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

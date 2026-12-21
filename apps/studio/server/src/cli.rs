@@ -430,6 +430,10 @@ async fn serve() -> anyhow::Result<()> {
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
     // Merged changes Releases has published or deployed: told on their threads.
     let release_watch = tokio::spawn(crate::telemetry::watch_releases(state.clone()));
+    // Applications added from Slack: their first batch, or what to check after 24 hours.
+    let setup_watch = tokio::spawn(crate::chat::slack::views::telemetry_setup::watch(
+        state.clone(),
+    ));
     // Thread holds past their backstop, or whose release check passed, end on their own.
     let thread_holds = tokio::spawn(crate::managed_releases::thread_holds::run(state.clone()));
     // Every legacy coding sign-in becomes a provider connection before readers rely on it.
@@ -555,6 +559,7 @@ async fn serve() -> anyhow::Result<()> {
     owner_move.abort();
     event_sweep.abort();
     release_watch.abort();
+    setup_watch.abort();
     thread_holds.abort();
     media_sweep.abort();
     fetch_sweep.abort();
