@@ -426,7 +426,7 @@ def binary_platform(path):
     raise ValueError("Only native Linux ELF and macOS Mach-O packages are supported")
 
 
-def stage_sandbox(stage, app, env, args):
+def stage_sandbox(stage, app, env, args, runner):
     """The sandbox agent the lifecycle owner delivers (sandbox_bundle.py), from this build.
 
     Compiles the in-sandbox definitions with the sandbox's own execution profile in the
@@ -444,10 +444,10 @@ def stage_sandbox(stage, app, env, args):
                 "oss-verdict executable is not for this package's platform")
     with tempfile.TemporaryDirectory(prefix="system-sandbox-") as temporary:
         compiled = pathlib.Path(temporary)
-        run([str(binary), "adam-compile", str(app / "delivery")], cwd=app,
+        run([*runner, str(binary), "adam-compile", str(app / "delivery")], cwd=app,
             env=dict(local, SYSTEM_AGENT_ROLE="delivery"), stdout=subprocess.DEVNULL)
         shutil.move(app / "delivery/.adam", compiled / "delivery")
-        run([str(binary), "adam-compile", str(app)], cwd=app, env=local, stdout=subprocess.DEVNULL)
+        run([*runner, str(binary), "adam-compile", str(app)], cwd=app, env=local, stdout=subprocess.DEVNULL)
         shutil.move(app / ".adam", compiled / "discovery")
         sandbox_bundle.build(binary, app, compiled / "delivery", compiled / "discovery",
                              args.model_provider, args.model_id, stage / "sandbox", verdict)
@@ -529,6 +529,19 @@ def build(args):
                 "SYSTEM_AGENT_CONTEXT_WINDOW_TOKENS": str(args.context_window)})
     target = run(["rustc", "-vV"], env=env, capture_output=True, text=True).stdout
     rust_target = next(line.split(": ", 1)[1] for line in target.splitlines() if line.startswith("host: "))
+    machine = platform.machine()
+    runner = []
+    if args.target:
+        require(rust_target == "x86_64-unknown-linux-gnu", "Cross-build the Linux arm64 package on Linux x86_64")
+        rust_target = args.target
+        machine = "aarch64"
+        runner = ["qemu-aarch64"]
+        env.update(CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="aarch64-linux-gnu-gcc",
+                   CC_aarch64_unknown_linux_gnu="aarch64-linux-gnu-gcc",
+                   CXX_aarch64_unknown_linux_gnu="aarch64-linux-gnu-g++",
+                   AR_aarch64_unknown_linux_gnu="aarch64-linux-gnu-ar",
+                   PKG_CONFIG_LIBDIR_aarch64_unknown_linux_gnu="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig",
+                   PKG_CONFIG_ALLOW_CROSS_aarch64_unknown_linux_gnu="1")
     sdk = sdk_identity(root)
     version = re.search(r'^version = "([^"\n]+)"$', (root / "Cargo.toml").read_text(), re.M)[1]
     out = pathlib.Path(args.output).resolve()
@@ -563,21 +576,25 @@ def build(args):
         binaries = ["--bin", APPLICATION]
         if args.sandbox_backend == "ax":
             binaries += ["--bin", "system-ax-sandbox"]
+        if args.target:
+            binaries += ["--target", rust_target]
         run(["cargo", "build", "--locked", "--profile", args.profile, *binaries,
              "--target-dir", str(cache)], cwd=app, env=env)
+        if args.target:
+            cache = cache / rust_target
         binary = cache / ("debug" if args.profile == "dev" else "release") / APPLICATION
         (stage / "bin").mkdir()
         shutil.copyfile(binary, stage / "bin/system-agent")
         (stage / "bin/system-agent").chmod(0o555)
         if args.sandbox_backend == "ax":
             actor = binary.parent / "system-ax-sandbox"
-            require(binary_platform(actor) == (platform.system(), platform.machine()),
+            require(binary_platform(actor) == (platform.system(), machine),
                     "AX actor binary platform disagrees")
             shutil.copyfile(actor, stage / "bin/system-ax-sandbox")
             (stage / "bin/system-ax-sandbox").chmod(0o555)
         if platform.system() == "Linux":
-            stage_sandbox(stage, app, env, args)
-        run([str(stage / "bin/system-agent"), "adam-compile", str(app)], cwd=app,
+            stage_sandbox(stage, app, env, args, runner)
+        run([*runner, str(stage / "bin/system-agent"), "adam-compile", str(app)], cwd=app,
             env=env, stdout=subprocess.DEVNULL)
         metadata = compiler_identity(app)
         require(metadata["generator"]["version"] == sdk["version"], "Compiler and linked SDK versions disagree")
@@ -592,8 +609,8 @@ def build(args):
         shutil.copyfile(pathlib.Path(__file__), helper)
         helper.chmod(0o555)
         shutil.copyfile(root / "docs/native-package.schema.json", stage / "manifest.schema.json")
-        require(binary_platform(stage / "bin/system-agent") == (platform.system(), platform.machine()),
-                "Built executable does not match the native host platform")
+        require(binary_platform(stage / "bin/system-agent") == (platform.system(), machine),
+                "Built executable does not match the package target")
         binary_hash = digest(stage / "bin/system-agent")
         manifest_hash = metadata["compile"]["manifest"]["sha256"]
         manifest = {"formatVersion": 1,
@@ -603,7 +620,7 @@ def build(args):
                                "files": files, "packagedFiles": packaged_source},
                     "adamSdk": sdk,
                     "platform": {"rustTarget": rust_target, "os": platform.system(),
-                                 "architecture": platform.machine()},
+                                 "architecture": machine},
                     "build": {"profile": args.profile, "rustc": target.splitlines()[0],
                               "execution": {"sandboxBackend": args.sandbox_backend, "profile": args.execution_profile,
                                             "modelProvider": args.model_provider,
@@ -866,6 +883,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     package = commands.add_parser("build")
     package.add_argument("--output", default="target/packages")
+    package.add_argument("--target", choices=("aarch64-unknown-linux-gnu",))
     package.add_argument("--target-dir")
     package.add_argument("--stage-dir", help="persistent stage, one per execution configuration and target directory")
     package.add_argument("--profile", choices=("release", "dev"), default="release")
