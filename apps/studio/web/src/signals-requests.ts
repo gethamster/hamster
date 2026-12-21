@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiSession, request } from "./api";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from "./components/ui/sonner";
+import { signalWindow } from "./signals.mjs";
 import { signalsQueryKey } from "./workspace-query-keys.mjs";
 
 export const SignalActivity = createContext(true);
@@ -12,7 +13,11 @@ export const SignalScope = createContext<{ orgId: string; projectId: string; use
   userId: "",
 });
 
-export function useSignalRead<T>(url: string | null, pollMs: number | ((data: T | undefined) => number | false) = 0) {
+export function useSignalRead<T>(
+  url: string | null,
+  pollMs: number | ((data: T | undefined) => number | false) = 0,
+  read: (url: string, options: RequestInit) => Promise<T> = request<T>,
+) {
   const active = useContext(SignalActivity);
   const scope = useContext(SignalScope);
   const queryClient = useQueryClient();
@@ -40,7 +45,7 @@ export function useSignalRead<T>(url: string | null, pollMs: number | ((data: T 
       const started = asked.current;
       asked.current = false;
       try {
-        const next = await request<T>(url!, { signal });
+        const next = await read(url!, { signal });
         setRefusal(current => (current?.key === keyString ? null : current));
         return next;
       } catch (cause) {
@@ -81,34 +86,49 @@ export function useSignalRead<T>(url: string | null, pollMs: number | ((data: T 
   return { data, error, refused, loading: !!url && !data && !error, refresh, refreshAfter };
 }
 
+const signalRefreshMs = 60_000;
+
+export function useWindowedSignalRead<T>(url: string | null, hours?: number) {
+  const key = url && hours != null ? `${url}#${hours}` : url;
+  return useSignalRead(key, hours == null ? 0 : signalRefreshMs, async (_, options) => {
+    const window = hours == null ? undefined : signalWindow(hours);
+    const separator = url!.includes("?") ? "&" : "?";
+    const readUrl = window ? `${url}${separator}${new URLSearchParams(window)}` : url!;
+    return { result: await request<T>(readUrl, options), url: readUrl, window };
+  });
+}
+
 type Collection = "items" | "spans";
 type Page<T> = Partial<Record<Collection, T[]>> & { next_cursor?: string | null };
 
-export function useSignalPages<T>(url: string | null, collection: Collection = "items") {
+export function useSignalPages<T>(url: string | null, collection: Collection = "items", hours?: number) {
   const active = useContext(SignalActivity);
-  const first = useSignalRead<Page<T>>(url);
-  const [more, setMore] = useState<{ first: Page<T>; items: T[]; cursor: string | null; error: string; refused: boolean } | null>(null);
+  const first = useWindowedSignalRead<Page<T>>(url, hours);
+  const snapshot = first.data;
+  const page = snapshot?.result ?? null;
+  const [more, setMore] = useState<{ first: typeof snapshot; items: T[]; cursor: string | null; error: string; refused: boolean } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const pending = useRef<AbortController | null>(null);
-  const current = more?.first === first.data ? more : null;
-  const items = [...(first.data?.[collection] ?? []), ...(current?.items ?? [])];
-  const cursor = current ? current.cursor : first.data?.next_cursor;
+  const current = more?.first === snapshot ? more : null;
+  const items = [...(page?.[collection] ?? []), ...(current?.items ?? [])];
+  const cursor = current ? current.cursor : page?.next_cursor;
 
   useEffect(() => () => {
     pending.current?.abort();
     pending.current = null;
-  }, [url, first.data, active]);
+  }, [url, hours, snapshot, active]);
 
   async function next() {
-    if (!active || !url || !first.data || !cursor || pending.current) return;
+    const pageUrl = snapshot?.url;
+    if (!active || !pageUrl || !page || !cursor || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setLoadingMore(true);
-    const state = { first: first.data, items: current?.items ?? [], cursor, error: "", refused: false };
+    const state = { first: snapshot, items: current?.items ?? [], cursor, error: "", refused: false };
     setMore(state);
     try {
-      const page = await request<Page<T>>(`${url}${url.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`, { signal: controller.signal });
-      if (!controller.signal.aborted) setMore({ ...state, items: [...state.items, ...(page[collection] ?? [])], cursor: page.next_cursor ?? null });
+      const loaded = await request<Page<T>>(`${pageUrl}${pageUrl.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`, { signal: controller.signal });
+      if (!controller.signal.aborted) setMore({ ...state, items: [...state.items, ...(loaded[collection] ?? [])], cursor: loaded.next_cursor ?? null });
     } catch (cause) {
       if (!controller.signal.aborted) {
         const message = userMessage(cause);
@@ -126,7 +146,7 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
 
   // A refused page drops the whole list; Retry reloads the first page.
   if (current?.refused) return { ...first, data: null, error: current.error, items: [], next, hasMore: false, loadingMore: false, moreError: "" };
-  return { ...first, items, next, hasMore: !!cursor, loadingMore: loadingMore && !!pending.current, moreError: current?.error ?? "" };
+  return { ...first, data: page, items, next, hasMore: !!cursor, loadingMore: loadingMore && !!pending.current, moreError: current?.error ?? "" };
 }
 
 export function useSignalSearch(value: string) {
