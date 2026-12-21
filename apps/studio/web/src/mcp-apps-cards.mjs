@@ -1,5 +1,6 @@
 // MCP Apps card models: each card tool's structuredContent, shaped for the view in src/mcp-apps.
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
+import { checkGuidance, wording } from "./verdict-intent.mjs";
 import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
@@ -706,9 +707,26 @@ function verdictPanel(data, studioOrigin) {
     summary = mode === "enforce" ? words.sentBack(fixing) : words.fixing(fixing);
     if (merge.on_merge === "chief_stops_fixes_and_opens_follow_up_thread") summary += " " + words.followUp;
   }
+  if (["passed", "failed", "needs_evidence", "merged_with_failures"].includes(state)
+      && text(data.headSha) && text(data.baseSha) && run.commit === data.headSha
+      && run.current_commit === data.headSha && !run.out_of_date && !object(status.contract).historical) {
+    for (const report of list(status.behavior).map(object)) {
+      const [before, after] = list(report.subjects);
+      if (before !== data.baseSha || after !== data.headSha || report.changed !== list(report.differences).length
+          || !Array.isArray(report.unresolved) || report.compared !== report.changed + report.unchanged) continue;
+      const example = report.changed === 1 && report.differences[0];
+      const result = example && example.before && example.after ? wording([example]) : null;
+      const detail = result?.resource && result.summary.length < 180 ? result.summary : "";
+      const changed = report.compared ? `${report.changed} of ${report.compared} examples changed.` : "";
+      const missing = report.unresolved.length ? `${report.unresolved.length} unresolved.` : "";
+      summary = [summary, detail, changed, missing, report.limit_reached && "Some inputs were not tested."].filter(Boolean).join(" ");
+    }
+  }
+  const guidance = checkGuidance(data, !!evidence && actions.includes("try_again"));
+  if (guidance) summary = [summary, guidance].filter(Boolean).join(" ");
   if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits].filter(Boolean).join(" ");
   return {
-    state, label: fixingNow ? words.inProgress : state === "failed" && status.next === "needs_you" ? words.needsYou : labels[state],
+    state, label: fixingNow ? words.inProgress : labels[state],
     tone: state === "passed" ? "done" : fixingNow || ["not_run", "running", "out_of_date"].includes(state) ? "waiting" : "attention",
     summary, rows, evidence, locked: object(status.contract).locked === true,
     reviewInStudio: merge.allowed === false || fixing > 0,
@@ -833,7 +851,7 @@ export const THREAD_WORDS = {
       out_of_date: "Out of date", unavailable: "Unavailable", error: "Error", no_contract: "No contract", merged_with_failures: "Merged with failures" },
     obligation: { fixing: "Fixing", failed: "Failed", needs_evidence: "Needs evidence", passed: "Passed", running: "Running", not_run: "Not run" },
     source: { ask: "Comes from the request", decision: "Comes from a decision", guidance: "Comes from guidance", rule: "Comes from a rule", knowledge: "Comes from knowledge" },
-    inProgress: "In progress", needsYou: "Needs you", report: "Verdict is set to report-only.", enforce: "Verdict is set to enforce.",
+    inProgress: "In progress", report: "Verdict is set to report-only.", enforce: "Verdict is set to enforce.",
     stale: (previous, current) => `Result is for ${previous}. Latest is ${current}.`,
     fixing: n => `${n} ${n === 1 ? "fix" : "fixes"} still running.`,
     sentBack: n => `Chief sent ${n} failed ${n === 1 ? "obligation" : "obligations"} back to the thread.`,

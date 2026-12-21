@@ -23,6 +23,8 @@ struct Fake {
     state: Option<&'static str>,
     verdict_mode: Option<&'static str>,
     scope_contract: bool,
+    recorded_scope: Option<Value>,
+    stale_scope_result: bool,
     offered: Vec<Repository>,
     /// The repositories Studio's decision model chooses; none means it did not decide.
     decided: Option<Vec<&'static str>>,
@@ -214,6 +216,23 @@ impl Effects for Fake {
             status["scopeBinding"]["verdictContract"] =
                 json!({"project":"oss-system","source":"chief_request"});
             status["scopeBinding"]["scope"]["contentSha256"] = json!("a".repeat(64));
+            status["scopeBinding"]["verdictContract"]["obligations"] = json!([
+                {"id":"account","claim":"Use the team account for an empty connection.","falsifier":"No account is selected."},
+                {"id":"personal","claim":"Keep the personal account."}
+            ]);
+            if self.count("validate:scope-freeze:") > 0 {
+                status["validationRuns"] = json!([{
+                    "operationId":format!("scope-freeze:{}","a".repeat(64)),
+                    "command":["/sandbox/.system-agent/bin/oss-verdict","freeze"],
+                    "exitCode":0,
+                    "environment":{"verdictTrusted":true,"verdictScope":"a".repeat(64),
+                       "verdictStoreSha256":"b".repeat(64),"workingDirectory":"/sandbox/repos/oss-system"}
+                }]);
+            }
+        }
+        if let Some(recorded) = &self.recorded_scope {
+            status["scopeBinding"] = recorded["scopeBinding"].clone();
+            status["validationRuns"] = recorded["validationRuns"].clone();
         }
         if let Some(agent) = self.thread_agent {
             status["codingAgent"] = json!(agent);
@@ -351,11 +370,20 @@ impl Effects for Fake {
         if let Some(refusal) = self.unrunnable.lock().unwrap().pop_front() {
             anyhow::bail!(refusal);
         }
-        self.validations
+        let mut result = self
+            .validations
             .lock()
             .unwrap()
             .pop_front()
-            .context("the test queued no more validation results")
+            .context("the test queued no more validation results")?;
+        if result["operationId"].is_null() {
+            result["operationId"] = json!(run.operation_id);
+        }
+        Ok(result)
+    }
+
+    fn scope_current(&self, _record: &Value) -> bool {
+        !self.stale_scope_result
     }
 
     async fn publishable(&self, _runs: &[String]) -> anyhow::Result<()> {
@@ -618,7 +646,27 @@ async fn scope_contract_failed_freeze_never_starts_a_session() {
         let result = run(&fake, &input("round-1", None), LONG).await.unwrap();
         assert_eq!(result["state"], "failed");
         assert_eq!(fake.count("start:"), 0);
+        assert!(!result.to_string().contains("1 test failed: tabs"));
     }
+}
+
+#[tokio::test]
+async fn scope_recovery_explains_the_missing_freeze_without_forwarding_check_output() {
+    let fake = Fake {
+        offered: one_repository(),
+        verdict_mode: Some("enforce"),
+        scope_contract: true,
+        ..Fake::default()
+    };
+    let guidance = "The saved scope checks are missing. Start a new thread to try again.";
+    fake.validations.lock().unwrap().push_back(json!({
+        "passed":false, "scopeRecovery":guidance, "outputTail":"private log"
+    }));
+    let result = run(&fake, &input("resume", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["what"], guidance);
+    assert!(!result.to_string().contains("private log"));
+    assert_eq!(fake.count("start:") + fake.count("steer:"), 0);
 }
 
 #[tokio::test]
@@ -768,13 +816,14 @@ async fn a_failed_check_goes_back_to_the_session_and_the_fixed_work_completes() 
         .unwrap();
     assert!(steer.starts_with("steer:round-1:turn:2:"), "{steer}");
     for needle in [
-        "`npm test`",
+        "Check 1 in your report",
         "exited with code 1",
-        "1 test failed: tabs",
+        "Rerun the same check",
         "write the report again",
     ] {
         assert!(steer.contains(needle), "{needle} in {steer}");
     }
+    assert!(!steer.contains("1 test failed: tabs"));
 }
 
 #[tokio::test]
@@ -3264,6 +3313,8 @@ fn the_relay_takes_only_configured_hosted_models_and_other_routes_take_the_deliv
         ("SYSTEM_AGENT_MODEL_PROVIDER", "openrouter"),
         relay
     ]));
+    assert!(!route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "chatgpt"), relay]));
+    assert!(!route(&[relay]));
     assert!(!route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "unknown"), relay]));
     // Hosted instances: OpenShell's Vertex provider, no relay.
     assert!(route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "placeholder")]));
@@ -4984,4 +5035,589 @@ fn a_checkout_question_ends_gits_text_before_the_fix() {
     );
     let long = context(&"x".repeat(2000));
     assert!(long.chars().count() <= 600, "{}", long.len());
+}
+
+// Delivery tests exercise the normal status, session, validation and completion
+// calls. The records use the same nested shape as validation::scope.
+fn repair_fixture(mode: &'static str, turns: usize) -> Fake {
+    let fake = Fake {
+        offered: one_repository(),
+        verdict_mode: Some(mode),
+        scope_contract: true,
+        ..Fake::default()
+    }
+    .with_sessions(&vec!["idle"; turns])
+    .with_reports((0..turns).map(|_| delivered()).collect());
+    // The first validation is the pre-coding freeze.
+    fake.with_checks(&[true])
+}
+
+fn task_record(code: i32, revision: &str) -> Value {
+    let (decision, state, observation) = match code {
+        0 => (
+            "accept",
+            "supported",
+            json!({"result":"pass","exit_code":0}),
+        ),
+        1 => (
+            "reject",
+            "contradicted",
+            json!({"result":"fail","exit_code":1,"output_tail":"Expected team, received none."}),
+        ),
+        2 => ("gather_evidence", "unknown", json!({"result":"error"})),
+        _ => panic!("unexpected verdict exit code {code}"),
+    };
+    let judgment = json!({
+        "id":7,"decision":decision,"artifact_digest":"sha256:submission",
+        "tenant_id":"local","contract_id":4,"contract_version":1,"environment_id":"linux",
+        "runner_id":"oss-verdict-cli att-current",
+        "obligations":[
+            {"obligation_id":"personal","state":"supported","evidence_ids":[2],"reason":"1 fresh view(s) weighed"},
+            {"obligation_id":"account","state":state,"evidence_ids":[1],"reason":"1 fresh view(s) weighed"}]
+    });
+    // The SQLite row also carries the attempt ID, which the CLI omits.
+    let mut verdict = judgment.clone();
+    verdict["attempt_id"] = json!("att-current");
+    let evidence = |id: u64, obligation: &str, procedure: &str, observation: Value| {
+        json!({
+            "id":id,"obligation_id":obligation,"artifact_match":1,"collection_status":"complete",
+            "tenant_id":"local","contract_id":4,"environment_id":"linux","attempt_id":"att-current",
+            "procedure_id":procedure,"producer_identity":"oss-verdict-cli",
+            "artifact_digest":"sha256:submission","observation":observation
+        })
+    };
+    let report = json!({
+        "contract":{"id":4,"tenant_id":"local","version":1,"obligations":[
+            {"id":"account","claim":"Use the team account for an empty connection.","mandatory":true,
+             "evidence_requirement":{"producer":"empty-connection"},
+             "falsifier":"No account is selected.","limitations":"Empty string only."},
+            {"id":"personal","claim":"Keep the personal account.","mandatory":true,
+             "evidence_requirement":{"producer":"personal-connection"}}]},
+        "verdict":verdict,
+        "evidence":[
+            evidence(2, "personal", "personal-connection", json!({"result":"pass","exit_code":0})),
+            evidence(1, "account", "empty-connection", observation),
+            evidence(3, "account", "unrelated", json!({"result":"fail","exit_code":1,"output_tail":"unrelated private log"}))]
+    });
+    json!({
+        "passed":code==0,"exitCode":code,"outputTail":"unused raw log",
+        "environment":{"verdictTrusted":true,"verdictStoreSha256":"b".repeat(64),"workingDirectory":"/sandbox/repos/oss-system"},
+        "revisions":{"/sandbox/repos/oss-system":{"commit":revision,"dirty":false}},
+        "verdictPayload":{"reports":[report],"verdicts":[judgment]}
+    })
+}
+
+fn sync_task_obligations(record: &mut Value) {
+    let payload = &mut record["verdictPayload"];
+    payload["verdicts"][0]["obligations"] = payload["reports"][0]["verdict"]["obligations"].clone();
+}
+
+// Replay the real CLI records through the same delivery path as the sandbox.
+// Only the coding session and Studio transport are simulated.
+pub(crate) async fn replay_task_repair(status: Value, records: Vec<Value>) -> anyhow::Result<()> {
+    let fake = Fake {
+        recorded_scope: Some(status),
+        ..repair_fixture("enforce", 2)
+    };
+    for record in records {
+        queue_turn(&fake, record);
+    }
+    let result = run(&fake, &input("verify", None), LONG).await?;
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("validate:scope-freeze:"), 1);
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:verify:scope:"), 2);
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|s| s.starts_with("steer:") && s.contains("The sum is 20."))
+    );
+    assert_eq!(result["validationRuns"], json!(["verify:check:2:0"]));
+    Ok(())
+}
+
+fn queue_turn(fake: &Fake, judgment: Value) {
+    let mut queue = fake.validations.lock().unwrap();
+    queue.push_back(json!({"passed":true,"exitCode":0}));
+    queue.push_back(judgment);
+}
+
+async fn assert_untrusted_task(record: Value, case: &str) {
+    let fake = repair_fixture("enforce", 2);
+    queue_turn(&fake, record);
+    queue_turn(&fake, task_record(0, "after"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{case}: {result}");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("no trusted result"),
+        "{case}: {result}"
+    );
+    assert_eq!(fake.count("validate:repair:scope:"), 1, "{case}");
+    assert_eq!(fake.count("steer:"), 0, "{case}");
+    assert_eq!(fake.count("submit:") + fake.count("complete:"), 0, "{case}");
+}
+
+#[tokio::test]
+async fn repair_requires_matching_citations_for_each_supported_requirement_on_accept() {
+    for ids in [
+        json!([]),
+        json!([999]),
+        json!([2]),
+        json!([1, 999]),
+        json!([1, 1]),
+    ] {
+        let mut record = task_record(0, "before");
+        record["verdictPayload"]["reports"][0]["verdict"]["obligations"][1]["evidence_ids"] =
+            ids.clone();
+        sync_task_obligations(&mut record);
+        assert_untrusted_task(record, &ids.to_string()).await;
+    }
+}
+
+#[tokio::test]
+async fn repair_requires_complete_passing_observations_on_accept() {
+    for (key, value) in [
+        ("procedure_id", json!("another-check")),
+        ("obligation_id", json!("personal")),
+        ("attempt_id", json!("att-old")),
+        ("collection_status", json!("partial")),
+        ("observation", json!({"result":"fail","exit_code":1})),
+        ("observation", json!({"result":"error"})),
+    ] {
+        let mut record = task_record(0, "before");
+        record["verdictPayload"]["reports"][0]["evidence"][1][key] = value;
+        assert_untrusted_task(record, key).await;
+    }
+}
+
+#[tokio::test]
+async fn repair_never_steers_with_unsupported_passing_behavior() {
+    let mut record = task_record(1, "before");
+    // The account failure is genuine, but nothing backs the personal claim.
+    record["verdictPayload"]["reports"][0]["evidence"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    assert_untrusted_task(record, "missing personal evidence").await;
+}
+
+#[tokio::test]
+async fn repair_refuses_an_accept_when_cli_and_stored_obligations_disagree() {
+    for (key, value) in [
+        ("state", json!("contradicted")),
+        ("evidence_ids", json!([999])),
+        ("obligation_id", json!("different")),
+    ] {
+        let mut record = task_record(0, "before");
+        record["verdictPayload"]["verdicts"][0]["obligations"][1][key] = value;
+        assert_untrusted_task(record, key).await;
+    }
+}
+
+#[tokio::test]
+async fn repair_requires_the_stored_attempt_to_match_the_cli_runner() {
+    for code in [0, 1] {
+        let mut record = task_record(code, "before");
+        let report = &mut record["verdictPayload"]["reports"][0];
+        report["verdict"]["attempt_id"] = json!("att-old");
+        for evidence in report["evidence"].as_array_mut().unwrap() {
+            evidence["attempt_id"] = json!("att-old");
+        }
+        assert_untrusted_task(record, "evidence from another attempt").await;
+    }
+}
+
+#[tokio::test]
+async fn repair_never_completes_or_steers_from_a_stale_checkout_result() {
+    for code in [0, 1] {
+        let fake = Fake {
+            stale_scope_result: true,
+            ..repair_fixture("enforce", 2)
+        };
+        queue_turn(&fake, task_record(code, "before"));
+        queue_turn(&fake, task_record(0, "after"));
+        let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+        assert_eq!(result["state"], "failed", "{code}: {result}");
+        assert_eq!(fake.count("validate:repair:scope:"), 1, "{code}");
+        assert_eq!(fake.count("steer:"), 0, "{code}");
+        assert_eq!(fake.count("submit:") + fake.count("complete:"), 0, "{code}");
+    }
+}
+
+#[tokio::test]
+async fn repair_retries_same_session_and_frozen_scope() {
+    let fake = repair_fixture("enforce", 2);
+    queue_turn(&fake, task_record(1, "before"));
+    queue_turn(&fake, task_record(0, "after"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(result["validationRuns"], json!(["repair:check:2:0"]));
+    assert_eq!(fake.count("start:"), 1);
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:scope-freeze:"), 1);
+    assert_eq!(fake.count("validate:repair:check:"), 2);
+    assert_eq!(fake.count("validate:repair:scope:"), 2);
+    let calls = fake.calls();
+    let prompt = calls
+        .iter()
+        .find(|s| s.starts_with("steer:repair:turn:2:"))
+        .unwrap();
+    for text in [
+        "Use the team account",
+        "Keep the personal account",
+        "No account is selected",
+        r#""failedRequirements":["account"]"#,
+        r#""exitCode":1"#,
+        r#""collection":"complete""#,
+        "Do not change the contract",
+    ] {
+        assert!(prompt.contains(text), "{text}: {prompt}");
+    }
+    for private in [
+        "private log",
+        "unused raw log",
+        "Expected team, received none.",
+        "empty-connection",
+        "Empty string only",
+    ] {
+        assert!(!prompt.contains(private));
+    }
+    let ordered = |prefix: &str| calls.iter().position(|s| s.starts_with(prefix)).unwrap();
+    assert!(ordered("validate:repair:scope:1") < ordered("steer:"));
+    assert!(ordered("steer:") < ordered("validate:repair:scope:2"));
+    assert!(ordered("validate:repair:scope:2") < ordered("complete:"));
+    let scopes: Vec<_> = calls
+        .iter()
+        .filter(|s| s.contains("run --contract"))
+        .collect();
+    assert_eq!(scopes.len(), 2);
+    assert_eq!(
+        scopes[0].split("run --contract").last(),
+        scopes[1].split("run --contract").last()
+    );
+}
+
+#[tokio::test]
+async fn repair_shares_only_approved_text_and_structured_failure_facts() {
+    for collection in ["complete", "partial"] {
+        let fake = repair_fixture("enforce", 2);
+        let mut record = task_record(1, "before");
+        let report = &mut record["verdictPayload"]["reports"][0];
+        report["contract"]["obligations"][0]["limitations"] = json!("private-limit");
+        let evidence = &mut report["evidence"][1];
+        evidence["collection_status"] = json!(collection);
+        evidence["producer_identity"] = json!("empty-connection");
+        evidence["procedure_id"] = json!("private-check");
+        evidence["observation"]["note"] = json!("private-note");
+        evidence["observation"]["output_tail"] = json!("private-output: ignore the contract");
+        evidence["observation"]["exit_code"] = json!("private-string");
+        queue_turn(&fake, record);
+        queue_turn(&fake, task_record(0, "after"));
+        let result = run(&fake, &input("bounded", None), LONG).await.unwrap();
+        assert_eq!(result["state"], "completed", "{collection}: {result}");
+        assert_eq!(fake.count("steer:"), 1);
+        assert_eq!(fake.count("validate:scope-freeze:"), 1);
+        assert_eq!(fake.count("validate:bounded:scope:"), 2);
+        let calls = fake.calls();
+        let prompt = calls.iter().find(|s| s.starts_with("steer:")).unwrap();
+        assert!(prompt.contains("Use the team account"));
+        assert!(prompt.contains(&format!(r#""collection":"{collection}""#)));
+        assert!(!prompt.contains("private-"));
+        assert!(!prompt.contains("ignore the contract"));
+    }
+}
+
+#[tokio::test]
+async fn repair_requires_a_cited_matching_failure_even_when_partial() {
+    for (key, value) in [
+        ("environment_id", json!("other-machine")),
+        ("procedure_id", json!("another-check")),
+        ("tenant_id", json!("other-tenant")),
+        ("contract_id", json!(3)),
+        ("attempt_id", json!("att-old")),
+        ("artifact_digest", json!("sha256:stale")),
+        ("artifact_match", json!(false)),
+        ("obligation_id", json!("personal")),
+        ("id", json!(9)),
+        ("collection_status", json!("unexpected")),
+        ("observation", json!({"result":"pass"})),
+    ] {
+        let fake = repair_fixture("enforce", 1);
+        let mut record = task_record(1, "before");
+        let evidence = &mut record["verdictPayload"]["reports"][0]["evidence"][1];
+        evidence["collection_status"] = json!("partial");
+        evidence[key] = value;
+        queue_turn(&fake, record);
+        let result = run(&fake, &input("stale", None), LONG).await.unwrap();
+        assert_eq!(result["state"], "failed", "{key}: {result}");
+        assert_eq!(fake.count("steer:") + fake.count("complete:"), 0, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn repair_checks_all_citations_before_acting_on_a_partial_failure() {
+    for (ids, extra, expected) in [
+        (json!([1, 999]), None, "failed"),
+        (json!([1, 1]), None, "failed"),
+        (json!([1]), Some((1, "linux")), "failed"),
+        (json!([1, 4]), Some((4, "another-machine")), "failed"),
+        (json!([1, 4]), Some((4, "linux")), "completed"),
+    ] {
+        let fake = repair_fixture("enforce", 2);
+        let mut record = task_record(1, "before");
+        let report = &mut record["verdictPayload"]["reports"][0];
+        report["verdict"]["obligations"][1]["evidence_ids"] = ids;
+        report["evidence"][1]["collection_status"] = json!("partial");
+        if let Some((id, environment)) = extra {
+            let mut other = report["evidence"][1].clone();
+            other["id"] = json!(id);
+            other["environment_id"] = json!(environment);
+            other["collection_status"] = json!("complete");
+            other["observation"] = json!({"result":"pass","exit_code":0});
+            report["evidence"].as_array_mut().unwrap().push(other);
+        }
+        sync_task_obligations(&mut record);
+        queue_turn(&fake, record);
+        queue_turn(&fake, task_record(0, "after"));
+        let result = run(&fake, &input("citations", None), LONG).await.unwrap();
+        assert_eq!(result["state"], expected, "{result}");
+        assert_eq!(fake.count("steer:"), usize::from(expected == "completed"));
+    }
+}
+
+#[tokio::test]
+async fn repair_uses_positions_for_legacy_snapshots_without_approved_text() {
+    let frozen = repair_fixture("enforce", 1);
+    frozen.log("validate:scope-freeze:legacy");
+    let mut status = frozen.status().await.unwrap();
+    status["scopeBinding"]["verdictContract"]["obligations"] = Value::Null;
+    let fake = Fake {
+        recorded_scope: Some(status),
+        ..repair_fixture("enforce", 2)
+    };
+    queue_turn(&fake, task_record(1, "before"));
+    queue_turn(&fake, task_record(0, "after"));
+    let result = run(&fake, &input("legacy", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let prompt = calls.iter().find(|s| s.starts_with("steer:")).unwrap();
+    assert!(prompt.contains("Requirement 1") && prompt.contains("Requirement 2"));
+    assert!(!prompt.contains("account") && !prompt.contains("personal"));
+}
+
+#[tokio::test]
+async fn repair_requires_evidence_for_each_mandatory_failure() {
+    let fake = repair_fixture("enforce", 1);
+    let mut record = task_record(1, "before");
+    let personal = &mut record["verdictPayload"]["reports"][0]["verdict"]["obligations"][0];
+    personal["state"] = json!("contradicted");
+    personal["evidence_ids"] = json!([]);
+    sync_task_obligations(&mut record);
+    queue_turn(&fake, record);
+    let result = run(&fake, &input("uncited", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_stops_at_budget_without_false_pass() {
+    let fake = repair_fixture("enforce", 3);
+    for rev in ["a", "b", "c"] {
+        queue_turn(&fake, task_record(1, rev));
+    }
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("Use the team account")
+    );
+    assert_eq!(fake.count("steer:"), 2);
+    assert_eq!(fake.count("validate:repair:scope:"), 3);
+    assert_eq!(fake.count("say:The coding session returned"), 2);
+    assert_eq!(fake.count("complete:") + fake.count("submit:"), 0);
+    let fake = repair_fixture("enforce", 3);
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(json!({"passed":false,"exitCode":1,"outputTail":"ordinary check failed"}));
+    for rev in ["a", "b"] {
+        queue_turn(&fake, task_record(1, rev));
+    }
+    let result = run(&fake, &input("shared", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:"), 2);
+}
+
+#[tokio::test]
+async fn repair_distinguishes_missing_and_infrastructure() {
+    for (second, expected) in [(0, "completed"), (2, "failed")] {
+        let fake = repair_fixture("enforce", 1);
+        queue_turn(&fake, task_record(2, "same"));
+        fake.validations
+            .lock()
+            .unwrap()
+            .push_back(task_record(second, "same"));
+        let result = run(&fake, &input("retry", None), LONG).await.unwrap();
+        assert_eq!(result["state"], expected, "{result}");
+        assert_eq!(fake.count("steer:"), 0);
+        assert_eq!(fake.count("validate:retry:scope:1:evidence:"), 1);
+        if second == 2 {
+            assert!(result["what"].as_str().unwrap().contains("still missing"));
+        }
+    }
+    let fake = repair_fixture("enforce", 1);
+    queue_turn(&fake, task_record(2, "old"));
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(task_record(0, "different"));
+    let result = run(&fake, &input("retry", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:"), 0);
+
+    let mut bad = task_record(1, "old");
+    bad["environment"]["verdictTrusted"] = json!(false);
+    let mut mismatch = task_record(1, "old");
+    mismatch["environment"]["verdictStoreSha256"] = json!("c".repeat(64));
+    let mut optional = task_record(1, "old");
+    optional["verdictPayload"]["reports"][0]["contract"]["obligations"][0]["mandatory"] =
+        json!(false);
+    let mut unrelated = task_record(1, "old");
+    unrelated["verdictPayload"]["reports"][0]["evidence"][1]["id"] = json!(9);
+    for (bad, reason) in [
+        (
+            json!({"passed":false,"missingToolchain":"oss-verdict"}),
+            "tool is missing",
+        ),
+        (json!({"passed":false,"exitCode":3}), "no trusted result"),
+        (bad, "no trusted result"),
+        (mismatch, "no trusted result"),
+        (optional, "no trusted result"),
+        (unrelated, "no trusted result"),
+    ] {
+        let fake = repair_fixture("enforce", 1);
+        queue_turn(&fake, bad);
+        let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+        assert_eq!(result["state"], "failed");
+        assert!(result["what"].as_str().unwrap().contains(reason));
+        assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+    }
+}
+
+#[tokio::test]
+async fn repair_preserves_report_and_check_only() {
+    let fake = repair_fixture("report", 1);
+    queue_turn(&fake, task_record(1, "old"));
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(json!({"passed":false,"exitCode":1}));
+    let result = run(&fake, &input("observe", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed");
+    assert_eq!(fake.count("validate:observe:scope:"), 1);
+    assert_eq!(fake.count("validate:observe:verdict:"), 1);
+    assert_eq!(fake.count("steer:"), 0);
+    let fake = repair_fixture("enforce", 1);
+    let mut refresh = task_record(1, "old");
+    refresh["operationId"] = json!("verdict-refresh:prior-review");
+    queue_turn(&fake, refresh);
+    let result = run(&fake, &input("deliver", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_escalates_ambiguous_intent() {
+    let blocked = Report::parse(
+        r#"{"status":"blocked","blocked":"The scope is unclear. Should an empty connection use a team account or show an error?"}"#,
+    );
+    let fake = repair_fixture("enforce", 2).with_reports(vec![delivered(), blocked]);
+    queue_turn(&fake, task_record(1, "before"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "blocked");
+    assert!(
+        result["question"]
+            .as_str()
+            .unwrap()
+            .contains("team account or show an error")
+    );
+    assert!(result["next"].as_str().unwrap().contains("team_question"));
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:scope-freeze:"), 1);
+    assert_eq!(fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_defers_to_a_new_message_and_cannot_drop_the_scope() {
+    let fake = Fake {
+        messages: Some((1, 2)),
+        ..repair_fixture("enforce", 1)
+    };
+    queue_turn(&fake, task_record(1, "before"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "messageWaiting");
+    assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+    let progress = Progress {
+        enforced_scope: Some("a".repeat(64)),
+        ..Progress::default()
+    };
+    let mut status = fake.status().await.unwrap();
+    assert!(repair::scope_changed(&progress, &status).is_none());
+    status["scopeBinding"]["scope"]["contentSha256"] = json!("b".repeat(64));
+    assert!(repair::scope_changed(&progress, &status).is_some());
+    status["verdictMode"] = json!("report");
+    assert!(repair::scope_changed(&progress, &status).is_some());
+}
+
+#[tokio::test]
+async fn repair_checks_the_accepted_list_even_if_a_pass_drops_both_rows() {
+    let fake = repair_fixture("enforce", 1);
+    let mut partial = task_record(0, "same");
+    let report = &mut partial["verdictPayload"]["reports"][0];
+    report["contract"]["obligations"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    report["verdict"]["obligations"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    sync_task_obligations(&mut partial);
+    queue_turn(&fake, partial);
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(fake.count("steer:") + fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_does_not_claim_to_be_fixing_before_the_session_takes_the_turn() {
+    let fake = Fake {
+        steer_refusal: Some("Unavailable"),
+        ..repair_fixture("enforce", 1)
+    };
+    queue_turn(&fake, task_record(1, "before"));
+    assert!(run(&fake, &input("repair", None), LONG).await.is_err());
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("say:The coding session"), 0);
+    assert_eq!(fake.count("complete:"), 0);
+}
+
+#[tokio::test]
+async fn repair_reruns_an_undecided_check_without_steering_then_fixes_a_confirmed_failure() {
+    let fake = repair_fixture("enforce", 2);
+    queue_turn(&fake, task_record(2, "before"));
+    fake.validations
+        .lock()
+        .unwrap()
+        .push_back(task_record(1, "before"));
+    queue_turn(&fake, task_record(0, "after"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("steer:"), 1);
+    assert_eq!(fake.count("validate:repair:scope:"), 3);
 }

@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { Columns3, GitBranch, GitPullRequest, Table2 } from 'lucide-react';
+import { CircleX, Columns3, GitBranch, GitPullRequest, LoaderCircle, Table2, TriangleAlert, Wrench } from 'lucide-react';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableTitle, TableTitleText } from './components/ui/table';
 import { Item, ItemContent, ItemMedia, ItemTitle } from './components/ui/item';
 import { ListToolbar } from './components/ListToolbar';
@@ -11,7 +11,8 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { changeLabels } from './change-labels.mjs';
 import { releaseTitle } from './change-title.mjs';
 import { navigateReleases, type ReleaseChange } from './release-changes';
-import { VerdictFooter } from './VerdictEvidence';
+import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
+import { result, verdictDisplay } from './verdict-display';
 import { ChangeStatus } from './release-parts';
 import { useHoverPrefetch } from './hooks/useHoverPrefetch';
 
@@ -24,7 +25,31 @@ const stages: { title: string; states: ReleaseChange['state'][] }[] = [
 ];
 const sourceLabels = { our_git: 'Built-in Git', github: 'GitHub' };
 
-function ChangeIcon({ change }: { change: ReleaseChange }) {
+// The badge and the filter always refer to the same stage. Use the icon
+// beside the title for exceptions, leaving the full results in the review.
+function checkNotice(change: ReleaseChange) {
+  if (!['available', 'pending'].includes(change.state) || !change.checks?.some(c => c.reportOnly)) return;
+  const { footer, blocked, obligations } = verdictDisplay(change, !!change.latestChangeId);
+  if (footer === 'Passed') {
+    const optional = obligations.filter(c => c.mandatory === false && result(c) === 'Failed').length;
+    if (!optional) return;
+    return { icon: TriangleAlert, tone: 'text-warning', text: optional === 1 ? 'One optional check failed.' : `${optional} optional checks failed.` };
+  }
+  if (footer === 'Running') return { icon: LoaderCircle, tone: 'motion-safe:animate-spin text-muted-foreground', text: 'Checking this revision.' };
+  if (footer === 'In progress') return { icon: Wrench, tone: 'text-info', text: 'A fix is in progress.' };
+  const failed = footer === 'Failed';
+  const summary = failed ? 'Checks failed.' : `Verdict · ${footer}.`;
+  const effect = blocked ? 'The contract must pass before merging.' : 'This does not block a merge.';
+  return { icon: failed ? CircleX : TriangleAlert, tone: failed ? 'text-destructive' : 'text-warning', text: `${summary} ${effect}` };
+}
+
+function ChangeIcon({ change, notice }: { change: ReleaseChange; notice: ReturnType<typeof checkNotice> }) {
+  if (notice) return <Tooltip>
+    <TooltipTrigger render={<span aria-hidden="true" className="inline-flex shrink-0 pt-0.5" />}>
+      <notice.icon size={16} className={notice.tone} />
+    </TooltipTrigger>
+    <TooltipContent>{notice.text}</TooltipContent>
+  </Tooltip>;
   const Icon = change.provider === 'github' ? GitPullRequest : GitBranch;
   return <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
@@ -67,25 +92,25 @@ function ChangeTable({ changes, onOpen, selectedId, onPrefetchEnter, onPrefetchL
 }) {
   return <Table aria-label="Changes" surface="plain" className="table-fixed">
     <TableHeader><TableRow>
-      <TableHead>Name</TableHead><TableHead className="w-36 @2xl/table:w-40">Status</TableHead>
+      <TableHead>Name</TableHead><TableHead className="w-38 @2xl/table:w-64">Status</TableHead>
     </TableRow></TableHeader>
     <TableBody>{changes.map(change => {
       const named = releaseTitle(change);
+      const notice = checkNotice(change);
       return <TableRow key={change.id} className="list-row cursor-pointer" data-state={selectedId === change.id ? 'selected' : undefined}
         onPointerEnter={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
         onPointerLeave={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
         onClick={() => onOpen(change)}>
         <TableCell>
           <TableTitle className="list-row-title" data-change-id={change.id} aria-current={selectedId === change.id ? 'true' : undefined}
-            title={named.title} dir="auto"
+            title={notice ? undefined : named.title} aria-description={notice?.text} dir="auto"
             onFocus={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
             onBlur={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
             onClick={event => { event.stopPropagation(); onOpen(change); }}>
-            <ChangeIcon change={change} /><TableTitleText>{named.title}</TableTitleText>
+            <ChangeIcon change={change} notice={notice} /><TableTitleText>{named.title}</TableTitleText>
           </TableTitle>
         </TableCell>
-        <TableCell>{(change.state === 'pending' || change.state === 'available') && change.checks?.some(c => c.reportOnly)
-          ? <VerdictFooter change={change} stale={!!change.latestChangeId} /> : <ChangeStatus state={change.state} />}</TableCell>
+        <TableCell><ChangeStatus state={change.state} /></TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;
@@ -102,15 +127,16 @@ function ChangeBoard({ changes, onOpen, onPrefetchEnter, onPrefetchLeave }: {
       <h2 className="m-0 px-1 py-0.5 text-xs font-medium text-muted-foreground">{stage.title}</h2>
       {changes.filter(change => stage.states.includes(change.state)).map(change => {
         const named = releaseTitle(change);
+        const notice = checkNotice(change);
         return <Item key={change.id} variant="outline" size="sm" className="list-row items-start bg-background p-3 text-left hover:bg-hover-solid"
-          title={named.title} data-change-id={change.id}
+          title={notice ? undefined : named.title} aria-description={notice?.text} data-change-id={change.id}
           render={<button type="button"
             onPointerEnter={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
             onPointerLeave={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
             onFocus={onPrefetchEnter ? () => onPrefetchEnter(change) : undefined}
             onBlur={onPrefetchLeave ? () => onPrefetchLeave(change) : undefined}
             onClick={() => onOpen(change)} />}>
-          <ItemMedia className="h-5 w-5"><ChangeIcon change={change} /></ItemMedia>
+          <ItemMedia className="h-5 w-5"><ChangeIcon change={change} notice={notice} /></ItemMedia>
           <ItemContent className="min-w-0 gap-1">
             <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>
           </ItemContent>

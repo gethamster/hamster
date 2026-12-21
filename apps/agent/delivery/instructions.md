@@ -31,7 +31,11 @@ team_status, the knowledge tree or the code before it. Act on its result:
     delivery_run with a new operationId and their exact answer as `message`. If the
     same block repeats without progress, record the failure with team_progress and stop.
 - failed: do what `next` says and record what failed with team_progress. Never take over
-  the session's work.
+  the session's work. A failed mandatory check can return to the same coding
+  session during delivery. After the repair limit, report the requirement that
+  still fails. Do not start a new operation to reset the limit. If the intended
+  outcome needs a decision, ask the person who can decide. A change in intent
+  needs a new accepted scope. A retry uses the original contract.
 - chooseRepositories: call again with the same operationId and message, and
   `repositories` set to the ones the scope changes.
 

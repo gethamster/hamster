@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Button } from './components/ui/button';
 import { LoadingPulse } from './components/LoadingPulse';
 import { EvidenceSection } from './EvidenceSection';
-import { VerdictEvidence, VerdictMode } from './VerdictEvidence';
+import { VerdictEvidence } from './VerdictEvidence';
 import { changeTarget } from './evidence.mjs';
 import { loadChange, type ReleaseChange } from './release-changes';
 import type { ThreadDetail } from './thread-shapes';
@@ -32,6 +32,8 @@ export function ThreadEvidence({ thread }: { thread: ThreadDetail }) {
   const verdict = change?.checks?.find(c => c.reportOnly);
   const stale = !!change && (!!change.latestChangeId || (!!current?.headSha && current.headSha !== change.headSha));
   const target = change && changeTarget(change.id) || `thread:${thread.id}`;
+  const media = <EvidenceSection key={target} orgId={orgId} projectId={projectId} target={target}
+    headSha={change?.headSha} asScreenshots={!!verdict} />;
   return <section aria-label="Thread evidence" className="@container grid min-w-0 gap-3">
     <h2 className="text-sm font-medium">Thread evidence</h2>
     {changes.length > 1 && <div className="flex flex-wrap gap-2">
@@ -40,13 +42,8 @@ export function ThreadEvidence({ thread }: { thread: ThreadDetail }) {
     </div>}
     {error ? <div role="alert" className="grid gap-2 text-sm">{error}<Button className="w-fit" variant="outline" onClick={() => setCycle(n => n + 1)}>Try again</Button></div>
       : id && change?.id !== id ? <LoadingPulse label="Loading evidence…" /> : <>
-      <div className={verdict ? 'grid min-w-0 items-start gap-3 p-0.5 @xl:has-[>[data-media]:not(:empty)]:grid-cols-2' : 'min-w-0'}>
-        {change && verdict && <VerdictEvidence key={change.id + change.headSha} change={change} project={projectId} screenshots={0} stale={stale} />}
-        <div data-media className={verdict ? 'min-w-0 rounded-xl border p-3 empty:hidden' : 'min-w-0'}>
-          <EvidenceSection key={target} orgId={orgId} projectId={projectId} target={target} headSha={change?.headSha} asScreenshots={!!verdict} />
-        </div>
-      </div>
-      {verdict && <VerdictMode project={projectId} enforce={verdict.verdictMode === 'enforce'} />}
+      {change && verdict ? <VerdictEvidence key={change.id + change.headSha} change={change} project={projectId}
+        screenshots={0} stale={stale}>{media}</VerdictEvidence> : media}
     </>}
   </section>;
 }

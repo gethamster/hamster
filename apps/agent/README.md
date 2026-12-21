@@ -64,6 +64,60 @@ snapshots, exact SDK/source/platform identities and a hash-verifying launcher.
 See [native packaging](docs/native-package.md) for qualification, private runtime
 state and owning application revision requirements.
 
+## Repair a failed task requirement
+
+During an enforced delivery, the worker sends a confirmed failure of a mandatory
+requirement back to the same coding session. The session receives the requirement,
+the failure condition and a summary of behavior to preserve from the approved scope.
+For older snapshots without that text, it receives requirement numbers.
+A matching failure counts even if only part of the evidence was collected.
+The worker sends the collection status and exit code when available. It keeps
+check output and notes out of repair requests. The session can rerun the check.
+Ordinary checks and contract repairs share two attempts. The worker checks the
+revised code against the original frozen scope before it can finish.
+
+If Verdict needs more evidence to decide, the worker repeats the check once
+on the same revision. A tool failure or an untrusted result stops delivery. An unclear
+requirement goes back to a person for a decision. A changed requirement needs a
+new approved version. Report-only results and review-time rechecks cannot start
+a coding session. Screenshots still follow the existing evidence workflow.
+
+## Compare behavior during review
+
+When a reviewer selects an accepted decision, Studio reads its pinned and current text. It drafts requirements and suggests possible existing checks. Sending the draft asks Chief to confirm coverage. It grants no approval. Chief reviews the conditions and proposes a separate contract revision for uncovered intent. The implementer cannot approve a weaker requirement.
+
+Projects with a decision table can add scoped model checks through a compatible Verdict runner. Keep application checks alongside them. A counterexample describes an input that violates a rule in the table. Reproduce it against the application before attributing a production failure. An unreachable output requires investigation. A new contract version needs its own approval and freeze.
+
+An approved check can share one comparison with reviewers. If two trusted, deterministic builds read JSON on standard input, give Verdict a normal public example and let it generate variations. Run the builds in a disposable environment. The check must establish that the builds match the base and reviewed commits. The runner supplies `VERDICT_REVIEW_OUTPUT` and `HAMSTER_VERDICT`. For example, before the required check runs, use the following optional step.
+
+```sh
+if [ -n "${VERDICT_REVIEW_OUTPUT:-}" ]; then
+  result=0
+  "$HAMSTER_VERDICT" discover "$old" "$new" --seed example.json \
+    --revisions "$base" "$head" --attach >/dev/null || result=$?
+  if [ "$result" != 0 ]; then
+    echo "The behavior comparison is incomplete or unavailable." >&2
+  fi
+fi
+```
+
+Omit `--seed` for common inputs. The report contains public inputs and outputs. Reviewers can choose either result or supply another one. Only a confirmed request asks Chief to propose a contract revision. The existing contract stays frozen.
+
+Use the following alternative for a custom observation program. The managed runner supplies a temporary destination in `HAMSTER_BEHAVIOR_REPORT`. Use one writer per managed run. Give the same trusted probe the exact base and head commit IDs. The probe must look up each revision, run the same safe inputs and return deterministic observations. It must never include credentials or private data. For example, a check that has already obtained the two revision IDs can use this step before it checks the required outcome.
+
+```sh
+if [ -n "${HAMSTER_BEHAVIOR_REPORT:-}" ]; then
+  result=0
+  "$HAMSTER_VERDICT" compare "$base" "$head" --probe ./compare-public-cases --json > "$HAMSTER_BEHAVIOR_REPORT" || result=$?
+  case "$result" in
+    0|2) ;; # Include unresolved inputs when comparison is partial.
+    *) echo "No behavior comparison is available." >&2 ;;
+  esac
+fi
+```
+
+The check must decide success separately. A changed value alone does not establish failure. Studio keeps the decision and the comparison separate. The report is optional and limited to 64 KiB within the existing evidence budget. Studio displays observations only when both revisions match. An unavailable comparison says nothing about whether behavior changed. The runner supplies the same executable it used to run the checks in `HAMSTER_VERDICT`. No probe runs automatically on an untrusted checkout.
+
 ## Runtime roles
 
 `system-agent` contains separate Discovery and Delivery definitions. An owner-

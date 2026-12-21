@@ -165,6 +165,15 @@ them again itself after you stop. Do not also run other commands that test the
 same thing, such as a build when the tests already cover the change: each run
 makes the person wait longer.
 
+If a frozen requirement fails, find it in the approved scope by its name or
+position. Rerun the original check to reproduce the failure. A failure can
+be confirmed even if some evidence is missing. Keep private output out of
+the report. Correct the implementation and preserve the behavior that passed. Include the checks and fresh visual
+evidence for the corrected revision in your report. System checks that same
+contract again. Do not edit its criteria, weaken a test or substitute evidence.
+If the requirement conflicts with an accepted decision or the expected result
+is unclear, report the specific choice as blocked. Wait for the answer.
+
 ## Writing on the thread: the outbox
 
 You have no Hamster connection. Write each item for the thread as its own small JSON file

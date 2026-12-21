@@ -20,6 +20,8 @@ const touchFieldSizes=async selector=>{
 const project='11111111-1111-4111-8111-111111111111';
 const revision='22222222-2222-4222-8222-222222222222';
 const previousRevision='22222222-2222-4222-8222-222222222221';
+const contractSnapshot='22222222-2222-4222-8222-222222222223';
+const oldSnapshot='22222222-2222-4222-8222-222222222220';
 const id=n=>`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`;
 const rows=[
   ['Keep internal services private','Decision','accepted','Only the authenticated, user-facing host is exposed publicly.'],
@@ -64,8 +66,11 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
     {entryId:'earlier',at:'2026-11-10T00:00:00Z',kind:'comment',body:'Already addressed.',data:{evidence:id(4)}},
     {entryId:'ordinary',at:'2026-11-11T02:00:00Z',kind:'comment',body:'Ordinary comment.',data:{}},
   ]:[];
-  if(row)return reply(route,{revision,head:revision,historyComplete:true,discussion,
-    contractUses:row.id===id(1)?[{title:'Restrict the deployment endpoint',obligation:'Check private access',status:'needs_evidence',revision:previousRevision,url:`/projects/${project}/changes/submission:${id(20)}?tab=evidence&obligation=check%2Faccess`}]:[],
+  if(row && url.searchParams.get('revision')===oldSnapshot) return reply(route,{
+    revision:oldSnapshot,head:revision,document:{...row,revision:oldSnapshot,content:'Guidance outside the history window.'}
+  });
+  if(row)return reply(route,{revision:url.searchParams.get('revision')??revision,head:revision,historyComplete:true,discussion,
+    contractUses:row.id===id(1)?[{title:'Restrict the deployment endpoint',obligation:'Check private access',status:'needs_evidence',revision:contractSnapshot,documentRevision:previousRevision,url:`/projects/${project}/changes/submission:${id(20)}?tab=evidence&obligation=check%2Faccess`}]:[],
     build:row.standing==='proposed'||row.id===id(4)?{threadId:id(8),local:row.id===id(3)}:undefined,
     canEdit:row.standing==='reference'||row.standing==='proposed',canDecide:row.id!==id(1),document:{...row,content:row.id===id(1)&&url.searchParams.get('revision')===previousRevision?'Previous guidance.':row.content??`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},pending:row.id===id(4)?{id:id(40),revision,content:'Proposed updated ownership.'}:undefined,links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',actorId:'user-1',at:'2026-11-11T00:00:00Z'},...([id(1),id(4)].includes(row.id)?[{revision:previousRevision,path:row.path,actor:'Contributor',actorId:'user-2',at:'2026-11-10T00:00:00Z'}]:[])],receipts:[]});
   if(moreStatus!==200&&Number(url.searchParams.get('offset')||0))return reply(route,{},moreStatus);
@@ -170,7 +175,7 @@ try{
   const contracts=page.getByRole('region',{name:'Used in contracts'});
   await contracts.getByText('Needs evidence',{exact:true}).waitFor();
   assert.equal(await contracts.getByRole('link',{name:/Check private access/}).getAttribute('href'),`/projects/${project}/changes/submission:${id(20)}?tab=evidence&obligation=check%2Faccess`);
-  assert.match(await contracts.getByRole('link',{name:'v1'}).getAttribute('href'),new RegExp(`version=${previousRevision}$`));
+  assert.match(await contracts.getByRole('link',{name:'v1'}).getAttribute('href'),new RegExp(`version=${contractSnapshot}$`));
   const reviewNote=page.getByRole('button',{name:/A rule may be out of date/});
   assert.equal(await reviewNote.count(),1,'only review notes on the current wording prompt the reader');
   await reviewNote.click();
@@ -241,13 +246,20 @@ try{
   const emptyLinks=await page.getByText('No linked documents.').evaluate(el=>{const text=el.getBoundingClientRect();const scroller=el.closest('.knowledge-document-body');const body=scroller.getBoundingClientRect();const end=parseFloat(getComputedStyle(scroller).paddingRight);return {font:parseFloat(getComputedStyle(el).fontSize),x:Math.abs(text.x+text.width/2-body.x-(body.width-end)/2),y:Math.abs(text.y+text.height/2-body.y-body.height/2)};});
   assert.ok(emptyLinks.font>=16&&emptyLinks.x<2&&emptyLinks.y<2,'empty Links is readable and centered in the document column (the scroller reaches the panel edge past it)');
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-links-empty.png`,animations:'disabled'});
-  await page.getByRole('button',{name:'Versions',exact:true}).click();
+  await page.getByRole('button',{name:'Document',exact:true}).click();
+  await contracts.getByRole('link',{name:'v1'}).click();
   await page.getByRole('list',{name:'Versions',exact:true}).waitFor();
   assert.equal(await page.locator('.knowledge-document footer').count(),0,'versions keep their own selected-version status');
-  await page.getByRole('list',{name:'Versions',exact:true}).getByRole('button',{name:/v1/}).click();
+  assert.equal(await page.getByRole('list',{name:'Versions',exact:true}).getByRole('button',{name:/v1/}).getAttribute('aria-current'),'true','the project snapshot selects the edit in force when it was pinned');
   await page.getByRole('region',{name:'Selected version'}).getByText('Previous guidance.',{exact:true}).waitFor();
+  await contracts.getByText('Check private access',{exact:true}).waitFor();
+  assert.equal(await contracts.getByRole('link',{name:'v1'}).count(),0,'a version does not link to itself');
+  await page.evaluate(pin=>{location.hash=location.hash.replace(/version=[^&]+/,'version='+pin);},oldSnapshot);
+  await page.getByRole('region',{name:'Selected version'}).getByText('Guidance outside the history window.',{exact:true}).waitFor();
+  assert.equal(await contracts.count(),0,'a direct snapshot read does not borrow a different citation');
   await page.getByRole('list',{name:'Versions',exact:true}).getByRole('button',{name:/v2/}).click();
   await page.getByRole('region',{name:'Selected version'}).getByText('Only the authenticated, user-facing host is exposed publicly.',{exact:true}).waitFor();
+  assert.equal(await contracts.count(),0,'a different decision revision does not inherit this citation');
   assert.equal(await page.getByRole('button',{name:'Full text',exact:true}).count(),0,'versions open directly to the document without a second set of tabs');
   await page.getByRole('button',{name:'Compare with previous',exact:true}).click();
   await page.getByLabel('Changes from the previous version').waitFor();

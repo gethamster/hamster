@@ -20,7 +20,7 @@ pub(super) fn pending(binding: &Value, receipt: &Value, checkout: &str, mode: &s
         return vec![];
     }
     binding["verdictContract"]["obligations"].as_array().into_iter().flatten().map(|row|json!({
-        "name":row["id"],"resultKind":"Task verdict","requirementId":row["id"].as_str().map(|id| studio_core::verdict::requirement_id(pin, binding["revision"].as_str().unwrap_or(pin), id)),"mandatory":row["mandatory"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],
+        "name":row["id"],"resultKind":"Task verdict","requirementId":row["id"].as_str().map(|id| studio_core::verdict::requirement_id(pin, binding["revision"].as_str().unwrap_or(pin), id)),"mandatory":row["mandatory"],"displayName":row["claim"],"state":"pending","reportOnly":true,"explanation":row["claim"],"falsifier":row["falsifier"],"limitations":row["limitations"].as_str(),
         "decisionRef":row["decisionRef"],"verdictMode":mode,"verdictSource":receipt["verdictSource"],
         "verdictScope":pin,"verdictRevision":binding["revision"],"verdictFreeze":format!("scope-freeze:{pin}")
     })).collect()
@@ -34,6 +34,20 @@ fn citation<'a>(check: &Value, binding: &'a Value) -> Option<(&'static str, &'a 
     }
     let scope = &binding["scope"];
     if let Some(reference) = check["decisionRef"].as_str().filter(|s| !s.is_empty()) {
+        // Derived checks cite a Knowledge snapshot. Resolve only its exact
+        // decision inside this binding, then apply the usual read checks.
+        if check["modelProofEvidenceId"].is_number() {
+            let (id, revision) = reference.rsplit_once('@')?;
+            if revision.is_empty() || binding["revision"] != revision {
+                return None;
+            }
+            let mut docs = binding["decisions"]
+                .as_array()?
+                .iter()
+                .filter(|doc| doc["fileId"] == id);
+            let doc = docs.next()?;
+            return docs.next().is_none().then_some(("decision", doc));
+        }
         let mut matches = [
             ("decisions", "decision"),
             ("method", "rule"),
@@ -150,7 +164,8 @@ pub(super) async fn project_status(
     };
     let mut status = studio_core::verdict::status(
         &json!({
-            "checks":change.checks,"threadId":change.thread_id,"state":change.state,"headSha":change.head_sha,"retryEligible":retry_eligible,
+            "checks":change.checks,"baseSha":change.base_sha,"threadId":change.thread_id,"state":change.state,"headSha":change.head_sha,"retryEligible":retry_eligible,
+            "latestChangeId":change.latest_change_id,
             "verdictSettingsUrl":format!("/#settings/projects/{project}/variables")
         }),
         scope,
@@ -253,6 +268,13 @@ mod tests {
         ] {
             check["decisionRef"] = json!(reference);
             assert_eq!(citation(&check, &binding).unwrap().0, kind);
+        }
+        check["modelProofEvidenceId"] = json!(4);
+        check["decisionRef"] = json!("two@rev");
+        assert_eq!(citation(&check, &binding).unwrap().0, "decision");
+        for reference in ["two@other", "three@rev", "two"] {
+            check["decisionRef"] = json!(reference);
+            assert!(citation(&check, &binding).is_none());
         }
         check["decisionRef"] = json!("https://example.invalid");
         assert!(citation(&check, &binding).is_none());

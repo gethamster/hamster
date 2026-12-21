@@ -2444,7 +2444,6 @@ pub(super) fn with_verdict_text(result: &mut Value) {
             lines.push(
                 match verdict["verdict"].as_str() {
                     Some("failed") if verdict["next"] == "chief_sent_back" => "In progress",
-                    Some("failed") if verdict["next"] == "needs_you" => "Needs you",
                     Some("failed") => "Failed",
                     Some("passed") => "Passed",
                     Some("running") => "Running",
