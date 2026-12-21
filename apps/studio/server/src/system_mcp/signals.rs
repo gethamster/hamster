@@ -356,15 +356,17 @@ async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value> {
                 KnownCredentials::Read(&credentials),
             )
         }
-        Some(Err(AppError::Unavailable(_) | AppError::Internal(_))) => (
-            setup_receipt(
+        // The read permission passed above, so a failed read here is Signals not answering:
+        // the same `unreachable` Chief's guide gives. Sources are unknown, not empty.
+        Some(Err(_)) => {
+            let mut receipt = setup_receipt(
                 origin,
                 project,
                 Some((json!({"items": [], "scopes": []}), vec![])),
-            ),
-            KnownCredentials::Unreachable,
-        ),
-        Some(Err(error)) => return Err(error),
+            );
+            receipt["sources"] = Value::Null;
+            (receipt, KnownCredentials::Unreachable)
+        }
     };
     let guide = telemetry::setup_guide_with(state, actor, &[actor], org, project, known).await?;
     Ok(merge_guide(receipt, &guide))
