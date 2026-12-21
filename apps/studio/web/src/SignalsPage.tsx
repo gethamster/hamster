@@ -127,21 +127,23 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const hours = Number(range);
   const selectedWindow: SignalWindow = { ...detailTimes, scope, environment };
   const listQuery = { scope, environment, service: serviceQuery.trim(), q: query.trim() };
-  const showAll = () => true;
+  const hasRows = (items: unknown[]) => items.length > 0;
   const traces = useSignalPages<TraceSummary>(configured && view === "traces" && !filtering
-    ? signalQuery(`${base}/traces`, { ...listQuery, status: statuses.traces, min_duration_ms: duration }) : null, "items", hours, showAll);
+    ? signalQuery(`${base}/traces`, { ...listQuery, status: statuses.traces, min_duration_ms: duration }) : null, "items", hours, hasRows);
   const metrics = useSignalPages<MetricDescriptor>(configured && view === "metrics" && !filtering
-    ? signalQuery(`${base}/metrics`, listQuery) : null, "items", hours, showAll);
+    ? signalQuery(`${base}/metrics`, listQuery) : null, "items", hours, hasRows);
   const errorSearch = query.trim().toLocaleLowerCase();
   const matchesError = (item: SignalError) => !errorSearch || [item.message, item.component, item.error_code, item.operation]
     .join(" ").toLocaleLowerCase().includes(errorSearch);
 
   const errorId = view === "errors" && !suggestions ? route.signal : "";
   const isSelectedError = (item: SignalError) => item.event_id === errorId;
+  const resolvingErrorIn = (items: SignalError[]) => !!errorId && !items.some(isSelectedError);
   const errorUrl = configured && view === "errors" && !filtering
     ? signalQuery(`${base}/errors`, { scope, environment, service: serviceQuery.trim() }) : null;
   const errors = useSignalPages<SignalError>(
-    errorUrl, "items", hours, errorId ? isSelectedError : matchesError, !!errorId,
+    errorUrl, "items", hours,
+    items => !resolvingErrorIn(items) && items.some(matchesError), resolvingErrorIn,
   );
   const visibleErrors = errors.items.filter(matchesError);
   const incidents = useSignalRead<{ items: SignalRecord[] }>(configured && view === "incidents" ? `${base}?view=incidents` : null, 10000);

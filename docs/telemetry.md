@@ -117,8 +117,7 @@ member is active and may still read the project, create its Threads and run its
 agents. A member who is deactivated or can no longer read the project, create its
 Threads or run its agents stops the hand-off on the next pass. Turning it off clears
 its saved place, marks jobs still waiting for analysis or a thread as failed, and
-ends the connection unless Thread work was started under it. Turning it on again
-starts at the latest event without replaying the gap. A replaced or turned-off
+ends the connection unless Thread work was started under it. A replaced or turned-off
 connection that Thread work was started under stays listed until it lapses, so
 that work's retries and previews keep working. Once it is on, any member who
 presses **Investigate** runs Chief as the member who turned it on. An operator
@@ -130,7 +129,11 @@ on every pass, so neither needs a restart. Settings shows **Stopped** if access
 or the connection is lost, or if its Signals check fails or takes over 3 seconds.
 It checks the latest project event until a place is saved, then checks from
 there. A failed check does not move the saved place or stop work already queued.
-The same check applies to operator-run hand-offs, which Settings cannot change.
+If the card says the hand-off couldn’t pick up where it left off in Signals, a
+project access manager can turn a member-run hand-off off and on to start from
+the latest event. Incidents in between won’t be analyzed, and turning it off
+marks jobs still waiting for analysis or a thread as failed. The same check
+applies to operator-run hand-offs, which Settings cannot change.
 
 An incident joins its issue's thread (with Start work on, until that thread's
 change merges; see below). If the issue has no thread, Studio opens its first

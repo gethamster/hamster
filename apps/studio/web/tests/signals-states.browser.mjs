@@ -307,6 +307,35 @@ async function errorContinuation(width, outcome) {
   }
 }
 
+async function searchWithErrorOpen(width) {
+  const matches = { ...entries.errors, event_id: "error-2", message: "Billing timeout" };
+  const cursors = [];
+  const page = await fixture(width, {
+    list(route, path, params) {
+      if (path !== "errors") return body(route, { items: [] });
+      const cursor = params.get("cursor");
+      if (cursor) cursors.push(cursor);
+      return body(route, cursor ? { items: [matches] } : { items: [entries.errors], next_cursor: "2" });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=errors&signal=error-1`);
+    const opened = page.getByRole("region", { name: "Error details" });
+    const selected = opened.getByRole("heading", { name: "Could not renew lease", exact: true });
+    await selected.waitFor();
+    assert.deepEqual(cursors, []);
+    await page.getByRole("textbox", { name: "Search errors" }).fill("timeout");
+    const result = page.getByRole("row", { name: /Billing timeout/ });
+    const more = page.getByRole("button", { name: "Load more", exact: true });
+    await page.getByRole("row", { name: /Could not renew lease/ }).waitFor({ state: "hidden" });
+    await result.or(more).waitFor();
+    await capture(page, "search-with-error-open");
+    assert.equal(await result.isVisible(), true, "Searching keeps looking after the selected error is loaded");
+    assert.deepEqual(cursors, ["2"]);
+    assert.equal(await selected.isVisible(), true, "The error detail stays open while searching");
+  } finally { await page.close(); }
+}
+
 async function incidentClose(width, manager, status) {
   const page = await fixture(width, { manager });
   try {
@@ -334,6 +363,7 @@ try {
       ...["match", "retry", "cap"].map(outcome =>
         [`error continuation ${outcome}`, () => errorContinuation(width, outcome)]),
       ["keep paged error open", () => keepPagedErrorOpen(width)],
+      ...(width === 1280 ? [["search with error open", () => searchWithErrorOpen(width)]] : []),
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
       ["manager recovered incident", () => incidentClose(width, true, "recovered")],

@@ -164,7 +164,9 @@ try {
     ['operator', { on: true, operator: true, canManage: false, active: false, stopped: 'cursor' }],
   ]) {
     const stopped = await open(handoff, handoff.canManage);
-    const expected = 'Stopped: couldn’t pick up where it left off in Signals.';
+    const reason = 'Stopped: couldn’t pick up where it left off in Signals.';
+    const recovery = 'Turn it off and on to start from the latest event. Incidents in between won’t be analyzed.';
+    const expected = name === 'manager' ? `${reason} ${recovery}` : reason;
     await stopped.section.getByText(expected, { exact: true }).waitFor();
     if (handoff.canManage) await capture(stopped, 'analysis-stopped-saved-place');
     assert.equal(await stopped.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).count(), Number(handoff.canManage), name);
