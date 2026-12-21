@@ -920,16 +920,16 @@ fn restore_store(root: &Path, store: &Store, bytes: &[u8]) -> anyhow::Result<()>
     let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
     staged.write_all(bytes)?;
     match staged.persist_noclobber(&target) {
-        Ok(_) => Ok(()),
+        Ok(_) => {}
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             ensure!(
                 read_scope_store(&dir, &store.name)? == bytes,
                 "Existing scope store differs"
             );
-            Ok(())
         }
-        Err(error) => Err(error.error.into()),
+        Err(error) => return Err(error.error.into()),
     }
+    remember_scope(&dir, &store.name, &store.sha256)
 }
 
 pub(crate) fn repair_scope(root: &Path, name: &str, digest: &str) -> anyhow::Result<()> {

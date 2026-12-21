@@ -511,6 +511,14 @@ mod tests {
         let saved = json!({"environment":{"verdictStoreSha256":digest}});
         let root = second.join(".coding");
         assert_eq!(snapshot(&root, &status, &saved["environment"])?, body);
+        let next =
+            crate::code_checkpoint::capture(&second)?.context("No checkpoint after restore")?;
+        let next_boot = temp.path().join("next-boot");
+        placed(&next, &next_boot);
+        let third = temp.path().join("three");
+        std::fs::create_dir(&third)?;
+        let report = crate::code_checkpoint::restore(&next_boot, &third);
+        assert_eq!(report["scopeStores"][0], name);
 
         std::fs::write(root.join(&name), "changed")?;
         let report = crate::code_checkpoint::restore(&boot, &second);
