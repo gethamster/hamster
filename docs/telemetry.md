@@ -14,8 +14,9 @@ Applications send OTLP HTTP or gRPC to the Studio origin. Studio forwards produc
 authentication to Signals. The producer credential fixes tenant, project, scope
 (`system`, `inference`, or `product`), and environment. Payload attributes cannot
 change that binding. The private collector batches exports, persists its bounded
-queue, retries ClickHouse outages, and reports rejected/dropped exports. Accepted
-ingestion means collector acceptance, not confirmed ClickHouse persistence.
+queue, and retries ClickHouse outages. Its rejection and drop counts cover the
+collector, not individual apps. An accepted batch may not yet be stored in
+ClickHouse.
 
 ClickHouse retains OTLP data for 30 days. Signals' SQLite store retains issues,
 occurrences, incident periods, investigation results, and existing release
@@ -131,13 +132,12 @@ It checks the latest project event until a place is saved, then checks from
 there. A failed check does not move the saved place or stop work already queued.
 The same check applies to operator-run hand-offs, which Settings cannot change.
 
-An incident joins
-its issue's thread (with Start work on, until that thread's change merges;
-below). With no thread to join, an incident opens one only when Chief's analysis
-recommends work; an incident with insufficient evidence, or whose analysis could
-not complete, keeps its outcome on the incident alone. Joining does not change the thread's opening text. Studio keeps the
-outcome of each analysis, including when it could not complete one. The incident
-page shows that saved outcome: work recommended, insufficient evidence, could
+An incident joins its issue's thread (with Start work on, until that thread's
+change merges; see below). If the issue has no thread, Studio opens its first
+thread only when **Start work** is on and Chief's analysis recommends work.
+Otherwise, the result stays on the incident. Joining does not change the thread's
+opening text. Studio keeps each analysis outcome, even if the analysis could not
+finish. The incident page shows the outcome: work recommended, insufficient evidence, could
 not complete, or not recorded, with Chief's first summary paragraph under a
 recommended or insufficient-evidence outcome whether the incident opened its
 thread, joined one, or opened none. The Discovery thread opens with the analysis,

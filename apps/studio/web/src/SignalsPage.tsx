@@ -245,7 +245,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const empty = unconfigured || (view === "traces" && traces.data && !traceItems.length ? "No matching traces."
     : view === "metrics" && metrics.data && !metrics.items.length ? "No matching metrics."
       : view === "incidents" && incidents.data && !visibleIncidents.length ? "No matching incidents."
-        : view === "errors" && errors.data && !visibleErrors.length ? "No matching errors." : undefined);
+        : view === "errors" && errors.data && !visibleErrors.length ? "No matching platform errors. For app failures, check Traces or Incidents." : undefined);
   const moreWithoutRows = (view === "traces" && traces.hasMore && !traceItems.length)
     || (view === "metrics" && metrics.hasMore && !metrics.items.length)
     || (view === "errors" && errors.hasMore && !visibleErrors.length);

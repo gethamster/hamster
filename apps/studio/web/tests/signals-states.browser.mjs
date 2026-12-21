@@ -140,7 +140,10 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
       await page.getByRole("textbox", { name: "Search errors" }).fill(outcome === "match" ? "renew lease" : "no match");
     }
     const more = page.getByRole("button", { name: "Load more", exact: true });
-    const empty = page.getByText(`No matching ${view}.`, { exact: true });
+    const emptyMessage = view === "errors"
+      ? "No matching platform errors. For app failures, check Traces or Incidents."
+      : `No matching ${view}.`;
+    const empty = page.getByText(emptyMessage, { exact: true });
     if (outcome === "failure") {
       const retry = page.getByRole("button", { name: "Retry", exact: true });
       await retry.waitFor();
