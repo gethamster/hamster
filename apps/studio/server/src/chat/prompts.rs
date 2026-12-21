@@ -7555,6 +7555,36 @@ fn preface_restates_question(preface: &str, result: &Value) -> bool {
     sentences.len() == 1 && flat_preface.ends_with('?')
 }
 
+/// Chief orders project buttons by fit. Keep its explanation, but replace an
+/// open-ended question above those buttons with the first recommendation.
+fn project_suggestion<'a>(asked: &'a str, options: &'a Value) -> std::borrow::Cow<'a, str> {
+    let Some(buttons) = options.as_array() else {
+        return asked.into();
+    };
+    let project = |button: &'a Value| button["label"].as_str()?.strip_prefix("Start in ");
+    if buttons.len() < 2 || !buttons.iter().all(|button| project(button).is_some()) {
+        return asked.into();
+    }
+    let first = project(&buttons[0]).unwrap_or_default();
+    if asked.contains("looks most likely") && !asked.trim_end().ends_with('?') {
+        return asked.into();
+    }
+    let explanation = if asked.trim_end().ends_with('?') {
+        asked.rsplit_once(". ").map_or("", |(prefix, _)| prefix)
+    } else {
+        asked.trim_end_matches('.')
+    };
+    let explanation = explanation
+        .strip_prefix("This would start work")
+        .unwrap_or(explanation)
+        .trim_start_matches(['.', ' ']);
+    let mut text = format!("This would start work. {first} looks most likely.");
+    if !explanation.is_empty() {
+        text.push_str(&format!(" {explanation}."));
+    }
+    text.into()
+}
+
 /// Asks the question of an ask that started in a chat thread there, and records it as a prompt
 /// in that thread, so the starter's button click or reply answers it. Only an ask with one open
 /// request: with several, [`ask_set_in_thread`] posts an interactive set card when the app
@@ -7580,7 +7610,8 @@ pub(crate) async fn ask_in_thread(
     let opts = options(&request["options"]);
     let has_options = opts.as_array().is_some_and(|o| !o.is_empty());
     let freeform = discovery_freeform_allowed(request, has_options);
-    let (title, body) = headline(asked);
+    let asked = project_suggestion(asked, &opts);
+    let (title, body) = headline(&asked);
     let card = json!({
         "context": concat!(studio_core::product_name!(), " needs your input"),
         "title": title,

@@ -116,17 +116,6 @@ pub(crate) enum RouteOutcome {
     AskProject(Vec<String>),
 }
 
-/// Whether `org_id` has two or more non-archived projects.
-pub(crate) async fn multi_project_org(pool: &PgPool, org_id: Uuid) -> AppResult<bool> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM projects WHERE org_id = $1 AND archived_at IS NULL",
-    )
-    .bind(org_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(count >= 2)
-}
-
 /// Returns every non-archived org project whose effective thread-list channel on `install_id` is
 /// `conversation_id` (explicit per-project override to `conversation_id`, or no override row and
 /// inherited `chat_installs.thread_list_channel = conversation_id`).
@@ -1004,7 +993,18 @@ pub(crate) async fn cited_project_cue_for_reply(
     result: &Value,
     origin: &str,
 ) -> AppResult<ProjectCue> {
-    if !multi_project_org(&state.pool, org_id).await? {
+    // Read the conversation flag alongside the existing organization check.
+    let (multi_project, home_was_fallback): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND archived_at IS NULL OFFSET 1),
+                EXISTS(SELECT 1 FROM backend_operations
+                       WHERE org_id=$1 AND resource_id=$2 AND action='agent_message'
+                         AND request->'chat'->>'homeFallback'='true')",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if !multi_project {
         return Ok(ProjectCue::default());
     }
     let readable = readable_rows(state, actor_id, org_id, None).await?;
@@ -1048,16 +1048,8 @@ pub(crate) async fn cited_project_cue_for_reply(
     }
     // A project read that names no recorded source read the project it names, else the
     // turn's project; a cross-project search with no recorded hit read none.
-    let home_was_fallback =
-        crate::integrations::conversations::host_context::conversation_home_fallback(
-            &state.pool,
-            org_id,
-            conversation_id,
-        )
-        .await
-        .unwrap_or(false);
     for read in tool_reads.iter().filter(|read| read.project_read) {
-        if read.ids.iter().any(|id| current.iter().any(|(source, _)| source == id)) {
+        if !read.cross_project && read.ids.iter().any(|id| current.iter().any(|(source, _)| source == id)) {
             continue;
         }
         if !read.projects.is_empty() {

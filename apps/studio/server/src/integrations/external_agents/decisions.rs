@@ -91,7 +91,10 @@ async fn span_readable_projects(
                 groups
                     .get_mut(name)
                     .expect("known group")
-                    .extend(items.iter().cloned());
+                    .extend(items.iter().cloned().map(|mut item| {
+                        item["project"] = json!(project.name);
+                        item
+                    }));
             }
         }
         if let Some(items) = page["unavailable"].as_array() {
@@ -127,6 +130,7 @@ async fn span_readable_projects(
         ));
     }
     let mut result = json!({
+        "projectIds": allowed.projects().iter().map(|p| p.id).collect::<Vec<_>>(),
         "snapshot": snapshot,
         "observedAt": chrono::Utc::now(),
         "limit": limit,
@@ -426,16 +430,8 @@ pub(super) async fn overview(
                 a["id"].as_str().cmp(&b["id"].as_str())
             }
         });
-        let project_name: Option<String> =
-            sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND archived_at IS NULL")
-                .bind(project)
-                .fetch_optional(&state.pool)
-                .await?;
         for item in items.iter_mut() {
             item["projectId"] = json!(project);
-            if let Some(name) = &project_name {
-                item["project"] = json!(name);
-            }
         }
     }
     if json!(crate::knowledge_files::head(state, project).await?) != revision {

@@ -3644,7 +3644,7 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> anyhow::Result<()> {
+async fn postgres_refused_decision_click_redacts_private_card_and_tells_member() -> anyhow::Result<()> {
     let (slack_url, calls, _server) = mock_slack_server().await;
     // SAFETY: database smokes run one at a time.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
@@ -3695,7 +3695,7 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
         assert!(click(&state, &install, action, "action:2.0:1:UOLGA").await?);
 
         // 1st update: Recording *Accept*… (buttons disabled)
-        // 2nd update: buttons restored because Olga has no approve right
+        // 2nd update: no actionable controls or decision details remain in the DM.
         let updates: Vec<String> = calls
             .lock()
             .await
@@ -3703,11 +3703,11 @@ async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> 
             .filter(|(m, _)| m == "chat.update")
             .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
             .collect();
-        assert_eq!(updates.len(), 2, "expected progress + restore updates: {updates:?}");
+        assert_eq!(updates.len(), 2, "expected progress + redaction updates: {updates:?}");
         assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
         assert!(!updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
-        assert!(updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
-        assert!(updates[1].contains("prompt_option_0"), "{}", updates[1]);
+        assert!(!updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
+        assert!(updates[1].contains(PERMISSION_REVOKED_NOTE), "{}", updates[1]);
 
         let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
             .bind(prompt_id)
@@ -6167,6 +6167,19 @@ fn question_preface_shows_chiefs_words_and_never_the_questions_internal_context(
 #[ignore = "requires PostgreSQL via TEST_DATABASE_URL"]
 async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_and_settled()
 -> anyhow::Result<()> {
+    // Slack sends form fields, with JSON only inside the blocks field.
+    fn sent(body: &str) -> Value {
+        let mut fields: Value = json!({});
+        for (key, value) in url::form_urlencoded::parse(body.as_bytes()) {
+            fields[key.as_ref()] = if key == "blocks" {
+                serde_json::from_str(&value).expect("valid Slack blocks")
+            } else {
+                Value::String(value.into_owned())
+            };
+        }
+        fields
+    }
+
     let (slack_url, calls, _server) = mock_slack_server().await;
     // SAFETY: database smokes run one at a time.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
@@ -6250,7 +6263,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             let posts: Vec<Value> = recorded
                 .iter()
                 .filter(|(m, _)| m == "chat.postMessage")
-                .map(|(_, b)| serde_json::from_str(b).unwrap())
+                .map(|(_, b)| sent(b))
                 .collect();
             assert_eq!(posts.len(), 2, "expected preface post + Block Kit card post");
             assert_eq!(posts[0]["thread_ts"], "1700.0001");
@@ -6360,7 +6373,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
                 .rev()
                 .find(|(m, _)| m == "chat.update")
                 .expect("fail_click restores buttons via chat.update");
-            let body: Value = serde_json::from_str(&restored.1)?;
+            let body: Value = sent(&restored.1);
             assert_eq!(body["channel"], "CCHAN1");
             assert_eq!(body["ts"], card_ts);
             let blocks = body["blocks"].as_array().expect("restored blocks");
@@ -6394,7 +6407,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
                 .rev()
                 .find(|(m, _)| m == "chat.update")
                 .expect("outcome chat.update");
-            let body: Value = serde_json::from_str(&update.1)?;
+            let body: Value = sent(&update.1);
             assert_eq!(body["channel"], "CCHAN1");
             assert_eq!(body["ts"], card_ts);
         }
@@ -7893,6 +7906,12 @@ async fn postgres_dm_prompt_redaction_and_button_removal_on_revoked_access() -> 
             "Top Secret Merger Plan",
         )
         .await?;
+        // Use the publication that actually owns this file. No document
+        // resource is required for a decision card to identify its project.
+        let read = events::knowledge(
+            &state, &bob, "knowledge.get", json!({"id": read_revoked_doc}),
+        ).await?;
+        let revision = uuid(&read["revision"]).expect("published revision");
         let read_revoked_detail = json!({
             "decide": true,
             "text": "Private acquisition price $50M",
@@ -7910,12 +7929,13 @@ async fn postgres_dm_prompt_redaction_and_button_removal_on_revoked_access() -> 
         });
         sqlx::query(
             "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
-             VALUES($1,$2,'UOLGA','DOLGA','30.0','proposal',$3,'rev-read-1',$4)",
+             VALUES($1,$2,'UOLGA','DOLGA','30.0','proposal',$3,$5,$4)",
         )
         .bind(read_revoked_id)
         .bind(install_id)
         .bind(read_revoked_doc)
         .bind(&read_revoked_detail)
+        .bind(revision.to_string())
         .execute(&pool)
         .await?;
 
@@ -7974,12 +7994,13 @@ async fn postgres_dm_prompt_redaction_and_button_removal_on_revoked_access() -> 
         let retry_id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) \
-             VALUES($1,$2,'UOLGA','DOLGA','40.0','proposal',$3,'rev-read-retry',$4)",
+             VALUES($1,$2,'UOLGA','DOLGA','40.0','proposal',$3,$5,$4)",
         )
         .bind(retry_id)
         .bind(install_id)
         .bind(read_revoked_doc)
         .bind(&read_revoked_detail)
+        .bind(revision.simple().to_string())
         .execute(&pool)
         .await?;
 
@@ -9326,4 +9347,17 @@ fn a_recorded_answer_is_a_thumbs_up_and_other_outcomes_stay_words() {
     assert_eq!(reaction_for(RECORDED), Some("thumbsup"));
     assert_eq!(reaction_for("Marked as seen."), None);
     assert_eq!(reaction_for(""), None);
+}
+
+#[test]
+fn project_buttons_suggest_first_choice_and_keep_the_missing_project_explanation() {
+    let choices = json!([{"label":"Start in System"}, {"label":"Start in Platform"}]);
+    assert_eq!(
+        project_suggestion("This would start work. Which project?", &choices),
+        "This would start work. System looks most likely."
+    );
+    let explained = "This would start work. System looks most likely (there is no project called Foundry).";
+    assert_eq!(project_suggestion(explained, &choices), explained);
+    let answer = json!([{"label":"Yes"}, {"label":"No"}]);
+    assert_eq!(project_suggestion("Open a thread?", &answer), "Open a thread?");
 }
