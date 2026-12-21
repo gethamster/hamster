@@ -325,8 +325,21 @@ pub(crate) fn message(
     }
     if chat.is_some_and(|c| c["homeFallback"] == true) {
         entries.push(format!(
-            "{PREFIX} This Slack thread's home project is only a fallback because the message did not name a project. To answer a question, read every project the member can read and say which projects you used. If the request names or points to a project (a project name, repository, file, link or the thread's earlier work), go ahead in it, name it as a link, and add \"Wrong project? Reply with the right one.\" Only when ALL of these hold: the request would start work (open a thread, start delivery or write knowledge), nothing points to a project, and two or more readable projects plausibly fit: do not ask an open question. Ask one question in this thread with the text \"This would start work. <best guess> looks most likely (<short reason>).\" and at most three options, best guess first, each worded \"Start in <project>\". Wait for the answer, then start there. Do not also write that question as your reply. Never write into the fallback project unless it is the best fit."
+            "{PREFIX} This Slack thread's home project is only a fallback because the message did not name a project. To answer a question, read every project the member can read and say which projects you used. If the request names or points to a project (a project name, repository, file, link or the thread's earlier work), go ahead in it, name it as a link, and add \"Wrong project? Reply with the right one.\" Only when ALL of these hold: the request would start work (open a thread, start delivery or write knowledge), nothing points to a project, and two or more readable projects plausibly fit: do not ask an open question. Call ask_question once in this thread with the text \"This would start work. <best guess> looks most likely (<short reason>).\" and at most three options, best guess first, each worded \"Start in <project>\". Wait for the answer, then start there. Do not also write that question as your reply. Never write into the fallback project unless it is the best fit."
         ));
+    }
+    if let Some(choices) = chat.and_then(|c| c["projectChoices"].as_array()) {
+        let options: Vec<_> = choices
+            .iter()
+            .filter_map(Value::as_str)
+            .map(neutralize)
+            .collect();
+        if options.len() > 1 {
+            entries.push(format!(
+                "{PREFIX} Studio has verified these readable project choices for the speaker: {}. The current conversation's home alone is not the list. For an unscoped request to start work, call ask_question with these choices as buttons. Never type a list of choices, ask for a typed confirmation or pick the home silently.",
+                options.join(" | ")
+            ));
+        }
     }
     if let Some(name) = chat.and_then(|c| c["redoProject"].as_str()) {
         entries.push(redo_project_entry(name));
@@ -359,7 +372,7 @@ fn unknown_project_entry(unknown: &Value) -> Option<String> {
         .collect();
     let closest = options.first()?;
     Some(format!(
-        "{PREFIX} The message names a project, {name}, that does not exist or that the member cannot read. Never ask an open question. If you only answer, use the closest project they can read, {closest}, and start your reply with this line: \"{note}\" If the request would start work, ask one question in this thread with the text \"This would start work. {closest} looks most likely (there is no project called {name}).\" and these options, best guess first: {}. Each option is worded \"Start in <project>\". Wait for the answer, then start there. Do not also write that question as your reply.",
+        "{PREFIX} The message names a project, {name}, that does not exist or that the member cannot read. Never ask an open question. If you only answer, use the closest project they can read, {closest}, and start your reply with this line: \"{note}\" If the request would start work, call ask_question once in this thread with the text \"This would start work. {closest} looks most likely (there is no project called {name}).\" and these options, best guess first: {}. Each option is worded \"Start in <project>\". Wait for the answer, then start there. Do not also write that question as your reply.",
         options.join(" | ")
     ))
 }
@@ -740,7 +753,10 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(entries[1].contains("home project is only a fallback"));
         // A question is answered across projects, never asked about.
-        assert!(entries[1].contains("read every project the member can read and say which projects you used"));
+        assert!(
+            entries[1]
+                .contains("read every project the member can read and say which projects you used")
+        );
         // A clear signal goes ahead, names the project and offers the fix.
         assert!(entries[1].contains("go ahead in it, name it as a link"));
         assert!(entries[1].contains("Wrong project? Reply with the right one."));
@@ -751,20 +767,31 @@ mod tests {
         assert!(entries[1].contains("at most three options, best guess first"));
         assert!(entries[1].contains("Start in <project>"));
         assert!(!entries[1].contains("ask which project"));
+        let choices =
+            json!({"place":"channel","homeFallback":true,"projectChoices":["control","knowledge"]});
+        let entries = message("external_agent", Some("slack"), None, Some(&choices));
+        assert!(entries[2].contains("control | knowledge"));
+        assert!(entries[2].contains("ask_question"));
         let unknown = json!({"place":"channel","speaker":"Edwin Chow","unknownProject":{
             "name":"Foundry","closest":"Platform Operations",
             "note":"There is no project called Foundry, so I used Platform Operations.",
             "options":["Platform Operations","Platform","System"]}});
         let entries = message("external_agent", Some("slack"), None, Some(&unknown));
         assert_eq!(entries.len(), 2);
-        assert!(entries[1].contains("There is no project called Foundry, so I used Platform Operations."));
+        assert!(
+            entries[1]
+                .contains("There is no project called Foundry, so I used Platform Operations.")
+        );
         assert!(entries[1].contains("This would start work. Platform Operations looks most likely (there is no project called Foundry)."));
         assert!(entries[1].contains("Platform Operations | Platform | System"));
         assert!(entries[1].contains("Never ask an open question"));
-        let redo = json!({"place":"channel","speaker":"Edwin Chow","redoProject":"Platform Operations"});
+        let redo =
+            json!({"place":"channel","speaker":"Edwin Chow","redoProject":"Platform Operations"});
         let entries = message("external_agent", Some("slack"), None, Some(&redo));
         assert_eq!(entries.len(), 2);
-        assert!(entries[1].contains("previous request in this thread again in Platform Operations"));
+        assert!(
+            entries[1].contains("previous request in this thread again in Platform Operations")
+        );
         assert!(entries[1].contains("without asking anything"));
         let named = json!({"place":"channel","speaker":"Edwin Chow","homeFallback":false});
         let entries = message("external_agent", Some("slack"), None, Some(&named));

@@ -195,22 +195,6 @@ pub(super) async fn readable_rows(
     Ok(readable)
 }
 
-/// The project the speaker explicitly names in `text` ("this lives in the System project",
-/// "in Platform, ..."), matched only against projects they can read, so a name they cannot read
-/// is never recognised. `None` in a single-project organization or when no project is named.
-pub(crate) async fn named_project(
-    state: &AppState,
-    actor_id: Uuid,
-    org_id: Uuid,
-    text: &str,
-) -> AppResult<Option<Uuid>> {
-    if !multi_project_org(&state.pool, org_id).await? {
-        return Ok(None);
-    }
-    let readable = readable_rows(state, actor_id, org_id, None).await?;
-    Ok(explicit_project_override(text, &readable).map(|idx| readable[idx].id))
-}
-
 /// Loads all non-archived projects in `org_id` (optionally restricted to `filter_ids`) with
 /// descriptions and connected repository names. Used by org-wide ambient engagement.
 pub(crate) async fn org_candidates(
@@ -708,7 +692,7 @@ pub(crate) async fn resolve_for_message(
     conversation_project_id: Option<Uuid>,
     external: bool,
     message: &Message,
-) -> AppResult<RouteOutcome> {
+) -> AppResult<(RouteOutcome, Vec<ProjectCandidate>)> {
     let all_readable = readable_rows(state, actor_id, org_id, None).await?;
     let (mapped, dm_default) = if message.direct {
         let dm_default: Option<Uuid> =
@@ -724,7 +708,7 @@ pub(crate) async fn resolve_for_message(
                 .await?;
         (mapped, None)
     };
-    Ok(resolve_home_project(
+    let route = resolve_home_project(
         &message.text,
         message.direct,
         external,
@@ -732,38 +716,12 @@ pub(crate) async fn resolve_for_message(
         conversation_project_id,
         dm_default,
         &all_readable,
-    ))
-}
-
-/// The project for a card button click that has no project of its own and no DM project: the
-/// readable project whose name, description or recent threads share the most words with `text`
-/// (the card's words), else the one with the most recent threads, else the first by name.
-/// `None` only when `candidates` is empty. Never asks.
-pub(crate) fn best_fit_project(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
-    let words = significant_words(text);
-    candidates
-        .iter()
-        .enumerate()
-        .map(|(idx, c)| {
-            let mut own = significant_words(&c.name);
-            own.extend(significant_words(&c.slug));
-            own.extend(significant_words(c.description.as_deref().unwrap_or("")));
-            for title in &c.recent_threads {
-                own.extend(significant_words(title));
-            }
-            let shared = words.iter().filter(|w| own.contains(*w)).count();
-            (idx, shared, c.recent_threads.len())
-        })
-        .max_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(b.0.cmp(&a.0)))
-        .map(|(idx, _, _)| idx)
-}
-
-fn significant_words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|w| w.len() > 3)
-        .map(str::to_owned)
-        .collect()
+    );
+    let mut choices = all_readable;
+    if external && !mapped.is_empty() {
+        choices.retain(|candidate| mapped.contains(&candidate.id));
+    }
+    Ok((route, choices))
 }
 
 /// The project a thread reply names by itself ("Platform Operations", "use platform", "it's
@@ -784,14 +742,9 @@ pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) ->
     if rest.is_empty() {
         return None;
     }
-    candidates.iter().position(|c| {
-        c.name.trim().to_lowercase() == rest || c.slug.trim().to_lowercase() == rest
-    })
-}
-
-/// What a card click that chose its own project says: the project as a link, and how to fix it.
-pub(crate) fn click_project_notice(name: &str, url: &str) -> String {
-    format!("Used <{url}|{name}>. Wrong project? Reply with the right one.")
+    candidates
+        .iter()
+        .position(|c| c.name.trim().to_lowercase() == rest || c.slug.trim().to_lowercase() == rest)
 }
 
 /// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
@@ -1541,24 +1494,6 @@ mod tests {
     }
 
     #[test]
-    fn a_card_click_picks_the_best_fit_project_and_never_asks() {
-        let platform = candidate("Platform", "platform", None, &[]);
-        let mut ops = candidate("Platform Operations", "platform-operations", None, &[]);
-        ops.recent_threads = vec!["Alert on checkout errors".into()];
-        let system = candidate("System", "system", Some("Delivery and Slack"), &[]);
-        let all = [platform, ops, system];
-        assert_eq!(best_fit_project("Slack reply card", &all), Some(2));
-        assert_eq!(best_fit_project("errors on checkout", &all), Some(1));
-        // No shared words: the project with the most recent threads wins, never an ask.
-        assert_eq!(best_fit_project("Approve", &all), Some(1));
-        assert_eq!(best_fit_project("Approve", &[]), None);
-        assert_eq!(
-            click_project_notice("Platform", "https://h/#settings/projects/1/build"),
-            "Used <https://h/#settings/projects/1/build|Platform>. Wrong project? Reply with the right one."
-        );
-    }
-
-    #[test]
     fn a_reply_that_only_names_a_readable_project_is_a_redo() {
         let all = [
             candidate("System", "system", None, &[]),
@@ -1885,7 +1820,7 @@ mod tests {
             let route = |who: Uuid, conversation: Option<Uuid>, external: bool, m: Message| {
                 let (state, install) = (state.clone(), install.clone());
                 async move {
-                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await
+                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await.map(|(route, _)| route)
                 }
             };
             // 1. Channel mapped to Platform -> Platform.

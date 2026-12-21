@@ -1512,18 +1512,13 @@ async fn guard_fallback_home_write(
     let Some(conversation) = context.conversation_id else {
         return Ok(());
     };
-    let home_fallback =
-        crate::integrations::conversations::host_context::conversation_home_fallback(
-            &state.pool,
-            context.organization_id,
-            conversation,
-        )
-        .await?;
-    if crate::integrations::conversations::host_context::fallback_home_guards_write(
-        home_fallback,
-        capability,
-        args,
-    ) {
+    use crate::integrations::conversations::host_context;
+    if !host_context::fallback_home_guards_write(true, capability, args) {
+        return Ok(());
+    }
+    if host_context::conversation_home_fallback(&state.pool, context.organization_id, conversation)
+        .await?
+    {
         return Err(AppError::Invalid(
             "This Slack thread has no clear project. If the request points to a project, call again naming it. If nothing points to one and several readable projects fit, ask one question in the thread: \"This would start work. <best guess> looks most likely (<short reason>).\" with at most three options worded \"Start in <project>\", best guess first. Then call again naming the chosen project.".into(),
         ));

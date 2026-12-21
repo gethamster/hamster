@@ -6309,6 +6309,24 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             assert_eq!(posts, post_count_after_first);
         }
 
+        // A check-in from the addressee or another participant is public and
+        // leaves the original question open, even when it allows typed answers.
+        for user in ["UBOB", "UOTHER"] {
+            let ping = Message {
+                user: user.into(),
+                conversation: "CCHAN1".into(),
+                thread: "1700.0001".into(),
+                in_thread: true,
+                text: "you back?".into(),
+                direct: false,
+                mention: true,
+                mentions_other: false,
+                files: Vec::new(),
+            };
+            let response = reply(&state, &loaded_install, &ping, &bob, "check-in").await?;
+            assert!(response.is_some_and(|text| text.contains("still open")));
+        }
+
         // 3. Button click matches via cardTs and render_outcome updates cardTs in-place.
         let click = Click {
             user: "UBOB".into(),
@@ -6321,6 +6339,7 @@ async fn ask_in_thread_posts_single_question_block_kit_card_and_handles_click_an
             .await?
             .expect("clicked resolves in-thread card via cardTs");
         assert_eq!(loaded.id, prompt_id);
+        assert_eq!(loaded.state, "open");
         assert_eq!(
             click_choice_label(&loaded, "yes").as_deref(),
             Some("Yes, open one")

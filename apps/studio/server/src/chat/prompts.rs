@@ -5084,6 +5084,18 @@ fn set_off(rest: &str) -> bool {
     rest.starts_with([':', '—', '–']) || rest.starts_with("- ")
 }
 
+fn presence_check(text: &str) -> bool {
+    let words = text
+        .trim()
+        .trim_end_matches(['?', '!', '.'])
+        .to_ascii_lowercase();
+    let words = words.strip_prefix("are ").unwrap_or(&words);
+    matches!(
+        words,
+        "you back" | "you there" | "you still there" | "you online"
+    )
+}
+
 /// Whether typed `text` answers the open `prompt` it is under. Words that do not are a message
 /// to Chief, with the card as context (`settled::open_context`), never a canned hint.
 fn answers_typed(prompt: &Prompt, text: &str) -> bool {
@@ -5214,7 +5226,7 @@ async fn decide(
         action: if build.is_some() { "accept" } else { action }.to_owned(),
         rationale,
     };
-    decide_reviewed(state, grant, operation, input, build).await
+    Box::pin(decide_reviewed(state, grant, operation, input, build)).await
 }
 
 /// Why a proposal is not decided from a message that shows an older text of it.
@@ -5543,11 +5555,13 @@ async fn in_thread(
     install: Uuid,
     conversation: &str,
     thread: &str,
-) -> AppResult<Option<Prompt>> {
-    let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 ORDER BY state='open' DESC, created_at DESC LIMIT 1"))
+) -> AppResult<Option<(Prompt, Option<Uuid>)>> {
+    let row = sqlx::query(&format!("SELECT {PROMPT}, {CARD_PROJECT} AS card_project FROM chat_prompts p WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 ORDER BY state='open' DESC, created_at DESC LIMIT 1"))
         .bind(install).bind(conversation).bind(thread)
         .fetch_optional(pool).await?;
-    Ok(row.as_ref().map(prompt))
+    Ok(row
+        .as_ref()
+        .map(|row| (prompt(row), row.get("card_project"))))
 }
 
 /// Loads one prompt row by id for `install`.
@@ -5680,43 +5694,80 @@ async fn load_card_messages(
     Ok(on_card)
 }
 
-/// A linked member's reply in a thread. Returns the sentence to post when it was about a prompt,
-/// or `None` when the reply goes on as before.
-/// Resolves the project that owns `prompt.target` (a resource or Chief conversation), if any.
-async fn target_project(pool: &sqlx::PgPool, target: Uuid) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT COALESCE( \
-             (SELECT project_id FROM resources WHERE id = $1), \
-             (SELECT project_id FROM agent_conversations WHERE id = $1) \
-         )",
-    )
-    .bind(target)
-    .fetch_one(pool)
-    .await?)
+/// A delivery question or change targets a thread. A decision may be published
+/// without a resource. Its published revision identifies the project even if
+/// copies of the same document exist in multiple projects.
+/// Evaluate against the card being loaded, without a separate round trip.
+const CARD_PROJECT: &str = "CASE
+    WHEN p.kind='message' THEN (SELECT project_id FROM team_messages WHERE id=p.target_id)
+    WHEN p.kind='discovery_input' THEN (SELECT project_id FROM agent_conversations WHERE id=p.target_id)
+    WHEN p.kind IN ('proposal','review') THEN COALESCE(
+        (SELECT project_id FROM knowledge_file_publications
+         WHERE revision=CASE WHEN pg_input_is_valid(p.request_id, 'uuid') THEN p.request_id::uuid END),
+        (SELECT project_id FROM resources WHERE id=p.target_id))
+    ELSE (SELECT project_id FROM resources WHERE id=p.target_id)
+    END";
+
+async fn target_project(pool: &sqlx::PgPool, prompt: &Prompt) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT {CARD_PROJECT} FROM chat_prompts p WHERE p.id=$1"
+    ))
+    .bind(prompt.id)
+    .fetch_optional(pool)
+    .await?
+    .flatten())
 }
 
-pub(crate) async fn reply(
+#[cfg(test)]
+async fn reply(
     state: &AppState,
     install: &Install,
     message: &Message,
     grant: &Grant,
     event_id: &str,
 ) -> AppResult<Option<String>> {
+    route_reply(state, install, message, grant, event_id, &mut None).await
+}
+
+/// A clear answer settles the card. Otherwise pass the card's project on to Chief
+/// with the follow-up, including a mention under a teammate message.
+pub(super) async fn route_reply(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    event_id: &str,
+    card_project: &mut Option<Uuid>,
+) -> AppResult<Option<String>> {
     if !message.in_thread {
         return Ok(None);
     }
-    let prompt = in_thread(
+    let (prompt, owner) = in_thread(
         &state.pool,
         install.id,
         &message.conversation,
         &message.thread,
     )
-    .await?;
+    .await?
+    .unzip();
     if prompt
         .as_ref()
         .is_some_and(|prompt| prompt.kind == "comment_mention")
     {
         return Ok(None);
+    }
+    // A check-in from any participant is neither a selection nor a free-text
+    // answer. Keep the buttons live for the person who was asked.
+    if prompt.as_ref().is_some_and(|p| {
+        p.kind == "discovery_input"
+            && p.state == "open"
+            && p.detail["inThread"] == true
+            && !prompt_options(&p.detail).is_empty()
+            && presence_check(&message.text)
+    }) {
+        return Ok(Some(
+            "Yes, I'm here. The choices above are still open.".into(),
+        ));
     }
     let correlation = correlate(prompt.as_ref(), &message.user);
     let review = prompt.as_ref().filter(|prompt| prompt.kind == "review");
@@ -5747,6 +5798,12 @@ pub(crate) async fn reply(
     } else {
         None
     };
+    if prompt
+        .as_ref()
+        .is_some_and(|p| p.user == message.user && p.kind != "overflow")
+    {
+        *card_project = review_project.or(owner.flatten());
+    }
     let scoped_grant = match review_project {
         Some(project) if project != grant.project_id => {
             match worker::linked(state, install, message, project, None, false).await? {
@@ -5765,7 +5822,7 @@ pub(crate) async fn reply(
         Some(_) => grant.clone(),
         None => match &prompt {
             Some(p) if p.state == "open" && p.user == message.user => {
-                if let Some(prompt_project) = target_project(&state.pool, p.target).await?
+                if let Some(prompt_project) = *card_project
                     && prompt_project != grant.project_id
                 {
                     match worker::linked(state, install, message, prompt_project, None, false)
@@ -6039,7 +6096,7 @@ pub(crate) async fn message_context(
     if !message.in_thread {
         return Ok(None);
     }
-    let Some(prompt) = in_thread(
+    let Some((prompt, _)) = in_thread(
         &state.pool,
         install.id,
         &message.conversation,
@@ -6530,75 +6587,6 @@ fn same_click_event(detail: &Value, event_id: &str) -> bool {
             || detail["outcome"]["event"].as_str() == Some(event_id))
 }
 
-/// Whether a click that picked its own project says which. A teammate message card takes no
-/// project of its own: pressing `Got it` only marks it seen and posts nothing.
-fn announces_project(kind: &str) -> bool {
-    kind != "message"
-}
-
-/// Whether a repeat click on a card that is no longer open stays silent: `Got it` again changes
-/// nothing, so it posts no "already answered" note either.
-fn repeat_click_is_silent(kind: &str, option: &str) -> bool {
-    kind == "message" && option == "ack"
-}
-
-/// What a click on a card with no project of its own acts in.
-enum Untargeted {
-    Project(Uuid),
-    NoAccess,
-}
-
-/// The project for a click on a card with no project of its own: the member's own DM project
-/// while they can read it, else their only readable project, else the best fit for the card's
-/// words among the projects they can read, named in a reply with a link. Never asks, and never
-/// the grant's project as a silent default.
-async fn untargeted_project(
-    state: &AppState,
-    install: &Install,
-    message: &Message,
-    active: &worker::ActiveLink,
-    card_text: &str,
-    announce: bool,
-) -> AppResult<Untargeted> {
-    let readable =
-        super::project_routing::readable_candidates(state, active.actor_id, active.org_id, None)
-            .await?;
-    let chosen: Option<Uuid> =
-        sqlx::query_scalar("SELECT dm_project_id FROM chat_links WHERE id = $1")
-            .bind(active.link)
-            .fetch_optional(&state.pool)
-            .await?
-            .flatten();
-    if let Some(project) = chosen.filter(|id| readable.iter().any(|c| c.id == *id)) {
-        return Ok(Untargeted::Project(project));
-    }
-    match readable.as_slice() {
-        [] => Ok(Untargeted::NoAccess),
-        [only] => Ok(Untargeted::Project(only.id)),
-        several => {
-            let Some(best) = super::project_routing::best_fit_project(card_text, several)
-                .and_then(|idx| several.get(idx))
-            else {
-                return Ok(Untargeted::NoAccess);
-            };
-            let url = crate::system_mcp::links::project_settings(
-                state.config.origin(),
-                best.id,
-                crate::system_mcp::links::ProjectSettingsPage::Build,
-            );
-            if announce {
-                worker::say(
-                    install,
-                    message,
-                    &super::project_routing::click_project_notice(&best.name, &url),
-                )
-                .await?;
-            }
-            Ok(Untargeted::Project(best.id))
-        }
-    }
-}
-
 /// Acts on a saved button click: answers the prompt as the member who clicked. Immediately
 /// updates the card with a transient progress state (removing buttons), records the answer, and
 /// shows the settled outcome directly without waiting for `show_next`.
@@ -6627,50 +6615,40 @@ pub(crate) async fn click(
     let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
         return Ok(true);
     };
-    let target_proj = target_project(&state.pool, prompt.target).await?;
-    let project = match target_proj {
-        Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active, &lead(&prompt.detail), announces_project(&prompt.kind)).await? {
-            Untargeted::Project(project) => project,
-            Untargeted::NoAccess => {
-                if message.direct {
-                    close_and_redact_dm_prompt(
-                        state,
-                        install,
-                        &prompt,
-                        PROJECT_ACCESS_REVOKED_NOTE,
-                    )
-                    .await?;
-                }
-                worker::say(
-                    install,
-                    &message,
-                    "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
-                )
-                .await?;
-                return Ok(true);
-            }
-        },
+    let acknowledge = prompt.kind == "message" && click.option == "ack";
+    // A second physical click has a different event id. Acknowledge silently even
+    // when the original card was already settled while Slack still showed its button.
+    if prompt.state != "open" {
+        if prompt.detail.get("shown").is_none() {
+            let _ = show_prompt_outcome(state, install, prompt.id).await;
+        }
+        if !acknowledge && !same_click_event(&prompt.detail, event_id) {
+            worker::tell_private(install, &message, &already(&prompt.detail)).await?;
+        }
+        return Ok(true);
+    }
+    let grant = if prompt.kind == "overflow" {
+        // Show the same member-wide summary as render_summary.
+        worker::member_base_grant(state, &active).await?
+    } else if let Some(project) = target_project(&state.pool, &prompt).await? {
+        worker::grant_for_project(state, install, &message, &active, project).await?
+    } else {
+        // A deleted record is not an invitation to guess another project.
+        let note = "This item is no longer available.";
+        if message.direct {
+            close_and_redact_dm_prompt(state, install, &prompt, note).await?;
+        } else {
+            worker::tell(install, &message, note).await?;
+        }
+        return Ok(true);
     };
-    let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
-    else {
+    let Some(grant) = grant else {
         if message.direct && link_still_live(&state.pool, active.link).await? {
             close_and_redact_dm_prompt(state, install, &prompt, PROJECT_ACCESS_REVOKED_NOTE)
                 .await?;
         }
         return Ok(true);
     };
-    if prompt.state != "open" {
-        if prompt.detail.get("shown").is_none() {
-            let _ = show_prompt_outcome(state, install, prompt.id).await;
-        }
-        if !same_click_event(&prompt.detail, event_id)
-            && !repeat_click_is_silent(&prompt.kind, &click.option)
-        {
-            worker::tell_private(install, &message, &already(&prompt.detail)).await?;
-        }
-        return Ok(true);
-    }
     // A question that ended before it was answered carries the answer on as a follow-up.
     if ended::is_ended(state, &prompt).await? {
         let options = prompt.detail["options"]
@@ -6710,11 +6688,13 @@ pub(crate) async fn click(
         }
         return Ok(true);
     }
-    if prompt.kind == "message" && click.option == "ack" {
+    if acknowledge {
+        // messages.respond checks each message's own project and recipient under
+        // the row lock. A sender's card can contain messages from several projects.
         let mut last_id = None;
         for row in card_rows(state, install, &message).await? {
             if row.state == "open" {
-                let operation = format!("chat:{event_id}:{}", row.id);
+                let operation = format!("chat:seen:{}", row.id);
                 let _ = answer_inner(
                     state,
                     &grant,
@@ -7189,32 +7169,19 @@ pub(crate) async fn click_set(
     let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
         return Ok(true);
     };
-    let target_proj = target_project(&state.pool, target).await?;
-    let project = match target_proj {
-        Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active, &lead(&rows[0].0.detail), true).await? {
-            Untargeted::Project(project) => project,
-            Untargeted::NoAccess => {
-                if message.direct {
-                    close_and_redact_dm_set(
-                        state,
-                        install,
-                        &rows,
-                        &set_click.conversation,
-                        &set_click.message_ts,
-                        PROJECT_ACCESS_REVOKED_NOTE,
-                    )
-                    .await?;
-                }
-                worker::tell(
-                    install,
-                    &message,
-                    "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
-                )
-                .await?;
-                return Ok(true);
-            }
-        },
+    let Some(project) = target_project(&state.pool, &rows[0].0).await? else {
+        if message.direct {
+            close_and_redact_dm_set(
+                state,
+                install,
+                &rows,
+                &set_click.conversation,
+                &set_click.message_ts,
+                PROJECT_ACCESS_REVOKED_NOTE,
+            )
+            .await?;
+        }
+        return Ok(true);
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
@@ -7948,26 +7915,3 @@ pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod got_it_tests {
-    use super::*;
-
-    #[test]
-    fn got_it_on_a_teammate_message_posts_nothing_and_never_asks_a_project() {
-        // The card has no project of its own, so the click picks one silently.
-        assert!(!announces_project("message"));
-        assert!(announces_project("proposal"));
-        // A second `Got it` is silent too; other repeat clicks still say it was answered.
-        assert!(repeat_click_is_silent("message", "ack"));
-        assert!(!repeat_click_is_silent("message", "reply"));
-        assert!(!repeat_click_is_silent("proposal", "ack"));
-        // No project question text remains anywhere in the click path.
-        let source = include_str!("prompts.rs");
-        let click_path = &source[source.find("pub(crate) async fn click(").unwrap()
-            ..source.find("mod got_it_tests").unwrap()];
-        for needle in ["Which project is this for", "/hamster project <name>"] {
-            assert!(!click_path.contains(&format!("\"{needle}")), "{needle} still posted");
-        }
-    }
-}

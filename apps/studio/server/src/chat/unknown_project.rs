@@ -242,43 +242,4 @@ mod tests {
         // A name with markup characters is not taken, so it cannot reach the model's context.
         assert_eq!(named_project("the project Foo<studio>bar").as_deref(), None);
     }
-
-    /// The text between two markers of a source file.
-    fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
-        let from = source.find(start).expect("start marker");
-        let to = source[from..].find(end).expect("end marker");
-        &source[from..from + to]
-    }
-
-    #[test]
-    fn nothing_about_the_project_is_posted_privately() {
-        // A private ("Only visible to you") post leaves the others in the channel looking at a
-        // message with no reply. The project path posts in the thread only.
-        let worker = include_str!("worker.rs");
-        let routing = between(
-            worker,
-            "RouteOutcome::ChannelAccessDenied =>",
-            "let Some(grant) = grant_for_project",
-        );
-        let prompts = include_str!("prompts.rs");
-        let untargeted = between(
-            prompts,
-            "async fn untargeted_project(",
-            "/// Acts on a saved button click",
-        );
-        let click = between(
-            prompts,
-            "None => match untargeted_project(",
-            "let Some(grant) = worker::grant_for_project",
-        );
-        for (name, text) in [("routing", routing), ("untargeted", untargeted), ("click", click)] {
-            for private in ["tell(", "tell_private(", "post_private("] {
-                assert!(
-                    !text.contains(private),
-                    "{name} posts privately with {private}"
-                );
-            }
-        }
-        assert!(untargeted.contains("worker::say("));
-    }
 }
