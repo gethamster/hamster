@@ -168,6 +168,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
     for required in [
         "workspace_setup_help",
         "connect Slack, connect Claude Code, Codex, Cursor or Antigravity, invite teammates",
+        "It is OpenTelemetry, never an SDK. Never ask for, repeat or store a token.",
         "tell the member right away to connect GitHub in Settings → Personal → Source",
         "awaits acceptance in Hamster",
     ] {

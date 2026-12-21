@@ -21,7 +21,25 @@ import { GitHubIntake } from './GitHubIntake';
 import { SignalsHandoff } from './SignalsHandoff';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
-type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string };
+type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string; envLines?: string[] };
+const fallbackEnvLines = (endpoint: string, grpc: string) => [
+  `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint} (\`${grpc}\` for gRPC)`,
+  'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
+  'OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>',
+  'OTEL_SERVICE_NAME=<your app>',
+];
+function configurationFromGuide(lines: string[], token: string, protocol: string, endpoint: string, grpc: string, service: string) {
+  return lines.map(line => {
+    let value = line.replaceAll('<your token>', token).replaceAll('<your app>', service);
+    if (protocol === 'grpc') {
+      if (value.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT=')) value = `OTEL_EXPORTER_OTLP_ENDPOINT=${grpc}`;
+      if (value.startsWith('OTEL_EXPORTER_OTLP_PROTOCOL=')) value = 'OTEL_EXPORTER_OTLP_PROTOCOL=grpc';
+    } else if (value.startsWith('OTEL_EXPORTER_OTLP_ENDPOINT=')) {
+      value = `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}`;
+    }
+    return value;
+  }).join('\n');
+}
 /** `canManageAccess`: the member may add and revoke application credentials; any member of the project reads them. */
 export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId: string; projectId: string; canManageAccess: boolean }) {
   const { session } = useAuth();
@@ -79,7 +97,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     try { await runAction(work, { toastId, onFormError: message => { if (current === generation.current) setFormError(message); }, onUncertain: message => { if (current === generation.current) setUncertain(message); } }); }
     finally { if (current === generation.current) setBusy(false); }
   }
-  const snippet = issued.current && token ? `OTEL_EXPORTER_OTLP_ENDPOINT=${protocol === 'grpc' ? issued.current.grpc_endpoint : issued.current.endpoint}\nOTEL_EXPORTER_OTLP_PROTOCOL=${protocol}\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20${token}\nOTEL_SERVICE_NAME=${name || 'my-application'}` : '';
+  const envLines = (data ?? issued.current)?.envLines ?? ((data ?? issued.current) ? fallbackEnvLines((data ?? issued.current)!.endpoint, (data ?? issued.current)!.grpc_endpoint) : []);
+  const snippet = issued.current && token ? configurationFromGuide(issued.current.envLines ?? fallbackEnvLines(issued.current.endpoint, issued.current.grpc_endpoint), token, protocol, issued.current.endpoint, issued.current.grpc_endpoint, name || 'my-application') : '';
   const items = data ? [...data.items, ...data.confirmed] : [];
   const setupEndpoints = data ?? (token ? issued.current : null);
   const setupState = token ? 'configuration' : adding ? 'adding' : items.length ? 'listed' : 'first';
@@ -100,6 +119,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         <div className={formClass}>
           <Choice label="Protocol" items={[{id:"http/protobuf",name:"OTLP HTTP"},{id:"grpc",name:"OTLP gRPC"}]} value={protocol} onValueChange={setProtocol} />
           <SettingsRow label="OTLP endpoint" control={<CopyValue value={protocol === "grpc" ? setupEndpoints.grpc_endpoint : setupEndpoints.endpoint} label="OTLP endpoint" toastId="telemetry:copy-endpoint" />} />
+          {envLines.length > 0 && <pre className="overflow-x-auto rounded-lg border p-3 text-xs">{envLines.join('\n')}</pre>}
         </div>
       </EvidenceDisclosure>}
     {data && adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {

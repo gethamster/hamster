@@ -2,7 +2,7 @@
 //!
 //! Returns verified clickable Hamster Settings links and concise setup steps for
 //! common workspace configuration topics (Slack, local coding agents / MCP,
-//! invitations and project access, models, webhooks, and Source) using the
+//! invitations and project access, models, webhooks, Source, and telemetry) using the
 //! instance's real validated origin and the caller's actual permissions.
 use crate::{
     AppState,
@@ -46,6 +46,7 @@ enum Topic {
     Models,
     Webhooks,
     Source,
+    Telemetry,
 }
 
 const AVAILABLE_TOPICS: &[&str] = &[
@@ -62,6 +63,7 @@ const AVAILABLE_TOPICS: &[&str] = &[
     "models",
     "webhooks",
     "source",
+    "telemetry",
 ];
 
 fn normalize_topic(raw: &str) -> String {
@@ -89,6 +91,7 @@ fn parse_topic(raw: Option<&str>) -> (Topic, Option<String>) {
         "models" | "model" | "inference" | "providers" | "provider" | "llm" => Topic::Models,
         "webhooks" | "webhook" | "notifications" | "alerts" => Topic::Webhooks,
         "source" | "github" | "git" | "repositories" | "repos" | "repo" => Topic::Source,
+        "telemetry" | "otel" | "opentelemetry" | "signals" | "error_telemetry" => Topic::Telemetry,
         _ => return (Topic::Overview, Some(raw.to_owned())),
     };
     (topic, None)
@@ -101,7 +104,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let input: Input = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
-            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, or source)."
+            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry)."
                 .into(),
         )
     })?;
@@ -130,6 +133,10 @@ pub async fn execute(
             .unwrap_or(can_manage_org),
         None => can_manage_org,
     };
+    let (topic, _) = parse_topic(input.topic.as_deref());
+    if topic == Topic::Telemetry {
+        return telemetry_help(state, context).await;
+    }
     build_help(
         state.config.origin(),
         context.project_id,
@@ -139,6 +146,29 @@ pub async fn execute(
             can_manage_project_access,
         },
     )
+}
+
+async fn telemetry_help(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
+    let Some(project) = context.project_id else {
+        // A channel with no project keeps the existing setup-help behaviour: no new picker.
+        return Ok(json!({
+            "topic": "telemetry",
+            "title": "Set up error telemetry",
+            "availableTopics": AVAILABLE_TOPICS,
+            "note": "Open a project, then ask again. Hamster takes standard OpenTelemetry (OTLP); you need no special library. Never ask for, repeat or store a token.",
+        }));
+    };
+    let mut guide = crate::telemetry::setup_guide(
+        state,
+        context.actor_id,
+        &context.audience,
+        context.organization_id,
+        project,
+    )
+    .await?;
+    guide["topic"] = json!("telemetry");
+    guide["availableTopics"] = json!(AVAILABLE_TOPICS);
+    Ok(guide)
 }
 
 pub(crate) fn build_help(
@@ -161,6 +191,11 @@ pub(crate) fn build_help(
         Topic::Models => models_help(origin),
         Topic::Webhooks => webhooks_help(origin),
         Topic::Source => source_help(origin, project_id, perms),
+        Topic::Telemetry => json!({
+            "topic": "telemetry",
+            "title": "Set up error telemetry",
+            "note": "Call workspace_setup_help with topic telemetry from a project conversation.",
+        }),
     };
     if let Some(requested) = unknown_topic {
         payload["requestedTopic"] = json!(requested);
@@ -240,6 +275,16 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
         "requiresOrgAdmin": false,
         "memberCanConfigure": true,
     }));
+    if let Some(project) = project_id {
+        topics.push(json!({
+            "topic": "telemetry",
+            "title": "Set up error telemetry",
+            "studioUrl": links::project_settings(origin, project, ProjectSettingsPage::Telemetry),
+            "summary": "Send application errors with standard OpenTelemetry. Hamster needs no special library.",
+            "requiresOrgAdmin": false,
+            "memberCanConfigure": perms.can_manage_project_access,
+        }));
+    }
     json!({
         "topic": "overview",
         "title": format!("{PRODUCT_NAME} workspace setup"),
@@ -668,7 +713,7 @@ mod tests {
             overview["studioUrl"],
             "https://noodler.tryhamster.dev/#settings"
         );
-        assert_eq!(overview["topics"].as_array().map(Vec::len), Some(6));
+        assert_eq!(overview["topics"].as_array().map(Vec::len), Some(7));
         assert!(overview.get("requestedTopic").is_none());
 
         let unknown = build_help(ORIGIN, Some(project), Some("billing"), perms).unwrap();
@@ -897,6 +942,37 @@ mod tests {
                 "rendered Slack mrkdwn duplicated a Settings path: {step}"
             );
         }
+    }
+
+    #[test]
+    fn telemetry_aliases_select_the_telemetry_topic() {
+        for alias in [
+            "telemetry",
+            "otel",
+            "opentelemetry",
+            "signals",
+            "error_telemetry",
+            "error-telemetry",
+        ] {
+            let (topic, unknown) = parse_topic(Some(alias));
+            assert_eq!(topic, Topic::Telemetry, "{alias}");
+            assert!(unknown.is_none(), "{alias}");
+        }
+        let overview = build_help(
+            ORIGIN,
+            Some(Uuid::new_v4()),
+            Some("telemetry"),
+            MemberPermissions::default(),
+        )
+        .unwrap();
+        assert_eq!(overview["topic"], "telemetry");
+        assert!(
+            overview["availableTopics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|topic| topic == "telemetry")
+        );
     }
 
     #[test]

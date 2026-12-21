@@ -8,7 +8,12 @@ await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
 const credential = { id: 'credential-1', name: 'web', scope: 'product', environment: 'development' };
-const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test' };
+const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test', envLines: [
+  'OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.test (`https://otel-grpc.example.test` for gRPC)',
+  'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
+  'OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>',
+  'OTEL_SERVICE_NAME=<your app>',
+] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
 async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }) {
@@ -40,6 +45,7 @@ try {
     assert.equal(await protocol.isVisible(), false, 'Existing applications start with setup details collapsed');
     await setup.click();
     await listed.telemetry.getByText(endpoints.endpoint, { exact: true }).waitFor();
+    await listed.telemetry.getByText('OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>', { exact: false }).waitFor();
     const inset = await protocol.evaluate(element => element.closest('[data-slot=settings-row], .settings-field').getBoundingClientRect().right - element.getBoundingClientRect().right);
     assert.ok(Math.abs(inset - 16) < 1, `Protocol ends at the card inset: ${inset}`);
     await listed.page.setViewportSize({ width: 390, height: 1000 });
