@@ -336,6 +336,67 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn review_refuses_a_trusted_scope_run_without_a_verdict_on_both_replay_paths()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let workspace = tempfile::tempdir()?;
+        let head = "c".repeat(40);
+        let pin = "a".repeat(64);
+        let environment = json!({
+            "workingDirectory":workspace.path(),"verdictTrusted":true,
+            "verdictScope":pin,"verdictStoreSha256":"b".repeat(64)
+        });
+        let status = json!({
+            "verdictMode":"enforce",
+            "scopeBinding":{"scope":{"path":"task.md","contentSha256":pin},
+                "verdictContract":{"project":"shop","source":"chief_request"}},
+            "validationRuns":[{"operationId":format!("scope-freeze:{pin}"),
+                "command":["/sandbox/.system-agent/bin/oss-verdict","freeze","--contract","/sandbox/knowledge/task.md"],
+                "exitCode":0,"environment":environment}]
+        });
+        let input = scope::command(&status, &[], Some("verdict-refresh:saved".into()))?;
+        for verdict_payload in [None, Some(json!({"verdicts":[],"reports":[]}))] {
+            let record = Record {
+                operation_id: input.operation_id.clone(),
+                command: input.command.clone(),
+                exit_code: Some(0),
+                missing_toolchain: None,
+                revisions: BTreeMap::from([(
+                    workspace.path().display().to_string(),
+                    Revision {
+                        commit: head.clone(),
+                        tree: "d".repeat(40),
+                        dirty: false,
+                    },
+                )]),
+                environment: environment.clone(),
+                verdict_payload,
+                output_tail: "recorded".into(),
+                started_at: 1,
+                finished_at: 2,
+            };
+            store(root.path(), &record)?;
+            let path = record_path(root.path(), &input.operation_id);
+            let saved = std::fs::read(&path)?;
+            let replay = replay_record(root.path(), &input, &head);
+            let cached = run_with_scope(
+                root.path(),
+                workspace.path(),
+                SANDBOX_PATH,
+                &[],
+                &input,
+                Some(&status),
+            )
+            .await;
+            // Even a failed execution would replace the stored result.
+            assert_eq!(std::fs::read(path)?, saved);
+            assert!(replay.is_err(), "review replay accepted an empty judgment");
+            assert!(cached.is_err(), "cached run accepted an empty judgment");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn review_preparation_detaches_without_moving_the_branch_or_discarding_changes() {
         let repo = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {

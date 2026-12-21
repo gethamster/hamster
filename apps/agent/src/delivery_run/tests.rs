@@ -24,6 +24,7 @@ struct Fake {
     verdict_mode: Option<&'static str>,
     scope_contract: bool,
     recorded_scope: Option<Value>,
+    stale_scope_result: bool,
     offered: Vec<Repository>,
     /// The repositories Studio's decision model chooses; none means it did not decide.
     decided: Option<Vec<&'static str>>,
@@ -379,6 +380,10 @@ impl Effects for Fake {
             result["operationId"] = json!(run.operation_id);
         }
         Ok(result)
+    }
+
+    fn scope_current(&self, _record: &Value) -> bool {
+        !self.stale_scope_result
     }
 
     async fn publishable(&self, _runs: &[String]) -> anyhow::Result<()> {
@@ -5190,6 +5195,36 @@ async fn repair_refuses_an_accept_when_cli_and_stored_obligations_disagree() {
         let mut record = task_record(0, "before");
         record["verdictPayload"]["verdicts"][0]["obligations"][1][key] = value;
         assert_untrusted_task(record, key).await;
+    }
+}
+
+#[tokio::test]
+async fn repair_requires_the_stored_attempt_to_match_the_cli_runner() {
+    for code in [0, 1] {
+        let mut record = task_record(code, "before");
+        let report = &mut record["verdictPayload"]["reports"][0];
+        report["verdict"]["attempt_id"] = json!("att-old");
+        for evidence in report["evidence"].as_array_mut().unwrap() {
+            evidence["attempt_id"] = json!("att-old");
+        }
+        assert_untrusted_task(record, "evidence from another attempt").await;
+    }
+}
+
+#[tokio::test]
+async fn repair_never_completes_or_steers_from_a_stale_checkout_result() {
+    for code in [0, 1] {
+        let fake = Fake {
+            stale_scope_result: true,
+            ..repair_fixture("enforce", 2)
+        };
+        queue_turn(&fake, task_record(code, "before"));
+        queue_turn(&fake, task_record(0, "after"));
+        let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+        assert_eq!(result["state"], "failed", "{code}: {result}");
+        assert_eq!(fake.count("validate:repair:scope:"), 1, "{code}");
+        assert_eq!(fake.count("steer:"), 0, "{code}");
+        assert_eq!(fake.count("submit:") + fake.count("complete:"), 0, "{code}");
     }
 }
 
