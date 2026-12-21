@@ -1173,7 +1173,10 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     // Continuing without the repository is offered first; an unknown cause blames no host.
     assert_eq!(result["options"][0], "Continue without it (recommended)");
     assert!(
-        !result["context"].as_str().unwrap().contains("administrator"),
+        !result["context"]
+            .as_str()
+            .unwrap()
+            .contains("administrator"),
         "{result}"
     );
 
@@ -4974,7 +4977,10 @@ fn a_checkout_question_ends_gits_text_before_the_fix() {
     let bare = context("fatal: Remote branch release not found in upstream origin");
     assert!(bare.contains("upstream origin. "), "{bare}");
     let stopped = context("fatal: repository not found.");
-    assert!(stopped.contains("not found. ") && !stopped.contains(".."), "{stopped}");
+    assert!(
+        stopped.contains("not found. ") && !stopped.contains(".."),
+        "{stopped}"
+    );
     let long = context(&"x".repeat(2000));
     assert!(long.chars().count() <= 600, "{}", long.len());
 }
