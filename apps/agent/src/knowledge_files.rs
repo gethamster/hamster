@@ -173,6 +173,19 @@ fn sandbox_id(sandbox: &dyn RuntimeSandboxSession) -> String {
         _ => sandbox.id().to_owned(),
     }
 }
+/// The state file makes a restored draft visible only after all its files are in place.
+async fn restore_copy(sandbox: &dyn RuntimeSandboxSession, copy: &Copy) -> anyhow::Result<()> {
+    crate::knowledge_io::write_all(
+        sandbox,
+        copy.files
+            .iter()
+            .map(|file| Ok((file_path(&file.path)?, file.content.clone())))
+            .collect::<anyhow::Result<Vec<_>>>()?,
+    )
+    .await?;
+    save(sandbox, copy).await
+}
+
 async fn save(sandbox: &dyn RuntimeSandboxSession, copy: &Copy) -> anyhow::Result<()> {
     let state = serde_json::to_string(copy)?;
     let saved = draft_checkpoint(state.as_bytes());
@@ -657,16 +670,8 @@ pub async fn execute(
             if let Some(removed) = restored.get("removed") {
                 copy.removed = serde_json::from_value(removed.clone())?;
             }
-            crate::knowledge_io::write_all(
-                sandbox.as_ref(),
-                copy.files
-                    .iter()
-                    .map(|file| Ok((file_path(&file.path)?, file.content.clone())))
-                    .collect::<anyhow::Result<Vec<_>>>()?,
-            )
-            .await?;
         }
-        save(sandbox.as_ref(), &copy).await?;
+        restore_copy(sandbox.as_ref(), &copy).await?;
         copy
     };
     if !suspending_thread {
@@ -1596,8 +1601,11 @@ mod tests {
     }
 
     use super::*;
-    #[test]
-    fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
+    static SAVE_TEST: Mutex<()> = Mutex::const_new(());
+
+    #[tokio::test]
+    async fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
+        let _guard = SAVE_TEST.lock().await;
         // No copy saved yet: a woken generation names none, and Studio records the
         // one its thread holds.
         assert_eq!(saved_checkpoint(), None);
@@ -1712,6 +1720,191 @@ mod tests {
             "/workspace/knowledge/drafts/decisions/review.md"
         );
     }
+
+    #[derive(Default)]
+    struct MemorySandbox {
+        files: std::sync::Mutex<BTreeMap<String, bytes::Bytes>>,
+        in_flight: std::sync::atomic::AtomicUsize,
+        peak: std::sync::atomic::AtomicUsize,
+        failed_path: std::sync::Mutex<Option<String>>,
+    }
+
+    struct InFlight<'a>(&'a std::sync::atomic::AtomicUsize);
+    impl Drop for InFlight<'_> {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl MemorySandbox {
+        async fn call(&self) {
+            use std::sync::atomic::Ordering::SeqCst;
+            let now = self.in_flight.fetch_add(1, SeqCst) + 1;
+            let _in_flight = InFlight(&self.in_flight);
+            self.peak.fetch_max(now, SeqCst);
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+
+        fn contains(&self, path: &str) -> bool {
+            self.files.lock().unwrap().contains_key(path)
+        }
+    }
+
+    impl adam::SandboxSession for MemorySandbox {
+        fn id(&self) -> &str {
+            "memory-sandbox"
+        }
+        fn resolve_path(&self, path: &str) -> String {
+            path.into()
+        }
+        fn read_binary_file(
+            &self,
+            path: &str,
+        ) -> adam::BoxFuture<'_, Result<Option<bytes::Bytes>, adam::BoxError>> {
+            let value = self.files.lock().unwrap().get(path).cloned();
+            Box::pin(async move {
+                self.call().await;
+                Ok(value)
+            })
+        }
+        fn write_text_file(
+            &self,
+            path: &str,
+            text: String,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            let path = path.to_owned();
+            Box::pin(async move {
+                self.call().await;
+                if self.failed_path.lock().unwrap().as_deref() == Some(&path) {
+                    return Err("the sandbox refused the write".into());
+                }
+                self.files.lock().unwrap().insert(path, text.into());
+                Ok(())
+            })
+        }
+        fn remove_path(
+            &self,
+            options: adam::sandbox::SandboxRemovePathOptions,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            self.files
+                .lock()
+                .unwrap()
+                .retain(|path, _| !path.starts_with(&options.path));
+            Box::pin(async { Ok(()) })
+        }
+        fn run(
+            &self,
+            _: adam::SandboxRunOptions,
+        ) -> adam::BoxFuture<'_, Result<adam::SandboxCommandResult, adam::BoxError>> {
+            unimplemented!()
+        }
+        fn spawn(
+            &self,
+            _: adam::SandboxRunOptions,
+        ) -> adam::BoxFuture<'_, Result<Box<dyn adam::SandboxProcess>, adam::BoxError>> {
+            unimplemented!()
+        }
+        fn read_file(
+            &self,
+            _: &str,
+        ) -> adam::BoxFuture<
+            '_,
+            Result<
+                Option<futures::stream::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>>,
+                adam::BoxError,
+            >,
+        > {
+            unimplemented!()
+        }
+        fn read_text_file(
+            &self,
+            _: adam::sandbox::SandboxReadTextFileOptions,
+        ) -> adam::BoxFuture<'_, Result<Option<String>, adam::BoxError>> {
+            unimplemented!()
+        }
+        fn write_file(
+            &self,
+            _: &str,
+            _: futures::stream::BoxStream<'static, Result<bytes::Bytes, adam::BoxError>>,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+        fn write_binary_file(
+            &self,
+            _: &str,
+            _: bytes::Bytes,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+        fn set_network_policy(
+            &self,
+            _: adam::SandboxNetworkPolicy,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+    }
+
+    impl RuntimeSandboxSession for MemorySandbox {
+        fn delete(
+            &self,
+            _: adam::sandbox::SandboxDeleteOptions,
+        ) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+        fn stop(&self) -> adam::BoxFuture<'_, Result<(), adam::BoxError>> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_draft_restore_leaves_no_state_and_a_retry_rewrites_every_file() {
+        let _guard = SAVE_TEST.lock().await;
+        let sandbox = MemorySandbox::default();
+        let copy = Copy {
+            project: "project".into(),
+            session: "session".into(),
+            revision: None,
+            files: (0..40)
+                .map(|n| File {
+                    id: uuid::Uuid::new_v4(),
+                    path: format!("notes/{n:03}.md"),
+                    content: n.to_string(),
+                })
+                .collect(),
+            removed: vec![],
+            checkpoint: None,
+            layout: 3,
+        };
+        let paths: Vec<_> = copy
+            .files
+            .iter()
+            .map(|file| file_path(&file.path).unwrap())
+            .collect();
+        *sandbox.failed_path.lock().unwrap() = Some(paths[17].clone());
+        assert!(restore_copy(&sandbox, &copy).await.is_err());
+        assert!(!sandbox.contains(STATE));
+        assert!(!sandbox.contains(&paths[17]));
+        assert!(sandbox.contains(&paths[0]));
+        sandbox.files.lock().unwrap().remove(&paths[0]);
+        *sandbox.failed_path.lock().unwrap() = None;
+        restore_copy(&sandbox, &copy).await.unwrap();
+        assert_eq!(
+            sandbox.files.lock().unwrap().get(STATE).unwrap().as_ref(),
+            serde_json::to_vec(&copy).unwrap()
+        );
+        let read = crate::knowledge_io::read_all(&sandbox, paths)
+            .await
+            .unwrap();
+        for (value, file) in read.into_iter().zip(&copy.files) {
+            assert_eq!(value.unwrap().as_ref(), file.content.as_bytes());
+        }
+        let peak = sandbox.peak.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            (2..=crate::knowledge_io::CONCURRENCY).contains(&peak),
+            "{peak}"
+        );
+        *SAVED.lock().unwrap() = None;
+    }
 }
 
 /// Read the same grouped decision overview available to external MCP clients.
@@ -1727,6 +1920,20 @@ pub struct DecisionOverview {
     pub offset: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
+    /// summary (the default: one line per item) or full (complete items with bodies, and
+    /// every recent decision including rejected ones).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<DecisionDetail>,
+    /// A few words; only items whose title, path, question or body holds every word are kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum DecisionDetail {
+    Summary,
+    Full,
 }
 
 /// Read recorded feature context without starting or steering work.
