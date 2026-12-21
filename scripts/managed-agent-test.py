@@ -120,6 +120,15 @@ class VerdictInput(unittest.TestCase):
         self.assertEqual(found['identity']['files']['oss-verdict'], hashlib.sha256(ELF).hexdigest())
         self.assertRegex(found['identity']['receipt_sha256'], '^[a-f0-9]{64}$')
 
+    def test_arm_cross_build_admits_only_target_verdict_on_x86(self):
+        arm = ELF[:18] + struct.pack('<H', 183) + ELF[20:]
+        supplied(self.root, platform='linux/arm64', binary=arm)
+        (self.root / 'oss-verdict/artifacts/oss-verdict').write_bytes(arm)
+        found = managed.verdict(self.root, 'aarch64-unknown-linux-gnu')
+        self.assertEqual(found['identity']['files']['oss-verdict'], hashlib.sha256(arm).hexdigest())
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
+            managed.verdict(supplied(Path(directory)), 'aarch64-unknown-linux-gnu')
+
     def test_another_platform_a_failed_build_a_failed_check_and_changed_bytes_are_refused(self):
         for case in ({'platform': 'linux/arm64'}, {'state': 'failed'}, {'passed': False}, {'binary': ELF + b'x'}):
             with self.subTest(case), tempfile.TemporaryDirectory() as directory:
