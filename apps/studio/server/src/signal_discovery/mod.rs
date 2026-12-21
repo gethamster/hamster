@@ -100,8 +100,16 @@ pub(crate) async fn suggestions_for(
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
     let jobs = sqlx::query_as::<_, Job>(&format!(
-        "{SUGGESTION} WHERE org_id=$1 AND project_id=$2 AND kind<>'incident'
-         ORDER BY created_at DESC,id DESC LIMIT 100"
+        "WITH recent AS (
+            {SUGGESTION} WHERE org_id=$1 AND project_id=$2 AND kind<>'incident'
+            ORDER BY created_at DESC,id DESC LIMIT 100
+         ), suggested AS (
+            {SUGGESTION} WHERE org_id=$1 AND project_id=$2 AND kind<>'incident' AND state='suggested'
+            ORDER BY created_at DESC,id DESC LIMIT 100
+         )
+         SELECT * FROM recent UNION ALL
+         SELECT * FROM suggested WHERE NOT EXISTS (SELECT 1 FROM recent WHERE recent.id=suggested.id)
+         ORDER BY created_at DESC,id DESC"
     ))
     .bind(org)
     .bind(project)

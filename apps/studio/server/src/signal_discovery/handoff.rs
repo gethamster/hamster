@@ -86,7 +86,8 @@ pub(super) async fn worker_may_run(
 }
 
 /// Why a hand-off cannot run now, by the first checks of each worker pass: its connection
-/// still reaches the project, and Signals answers the project's event head. A member's
+/// still reaches the project, and Signals can read from the saved cursor (or return the
+/// head before enrollment). A missing saved event is reported separately. A member's
 /// hand-off whose member lost the access it needs says so, even while its connection still
 /// works; when that cannot be read, the connection is checked as before. A slow or failed read
 /// means it is not running; it never fails the page.
@@ -108,13 +109,14 @@ async fn stopped(
     {
         return Some("connection");
     }
-    let head = async {
+    let feed = async {
         let (tenant, backend) = worker::project_binding(state, org, project).await?;
         let client = Clients::configured(org)?.within_signals_project(project);
-        worker::event_head(&client, (&tenant, &backend)).await
+        worker::check_feed(state, &client, (&tenant, &backend), project, grant).await
     };
-    match tokio::time::timeout(SIGNALS_READ, head).await {
-        Ok(Ok(_)) => None,
+    match tokio::time::timeout(SIGNALS_READ, feed).await {
+        Ok(Ok(true)) => None,
+        Ok(Ok(false)) => Some("cursor"),
         _ => Some("signals"),
     }
 }

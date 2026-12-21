@@ -99,7 +99,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const view = tabOf(route.view);
   const stacked = useStackedPanes();
   const [range, setRange] = useState("1");
-  const [times, setTimes] = useState(() => signalWindow(1));
+  const [detailTimes, setDetailTimes] = useState(() => signalWindow(1));
   const [scope, setScope] = useState("");
   const [environment, setEnvironment] = useState("");
   const [service, setService] = useState("");
@@ -123,16 +123,20 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const query = useSignalSearch(rawQuery);
   const serviceQuery = useSignalSearch(service);
   const filtering = rawQuery !== query || service !== serviceQuery;
-  const selectedWindow: SignalWindow = { ...times, scope, environment };
-  const listQuery = { ...selectedWindow, service: serviceQuery.trim(), q: query.trim() };
+  const hours = Number(range);
+  const selectedWindow: SignalWindow = { ...detailTimes, scope, environment };
+  const listQuery = { scope, environment, service: serviceQuery.trim(), q: query.trim() };
+  const showAll = () => true;
   const traces = useSignalPages<TraceSummary>(configured && view === "traces" && !filtering
-    ? signalQuery(`${base}/traces`, { ...listQuery, status: statuses.traces, min_duration_ms: duration }) : null);
-  const metrics = useSignalPages<MetricDescriptor>(configured && view === "metrics" && !filtering ? signalQuery(`${base}/metrics`, listQuery) : null);
-  const errors = useSignalPages<SignalError>(configured && view === "errors" && !filtering
-    ? signalQuery(`${base}/errors`, { ...selectedWindow, service: serviceQuery.trim() }) : null);
+    ? signalQuery(`${base}/traces`, { ...listQuery, status: statuses.traces, min_duration_ms: duration }) : null, "items", hours, showAll);
+  const metrics = useSignalPages<MetricDescriptor>(configured && view === "metrics" && !filtering
+    ? signalQuery(`${base}/metrics`, listQuery) : null, "items", hours, showAll);
   const errorSearch = query.trim().toLocaleLowerCase();
-  const visibleErrors = errors.items.filter(item => !errorSearch || [item.message, item.component, item.error_code, item.operation]
-    .join(" ").toLocaleLowerCase().includes(errorSearch));
+  const matchesError = (item: SignalError) => !errorSearch || [item.message, item.component, item.error_code, item.operation]
+    .join(" ").toLocaleLowerCase().includes(errorSearch);
+  const errors = useSignalPages<SignalError>(configured && view === "errors" && !filtering
+    ? signalQuery(`${base}/errors`, { scope, environment, service: serviceQuery.trim() }) : null, "items", hours, matchesError);
+  const visibleErrors = errors.items.filter(matchesError);
   const incidents = useSignalRead<{ items: SignalRecord[] }>(configured && view === "incidents" ? `${base}?view=incidents` : null, 10000);
   const incidentItems = incidents.data?.items ?? [];
   const incidentSearch = rawQuery.trim().toLocaleLowerCase();
@@ -214,6 +218,11 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
     : view === "metrics" && metrics.data && !metrics.items.length ? "No matching metrics."
       : view === "incidents" && incidents.data && !visibleIncidents.length ? "No matching incidents."
         : view === "errors" && errors.data && !visibleErrors.length ? "No matching errors." : undefined);
+  const moreWithoutRows = (view === "traces" && traces.hasMore && !traceItems.length)
+    || (view === "metrics" && metrics.hasMore && !metrics.items.length)
+    || (view === "errors" && errors.hasMore && !visibleErrors.length);
+  const paged = view === "traces" ? traces : view === "metrics" ? metrics : view === "errors" ? errors : null;
+  const checkingMore = !!paged?.checkingMore;
   const filters = [
     { ariaLabel: "Telemetry source", value: scope, options: [{ value: "", label: "All sources" }, ...sourceOptions.map(value => ({ value, label: signalLabel(value) }))], onChange: setScope },
     { ariaLabel: "Environment", value: environment, options: [{ value: "", label: "All environments" }, ...environmentOptions.map(value => ({ value, label: value }))], onChange: setEnvironment },
@@ -223,7 +232,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
     }] : []),
     ...(view === "traces" ? [{ ariaLabel: "Minimum duration", value: duration, options: durationOptions, onChange: setDuration }] : []),
   ];
-  const metricWindow = route.start && route.end ? windowForDetail : selectedWindow;
+  const fixedWindow = !!(route.start && route.end);
 
   return <ReorderablePanels hidden={!active} scope={`signals:${orgId}`} className="signals-panels">
     <Panel id="list" label="Signals" surface="page" fill contentWidth="wide" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
@@ -236,7 +245,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
                 value={rawQuery} onChange={value => setQueries(previous => ({ ...previous, [view]: value }))} inputProps={{ maxLength: 256 }} />}
               pickers={[
                 ...(view !== "incidents" ? [{ ariaLabel: "Time range", value: range, options: ranges, onChange: (value: string) => {
-                  setRange(value); setTimes(signalWindow(Number(value)));
+                  setRange(value); setDetailTimes(signalWindow(Number(value)));
                 } }] : []),
                 ...filters,
               ]}
@@ -245,15 +254,15 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
         }}>
           {view === "alerts" ? accessible && project ? <Alerts projectId={project} initial={alertDraft}
             onCreated={() => setAlertDraft(undefined)} onOpenAgents={() => { navigateUrl(hashUrl("settings/agents")); }}
-            showDestinations={false} showHeading={false} actionTarget={alertActionTarget} /> : <EmptyList message={unconfigured} /> : <SignalResults {...list} empty={empty}>
+            showDestinations={false} showHeading={false} actionTarget={alertActionTarget} /> : <EmptyList message={unconfigured} /> : <SignalResults {...list} loading={list.loading || checkingMore} empty={moreWithoutRows ? undefined : empty}>
             {view === "traces" && traceItems.length > 0 && <SignalTraces items={traceItems} selected={route.signal} onOpen={trace =>
-              navigate("traces", trace.trace_id, { ...traceWindow(trace.timestamp, times), scope: trace.scope, environment: trace.environment, span: traceSpanKey(trace) })} />}
+              navigate("traces", trace.trace_id, { ...traceWindow(trace.timestamp, signalWindow(hours)), scope: trace.scope, environment: trace.environment, span: traceSpanKey(trace) })} />}
             {view === "metrics" && metrics.items.length > 0 && <SignalMetrics items={metrics.items} selected={route.signal} onOpen={item => navigate("metrics", metricKey(item))} />}
             {view === "errors" && visibleErrors.length > 0 && <SignalErrors items={visibleErrors} selected={route.signal} onOpen={item => navigate("errors", item.event_id)} />}
             {view === "incidents" && visibleIncidents.length > 0 && <SignalList items={visibleIncidents} view="incidents" selected={route.signal} onOpen={id => navigate("incidents", id)} />}
-            {view === "traces" && <SignalMore {...traces} />}
-            {view === "metrics" && <SignalMore {...metrics} />}
-            {view === "errors" && <SignalMore {...errors} />}
+            {view === "traces" && !checkingMore && <SignalMore {...traces} />}
+            {view === "metrics" && !checkingMore && <SignalMore {...metrics} />}
+            {view === "errors" && !checkingMore && <SignalMore {...errors} />}
           </SignalResults>}
       </ListPanel>
     </Panel>
@@ -274,8 +283,10 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
           }} />
           : configured && selectedError ? <SignalErrorDetail item={selectedError} project={project} onClose={close}
             onCreateAlert={input => { setAlertDraft(input); navigate("alerts"); }} />
-          : configured && view === "errors" && route.signal && errors.loading ? <UnavailableDetail close={close} loading />
-          : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={metricWindow}
+          : configured && view === "errors" && route.signal ? <UnavailableDetail close={close}
+            loading={errors.loading || errors.checkingMore || filtering} message={errors.error || undefined} retry={errors.refresh}
+            empty={errors.data ? "Error not in these results." : undefined} showList={stacked} />
+          : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={windowForDetail} hours={fixedWindow ? undefined : hours}
             service={route.service ?? serviceQuery.trim()} initialFilters={route} onClose={close} onInvestigate={input => void investigate(input)} />
             : configured && record ? <RecordDetail key={`${route.view}:${route.signal}`} base={base} project={project} route={route} item={selectedIncident} close={close}
               onChanged={async after => incidents.refreshAfter(after)} onInvestigate={input => void investigate(input)} onTrace={openHistoricalTrace} onIncident={id => navigate("incidents", id)} />
@@ -284,12 +295,13 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   </ReorderablePanels>;
 }
 
-function UnavailableDetail({ message, close, loading = false, retry = () => {} }: {
-  message?: string; close: () => void; loading?: boolean; retry?: () => void;
+function UnavailableDetail({ message, close, loading = false, retry = () => {}, empty, showList }: {
+  message?: string; close: () => void; loading?: boolean; retry?: () => void; empty?: string; showList?: boolean;
 }) {
   return <>
     <div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close signal" onClick={close}><X size={16} /></Button></div>
-    <SignalResults loading={loading} error={message ?? ""} refresh={retry} />
+    <SignalResults loading={loading} error={message ?? ""} refresh={retry} empty={empty}
+      emptyAction={showList ? { label: "Show list", onClick: close } : undefined} />
   </>;
 }
 

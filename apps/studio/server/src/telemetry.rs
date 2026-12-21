@@ -8,7 +8,7 @@ use crate::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, Query, State},
+    extract::{DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -78,7 +78,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/telemetry/incidents/{incident}/close",
             post(close_incident),
         )
-        .route("/otlp/v1/{signal}", post(ingest))
+        .route(
+            "/otlp/v1/{signal}",
+            post(ingest).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
 }
 pub(crate) async fn scope(
     state: &AppState,
@@ -361,7 +364,10 @@ async fn ingest(
         )
     })?;
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
-    let content_type = upstream.headers().get(header::CONTENT_TYPE).cloned();
+    let forwarded_headers = [header::CONTENT_TYPE, header::RETRY_AFTER]
+        .into_iter()
+        .filter_map(|key| upstream.headers().get(&key).cloned().map(|value| (key, value)))
+        .collect::<HeaderMap>();
     let mut upstream = upstream;
     let mut body = Vec::new();
     while let Some(chunk) = upstream.chunk().await.map_err(|_| {
@@ -375,9 +381,7 @@ async fn ingest(
         body.extend_from_slice(&chunk)
     }
     let mut response = (status, body).into_response();
-    if let Some(value) = content_type {
-        response.headers_mut().insert(header::CONTENT_TYPE, value);
-    }
+    response.headers_mut().extend(forwarded_headers);
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
@@ -464,4 +468,10 @@ async fn close_incident(
         )
         .await?,
     ))
+}
+
+/// Starts Studio's own OTLP export when the standard OpenTelemetry variables configure it.
+/// Call once inside the server's runtime, before serving.
+pub fn start_own_export() {
+    crate::telemetry_http::own::start();
 }

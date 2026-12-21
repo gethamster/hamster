@@ -162,23 +162,12 @@ pub(super) async fn close_incident_form(
     let grant = grant(state, install.id, user, project, person.connection).await?;
     let inc =
         crate::telemetry::read_incident(state, person.actor, person.org, project, incident).await?;
-    let status = inc
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("open")
-        .to_ascii_lowercase();
-    if matches!(status.as_str(), "closed" | "resolved") {
+    if !crate::chat::unfurl::incident_can_close(&inc) {
         return Ok(notice("This incident is already closed."));
     }
-    let title = inc
-        .get("title")
-        .or_else(|| inc.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Incident");
+    let title = crate::chat::unfurl::incident_card_title(&inc);
     let blocks = vec![
-        section(&format!("Incident · {}", cut(title, 180))),
+        section(&format!("Incident · {}", cut(&title, 180))),
         input(
             "Reason",
             json!({
