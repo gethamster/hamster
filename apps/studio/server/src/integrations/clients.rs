@@ -801,8 +801,7 @@ pub(crate) fn signals_telemetry_off() -> bool {
     std::env::var("STUDIO_SIGNALS_TELEMETRY").as_deref() == Ok("off")
 }
 
-/// The refusal a read gets while Signals telemetry is off: only trace, error and metric
-/// reads; findings, issues, incidents and sources go on.
+/// Whether a read is a trace, error or metric read over a time window.
 fn windowed_telemetry_read(segments: &[&str]) -> bool {
     matches!(
         segments,
@@ -810,6 +809,8 @@ fn windowed_telemetry_read(segments: &[&str]) -> bool {
     )
 }
 
+/// The refusal a read gets while Signals telemetry is off: only trace, error and metric
+/// reads; findings, issues, incidents and sources go on.
 fn telemetry_read_while_off(segments: &[&str], off: bool) -> Option<AppError> {
     (off && windowed_telemetry_read(segments)).then(signals_telemetry_off_error)
 }
