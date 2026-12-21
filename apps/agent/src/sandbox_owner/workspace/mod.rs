@@ -356,6 +356,29 @@ impl Owner {
         let project = text(work, "projectId")?;
         let key = workspace_key(project);
         let record = self.store.get(&key)?.clone();
+        // A missing sandbox can already have a replacement waiting for a node.
+        // Studio still names the suspended predecessor until activation. Resume
+        // only that launch, whether or not its provider ID has arrived yet.
+        if record.generation.is_none()
+            && let Some(prior) = record.replaced.last()
+        {
+            record.creation_request_id()?;
+            let authority = workspace_authority(work, self.config.runtime())?;
+            anyhow::ensure!(
+                record.kind.as_deref() == Some("workspace")
+                    && record.authority.as_ref() == Some(&authority)
+                    && record.binding_id.is_none()
+                    && record.promotion.is_none()
+                    && record.pending_deletion.is_none()
+                    && prior["kind"] == "workspace"
+                    && prior["sandboxId"] == text(work, "sandboxId")?
+                    && prior["name"] == text(work, "sandboxName")?
+                    && prior["name"] != record.name
+                    && prior["generation"] == work["generation"].as_i64().context("generation")?,
+                "suspended workspace does not match pending replacement"
+            );
+            return self.provision_workspace(work).await;
+        }
         let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
         if work["sandboxId"].as_str() != Some(sandbox.as_str()) {
             bail!("System and owner workspace identities differ");
