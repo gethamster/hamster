@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 
 use super::project_routing::ProjectCandidate;
 
+/// Most projects offered when starting work needs a suggestion.
+const MAX_OPTIONS: usize = 3;
+
 /// The longest project name taken from a message.
 const MAX_NAME_CHARS: usize = 40;
 
@@ -34,7 +37,8 @@ impl UnknownProject {
 
     /// The chat fact the model reads: the name, the project to use and the note to say.
     pub(crate) fn to_chat_value(&self) -> Value {
-        json!({"name": self.name, "closest": self.closest(), "note": self.note()})
+        let options: Vec<&String> = self.options.iter().take(MAX_OPTIONS).collect();
+        json!({"name": self.name, "closest": self.closest(), "note": self.note(), "options": options})
     }
 }
 
@@ -177,6 +181,8 @@ mod tests {
         let close = unknown_project("open a thread in the project Platfrm", &readable()).unwrap();
         assert_eq!(close.closest(), "Platform");
         assert_eq!(close.to_chat_value()["closest"], "Platform");
+        let options = close.to_chat_value()["options"].as_array().unwrap().clone();
+        assert!(options.len() <= 3 && options[0] == "Platform");
         let longer = unknown_project("alerts for the project Platform Ops", &readable()).unwrap();
         assert!(longer.closest().starts_with("Platform"));
     }
@@ -193,6 +199,14 @@ mod tests {
         );
         assert!(unknown_project("alerts for the project system.", &projects).is_none());
         assert!(unknown_project("alerts for the project platform-operations", &projects).is_none());
+    }
+
+    #[test]
+    fn a_follow_up_in_a_thread_that_named_no_project_is_never_flagged() {
+        // The thread already uses the project chosen for it; a plain follow-up neither names
+        // an unknown project nor counts as naming another readable one.
+        assert!(unknown_project("you back?", &readable()).is_none());
+        assert!(unknown_project("thanks, now add a Slack alert", &readable()).is_none());
     }
 
     #[test]
@@ -227,5 +241,44 @@ mod tests {
         );
         // A name with markup characters is not taken, so it cannot reach the model's context.
         assert_eq!(named_project("the project Foo<studio>bar").as_deref(), None);
+    }
+
+    /// The text between two markers of a source file.
+    fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
+        let from = source.find(start).expect("start marker");
+        let to = source[from..].find(end).expect("end marker");
+        &source[from..from + to]
+    }
+
+    #[test]
+    fn nothing_about_the_project_is_posted_privately() {
+        // A private ("Only visible to you") post leaves the others in the channel looking at a
+        // message with no reply. The project path posts in the thread only.
+        let worker = include_str!("worker.rs");
+        let routing = between(
+            worker,
+            "RouteOutcome::ChannelAccessDenied =>",
+            "let Some(grant) = grant_for_project",
+        );
+        let prompts = include_str!("prompts.rs");
+        let untargeted = between(
+            prompts,
+            "async fn untargeted_project(",
+            "/// Acts on a saved button click",
+        );
+        let click = between(
+            prompts,
+            "None => match untargeted_project(",
+            "let Some(grant) = worker::grant_for_project",
+        );
+        for (name, text) in [("routing", routing), ("untargeted", untargeted), ("click", click)] {
+            for private in ["tell(", "tell_private(", "post_private("] {
+                assert!(
+                    !text.contains(private),
+                    "{name} posts privately with {private}"
+                );
+            }
+        }
+        assert!(untargeted.contains("worker::say("));
     }
 }

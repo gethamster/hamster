@@ -6533,23 +6533,23 @@ fn same_click_event(detail: &Value, event_id: &str) -> bool {
 /// What a click on a card with no project of its own acts in.
 enum Untargeted {
     Project(Uuid),
-    /// The member can read several projects and chose none: they were asked which one.
-    Asked,
     NoAccess,
 }
 
-/// The project for a click on a card with no project of its own, by the rule a direct message
-/// uses: the member's own DM project while they can read it, else their only readable project,
-/// else ask which one (with the command and the button, since a click has no message to send
-/// again). Never the grant's project as a silent default.
+/// The project for a click on a card with no project of its own: the member's own DM project
+/// while they can read it, else their only readable project, else the best fit for the card's
+/// words among the projects they can read, named in a reply with a link. Never asks, and never
+/// the grant's project as a silent default.
 async fn untargeted_project(
     state: &AppState,
     install: &Install,
     message: &Message,
     active: &worker::ActiveLink,
+    card_text: &str,
 ) -> AppResult<Untargeted> {
     let readable =
-        super::project_routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
+        super::project_routing::readable_candidates(state, active.actor_id, active.org_id, None)
+            .await?;
     let chosen: Option<Uuid> =
         sqlx::query_scalar("SELECT dm_project_id FROM chat_links WHERE id = $1")
             .bind(active.link)
@@ -6563,14 +6563,23 @@ async fn untargeted_project(
         [] => Ok(Untargeted::NoAccess),
         [only] => Ok(Untargeted::Project(only.id)),
         several => {
-            let names: Vec<String> = several.iter().map(|c| c.name.clone()).collect();
-            worker::tell(
+            let Some(best) = super::project_routing::best_fit_project(card_text, several)
+                .and_then(|idx| several.get(idx))
+            else {
+                return Ok(Untargeted::NoAccess);
+            };
+            let url = crate::system_mcp::links::project_settings(
+                state.config.origin(),
+                best.id,
+                crate::system_mcp::links::ProjectSettingsPage::Build,
+            );
+            worker::say(
                 install,
                 message,
-                &super::project_routing::ask_project_for_click_text(&names),
+                &super::project_routing::click_project_notice(&best.name, &url),
             )
             .await?;
-            Ok(Untargeted::Asked)
+            Ok(Untargeted::Project(best.id))
         }
     }
 }
@@ -6606,9 +6615,8 @@ pub(crate) async fn click(
     let target_proj = target_project(&state.pool, prompt.target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active).await? {
+        None => match untargeted_project(state, install, &message, &active, &lead(&prompt.detail)).await? {
             Untargeted::Project(project) => project,
-            Untargeted::Asked => return Ok(true),
             Untargeted::NoAccess => {
                 if message.direct {
                     close_and_redact_dm_prompt(
@@ -6619,7 +6627,7 @@ pub(crate) async fn click(
                     )
                     .await?;
                 }
-                worker::tell(
+                worker::say(
                     install,
                     &message,
                     "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
@@ -7167,9 +7175,8 @@ pub(crate) async fn click_set(
     let target_proj = target_project(&state.pool, target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active).await? {
+        None => match untargeted_project(state, install, &message, &active, &lead(&rows[0].0.detail)).await? {
             Untargeted::Project(project) => project,
-            Untargeted::Asked => return Ok(true),
             Untargeted::NoAccess => {
                 if message.direct {
                     close_and_redact_dm_set(

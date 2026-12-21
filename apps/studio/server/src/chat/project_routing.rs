@@ -735,23 +735,63 @@ pub(crate) async fn resolve_for_message(
     ))
 }
 
-/// The private reply when a card button has no project of its own and the member has not chosen
-/// one: a click has no message to send again, so it names the command and the button.
-pub(crate) fn ask_project_for_click_text(names: &[String]) -> String {
-    format!(
-        "Which project is this for? You can read {}. Run `/hamster project <name>`, then press the button again.",
-        listed_projects(names)
-    )
+/// The project for a card button click that has no project of its own and no DM project: the
+/// readable project whose name, description or recent threads share the most words with `text`
+/// (the card's words), else the one with the most recent threads, else the first by name.
+/// `None` only when `candidates` is empty. Never asks.
+pub(crate) fn best_fit_project(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    let words = significant_words(text);
+    candidates
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            let mut own = significant_words(&c.name);
+            own.extend(significant_words(&c.slug));
+            own.extend(significant_words(c.description.as_deref().unwrap_or("")));
+            for title in &c.recent_threads {
+                own.extend(significant_words(title));
+            }
+            let shared = words.iter().filter(|w| own.contains(*w)).count();
+            (idx, shared, c.recent_threads.len())
+        })
+        .max_by(|a, b| a.1.cmp(&b.1).then(a.2.cmp(&b.2)).then(b.0.cmp(&a.0)))
+        .map(|(idx, _, _)| idx)
 }
 
-/// Up to ten project names in bold, then how many more.
-fn listed_projects(names: &[String]) -> String {
-    const LISTED: usize = 10;
-    let mut listed: Vec<String> = names.iter().take(LISTED).map(|n| format!("*{n}*")).collect();
-    if names.len() > LISTED {
-        listed.push(format!("{} more", names.len() - LISTED));
+fn significant_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() > 3)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The project a thread reply names by itself ("Platform Operations", "use platform", "it's
+/// in System."): the whole reply is a readable project's name or slug, after an optional lead-in.
+/// This is how a person corrects a wrong pick without a prompt.
+pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    let lower = text.trim().to_lowercase();
+    let mut rest = lower.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    for lead in [
+        "it's in ", "its in ", "it is in ", "use ", "try ", "redo in ", "in ", "for ", "the ",
+        "project ",
+    ] {
+        while let Some(after) = rest.strip_prefix(lead) {
+            rest = after.trim_start().to_string();
+        }
     }
-    listed.join(", ")
+    let rest = rest.trim_end_matches(" project").trim();
+    if rest.is_empty() {
+        return None;
+    }
+    candidates.iter().position(|c| {
+        c.name.trim().to_lowercase() == rest || c.slug.trim().to_lowercase() == rest
+    })
+}
+
+/// What a card click that chose its own project says: the project as a link, and how to fix it.
+pub(crate) fn click_project_notice(name: &str, url: &str) -> String {
+    format!("Used <{url}|{name}>. Wrong project? Reply with the right one.")
 }
 
 /// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
@@ -1501,13 +1541,39 @@ mod tests {
     }
 
     #[test]
-    fn a_card_click_asks_for_the_command_and_the_button_not_a_new_message() {
-        let names = vec!["Atlas".to_owned(), "knowledge".to_owned()];
+    fn a_card_click_picks_the_best_fit_project_and_never_asks() {
+        let platform = candidate("Platform", "platform", None, &[]);
+        let mut ops = candidate("Platform Operations", "platform-operations", None, &[]);
+        ops.recent_threads = vec!["Alert on checkout errors".into()];
+        let system = candidate("System", "system", Some("Delivery and Slack"), &[]);
+        let all = [platform, ops, system];
+        assert_eq!(best_fit_project("Slack reply card", &all), Some(2));
+        assert_eq!(best_fit_project("errors on checkout", &all), Some(1));
+        // No shared words: the project with the most recent threads wins, never an ask.
+        assert_eq!(best_fit_project("Approve", &all), Some(1));
+        assert_eq!(best_fit_project("Approve", &[]), None);
         assert_eq!(
-            ask_project_for_click_text(&names),
-            "Which project is this for? You can read *Atlas*, *knowledge*. Run `/hamster project <name>`, then press the button again."
+            click_project_notice("Platform", "https://h/#settings/projects/1/build"),
+            "Used <https://h/#settings/projects/1/build|Platform>. Wrong project? Reply with the right one."
         );
-        assert!(!ask_project_for_click_text(&names).contains("Send your message again"));
+    }
+
+    #[test]
+    fn a_reply_that_only_names_a_readable_project_is_a_redo() {
+        let all = [
+            candidate("System", "system", None, &[]),
+            candidate("Platform Operations", "platform-operations", None, &[]),
+        ];
+        assert_eq!(bare_project_reply("Platform Operations", &all), Some(1));
+        assert_eq!(bare_project_reply("  use system. ", &all), Some(0));
+        assert_eq!(bare_project_reply("It's in platform-operations", &all), Some(1));
+        assert_eq!(bare_project_reply("the System project", &all), Some(0));
+        assert_eq!(bare_project_reply("Secret", &all), None);
+        assert_eq!(bare_project_reply("thanks, that works", &all), None);
+        assert_eq!(bare_project_reply("", &all), None);
+        // A plain follow-up mention in a thread is not a project reply, so it is never re-asked.
+        assert_eq!(bare_project_reply("@Hamster Live Stack you back?", &all), None);
+        assert_eq!(bare_project_reply("you back?", &all), None);
     }
 
     #[test]

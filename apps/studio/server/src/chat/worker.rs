@@ -2010,14 +2010,32 @@ async fn route(
         .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"))
         .or_else(|| alignment_card.as_ref().map(|card| card.project_id));
     let renamed_project = match pinned_project {
-        Some(pinned) => super::project_routing::named_project(
-            state,
-            active.actor_id,
-            active.org_id,
-            &message.text,
-        )
-        .await?
-        .filter(|named| *named != pinned),
+        Some(pinned) => {
+            let named = super::project_routing::named_project(
+                state,
+                active.actor_id,
+                active.org_id,
+                &message.text,
+            )
+            .await?;
+            let named = match named {
+                Some(named) => Some(named),
+                // A reply that is only a project's name fixes a wrong pick: the last request
+                // runs again there.
+                None => {
+                    let readable = super::project_routing::readable_rows(
+                        state,
+                        active.actor_id,
+                        active.org_id,
+                        None,
+                    )
+                    .await?;
+                    super::project_routing::bare_project_reply(&message.text, &readable)
+                        .map(|idx| readable[idx].id)
+                }
+            };
+            named.filter(|named| *named != pinned)
+        }
         None => None,
     };
     // A reply while a delivery question is open answers that question, rather than starting
@@ -2571,7 +2589,7 @@ pub(super) async fn route_chief_turn(
                 matches!(reason, super::project_routing::RouteReason::Fallback),
             ),
             super::project_routing::RouteOutcome::ChannelAccessDenied => {
-                tell(
+                say(
                     install,
                     message,
                     "You cannot read the project mapped to this channel. Ask an admin of this instance for access.",
@@ -2589,7 +2607,7 @@ pub(super) async fn route_chief_turn(
                 )
                 .await?;
                 let Some(first) = readable.first() else {
-                    tell(
+                    say(
                         install,
                         message,
                         "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
@@ -2600,7 +2618,7 @@ pub(super) async fn route_chief_turn(
                 (first.id, readable.len() > 1)
             }
             super::project_routing::RouteOutcome::NoReadableProject => {
-                tell(
+                say(
                     install,
                     message,
                     "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
@@ -2777,6 +2795,9 @@ pub(super) async fn route_chief_turn(
             };
             mark_chat_home_fallback(&mut chat, home_fallback);
             mark_chat_unknown_project(state, active, message, &mut chat).await?;
+            if renamed_project.is_some() {
+                mark_chat_redo_project(state, active, project, &mut chat).await?;
+            }
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2869,6 +2890,24 @@ async fn mark_chat_unknown_project(
         && let Some(object) = chat.as_object_mut()
     {
         object.insert("unknownProject".into(), unknown.to_chat_value());
+    }
+    Ok(())
+}
+
+/// Marks a turn where the member's reply named another project: the previous request in the
+/// thread runs again in that project.
+async fn mark_chat_redo_project(
+    state: &AppState,
+    active: &ActiveLink,
+    project: Uuid,
+    chat: &mut Value,
+) -> AppResult<()> {
+    let readable =
+        super::project_routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
+    if let Some(named) = readable.iter().find(|p| p.id == project)
+        && let Some(object) = chat.as_object_mut()
+    {
+        object.insert("redoProject".into(), json!(named.name));
     }
     Ok(())
 }
