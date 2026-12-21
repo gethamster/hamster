@@ -1,5 +1,6 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, SearchCheck } from "lucide-react";
+import { useAuth } from "./auth/AuthBoundary";
 import { apiSession, canOpenProjectSource, post } from "./api";
 import { TimelineRun, TimelineRow } from "./components/TimelineRail";
 import { formatHistoryDate } from "./history-timeline.mjs";
@@ -26,6 +27,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   item: SignalRecord; view: LegacySignalView; base: string; project: string; initialDetail?: SignalIssue | null; onClose: () => void;
   onInference: (key: string, record?: SignalRecord) => void; onIncident: (id: string) => void; onChanged: (after: string) => Promise<void>;
 }) {
+  const { session } = useAuth();
   const [section, setSection] = useState<Section>("overview");
   const [error, setError] = useState("");
   const [closing, setClosing] = useState(false);
@@ -42,6 +44,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   const detail = initialDetail ?? issue.data;
   // A failed reload after a close leaves the old record; the close still took effect.
   const status = closed ? "closed" : item.status;
+  const canClose = incident && status === "open" && session.projects.some(entry => entry.id === project && entry.canManageAccess);
 
   async function copyId() {
     try { await navigator.clipboard.writeText(item.trace_id || item.id || ""); toast.success("ID copied.", { id: "signals:copy-id" }); }
@@ -49,7 +52,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   }
 
   async function closeIncident() {
-    if (busy || !item.id) return;
+    if (!canClose || busy || !item.id) return;
     setBusy(true);
     setError("");
     operation.current ||= crypto.randomUUID();
@@ -123,8 +126,8 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
         {lastFailure && <div><dt>Last failure</dt><dd><SignalTime value={lastFailure} /></dd></div>}
         {observations[0] && <div><dt>Latest observation</dt><dd><span>{observations[0].failed ? "Failed" : "Successful"}</span><SignalTime value={observations[0].observed_at} /></dd></div>}
       </dl>
-      {incident && status === "open" && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
-      {closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>
+      {canClose && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
+      {canClose && closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>
         <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" autoFocus required maxLength={2048} value={reason} aria-invalid={!!error || undefined} aria-describedby={error ? "signal-closure-error" : undefined} onChange={event => { setReason(event.target.value); operation.current = ""; }} />
         {error && <p id="signal-closure-error" role="alert" className="text-sm text-destructive">{error}</p>}
         <div className="flex gap-2"><Button disabled={busy} type="submit">{busy ? "Closing…" : "Close incident"}</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => { setClosing(false); setError(""); }}>Cancel</Button></div>
