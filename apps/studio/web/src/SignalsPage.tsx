@@ -278,7 +278,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
             onCreateAlert={input => { setAlertDraft(input); navigate("alerts"); }} />
           : configured && view === "errors" && route.signal ? <UnavailableDetail close={close}
             loading={errors.loading || filtering} message={errors.error || undefined} retry={errors.refresh}
-            empty={errors.data ? "This error isn’t in the loaded results." : undefined} showList />
+            empty={errors.data ? "This error isn’t in the loaded results." : undefined} showList={stacked} />
           : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={windowForDetail} hours={fixedWindow ? undefined : hours}
             service={route.service ?? serviceQuery.trim()} initialFilters={route} onClose={close} onInvestigate={input => void investigate(input)} />
             : configured && record ? <RecordDetail key={`${route.view}:${route.signal}`} base={base} project={project} route={route} item={selectedIncident} close={close}
