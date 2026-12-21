@@ -13,10 +13,18 @@ fn main() -> anyhow::Result<()> {
 }
 
 async fn serve() -> anyhow::Result<()> {
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("studio=info")),
+    // As `studio serve`: the error layer captures warnings and errors for telemetry.
+    use tracing_subscriber::{Layer, layer::SubscriberExt, util::SubscriberInitExt};
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer().with_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("studio=info")),
+            ),
+        )
+        .with(
+            studio::platform_telemetry::ErrorLayer
+                .with_filter(tracing_subscriber::filter::LevelFilter::WARN),
         )
         .try_init();
     studio::sandbox_access::require()?;
