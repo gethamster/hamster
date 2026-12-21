@@ -217,7 +217,10 @@ pub(super) fn response(
                 .as_array()
                 .is_some_and(|items| items.iter().any(|event| !owned(event, tenant, project)))
             {
-                return Err(AppError::NotFound);
+                // Only a missing saved event may trigger hand-off recovery.
+                return Err(AppError::Unavailable(
+                    "Signals returned events outside the requested project.".into(),
+                ));
             }
         }
         ["v1", "telemetry", "traces" | "errors" | "metrics"] => keep(&mut data, "items", telemetry),

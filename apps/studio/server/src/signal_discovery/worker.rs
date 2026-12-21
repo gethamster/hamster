@@ -224,10 +224,34 @@ async fn ingest_signals(
     else {
         return Ok(());
     };
-    let page = event_page(&client, (&tenant, &backend), &cursor).await?;
-    if page.items.is_empty() {
-        return Ok(());
-    }
+    let binding = (tenant.as_str(), backend.as_str());
+    let (page, recovering) = match event_page(&client, binding, &cursor).await {
+        Ok(page) if page.items.is_empty() => return Ok(()),
+        Ok(page) => (page, false),
+        Err(AppError::NotFound) if !cursor.is_empty() => {
+            // Renewal moves the cursor to a fresh grant and resets enabled_at.
+            // Member settings retain when the hand-off itself was turned on.
+            let enabled_at = sqlx::query_scalar(
+                "SELECT COALESCE(s.updated_at,c.enabled_at) FROM signals_discovery_cursors c
+                 LEFT JOIN signals_discovery_settings s USING (project_id,grant_id)
+                 WHERE c.project_id=$1 AND c.grant_id=$2 AND c.cursor=$3",
+            )
+            .bind(project)
+            .bind(grant_id)
+            .bind(&cursor)
+            .fetch_optional(&state.pool)
+            .await?;
+            let Some(enabled_at) = enabled_at else {
+                return Ok(());
+            };
+            let page = recover_open_incidents(&client, binding, enabled_at).await?;
+            if page.next_cursor == cursor {
+                return Err(AppError::NotFound);
+            }
+            (page, true)
+        }
+        Err(error) => return Err(error),
+    };
     let product = client.product_telemetry(&backend, &tenant)?;
     let mut jobs = Vec::new();
     let mut dirty_incidents = Vec::new();
@@ -282,11 +306,67 @@ async fn ingest_signals(
     }
     tx.commit().await?;
     if changed.rows_affected() == 1 {
+        if recovering {
+            tracing::warn!(%project, open_incidents = dirty_incidents.len(),
+                "Signals no longer has the saved event. Incident hand-off resumed from the current event after checking open incidents.");
+        }
         for incident_id in dirty_incidents {
             crate::chat::unfurl::mark_dirty(&state.pool, "incident", incident_id).await;
         }
     }
     Ok(())
+}
+
+/// Read the head first. Incidents opened during the snapshot are also on the next
+/// page and deduplicate by incident ID. Never restart from the head alone, even
+/// when the incident read fails. The caller commits the jobs and new head together.
+async fn recover_open_incidents(
+    client: &Clients,
+    (tenant, backend): (&str, &str),
+    enabled_at: DateTime<Utc>,
+) -> AppResult<Page> {
+    #[derive(Deserialize)]
+    struct Incidents {
+        items: Vec<Incident>,
+    }
+    #[derive(Deserialize)]
+    struct Incident {
+        id: Uuid,
+        issue_id: Uuid,
+        tenant_id: String,
+        project_id: String,
+        status: String,
+        opened_at: DateTime<Utc>,
+        service: String,
+        evidence: Option<Value>,
+    }
+
+    let next_cursor = event_head(client, (tenant, backend)).await?;
+    let records = client
+        .signals_read(backend, tenant, &["v1", "incidents"])
+        .await?;
+    let incidents: Incidents = serde_json::from_value(records)
+        .map_err(|_| AppError::Unavailable("Signals returned invalid incidents.".into()))?;
+    let mut items = Vec::new();
+    for incident in incidents.items {
+        if incident.tenant_id != tenant || incident.project_id != backend {
+            return Err(AppError::Forbidden);
+        }
+        if incident.status != "open" || incident.opened_at < enabled_at {
+            continue;
+        }
+        // Only the incident ID identifies this job. Its original event ID is gone.
+        items.push(SignalEvent {
+            event_id: incident.id,
+            tenant_id: incident.tenant_id,
+            project_id: incident.project_id,
+            event_type: "signal.incident.opened.v1".into(),
+            occurred_at: incident.opened_at,
+            payload: json!({"incident_id":incident.id, "finding_id":incident.issue_id,
+                "service":incident.service, "evidence":incident.evidence}),
+        });
+    }
+    Ok(Page { items, next_cursor })
 }
 
 async fn event_page(
@@ -295,12 +375,7 @@ async fn event_page(
     cursor: &str,
 ) -> AppResult<Page> {
     let value = client
-        .signals_read_query(
-            &backend,
-            &tenant,
-            &["v1", "events"],
-            &[("after", cursor)],
-        )
+        .signals_read_query(&backend, &tenant, &["v1", "events"], &[("after", cursor)])
         .await?;
     let page: Page = serde_json::from_value(value)
         .map_err(|_| AppError::Unavailable("Signals returned invalid events.".into()))?;
@@ -324,7 +399,11 @@ async fn event_page(
     Ok(page)
 }
 
-async fn saved_cursor(state: &AppState, project: Uuid, grant_id: Uuid) -> AppResult<Option<String>> {
+async fn saved_cursor(
+    state: &AppState,
+    project: Uuid,
+    grant_id: Uuid,
+) -> AppResult<Option<String>> {
     Ok(sqlx::query_scalar(
         "SELECT cursor FROM signals_discovery_cursors WHERE project_id=$1 AND grant_id=$2",
     )
@@ -1445,10 +1524,7 @@ mod tests {
             evidence["data"]["incident"]["model"],
             "example-inference-model"
         );
-        assert_eq!(
-            evidence["data"]["incident"]["provider"],
-            "example-provider"
-        );
+        assert_eq!(evidence["data"]["incident"]["provider"], "example-provider");
     }
 
     #[test]

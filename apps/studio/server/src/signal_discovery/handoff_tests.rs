@@ -30,16 +30,41 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
     // the read past the page's bound while "slow".
     let signals = Arc::new(std::sync::Mutex::new("up"));
     let mode = signals.clone();
+    let head = Uuid::new_v4();
+    let incident = Uuid::new_v4();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
     let routes = axum::Router::new().fallback(move |uri: axum::http::Uri| {
         let mode = *mode.lock().unwrap();
         async move {
             match mode {
-                "cursor_missing" if uri.query().is_some_and(|query| query.contains("after=")) => {
+                "cursor_missing" | "snapshot_down" => {
+                    let query = uri.query().unwrap_or_default();
+                    let project = query.split('&').find_map(|pair| pair.strip_prefix("project_id=")).unwrap();
+                    let record = |id: Uuid, status: &str, opened_at| json!({
+                        "id": id, "issue_id": incident, "project_id": project, "tenant_id": "workspace",
+                        "scope": "product", "service": "checkout", "opened_at": opened_at, "status": status
+                    });
+                    let now = chrono::Utc::now();
+                    if uri.path() == "/v1/incidents" {
+                        if mode == "snapshot_down" {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        let open = record(incident, "open", now - chrono::TimeDelta::hours(1));
+                        return Json(json!({"items":[open, open,
+                            record(Uuid::new_v4(), "recovered", now),
+                            record(Uuid::new_v4(), "open", now - chrono::TimeDelta::days(1))
+                        ]})).into_response();
+                    }
+                    if uri.path() == format!("/v1/incidents/{incident}") {
+                        return Json(record(incident, "open", now)).into_response();
+                    }
+                    if query.contains("head=true") || query.contains(&format!("after={head}")) {
+                        return Json(json!({"items":[],"next_cursor":head})).into_response();
+                    }
                     StatusCode::NOT_FOUND.into_response()
                 }
-                "up" | "cursor_missing" => {
+                "up" => {
                     let cursor = uri.query().unwrap_or_default().split('&')
                         .find_map(|pair| pair.strip_prefix("after="))
                         .unwrap_or_default();
@@ -215,6 +240,9 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         }
         *signals.lock().unwrap() = "up";
 
+        // A renewal today carried yesterday's saved position to the current grant.
+        sqlx::query("UPDATE signals_discovery_settings SET updated_at=now()-interval '2 hours' WHERE project_id=$1")
+            .bind(project).execute(&state.pool).await?;
         let stale_cursor = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,$3)")
             .bind(project).bind(own).bind(&stale_cursor).execute(&state.pool).await?;
@@ -222,9 +250,26 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         let shown = body(read(owner).await?).await?;
         assert_eq!(shown["active"], false);
         assert_eq!(shown["stopped"], "cursor");
-        let cursor: String = sqlx::query_scalar("DELETE FROM signals_discovery_cursors WHERE project_id=$1 RETURNING cursor")
-            .bind(project).fetch_one(&state.pool).await?;
-        assert_eq!(cursor, stale_cursor, "the status read must not reset the cursor");
+        let position = || sqlx::query_scalar::<_, String>("SELECT cursor FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool);
+        assert_eq!(position().await?, stale_cursor, "the status read must not reset the cursor");
+
+        *signals.lock().unwrap() = "snapshot_down";
+        assert!(worker::tick(&state, project, own, chrono::Utc::now()).await.is_err());
+        assert_eq!(position().await?, stale_cursor, "a failed snapshot must not skip the backlog");
+        *signals.lock().unwrap() = "cursor_missing";
+        worker::tick(&state, project, own, chrono::Utc::now()).await?;
+        assert_eq!(position().await?, head.to_string());
+        assert_eq!(body(read(owner).await?).await?["active"], true);
+        let queued: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT incident_id,source_key FROM signals_discovery_jobs WHERE project_id=$1")
+            .bind(project).fetch_all(&state.pool).await?;
+        assert_eq!(queued, vec![(incident, format!("incident:{incident}"))],
+            "only open incidents since enrollment are queued, once each");
+        sqlx::query("DELETE FROM signals_discovery_jobs WHERE project_id=$1")
+            .bind(project).execute(&state.pool).await?;
+        sqlx::query("DELETE FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).execute(&state.pool).await?;
         *signals.lock().unwrap() = "up";
 
         // Start work changes code, so it turns on only once a repository is selected in Source.
