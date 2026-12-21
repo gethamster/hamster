@@ -115,7 +115,8 @@ async fn stopped(
         worker::check_feed(state, &client, (&tenant, &backend), project, grant).await
     };
     match tokio::time::timeout(SIGNALS_READ, feed).await {
-        Ok(Ok(_)) => None,
+        Ok(Ok(true)) => None,
+        Ok(Ok(false)) => Some("cursor"),
         _ => Some("signals"),
     }
 }

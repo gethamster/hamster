@@ -9,7 +9,7 @@ import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 
 /** Why a hand-off that is on cannot run: its member lost the access it needs, its connection ended, or its read from Signals failed. */
-type Stopped = 'access' | 'connection' | 'signals' | null;
+type Stopped = 'access' | 'connection' | 'signals' | 'cursor' | null;
 
 /** `GET …/telemetry/handoff`: off, set by the operator, or turned on by a member and run as them. */
 export type Handoff = { on: false; canManage: boolean }
@@ -49,6 +49,9 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   const state = !handoff ? '' : !handoff.on ? (handoff.canManage
     ? 'Runs with your project access.'
     : 'Off. Ask a member who manages this project’s access to turn this on.')
+    : handoff.stopped === 'cursor' ? (handoff.operator || !handoff.canManage
+      ? 'Stopped: Signals no longer has the event where the hand-off stopped.'
+      : 'Stopped: Signals no longer has the saved event; turn the hand-off off and back on to start from the latest event.')
     : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project.'
     : handoff.operator ? (handoff.active ? 'Running, managed by this installation.'
       : 'Stopped: this installation’s agent connection expired or no longer reaches this project. Ask your instance operator.')
@@ -56,7 +59,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     : handoff.stopped === 'access' ? `Stopped: ${you ? 'you no longer have' : `${handoff.turnedOnBy.name} no longer has`} the access the hand-off needs in this project.`
     : `Stopped: ${you ? 'your' : `${handoff.turnedOnBy.name}’s`} Incident hand-off connection was revoked or has ended.`;
   // A manager runs it as themselves: turning it on, again once it stopped, or in place of another member.
-  const turnOn = !member ? 'Turn on' : member.active ? (you ? null : 'Run as you') : member.stopped === 'signals' ? null : 'Turn on';
+  const turnOn = !member ? 'Turn on' : member.active ? (you ? null : 'Run as you') : (member.stopped === 'signals' || member.stopped === 'cursor') ? null : 'Turn on';
   return <SettingsSection label="Incident hand-off" aria-busy={busy || (!handoff && !error)}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!handoff && !error && <LoadingPulse label="Loading…" />}
