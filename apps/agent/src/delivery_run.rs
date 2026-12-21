@@ -81,7 +81,6 @@ const DOCKER_MOVING: &str =
 const DOCKER_MOVED: &str = "Your sandbox moved to one that can run Docker, because a command                             asked for Docker. That command was stopped and was not run again.                             Your files and commits are as you left them. Run the command again                             if you still need it, continue the task, then write the report.";
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
-const OUTPUT_TAIL: usize = 2000;
 /// What a session that replaces another is told about the one before it.
 const EARLIER: &str = "An earlier coding session worked on this thread and stopped. Any commits \
                        it made are in the checkouts: keep what serves the scope.";
@@ -602,13 +601,6 @@ enum Step {
 
 fn failed(what: impl Into<String>, next: &str) -> Value {
     json!({"state":"failed","what":what.into(),"next":next})
-}
-
-fn tail(text: &str, limit: usize) -> String {
-    let characters: Vec<char> = text.chars().collect();
-    characters[characters.len().saturating_sub(limit)..]
-        .iter()
-        .collect()
 }
 
 fn frozen_contract_path(
@@ -1690,14 +1682,13 @@ async fn check<E: Effects>(
                 "Record the missing tool and its repository with team_progress, ask with team_question, and do not complete.",
             ))));
         }
+        let outcome = result["exitCode"].as_i64().map_or_else(
+            || "failed without an exit code".to_owned(),
+            |code| format!("exited with code {code}"),
+        );
         let problem = format!(
-            "System ran the check `{command}` in {} and it exited with code {}. Its last output:\n{}",
-            check.directory.display(),
-            result["exitCode"],
-            tail(
-                result["outputTail"].as_str().unwrap_or_default(),
-                OUTPUT_TAIL
-            )
+            "Check {} in your report {outcome}. Rerun the same check to reproduce the failure.",
+            index + 1
         );
         return Ok(Err(fix(effects, progress, "A check failed", problem).await));
     }
@@ -2627,12 +2618,7 @@ async fn after<E: Effects>(
                 .await?;
             if verdict["passed"] != true {
                 return Ok(Step::Done(failed(
-                    format!(
-                        "The verdict did not pass: {}",
-                        verdict["outputTail"]
-                            .as_str()
-                            .unwrap_or("no verdict was recorded")
-                    ),
+                    "The verdict did not pass. Inspect the validation record.",
                     "Record the failed verdict and do not complete.",
                 )));
             }
@@ -2866,10 +2852,7 @@ pub(crate) async fn run<E: Effects>(
         }
         if result["passed"] != true {
             return Ok(failed(
-                format!(
-                    "The accepted scope could not be frozen before coding. {}",
-                    result["outputTail"].as_str().unwrap_or_default()
-                ),
+                "The accepted scope could not be frozen before coding. Inspect the validation record.",
                 "Restore the pinned scope and Verdict toolchain or request a corrected scope from Chief.",
             ));
         }

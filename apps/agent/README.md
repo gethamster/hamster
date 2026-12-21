@@ -68,12 +68,16 @@ state and owning application revision requirements.
 
 During an enforced delivery, the worker sends a confirmed failure of a mandatory
 requirement back to the same coding session. The session receives the requirement,
-the failure condition, the cited observation and a summary of behavior to preserve.
+the failure condition and a summary of behavior to preserve from the approved scope.
+For older snapshots without that text, it receives requirement numbers.
+A matching failure counts even if only part of the evidence was collected.
+The worker sends the collection status and exit code when available. It keeps
+check output and notes out of repair requests. The session can rerun the check.
 Ordinary checks and contract repairs share two attempts. The worker checks the
 revised code against the original frozen scope before it can finish.
 
-If the result lacks evidence, the worker repeats the check once on the same
-revision. A tool failure or an untrusted result stops delivery. An unclear
+If Verdict needs more evidence to decide, the worker repeats the check once
+on the same revision. A tool failure or an untrusted result stops delivery. An unclear
 requirement goes back to a person for a decision. A changed requirement needs a
 new approved version. Report-only results and review-time rechecks cannot start
 a coding session. Screenshots still follow the existing evidence workflow.
