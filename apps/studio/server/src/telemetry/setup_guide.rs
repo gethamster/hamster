@@ -482,8 +482,13 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
             },
         ),
     };
+    let telemetry_page = md_link("Telemetry", &facts.link);
+    let traces = md_link(
+        "Traces",
+        &facts.signals_link.replacen("&view=incidents&", "&view=traces&", 1),
+    );
     let env_step = format!(
-        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}",
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}\n\n   After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
         facts.grpc_endpoint
     );
     let incident_step = format!(
@@ -682,6 +687,16 @@ mod tests {
         assert!(answer.contains("Foundry has no application sending telemetry yet"));
         assert!(answer.contains("standard OpenTelemetry (OTLP)"));
         assert!(answer.contains("you need no special library"));
+        let blocks = crate::chat::slack::ask_reply_blocks(answer, &[], None, None, None).unwrap();
+        let slack = blocks[0]["text"].as_str().unwrap();
+        assert_eq!(blocks[0]["type"], "markdown");
+        let traces = "https://foundry.tryhamster.com/#signals&view=traces&project=00000000-0000-0000-0000-000000000001";
+        let check = format!(
+            "After deploying, make one request, wait a minute, reload [Telemetry]({LINK}) for Last received, then find the service or trace ID in [Traces]({traces}). If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings."
+        );
+        for text in [answer, slack] {
+            assert!(text.contains(&format!("`OTEL_SERVICE_NAME=<your app>`\n\n   {check}")));
+        }
         assert!(answer.contains(&format!(
             "Add an application in [Settings → Telemetry]({LINK})"
         )));
