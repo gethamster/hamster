@@ -124,6 +124,8 @@ async fn main() -> anyhow::Result<()> {
     }
     // As `studio serve`: GitHub is set up once from Studio's settings.
     studio::github::start(state.config.origin())?;
+    // As `studio serve`: Studio's own OTLP export, when the OTEL_* variables configure it.
+    studio::telemetry::start_own_export();
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
     println!("Local knowledge fixture ready on 127.0.0.1:18780; client grants retained privately.");
     axum::serve(listener, studio::router(state))
