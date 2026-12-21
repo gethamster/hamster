@@ -37,15 +37,16 @@ export function SignalErrors({ items, selected, onOpen }: {
   </Table>;
 }
 
-export function SignalErrorDetail({ item, project, onClose, onCreateAlert }: {
+export function SignalErrorDetail({ item, project, onClose, onCreateAlert, detailRef }: {
   item: SignalError;
   project: string;
   onClose: () => void;
   onCreateAlert: (input: AlertInput) => void;
+  detailRef?: (element: HTMLElement | null) => void;
 }) {
   const canAlert = !!item.message && !!item.component && !!item.environment && ['product', 'system'].includes(item.scope);
   const context = [item.component, item.environment].filter(Boolean).join(' · ');
-  return <section className="signal-detail" aria-label="Error details">
+  return <section className="signal-detail" aria-label="Error details" tabIndex={-1} ref={detailRef}>
     <PanelContentHeader title={item.message} actions={<PanelActions ariaLabel="Error actions" items={[
       { label: 'Close error', icon: X, onClick: onClose },
     ]} />} />

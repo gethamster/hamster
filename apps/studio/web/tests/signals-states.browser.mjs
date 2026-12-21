@@ -242,39 +242,66 @@ async function errorRetry(width) {
   } finally { await page.close(); }
 }
 
-async function errorContinuation(width, failing) {
+async function errorContinuation(width, outcome) {
   const cursors = [];
+  const unrelated = { ...entries.errors, event_id: "other-error", message: "An unrelated error" };
   let failed = false;
+  let finishPage;
+  const pageHeld = new Promise(resolve => { finishPage = resolve; });
   const page = await fixture(width, {
-    list(route, path, params) {
+    async list(route, path, params) {
       if (path !== "errors") return body(route, { items: [] });
       const cursor = params.get("cursor");
       if (cursor) cursors.push(cursor);
-      if (failing) {
-        if (cursor && !failed) {
-          failed = true;
-          return body(route, { error: "More results could not load." }, 500);
-        }
-        return body(route, cursor ? { items: [entries.errors] } : { items: [], next_cursor: "2" });
+      if (!cursor) return body(route, { items: [unrelated], next_cursor: "2" });
+      if (outcome === "retry" && !failed) {
+        failed = true;
+        return body(route, { error: "More results could not load." }, 500);
       }
-      return body(route, { items: [], next_cursor: cursor === "5" ? null : String(Number(cursor ?? 1) + 1) });
+      if (outcome === "match") return body(route, { items: [entries.errors] });
+      if (outcome === "retry" || cursor === "5") {
+        await pageHeld;
+        return body(route, { items: outcome === "retry" ? [entries.errors] : [] });
+      }
+      return body(route, { items: [unrelated], next_cursor: String(Number(cursor) + 1) });
     },
   });
   try {
     await page.goto(`${origin}#signals&view=errors&signal=error-1`);
     const detail = page.locator('[data-panel-id="detail"]');
-    const action = detail.getByRole("button", { name: failing ? "Retry" : "Load more", exact: true });
+    const opened = detail.getByRole("region", { name: "Error details" });
+    if (outcome === "match") {
+      await opened.getByRole("heading", { name: "Could not renew lease", exact: true }).waitFor();
+      assert.deepEqual(cursors, ["2"], "A deep link looks past unrelated errors without a click");
+      await capture(page, "error-continuation-match");
+      return;
+    }
+
+    const actionName = outcome === "retry" ? "Retry" : "Load more";
+    const action = detail.getByRole("button", { name: actionName, exact: true });
     const missing = detail.getByText("Error not in these results.", { exact: true });
-    await action.or(missing).waitFor();
-    await capture(page, failing ? "error-continuation-retry" : "error-continuation-cap");
+    await action.waitFor();
+    assert.equal(await page.getByRole("button", { name: actionName, exact: true }).count(), 1);
     assert.equal(await missing.count(), 0, "The selected error might still be in the remaining results");
-    const initialCursors = failing ? ["2"] : ["2", "3", "4"];
+    const initialCursors = outcome === "retry" ? ["2"] : ["2", "3", "4"];
     assert.deepEqual(cursors, initialCursors);
-    await action.click();
-    await (failing ? detail.getByText("Could not renew lease", { exact: true }).first() : missing).waitFor();
-    assert.deepEqual(cursors, [...initialCursors, failing ? "2" : "5"]);
+    await capture(page, `error-continuation-${outcome}`);
+    await action.focus();
+    await page.keyboard.press("Enter");
+    const busy = detail.getByRole("button", { name: "Loading…", exact: true });
+    await busy.waitFor();
+    assert.equal(await busy.evaluate(button => button === document.activeElement), true);
+    finishPage();
+
+    const focused = outcome === "retry" ? opened : detail.getByRole("button", { name: "Close signal" });
+    await (outcome === "retry" ? opened : missing).waitFor();
+    assert.equal(await focused.evaluate(element => element === document.activeElement), true);
+    assert.deepEqual(cursors, [...initialCursors, outcome === "retry" ? "2" : "5"]);
     assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("signal"), "error-1");
-  } finally { await page.close(); }
+  } finally {
+    finishPage();
+    await page.close();
+  }
 }
 
 async function incidentClose(width, manager, status) {
@@ -301,8 +328,8 @@ try {
       ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
       ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],
-      ["error continuation retry", () => errorContinuation(width, true)],
-      ["error continuation cap", () => errorContinuation(width, false)],
+      ...["match", "retry", "cap"].map(outcome =>
+        [`error continuation ${outcome}`, () => errorContinuation(width, outcome)]),
       ["keep paged error open", () => keepPagedErrorOpen(width)],
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
