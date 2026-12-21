@@ -1477,6 +1477,7 @@ fn interactive_action_target(envelope: &Value) -> Option<InteractiveActionTarget
             | super::decision_view::OpenDecisionClick::KIND
             | super::decision_view::DecisionViewActionClick::KIND
             | super::unfurl::FlexpaneDecisionClick::KIND
+            | "model_fallback_click"
     ) {
         let user = non_empty(&envelope["user"])?;
         let channel = non_empty(&envelope["conversation"]).map(|conv| {
@@ -1592,6 +1593,11 @@ async fn act(
     // on a native Slack Block Kit card attached to a Chief reply.
     if let Some(click) = ChiefCardActionClick::of(envelope) {
         return chief_card_action_click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    if envelope["kind"] == "model_fallback_click" {
+        return model_fallback_click(state, &install, envelope)
             .await
             .map(EventOutcome::from_acted);
     }
@@ -4318,6 +4324,143 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
     text
 }
 
+fn fallback_buttons(
+    offer: &crate::provider_models::fallback::Offer,
+    conversation: Uuid,
+) -> Vec<Value> {
+    let mut blocks = Vec::new();
+    let mut elements = Vec::new();
+    if offer.kind == crate::provider_models::fallback::OfferKind::Switch {
+        for (id, label) in &offer.choices {
+            if elements.len() == 5 {
+                blocks.push(json!({"type": "actions", "elements": elements}));
+                elements = Vec::new();
+            }
+            let text: String = label.chars().take(75).collect();
+            elements.push(json!({
+                "type": "button",
+                "style": "primary",
+                "action_id": super::slack::MODEL_FALLBACK_PICK_ACTION_ID,
+                "text": {"type": "plain_text", "text": text},
+                "value": format!("{}:{id}", offer.ask_id),
+            }));
+        }
+    }
+    if elements.len() == 5 {
+        blocks.push(json!({"type": "actions", "elements": elements}));
+        elements = Vec::new();
+    }
+    elements.push(json!({
+        "type": "button",
+        "action_id": super::slack::MODEL_FALLBACK_RETRY_ACTION_ID,
+        "text": {"type": "plain_text", "text": crate::provider_models::fallback::TRY_AGAIN},
+        "value": conversation.to_string(),
+    }));
+    blocks.push(json!({"type": "actions", "elements": elements}));
+    blocks
+}
+
+async fn model_fallback_click(
+    state: &AppState,
+    install: &Install,
+    envelope: &Value,
+) -> AppResult<bool> {
+    let user = envelope["user"].as_str().unwrap_or_default();
+    let conversation = envelope["conversation"].as_str().unwrap_or_default();
+    let thread = envelope["threadTs"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .or_else(|| envelope["messageTs"].as_str())
+        .unwrap_or_default();
+    let action = envelope["actionId"].as_str().unwrap_or_default();
+    let value = envelope["value"].as_str().unwrap_or_default();
+    let message = Message {
+        user: user.to_owned(),
+        conversation: conversation.to_owned(),
+        thread: thread.to_owned(),
+        in_thread: true,
+        text: String::new(),
+        direct: install.provider.private_conversation(conversation),
+        mention: false,
+        mentions_other: false,
+        files: Vec::new(),
+    };
+    if !message.direct {
+        tell(
+            install,
+            &message,
+            "This choice is only in a direct message with me.",
+        )
+        .await?;
+        return Ok(true);
+    }
+    let Some(link) = active_link(state, install, &message, None, false).await? else {
+        return Ok(true);
+    };
+    if action == super::slack::MODEL_FALLBACK_RETRY_ACTION_ID {
+        let Some(conversation_id) = Uuid::parse_str(value).ok() else {
+            return Ok(true);
+        };
+        match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id).await {
+            Ok(_) => {
+                tell(install, &message, "Trying this request again.").await?;
+            }
+            Err(error) => {
+                tell(install, &message, &failed_action_message(&error)).await?;
+            }
+        }
+        return Ok(true);
+    }
+    if action != super::slack::MODEL_FALLBACK_PICK_ACTION_ID {
+        return Ok(true);
+    }
+    let Some((ask, connection)) = value.split_once(':') else {
+        return Ok(true);
+    };
+    let Some(ask_id) = Uuid::parse_str(ask).ok() else {
+        return Ok(true);
+    };
+    let connection_id = Uuid::parse_str(connection).ok();
+    let Some((conversation_id, asker)) =
+        crate::provider_models::fallback::lookup_click(&state.pool, ask_id).await?
+    else {
+        tell(install, &message, "That choice is no longer available.").await?;
+        return Ok(true);
+    };
+    if asker != link.actor_id {
+        tell(
+            install,
+            &message,
+            "Only the person who asked can switch this request.",
+        )
+        .await?;
+        return Ok(true);
+    }
+    match crate::provider_models::fallback::answer(
+        state,
+        conversation_id,
+        link.actor_id,
+        ask_id,
+        true,
+        connection_id,
+    )
+    .await
+    {
+        Ok(_) => {
+            tell(
+                install,
+                &message,
+                "Running this one request on that connection.",
+            )
+            .await?;
+        }
+        Err(error) => {
+            tell(install, &message, &failed_action_message(&error)).await?;
+        }
+    }
+    Ok(true)
+}
+
 /// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
 /// carries one (`settings`, a rate limit's way to choose another model). A label the reason
 /// does not hold, or a URL that is not a plain web address, leaves the reason as it is.
@@ -4637,19 +4780,71 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 turn_prompt.as_deref(),
             )
             .await;
-            let text = failed_ask(&result["error"], streamed);
-            ask.post_once_with(
-                state,
-                &install,
-                ask.state,
-                "failed",
-                &text,
-                Some(&media),
-                None,
-                project_cue.label.as_deref(),
-                None,
-            )
-            .await?;
+            let mut text = failed_ask(&result["error"], streamed);
+            let private = install.provider.private_conversation(&ask.conversation);
+            let offer = if private {
+                let reason = result["error"]["failure"]["code"]
+                    .as_str()
+                    .unwrap_or_default();
+                let sentence = result["error"]["failure"]["reason"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| text.clone());
+                crate::provider_models::fallback::offer(
+                    state,
+                    grant.org_id,
+                    invocation,
+                    grant.actor_id,
+                    Some(invocation),
+                    turn_prompt.as_deref().unwrap_or("Continue."),
+                    reason,
+                    &sentence,
+                    false,
+                )
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            if let Some(offer) = &offer {
+                let shown = crate::provider_models::fallback::slack_text(&offer.text);
+                text = format!("{text}\n{shown}");
+            }
+            let posted = ask
+                .post_once_with(
+                    state,
+                    &install,
+                    ask.state,
+                    "failed",
+                    &text,
+                    Some(&media),
+                    None,
+                    project_cue.label.as_deref(),
+                    None,
+                )
+                .await?;
+            if let (Some(thread), Some(offer)) = (posted, offer)
+                && buttons(&install)
+                && matches!(
+                    offer.kind,
+                    crate::provider_models::fallback::OfferKind::Switch
+                        | crate::provider_models::fallback::OfferKind::NoKey
+                )
+            {
+                let blocks = fallback_buttons(&offer, invocation);
+                if let Err(error) = super::slack::api::post_in_thread(
+                    &install.token,
+                    &ask.conversation,
+                    &thread,
+                    &crate::provider_models::fallback::slack_text(&offer.text),
+                    blocks,
+                )
+                .await
+                {
+                    tracing::warn!(%error, install = %install.id, "slack provider-switch buttons not posted");
+                }
+            }
         }
         // The asker stopped it in Studio or over MCP: said once, as an ended ask.
         Some("cancelled") if matches!(ask.state, "working" | "waiting") => {

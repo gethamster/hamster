@@ -384,7 +384,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 161] = [
+pub(super) static ROUTES: [Route; 163] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -976,6 +976,14 @@ pub(super) static ROUTES: [Route; 161] = [
         ..base(&[Seg::Lit("discovery")], "chief.list")
     },
     base(&[Seg::Lit("discovery"), INVOCATION], "chief.get"),
+    base(
+        &[
+            Seg::Lit("discovery"),
+            INVOCATION,
+            Seg::Lit("model-fallback"),
+        ],
+        "chief.fallback",
+    ),
     Route {
         project: Some(("inputRequests", Empty::Map)),
         ..base(
@@ -1010,6 +1018,18 @@ pub(super) static ROUTES: [Route; 161] = [
                 },
             ],
             "chief.update",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("answer"),
+        ..base(
+            &[
+                Seg::Lit("discovery"),
+                INVOCATION,
+                Seg::Lit("model-fallback"),
+            ],
+            "chief.fallback_answer",
         )
     },
     // Cancels a running ask. `?key=` is optional: a cancel without one is safe to repeat as it

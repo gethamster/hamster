@@ -214,6 +214,9 @@ pub(crate) async fn selected(
     context: &ExecutionContext,
 ) -> AppResult<Option<Selection>> {
     let mut conn = state.pool.acquire().await?;
+    if let Some(selection) = super::fallback::grant_selection(&mut conn, context).await? {
+        return Ok(Some(selection));
+    }
     selected_on(&mut conn, context).await
 }
 
@@ -273,6 +276,9 @@ pub(crate) async fn selected_on(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
 ) -> AppResult<Option<Selection>> {
+    if let Some(selection) = super::fallback::grant_selection(conn, context).await? {
+        return Ok(Some(selection));
+    }
     let (role, private) = work_scope(conn, context).await?;
     Ok(for_scope(conn, context, private, settings_role(role))
         .await?

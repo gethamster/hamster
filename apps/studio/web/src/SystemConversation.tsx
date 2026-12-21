@@ -44,6 +44,7 @@ import { ConnectionRequests } from "./outbound/ConnectionRequests";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
+import { ModelFallbackAsk } from "./components/ModelFallbackAsk";
 import { StatusRegion } from "./components/StatusRegion";
 import { Button } from "./components/ui/button";
 import { Skeleton } from "./components/ui/skeleton";
@@ -182,7 +183,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   // reply whose reads stopped `stalled` (with the control that restarts them), all shown in the
   // conversation; `loadError` and `catalogError` show there only when the conversation shows nothing else.
   const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
-  const [accessError,setAccessError]=useState("");const [turnError,setTurnError]=useState("");const [failedModel,setFailedModel]=useState<string|undefined>();const [stalled,setStalled]=useState("");
+  const [accessError,setAccessError]=useState("");const [turnError,setTurnError]=useState("");const [failedModel,setFailedModel]=useState<string|undefined>();const [failedReason,setFailedReason]=useState("");const [stalled,setStalled]=useState("");
   const container=useRef<HTMLDivElement>(null);const messageListRef=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
   useScrollbarSize(container);
   const delivery=useRef<AbortController|null>(null);
@@ -317,6 +318,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     const latestFailure=waiting?undefined:latestTurnFailure(next);
     setTurnTooLarge(latestFailure?.code==="model_request_too_large");setFailedModel(latestFailure?.model);
     setFailedModel(latestFailure?.model);
+    setFailedReason(latestFailure?.code||"");
     setDeliveryError(agentDeliveryError(next,apiSession()?.user.id)||(waiting?"":agentResponseError(next)));
   }
   async function readSnapshot(id:string,signal:AbortSignal){
@@ -498,7 +500,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     followLatest.current=true;
     pendingCardJump.current=0;
     setEarlyCard(null);
-    setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setStalled("");
+    setError("");setLoadError("");setDeliveryError("");setAccessError("");setTurnError("");setFailedReason("");setStalled("");
     setSessionEnded(false);setSendTooLarge(false);setTurnTooLarge(false);
     const cached=readCachedConversationSnapshot<Conversation>(queryClient,orgId,projectId,userId,id);
     if(id&&cached){
@@ -639,7 +641,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     const text=overrideText??retryPending?.value.text??draft;
     if(pending||responding||sessionEnded||requestTooLarge||!text.trim())return;
     if(!withinTextLimit(text,CHIEF_MESSAGE_LIMIT_BYTES)){setError("Keep the message to 32,000 bytes or fewer.");return;}
-    setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setStalled("");setSendTooLarge(false);setTurnTooLarge(false);
+    setPending(true);setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setFailedReason("");setStalled("");setSendTooLarge(false);setTurnTooLarge(false);
     const current=++generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;delivery.current=controller;
     const ownsDelivery=()=>generation.current===current&&delivery.current===controller;
     // In parallel with the message, never waited on: a card now when the project has no code yet
@@ -882,6 +884,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
           {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||requestTooLarge||hasPendingSend?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
           <FailedTurn message={turnError||deliveryError} model={turnError?undefined:failedModel}/>
+          <ModelFallbackAsk conversationId={conversationId} reason={failedReason} reasonSentence={turnError||deliveryError}/>
           {accessError&&<div className="flex flex-col items-start gap-3 py-4"><p role="alert" className="m-0 text-sm text-foreground">{accessError}</p><Button type="button" variant="secondary" size="sm" onClick={()=>startNew()}>Start new conversation</Button></div>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownProgressLabel}/>}

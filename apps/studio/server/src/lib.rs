@@ -474,6 +474,7 @@ pub fn router(state: AppState) -> Router {
         .merge(model_access::router())
         .merge(providers::router())
         .merge(provider_models::router())
+        .merge(provider_models::fallback_router())
         .merge(github::router())
         .merge(source::router())
         .merge(dependency_preparations::router())

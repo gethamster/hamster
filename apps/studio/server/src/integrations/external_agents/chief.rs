@@ -1537,6 +1537,13 @@ async fn invocation_with(
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
+            let _ = crate::provider_models::fallback::attach_to_failed_ask(
+                state,
+                id,
+                grant.actor_id,
+                &mut value,
+            )
+            .await;
         }
         ("input_required", _) => {
             value["status"] = json!("input_required");
@@ -2112,6 +2119,28 @@ pub(super) async fn execute(
                 }
                 Err(error) => Err(error),
             }
+        }
+        "chief.fallback" => {
+            let id = owned(state, grant, args).await?;
+            let ask = invocation(state, grant, id, None).await?;
+            let reason = ask["error"]["failure"]["code"].as_str().unwrap_or_default();
+            let sentence = ask["error"]["failure"]["reason"]
+                .as_str()
+                .unwrap_or("I can't run this right now: I can't reach the team's model.");
+            Ok(crate::provider_models::fallback::offer_json(
+                crate::provider_models::fallback::offer_for_conversation(
+                    state,
+                    id,
+                    grant.actor_id,
+                    reason,
+                    sentence,
+                )
+                .await?,
+            ))
+        }
+        "chief.fallback_answer" => {
+            let id = owned(state, grant, args).await?;
+            crate::provider_models::fallback::mcp_answer(state, id, grant.actor_id, args).await
         }
         "chief.cancel" => {
             let (id, asker) = cancellable(state, grant, args).await?;

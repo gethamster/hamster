@@ -2,10 +2,11 @@
 pub(crate) mod budgets;
 pub(crate) mod catalog;
 mod credential_source;
-pub(crate) mod rate_limit_hint;
 pub(crate) mod credentials;
 pub(crate) mod decisions;
 pub(crate) mod endpoints;
+pub(crate) mod fallback;
+pub(crate) mod rate_limit_hint;
 mod reasoning;
 pub(crate) mod saved_openrouter;
 mod selection;
@@ -22,6 +23,9 @@ pub(crate) use selection::{
 };
 use serde_json::{Value, json};
 pub use settings::router;
+pub fn fallback_router() -> axum::Router<AppState> {
+    fallback::router()
+}
 pub(crate) use settings::{Save, catalog_for, chief_has_model, save_default, settings_for};
 use sqlx::{Row, postgres::PgRow};
 use uuid::Uuid;
