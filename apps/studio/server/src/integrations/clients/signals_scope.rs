@@ -67,10 +67,21 @@ pub(super) fn platform_response(
                 .as_str()
                 .is_some_and(|scope| PLATFORM_ONLY.contains(&scope))
     };
-    match segments {
-        ["v1", "telemetry", "traces"] => keep(&mut data, "items", named),
-        ["v1", "telemetry", "traces", _] => keep(&mut data, "spans", named),
+    let key = match segments {
+        ["v1", "telemetry", "traces"] => "items",
+        ["v1", "telemetry", "traces", _] => "spans",
         _ => return Err(AppError::Forbidden),
+    };
+    if let Some(rows) = data[key].as_array_mut() {
+        let rows_returned = rows.len();
+        rows.retain(named);
+        let rows_kept = rows.len();
+        if rows_returned > 0 && rows_kept == 0 {
+            tracing::warn!(rows_returned, rows_kept, "Signals returned only out-of-scope rows");
+            if let Some(page) = data.as_object_mut() {
+                page.remove("next_cursor");
+            }
+        }
     }
     Ok(data)
 }
@@ -339,8 +350,10 @@ mod tests {
             (&["v1", "telemetry", "traces"][..], "items"),
             (&["v1", "telemetry", "traces", "t"], "spans"),
         ] {
-            let shown = platform_response(json!({key: rows.clone()}), segments, "p").unwrap();
+            let page = json!({key: rows.clone(), "next_cursor": "more"});
+            let shown = platform_response(page, segments, "p").unwrap();
             assert_eq!(shown[key], json!([rows[0]]), "{segments:?}");
+            assert_eq!(shown["next_cursor"], "more", "{segments:?}");
         }
         assert!(
             platform_request(&["v1", "telemetry", "metrics"])
@@ -348,6 +361,22 @@ mod tests {
                 .is_some()
         );
         assert!(platform_request(&["v1", "incidents"]).is_err());
+    }
+
+    #[test]
+    fn platform_traces_stop_paging_when_every_row_is_dropped() {
+        for (segments, key) in [
+            (&["v1", "telemetry", "traces"][..], "items"),
+            (&["v1", "telemetry", "traces", "t"], "spans"),
+        ] {
+            let page = json!({key: [{"scope": "system"}], "next_cursor": "more"});
+            let shown = platform_response(page, segments, "p").unwrap();
+            assert_eq!(shown, json!({key: []}), "{segments:?}");
+
+            let empty = json!({key: [], "next_cursor": "more"});
+            let shown = platform_response(empty.clone(), segments, "p").unwrap();
+            assert_eq!(shown, empty, "{segments:?}");
+        }
     }
 
     #[test]
