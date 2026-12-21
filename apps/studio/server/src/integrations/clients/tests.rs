@@ -669,12 +669,12 @@ async fn an_unavailable_signals_read_gives_read_recovery_guidance() {
         (
             &["v1", "telemetry", "traces"][..],
             "product",
-            "Signals couldn't load telemetry. Retry shortly or narrow the time range.",
+            "Signals couldn't load telemetry. Try again in a few minutes or narrow the time range.",
         ),
         (
             &["v1", "telemetry", "traces"][..],
             "system",
-            "Signals couldn't load telemetry. Retry shortly or narrow the time range.",
+            "Signals couldn't load telemetry. Try again in a few minutes or narrow the time range.",
         ),
         (
             &["v1", "telemetry", "errors"][..],
@@ -684,7 +684,7 @@ async fn an_unavailable_signals_read_gives_read_recovery_guidance() {
         (
             &["v1", "incidents"][..],
             "product",
-            "Signals couldn't load results. Try again shortly.",
+            "Signals couldn't load results. Try again in a few minutes.",
         ),
     ] {
         let response = client

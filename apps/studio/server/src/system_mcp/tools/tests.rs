@@ -3244,7 +3244,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             .unwrap()
             .to_owned()
     };
-    assert!(recovery(&list, unavailable()).starts_with("Nothing changed"));
+    assert_eq!(recovery(&list, unavailable()), "Try again in a few minutes.");
     assert!(
         recovery(&ask, unavailable())
             .contains("Call create discovery again with the same key and body")
