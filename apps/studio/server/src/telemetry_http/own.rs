@@ -37,7 +37,10 @@ pub(super) fn config(
         return Ok(None);
     };
     let headers = get("OTEL_EXPORTER_OTLP_HEADERS");
-    let token = match headers.as_deref().and_then(system_otlp_export::authorization) {
+    let token = match headers
+        .as_deref()
+        .and_then(system_otlp_export::authorization)
+    {
         Some(token) => token,
         None if headers.is_some() => {
             anyhow::bail!("OTEL_EXPORTER_OTLP_HEADERS has no usable Authorization value")
@@ -276,10 +279,7 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        config(
-            |name| vars.get(name).cloned(),
-            |_| Ok("file-token".into()),
-        )
+        config(|name| vars.get(name).cloned(), |_| Ok("file-token".into()))
     }
 
     #[test]
@@ -293,11 +293,7 @@ mod tests {
         );
         // A credential without an endpoint stays off.
         assert_eq!(
-            with(&[(
-                "OTEL_EXPORTER_OTLP_HEADERS",
-                "Authorization=Bearer%20x"
-            )])
-            .unwrap(),
+            with(&[("OTEL_EXPORTER_OTLP_HEADERS", "Authorization=Bearer%20x")]).unwrap(),
             None
         );
     }
@@ -306,7 +302,10 @@ mod tests {
     fn the_standard_variables_configure_export_and_headers_win() {
         let headers = format!("Authorization=Bearer%20{TOKEN}");
         let config = with(&[
-            ("OTEL_EXPORTER_OTLP_ENDPOINT", "https://foundry.example/otlp/"),
+            (
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "https://foundry.example/otlp/",
+            ),
             ("OTEL_EXPORTER_OTLP_HEADERS", &headers),
             ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
             ("OTEL_SERVICE_NAME", "foundry"),
@@ -328,7 +327,10 @@ mod tests {
         ])
         .unwrap()
         .unwrap();
-        assert_eq!((file.token.as_str(), file.service.as_str()), ("file-token", "studio"));
+        assert_eq!(
+            (file.token.as_str(), file.service.as_str()),
+            ("file-token", "studio")
+        );
     }
 
     #[test]
@@ -374,8 +376,12 @@ mod tests {
         }
         let record = &log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
         assert_eq!(record["severityNumber"], 17);
-        assert_eq!(record["attributes"][0]["value"]["stringValue"], "studio/source");
-        let points = &metrics["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["dataPoints"];
+        assert_eq!(
+            record["attributes"][0]["value"]["stringValue"],
+            "studio/source"
+        );
+        let points =
+            &metrics["resourceMetrics"][0]["scopeMetrics"][0]["metrics"][0]["sum"]["dataPoints"];
         assert_eq!(points[0]["asInt"], "7");
         assert_eq!(points[1]["asInt"], "3");
     }

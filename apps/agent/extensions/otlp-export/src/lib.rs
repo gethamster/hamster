@@ -303,7 +303,13 @@ mod tests {
         ] {
             assert_eq!(authorization(headers).as_deref(), Some("abc_DEF-123"));
         }
-        for headers in ["", "x-other=1", "Authorization=", "Authorization=Bearer%20", "Authorization=%zz"] {
+        for headers in [
+            "",
+            "x-other=1",
+            "Authorization=",
+            "Authorization=Bearer%20",
+            "Authorization=%zz",
+        ] {
             assert_eq!(authorization(headers), None, "{headers}");
         }
     }
