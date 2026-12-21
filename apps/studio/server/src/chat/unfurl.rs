@@ -3964,6 +3964,32 @@ async fn flexpane_knowledge(
     })))
 }
 
+pub(super) fn incident_headline(incident: &Value) -> String {
+    if let Some(title) = incident["title"].as_str().or(incident["summary"].as_str())
+        .map(str::trim).filter(|title| !title.is_empty())
+    {
+        return title.to_owned();
+    }
+    let evidence = &incident["evidence"];
+    let product = &evidence["product"];
+    if product.is_object() {
+        let route = product["route"].as_str().filter(|route| !route.is_empty());
+        let target = route.or_else(|| {
+            product["errors"].as_array()?.iter().find_map(|error| {
+                error["error_type"].as_str().filter(|name| !name.is_empty())
+            })
+        });
+        let service = incident["service"].as_str().filter(|name| !name.is_empty());
+        let headline = [service, target].into_iter().flatten().collect::<Vec<_>>().join(": ");
+        if !headline.is_empty() {
+            return headline;
+        }
+    } else if let Some(name) = evidence["name"].as_str().filter(|name| !name.is_empty()) {
+        return name.to_owned();
+    }
+    crate::signal_discovery::incident_title(incident["service"].as_str())
+}
+
 async fn flexpane_incident(
     state: &AppState,
     install_org_id: Uuid,
@@ -3992,14 +4018,7 @@ async fn flexpane_incident(
             Err(_) => return Ok(None),
         };
 
-    let title = inc
-        .get("title")
-        .or_else(|| inc.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| "Incident".to_owned());
+    let title = incident_headline(&inc);
     let status = inc
         .get("status")
         .and_then(Value::as_str)
@@ -4279,6 +4298,14 @@ fn capitalize(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slack_incident_headlines_use_the_product_route_or_thread_title() {
+        let product = json!({"service":"checkout", "evidence":{"product":{"route":"POST /buy"}}});
+        assert_eq!(incident_headline(&product), "checkout: POST /buy");
+        let inferred = json!({"service":"broker", "kind":"inference.failed"});
+        assert_eq!(incident_headline(&inferred), "Investigate broker incident");
+    }
 
     #[test]
     fn flexpane_conflict_or_invalid_notice_preserves_non_empty_conflict() {

@@ -445,7 +445,7 @@ fn event_job(org: Uuid, project: Uuid, event: SignalEvent) -> Option<NewJob<'sta
     })
 }
 
-fn incident_title(service: Option<&str>) -> String {
+pub(crate) fn incident_title(service: Option<&str>) -> String {
     match service.filter(|service| !service.is_empty()) {
         Some(service) => format!("Investigate {} incident", clipped(service, 64)),
         None => "Investigate Signals incident".to_owned(),
