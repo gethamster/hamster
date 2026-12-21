@@ -42,7 +42,7 @@ function guideLinesForProtocol(lines: string[], protocol: string, endpoint: stri
 }
 function configurationFromGuide(lines: string[], token: string, protocol: string, endpoint: string, grpc: string, service: string) {
   return guideLinesForProtocol(lines, protocol, endpoint, grpc)
-    .map(line => line.replaceAll('<your token>', token).replaceAll('<your app>', service))
+    .map(line => line.replaceAll('<your token>', () => token).replaceAll('<your app>', () => service))
     .join('\n');
 }
 /** `canManageAccess`: the member may add and revoke application credentials; any member of the project reads them. */

@@ -375,12 +375,12 @@ fn md_link(label: &str, url: &str) -> String {
     format!("[{label}]({url})")
 }
 
-/// "Maya Lee, Riley Chen" or, with no named admin, "A project admin" (starts a sentence).
+/// "Maya Lee", "Maya Lee or Riley Chen" or, with no named admin, "A project admin" (starts a sentence).
 fn who_phrase(facts: &GuideFacts) -> String {
-    if facts.who_can_add.is_empty() {
-        "A project admin".into()
-    } else {
-        facts.who_can_add.join(", ")
+    match facts.who_can_add.split_last() {
+        None => "A project admin".into(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
     }
 }
 
@@ -709,6 +709,13 @@ mod tests {
             "Adding an application needs a project admin. A project admin can do it here:"
         ));
         assert_eq!(guide["whoCanAdd"], json!([]));
+        nameless.who_can_add = vec!["Maya Lee".into(), "Riley Chen".into(), "Sam Ito".into()];
+        assert!(
+            receipt(&nameless)["answer"]
+                .as_str()
+                .unwrap()
+                .contains("Maya Lee, Riley Chen or Sam Ito can do it here:")
+        );
     }
 
     #[test]

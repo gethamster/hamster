@@ -64,23 +64,24 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// `Authorization: Bearer|Basic|Token <value>`. A documentation placeholder in angle
-/// brackets (`<your token>`: letters, spaces, `_` and `-` only) is kept, so setup copy that a
-/// model rewrote with a real space stays copyable.
+/// `Authorization: Bearer|Basic|Token <value>`. The setup placeholder `<your token>` (or
+/// `<your-token>`, `<your_token>`) is kept, so setup copy that a model rewrote with a real
+/// space stays copyable.
 static AUTHORIZATION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+)(<[A-Za-z][A-Za-z _-]{0,38}>|[^\s'\x22]+)",
+        r"(?i)(\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+)((?i:<your[ _-]token>)|[^\s'\x22]+)",
     )
     .expect("authorization redaction pattern")
 });
 
 fn is_placeholder(value: &str) -> bool {
-    value.len() > 2
+    value.len() == "<your token>".len()
         && value.starts_with('<')
         && value.ends_with('>')
         && value[1..value.len() - 1]
-            .bytes()
-            .all(|b| b.is_ascii_alphabetic() || matches!(b, b' ' | b'_' | b'-'))
+            .to_ascii_lowercase()
+            .replace(['-', '_'], " ")
+            == "your token"
 }
 
 /// Bare `Bearer <token>` matcher used by [`redact_secrets`] with a token-shape guard so
@@ -214,6 +215,10 @@ mod tests {
         );
         assert_eq!(
             redact_secrets("Authorization: Bearer <abc123realtoken>"),
+            "Authorization: Bearer [redacted]"
+        );
+        assert_eq!(
+            redact_secrets("Authorization: Bearer <correcthorsebattery>"),
             "Authorization: Bearer [redacted]"
         );
         assert_eq!(
