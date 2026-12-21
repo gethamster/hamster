@@ -66,6 +66,7 @@ impl<S: Subscriber> Layer<S> for ErrorLayer {
         if *metadata.level() == tracing::Level::ERROR
             && !metadata.target().contains("telemetry")
             && !metadata.target().contains("otlp")
+            && crate::telemetry_http::own::exports_errors()
         {
             crate::telemetry_http::own::error_log(crate::telemetry_http::own::ErrorLog {
                 error_type: &error.operation,

@@ -1,9 +1,11 @@
 //! Studio's own OTLP export, configured by the standard OpenTelemetry variables:
 //! request spans, error logs and a request counter, each on its own bounded queue.
 //!
-//! Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set with a credential: the bearer token in
-//! `OTEL_EXPORTER_OTLP_HEADERS`, or else the file `SYSTEM_TELEMETRY_TOKEN_FILE` names.
-//! A full queue drops the request; a slow or failing receiver never holds a caller.
+//! Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set with a credential. With the bearer token in
+//! `OTEL_EXPORTER_OTLP_HEADERS` (the lines Settings > Telemetry gives out), all three signals
+//! go out. With only the platform producers' `SYSTEM_TELEMETRY_TOKEN_FILE`, Studio sends the
+//! request spans it always sent, unchanged. A full queue drops the request; a slow or failing
+//! receiver never holds a caller.
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -19,11 +21,23 @@ use system_otlp_export::Exporter;
 const METRIC_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What the variables configure. The token is never logged or exported.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(super) struct Config {
     pub origin: String,
     pub token: String,
     pub service: String,
+    /// Configured by the standard header, so error logs and metrics go out as well.
+    pub standard: bool,
+}
+
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("origin", &self.origin)
+            .field("service", &self.service)
+            .field("standard", &self.standard)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The configuration the variables give, `None` when export is off, or why it cannot start.
@@ -36,20 +50,6 @@ pub(super) fn config(
     let Some(origin) = get("OTEL_EXPORTER_OTLP_ENDPOINT") else {
         return Ok(None);
     };
-    let headers = get("OTEL_EXPORTER_OTLP_HEADERS");
-    let token = match headers
-        .as_deref()
-        .and_then(system_otlp_export::authorization)
-    {
-        Some(token) => token,
-        None if headers.is_some() => {
-            anyhow::bail!("OTEL_EXPORTER_OTLP_HEADERS has no usable Authorization value")
-        }
-        None => match get("SYSTEM_TELEMETRY_TOKEN_FILE") {
-            Some(path) => read_token_file(&path)?,
-            None => return Ok(None),
-        },
-    };
     let url = url::Url::parse(&origin)?;
     anyhow::ensure!(
         matches!(url.scheme(), "http" | "https")
@@ -60,6 +60,26 @@ pub(super) fn config(
             && url.fragment().is_none(),
         "invalid telemetry origin"
     );
+    let origin = origin.trim_end_matches('/').to_owned();
+    let headers = get("OTEL_EXPORTER_OTLP_HEADERS");
+    let Some(token) = headers
+        .as_deref()
+        .and_then(system_otlp_export::authorization)
+    else {
+        // The platform producers' path, exactly as before: request spans as `studio`.
+        return match get("SYSTEM_TELEMETRY_TOKEN_FILE") {
+            Some(path) => Ok(Some(Config {
+                origin,
+                token: read_token_file(&path)?,
+                service: "studio".into(),
+                standard: false,
+            })),
+            None if headers.is_some() => {
+                anyhow::bail!("OTEL_EXPORTER_OTLP_HEADERS has no usable Authorization value")
+            }
+            None => Ok(None),
+        };
+    };
     // ponytail: JSON on the wire for both HTTP protocols; OTLP/HTTP receivers (the Studio
     // proxy and the Signals collector) take either encoding by Content-Type.
     if let Some(protocol) = get("OTEL_EXPORTER_OTLP_PROTOCOL") {
@@ -73,9 +93,10 @@ pub(super) fn config(
         .filter(|name| name.len() <= 128 && !name.chars().any(char::is_control))
         .unwrap_or_else(|| "studio".into());
     Ok(Some(Config {
-        origin: origin.trim_end_matches('/').to_owned(),
+        origin,
         token,
         service,
+        standard: true,
     }))
 }
 
@@ -99,8 +120,8 @@ pub(super) fn read_token_file(path: &str) -> anyhow::Result<String> {
 
 pub(super) struct Own {
     pub traces: Exporter,
-    logs: Exporter,
-    metrics: Exporter,
+    logs: Option<Exporter>,
+    metrics: Option<Exporter>,
     pub service: String,
     requests: AtomicU64,
     server_errors: AtomicU64,
@@ -134,15 +155,18 @@ pub(crate) fn start() {
                 name,
             )
         };
+        let standard = config.standard;
         let own = Own {
             traces: exporter("traces", "studio"),
-            logs: exporter("logs", "studio-logs"),
-            metrics: exporter("metrics", "studio-metrics"),
+            logs: standard.then(|| exporter("logs", "studio-logs")),
+            metrics: standard.then(|| exporter("metrics", "studio-metrics")),
             service: config.service,
             requests: AtomicU64::new(0),
             server_errors: AtomicU64::new(0),
         };
-        tokio::spawn(report_metrics());
+        if standard {
+            tokio::spawn(report_metrics());
+        }
         Some(own)
     });
 }
@@ -173,7 +197,7 @@ fn resource(service: &str) -> Value {
 
 /// Counts one finished request for the request metric.
 pub(super) fn count_request(server_error: bool) {
-    if let Some(own) = get() {
+    if let Some(own) = get().filter(|own| own.metrics.is_some()) {
         own.requests.fetch_add(1, Ordering::Relaxed);
         if server_error {
             own.server_errors.fetch_add(1, Ordering::Relaxed);
@@ -208,12 +232,15 @@ pub(super) fn error_log_request(service: &str, error: &ErrorLog<'_>, at: u128) -
     }]}]})
 }
 
+/// Whether error logs are exported, so callers sanitize only when they are.
+pub(crate) fn exports_errors() -> bool {
+    get().is_some_and(|own| own.logs.is_some())
+}
+
 /// Queues one sanitized error log; drops it when export is off or the queue is full.
 pub(crate) fn error_log(error: ErrorLog<'_>) {
-    if let Some(own) = get() {
-        let _ = own
-            .logs
-            .try_send(error_log_request(&own.service, &error, now_nanos()));
+    if let Some((own, logs)) = get().and_then(|own| Some((own, own.logs.as_ref()?))) {
+        let _ = logs.try_send(error_log_request(&own.service, &error, now_nanos()));
     }
 }
 
@@ -263,7 +290,9 @@ async fn report_metrics() {
             own.requests.load(Ordering::Relaxed),
             own.server_errors.load(Ordering::Relaxed),
         );
-        let _ = own.metrics.try_send(request);
+        if let Some(metrics) = &own.metrics {
+            let _ = metrics.try_send(request);
+        }
     }
 }
 
@@ -319,17 +348,23 @@ mod tests {
                 origin: "https://foundry.example/otlp".into(),
                 token: TOKEN.into(),
                 service: "foundry".into(),
+                standard: true,
             }
         );
+        assert!(!format!("{config:?}").contains(TOKEN));
+        // The platform path is unchanged: spans only, as `studio`, whatever else is set.
         let file = with(&[
             ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1/otlp"),
+            ("OTEL_EXPORTER_OTLP_HEADERS", "x-tenant=a"),
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+            ("OTEL_SERVICE_NAME", "renamed"),
             ("SYSTEM_TELEMETRY_TOKEN_FILE", "/private/token"),
         ])
         .unwrap()
         .unwrap();
         assert_eq!(
-            (file.token.as_str(), file.service.as_str()),
-            ("file-token", "studio")
+            (file.token.as_str(), file.service.as_str(), file.standard),
+            ("file-token", "studio", false)
         );
     }
 

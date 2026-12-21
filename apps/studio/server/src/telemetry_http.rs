@@ -3,8 +3,6 @@ use axum::{extract::Request, middleware::Next, response::Response};
 use serde_json::{Value, json};
 use std::{
     ffi::OsString,
-    io::Read,
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     sync::OnceLock,
     time::{Instant, SystemTime, UNIX_EPOCH},
 };

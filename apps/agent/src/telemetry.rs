@@ -44,10 +44,12 @@ pub fn integration() -> adam::Export {
             "invalid telemetry endpoint"
         );
         // The standard header wins; the platform producers' private token file is the fallback.
-        let token = match std::env::var("OTEL_EXPORTER_OTLP_HEADERS") {
-            Ok(headers) => system_otlp_export::authorization(&headers)
-                .ok_or_else(|| anyhow::anyhow!("invalid telemetry header"))?,
-            Err(_) => token_file()?,
+        let token = match std::env::var("OTEL_EXPORTER_OTLP_HEADERS")
+            .ok()
+            .and_then(|headers| system_otlp_export::authorization(&headers))
+        {
+            Some(token) => token,
+            None => token_file()?,
         };
         let token = token.as_str();
         let processor = span_processor(
