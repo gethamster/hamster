@@ -542,9 +542,9 @@ async fn signals_read_response(
     let telemetry = windowed_telemetry_read(segments);
     let unavailable = || {
         AppError::Unavailable(if telemetry {
-            "Signals couldn't read telemetry. Retry shortly or narrow the time range.".into()
+            "Signals couldn't load telemetry. Try again in a few minutes or narrow the time range.".into()
         } else {
-            "Signals couldn't complete this read. Retry shortly.".into()
+            "Signals couldn't load results. Try again in a few minutes.".into()
         })
     };
     let (status, bytes) = receive(response).await.map_err(|failure| match failure {
