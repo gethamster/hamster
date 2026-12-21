@@ -8,7 +8,7 @@ import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from ".
 import { SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalTime } from "./SignalList";
 import { metricKey, metricSegments, signalQuery } from "./signals.mjs";
-import { useSignalRead } from "./signals-requests";
+import { useWindowedSignalRead } from "./signals-requests";
 import type { MetricDescriptor, MetricResponse, SignalInvestigation, SignalWindow } from "./signals-types";
 
 const types = {
@@ -37,10 +37,11 @@ export function SignalMetrics({ items, selected, onOpen }: {
   </Table>;
 }
 
-export function SignalMetricDetail({ base, metric, window, service, initialFilters, onClose, onInvestigate }: {
+export function SignalMetricDetail({ base, metric, window, hours, service, initialFilters, onClose, onInvestigate }: {
   base: string;
   metric: MetricDescriptor;
   window: SignalWindow;
+  hours?: number;
   service: string;
   initialFilters: { aggregation?: string; attribute?: string; attribute_value?: string; group_by?: string };
   onClose: () => void;
@@ -52,21 +53,23 @@ export function SignalMetricDetail({ base, metric, window, service, initialFilte
   const [attributeValue, setAttributeValue] = useState<string | null>(initialFilters.attribute ? initialFilters.attribute_value ?? "" : null);
   const [groupBy, setGroupBy] = useState(metric.type === "summary" ? "" : initialFilters.group_by ?? "");
   const filters = {
-    ...window, name: metric.name, type: metric.type, unit: metric.unit, service, aggregation,
+    ...(hours == null ? window : { scope: window.scope, environment: window.environment }), name: metric.name, type: metric.type, unit: metric.unit, service, aggregation,
     attribute: attributeValue === null ? undefined : attribute, attribute_value: attributeValue ?? undefined, group_by: groupBy,
   };
-  const data = useSignalRead<MetricResponse>(signalQuery(`${base}/metrics/series`, filters));
+  const data = useWindowedSignalRead<MetricResponse>(signalQuery(`${base}/metrics/series`, filters), hours);
+  const result = data.data?.result;
+  const shownWindow = data.data?.window ?? window;
   // Retain filter choices while a narrowed query is loading or needs a retry.
   const [knownAttributes, setKnownAttributes] = useState<MetricResponse["attributes"]>([]);
   const [lastResponse, setLastResponse] = useState<MetricResponse | null>(null);
-  if (data.data && lastResponse !== data.data) {
-    setLastResponse(data.data);
-    if (attributeValue === null && data.data.attributes?.length) setKnownAttributes(data.data.attributes);
+  if (result && lastResponse !== result) {
+    setLastResponse(result);
+    if (attributeValue === null && result.attributes?.length) setKnownAttributes(result.attributes);
   }
   const attributeOptions = [...new Set([...knownAttributes.map(item => item.name), attribute, groupBy])].filter(Boolean).map(name => ({ value: name, label: name }));
   const values = [...new Set(knownAttributes.find(item => item.name === attribute)?.values ?? [])];
   if (attributeValue !== null && !values.includes(attributeValue)) values.push(attributeValue);
-  const hasPoints = data.data?.series.some(series => series.points.some(point => Number.isFinite(point.value)));
+  const hasPoints = result?.series.some(series => series.points.some(point => Number.isFinite(point.value)));
 
   return <section className="signal-detail" aria-label="Metric details">
     <PanelContentHeader title={metric.name}
@@ -86,10 +89,10 @@ export function SignalMetricDetail({ base, metric, window, service, initialFilte
         options={[{ value: "", label: "No grouping" }, { value: "service.name", label: "Service" }, ...attributeOptions.filter(item => item.value !== "service.name")]} onChange={setGroupBy} />}
     </div>
     <SignalResults loading={data.loading} error={data.error} refresh={data.refresh}
-      empty={data.data && !hasPoints ? "No samples for this selection." : undefined}>
-      {data.data && hasPoints && <MetricChart result={data.data} window={window} unit={metric.unit} perSecond={aggregation === "rate"} />}
+      empty={result && !hasPoints ? "No samples for this selection." : undefined}>
+      {result && hasPoints && <MetricChart result={result} window={shownWindow} unit={metric.unit} perSecond={aggregation === "rate"} />}
     </SignalResults>
-    {hasPoints && <Button className="self-start" size="sm" variant="outline" onClick={() => onInvestigate({ kind: "metric", evidence: filters })}>Investigate</Button>}
+    {hasPoints && <Button className="self-start" size="sm" variant="outline" onClick={() => onInvestigate({ kind: "metric", evidence: { ...filters, ...shownWindow } })}>Investigate</Button>}
   </section>;
 }
 

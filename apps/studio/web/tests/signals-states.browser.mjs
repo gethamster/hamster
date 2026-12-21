@@ -1,0 +1,227 @@
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
+import { createServer } from "vite";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const server = await createServer({ root, server: { host: "127.0.0.1", port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ channel: "chrome", headless: true, args: ["--headless=new"] });
+const origin = server.resolvedUrls.local[0];
+const project = "11111111-1111-4111-8111-111111111111";
+const base = `/api/v1/organizations/org-1/projects/${project}/telemetry`;
+const traceId = "1".repeat(32);
+const now = Date.parse("2026-12-21T08:00:00Z");
+const minute = 60_000;
+const hour = 60 * minute;
+const timestamp = new Date(now - minute).toISOString();
+const labels = { traces: "Traces", metrics: "Metrics", errors: "Errors" };
+const entries = {
+  traces: { trace_id: traceId, span_id: "2".repeat(16), operation: "POST /jobs", service: "queue", status: "error", duration_ms: 250, timestamp, scope: "product", environment: "qa" },
+  metrics: { name: "queue.latency", type: "gauge", unit: "ms" },
+  errors: { event_id: "error-1", component: "queue", message: "Could not renew lease", count: 2, first_seen: timestamp, last_seen: timestamp },
+};
+const incidents = [
+  { id: "open", status: "open", opened_at: timestamp, summary: "Queue errors" },
+  { id: "recovered", status: "recovered", opened_at: timestamp, recovered_at: timestamp, summary: "Queue recovered" },
+];
+const body = (route, data, status = 200) => route.fulfill({ status, json: data });
+const captureDir = process.env.SIGNALS_STATE_SCREENSHOTS;
+
+async function fixture(width, options) {
+  const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme: "dark" });
+  page.setDefaultTimeout(10000);
+  page.on("pageerror", error => console.error(error.message));
+  if (options.advanceClock) await page.clock.install({ time: now });
+  else await page.clock.setFixedTime(now);
+  await page.route("**/api/**", route => body(route, []));
+  await page.route("**/auth/session", route => body(route, {
+    user: { id: "viewer", name: "Viewer" }, csrfToken: "fixture",
+    organizations: [{ id: "org-1", name: "Fixture" }],
+    projects: [{ id: project, orgId: "org-1", name: "Studio", telemetryConfigured: options.configured !== false, canManageAccess: options.manager === true }],
+  }));
+  await page.route(url => url.pathname.startsWith(base), route => {
+    const url = new URL(route.request().url());
+    const path = url.pathname.slice(base.length + 1);
+    if (!path) return body(route, { items: incidents });
+    if (path === "sources") return body(route, { items: [{ scope: "product", environment: "qa" }] });
+    if (path === `traces/${traceId}`) return body(route, { spans: [entries.traces] });
+    if (path.startsWith("incidents/")) return body(route, { releases: [] });
+    if (path.startsWith("issues/")) return body(route, { finding: { summary: "Queue errors" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
+    return options.list(route, path, url.searchParams);
+  });
+  return page;
+}
+
+async function capture(page, name) {
+  if (captureDir) await page.screenshot({ path: `${captureDir}/${name}-${page.viewportSize().width}-dark.png`, animations: "disabled" });
+}
+
+async function movingWindow(width, view, range) {
+  const future = now + minute;
+  const ends = [];
+  let retrying = false;
+  const page = await fixture(width, {
+    list(route, path, params) {
+      if (path !== view) return body(route, { items: [] });
+      const end = Date.parse(params.get("end"));
+      ends.push({ start: Date.parse(params.get("start")), end });
+      if (!retrying) return body(route, { error: "Signals could not load." }, 500);
+      return body(route, { items: end >= future ? [entries[view]] : [] });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=${view}`);
+    await page.getByText("Signals could not load.", { exact: true }).waitFor();
+    if (range !== 1) {
+      await page.getByRole("combobox", { name: "Time range" }).click();
+      await page.getByRole("option", { name: "Last 24 hours" }).click();
+      await page.getByText("Signals could not load.", { exact: true }).waitFor();
+    }
+    await page.clock.setFixedTime(future);
+    retrying = true;
+    await page.getByRole("button", { name: "Retry", exact: true }).click();
+    await page.locator('.signals-results[aria-busy="false"]').waitFor();
+    if (process.env.SIGNALS_BASELINE) {
+      await page.getByText(`No matching ${view}.`, { exact: true }).waitFor();
+    } else {
+      await page.getByRole("table", { name: labels[view], exact: true }).waitFor();
+    }
+    await capture(page, `relative-${view}-${range}`);
+    assert.deepEqual(ends.at(-1), { start: future - range * hour, end: future });
+  } finally { await page.close(); }
+}
+
+async function metricEvidence(width) {
+  const bounds = { start: new Date(now - hour).toISOString(), end: new Date(now).toISOString() };
+  const requests = [];
+  let retrying = false;
+  const page = await fixture(width, {
+    list(route, path, params) {
+      if (path !== "metrics/series") return body(route, { items: [entries.metrics] });
+      requests.push({ start: params.get("start"), end: params.get("end") });
+      return retrying ? body(route, { series: [], attributes: [] }) : body(route, { error: "Series could not load." }, 500);
+    },
+  });
+  try {
+    const signal = JSON.stringify(["queue.latency", "gauge", "ms"]);
+    const hash = new URLSearchParams({ signals: "", view: "metrics", signal, ...bounds });
+    await page.goto(`${origin}#${hash}`);
+    const detail = page.getByRole("region", { name: "Metric details" });
+    await detail.getByText("Series could not load.", { exact: true }).waitFor();
+    await page.clock.setFixedTime(now + hour);
+    retrying = true;
+    await detail.getByRole("button", { name: "Retry", exact: true }).click();
+    await detail.getByText("No samples for this selection.", { exact: true }).waitFor();
+    assert.ok(requests.length >= 2);
+    assert.deepEqual(requests, requests.map(() => bounds), "An evidence link keeps its absolute time bounds on retry");
+  } finally { await page.close(); }
+}
+
+async function tracePages(width) {
+  const page = await fixture(width, {
+    list(route, path, params) {
+      return body(route, { items: [], next_cursor: params.has("cursor") ? null : "page-2" });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals`);
+    const more = page.getByRole("button", { name: "Load more", exact: true });
+    await more.waitFor();
+    await capture(page, "trace-pagination");
+    const empty = page.getByText("No matching traces.", { exact: true });
+    const premature = await empty.count();
+    await more.click();
+    await empty.waitFor();
+    assert.equal(premature, 0, "A remaining page rules out a final empty state");
+  } finally { await page.close(); }
+}
+
+async function keepPagedErrorOpen(width) {
+  let reads = 0;
+  const page = await fixture(width, {
+    advanceClock: true,
+    list(route, path, params) {
+      reads++;
+      return params.has("cursor") ? body(route, { items: [entries.errors] })
+        : body(route, { items: [], next_cursor: "page-2" });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=errors`);
+    await page.getByRole("button", { name: "Load more", exact: true }).click();
+    await page.getByRole("button", { name: "Open Could not renew lease", exact: true }).click();
+    const detail = page.getByRole("region", { name: "Error details" });
+    await detail.waitFor();
+    const initialReads = reads;
+    await page.clock.runFor(2 * minute);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.equal(reads, initialReads, "An idle view does not reload the first page");
+    assert.equal(await detail.isVisible(), true, "An open detail from page two stays open");
+  } finally { await page.close(); }
+}
+
+async function errorRetry(width) {
+  let reads = 0;
+  let retrying = false;
+  const page = await fixture(width, {
+    list(route) {
+      reads++;
+      return retrying ? body(route, { items: [] }) : body(route, { error: "Errors could not load." }, 500);
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=errors&signal=error-1`);
+    const detail = page.locator('[data-panel-id="detail"]');
+    const retry = detail.getByRole("button", { name: "Retry", exact: true });
+    await retry.waitFor();
+    await capture(page, "error-retry");
+    const message = await detail.getByRole("alert").innerText();
+    const initialReads = reads;
+    retrying = true;
+    await retry.click();
+    assert.match(message, /Errors could not load/);
+    await detail.getByText("This error isn’t in the loaded results.", { exact: true }).waitFor();
+    assert.equal(reads, initialReads + 1, "Retry reloads the Error list even when the list pane is hidden");
+    assert.equal(await retry.count(), 0, "A successful read without the row is not a read failure");
+    await capture(page, "error-missing");
+  } finally { await page.close(); }
+}
+
+async function incidentClose(width, manager, status) {
+  const page = await fixture(width, { manager });
+  try {
+    await page.goto(`${origin}#signals&view=incidents&signal=${status}`);
+    await page.getByRole("heading", { name: status === "open" ? "Queue errors" : "Queue recovered", exact: true }).waitFor();
+    if (!manager && status === "open") await capture(page, "incident-close-access");
+    assert.equal(await page.getByRole("button", { name: "Close incident", exact: true }).count(), manager && status === "open" ? 1 : 0);
+  } finally { await page.close(); }
+}
+
+const failures = [];
+try {
+  for (const width of [1280, 390]) {
+    const scenarios = [
+      ...Object.keys(labels).flatMap(view => [1, 24].map(range => [`${view} ${range}h`, () => movingWindow(width, view, range)])),
+      ["absolute metric evidence", () => metricEvidence(width)],
+      ["trace pagination", () => tracePages(width)], ["error detail retry", () => errorRetry(width)],
+      ["keep paged error open", () => keepPagedErrorOpen(width)],
+      ["member open incident", () => incidentClose(width, false, "open")],
+      ["manager open incident", () => incidentClose(width, true, "open")],
+      ["manager recovered incident", () => incidentClose(width, true, "recovered")],
+    ];
+    for (const [name, run] of scenarios) {
+      if (process.env.SIGNALS_CASE && !name.includes(process.env.SIGNALS_CASE)) continue;
+      try { await run(); }
+      catch (error) {
+        const failure = new Error(`${width}px ${name}: ${error.message}`);
+        console.error(failure.message);
+        failures.push(failure);
+      }
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, "Signals state regressions");
+} finally {
+  await browser.close();
+  await server.close();
+}
