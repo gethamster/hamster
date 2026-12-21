@@ -85,20 +85,16 @@ pub(crate) struct Outage {
 }
 
 /// The outage `conversation`'s latest unfinished or failed model call belongs to: its
-/// connection and the first failed call on that connection with no completed call started
-/// between it and this one. Ordering is by start: a call that started before the outage and
-/// finished during it does not move the key.
+/// connection and the notice key for it. The key is the one already claimed by a notice for
+/// this outage, so failures that finish in any order share it. With no claim yet, it is the
+/// first failed call on that connection with no completed call started between it and this
+/// one. Ordering is by start: a call that started before the outage and finished during it
+/// does not move the key.
 pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Outage> {
     let row = sqlx::query(
         "SELECT f.connection, \
-                COALESCE((SELECT first.call_id FROM model_call_permits first \
-                 WHERE COALESCE(first.provider_connection_id, first.connection_id)=f.connection \
-                   AND first.completion->>'outcome'='failed' AND first.created_at<=f.created_at \
-                   AND first.created_at>COALESCE((SELECT ok.created_at FROM model_call_permits ok \
-                     WHERE COALESCE(ok.provider_connection_id, ok.connection_id)=f.connection \
-                       AND ok.completion->>'outcome'='completed' AND ok.created_at<=f.created_at \
-                     ORDER BY ok.created_at DESC LIMIT 1), '-infinity') \
-                 ORDER BY first.created_at LIMIT 1), f.call_id) AS first_call, \
+                COALESCE(claim.request_id, \
+                         'model-outage:' || COALESCE(first.call_id, f.call_id)::text) AS request, \
                 EXISTS(SELECT 1 FROM provider_connections pc \
                        WHERE pc.id=f.connection AND pc.scope='personal') AS personal \
          FROM (SELECT COALESCE(provider_connection_id, connection_id) AS connection, \
@@ -106,20 +102,32 @@ pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppRes
                FROM model_call_permits \
                WHERE conversation_id=$1 \
                  AND completion->>'outcome' IS DISTINCT FROM 'completed' \
-               ORDER BY created_at DESC LIMIT 1) f",
+               ORDER BY created_at DESC LIMIT 1) f \
+         CROSS JOIN LATERAL (SELECT COALESCE((SELECT ok.created_at FROM model_call_permits ok \
+                WHERE COALESCE(ok.provider_connection_id, ok.connection_id)=f.connection \
+                  AND ok.completion->>'outcome'='completed' AND ok.created_at<=f.created_at \
+                ORDER BY ok.created_at DESC LIMIT 1), '-infinity') AS since) ok \
+         LEFT JOIN LATERAL (SELECT first.call_id FROM model_call_permits first \
+                WHERE COALESCE(first.provider_connection_id, first.connection_id)=f.connection \
+                  AND first.completion->>'outcome'='failed' \
+                  AND first.created_at<=f.created_at AND first.created_at>ok.since \
+                ORDER BY first.created_at LIMIT 1) first ON true \
+         LEFT JOIN LATERAL (SELECT p.request_id FROM chat_prompts p \
+                JOIN model_call_permits keyed ON keyed.call_id = CASE \
+                  WHEN p.request_id ~ '^model-outage:[0-9a-f-]{36}$' \
+                  THEN substr(p.request_id, 14)::uuid END \
+                WHERE p.kind='notice' AND p.target_id=f.connection AND keyed.created_at>ok.since \
+                ORDER BY p.created_at LIMIT 1) claim ON true",
     )
     .bind(conversation)
     .fetch_optional(pool)
     .await?;
     Ok(match row {
-        Some(row) => {
-            let first: Uuid = row.get("first_call");
-            Outage {
-                connection: row.get::<Option<Uuid>, _>("connection").unwrap_or_default(),
-                request: format!("model-outage:{first}"),
-                personal: row.get("personal"),
-            }
-        }
+        Some(row) => Outage {
+            connection: row.get::<Option<Uuid>, _>("connection").unwrap_or_default(),
+            request: row.get("request"),
+            personal: row.get("personal"),
+        },
         // ponytail: no call recorded (the failure came before a permit); one outage per day.
         None => Outage {
             connection: Uuid::nil(),
@@ -468,6 +476,39 @@ mod tests {
             assert!(told(&pool, &next).await?.is_empty());
             notify_admins(&pool, ORIGIN, "iss", member, "team_model_out_of_credit").await?;
             assert_eq!(notices(&pool).await?, 4, "a new outage DMs again");
+            anyhow::Ok(())
+        }
+        .await;
+        scratch.drop().await?;
+        result
+    }
+
+    /// Two calls fail on one connection and are stored out of start order: the later call's
+    /// failure queues the DM first, and the earlier call's failure keeps that key.
+    #[tokio::test]
+    #[ignore = "requires isolated TEST_DATABASE_URL"]
+    async fn postgres_failures_stored_out_of_order_send_one_dm() -> anyhow::Result<()> {
+        let scratch = studio_db::test_util::TestSchema::create("model_outage_order", 4).await?;
+        let pool = scratch.pool();
+        let result = async {
+            let (failed, early, late) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            let (org, install, ada) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+            for conversation in [early, late] {
+                fixture(&pool, "INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation) VALUES($1,$2,$1,'op')", &[conversation, org]).await?;
+            }
+            fixture(&pool, "INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UAPP','ref',1)", &[install, org]).await?;
+            fixture(&pool, "INSERT INTO users(id,name) VALUES($1,'Ada')", &[ada]).await?;
+            fixture(&pool, "INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES(gen_random_uuid(),$2,'UADA',$1,gen_random_uuid())", &[ada, install]).await?;
+            fixture(&pool, "INSERT INTO external_identities(id,user_id,issuer,subject) VALUES($1,$1,'iss','ada')", &[ada]).await?;
+            fixture(&pool, "INSERT INTO identity_administrators(identity_id) VALUES($1)", &[ada]).await?;
+            call(&pool, early, failed, "completed").await?;
+            let first = call(&pool, early, failed, "").await?;
+            call(&pool, late, failed, "failed").await?;
+            notify_admins(&pool, ORIGIN, "iss", late, "team_model_out_of_credit").await?;
+            fixture(&pool, "UPDATE model_call_permits SET completion='{\"outcome\":\"failed\"}' WHERE call_id=$1", &[first]).await?;
+            assert_eq!(outage_of(&pool, early).await?.request, outage_of(&pool, late).await?.request);
+            notify_admins(&pool, ORIGIN, "iss", early, "team_model_out_of_credit").await?;
+            assert_eq!(notices(&pool).await?, 1, "an earlier call's failure DMed again");
             anyhow::Ok(())
         }
         .await;
