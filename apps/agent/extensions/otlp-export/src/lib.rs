@@ -82,6 +82,44 @@ pub fn client_from_env() -> Result<reqwest::Client, Error> {
     client(path.as_deref().map(Path::new))
 }
 
+/// The bearer token in an `OTEL_EXPORTER_OTLP_HEADERS` value
+/// (`Authorization=Bearer%20<token>`, comma-separated `key=value` pairs, values
+/// percent-encoded), without its `Bearer ` prefix. `None` when no usable `Authorization`
+/// pair is present.
+pub fn authorization(headers: &str) -> Option<String> {
+    let value = headers.split(',').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        key.trim()
+            .eq_ignore_ascii_case("authorization")
+            .then(|| percent_decode(value.trim()))?
+    })?;
+    let value = value.trim();
+    let token = match value.split_once(' ') {
+        Some((scheme, token)) if scheme.eq_ignore_ascii_case("bearer") => token.trim(),
+        _ if value.eq_ignore_ascii_case("bearer") => "",
+        _ => value,
+    };
+    (!token.is_empty() && !token.bytes().any(|b| b.is_ascii_control() || b == b' '))
+        .then(|| token.to_owned())
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(index + 1..index + 3)?).ok()?;
+            decoded.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
 /// One OTLP request holding every resource of `requests`, kind by kind
 /// (`resourceSpans`, `resourceLogs`, `resourceMetrics`).
 pub fn merge(requests: Vec<Value>) -> Value {
@@ -254,6 +292,20 @@ mod tests {
             merged,
             json!({"resourceSpans": [{"a": 1}, {"b": 2}, {"c": 3}], "resourceLogs": [{"d": 4}]})
         );
+    }
+
+    #[test]
+    fn the_authorization_header_yields_the_bare_token() {
+        for headers in [
+            "Authorization=Bearer%20abc_DEF-123",
+            "x-other=1, authorization = bearer abc_DEF-123 ",
+            "AUTHORIZATION=abc_DEF-123",
+        ] {
+            assert_eq!(authorization(headers).as_deref(), Some("abc_DEF-123"));
+        }
+        for headers in ["", "x-other=1", "Authorization=", "Authorization=Bearer%20", "Authorization=%zz"] {
+            assert_eq!(authorization(headers), None, "{headers}");
+        }
     }
 
     #[test]

@@ -43,19 +43,13 @@ pub fn integration() -> adam::Export {
                 && parsed.fragment().is_none(),
             "invalid telemetry endpoint"
         );
-        let path = std::env::var("SYSTEM_TELEMETRY_TOKEN_FILE")?;
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        anyhow::ensure!(
-            file.metadata()?.is_file() && file.metadata()?.permissions().mode() & 0o777 == 0o600,
-            "telemetry credential must be private"
-        );
-        let mut token = String::new();
-        file.take(512).read_to_string(&mut token)?;
-        let token = token.trim();
-        anyhow::ensure!(token.len() == 43, "invalid telemetry credential");
+        // The standard header wins; the platform producers' private token file is the fallback.
+        let token = match std::env::var("OTEL_EXPORTER_OTLP_HEADERS") {
+            Ok(headers) => system_otlp_export::authorization(&headers)
+                .ok_or_else(|| anyhow::anyhow!("invalid telemetry header"))?,
+            Err(_) => token_file()?,
+        };
+        let token = token.as_str();
         let processor = span_processor(
             format!("{}/v1/traces", endpoint.trim_end_matches('/')),
             format!("Bearer {token}"),
@@ -79,6 +73,23 @@ pub fn integration() -> adam::Export {
         Ok(provider) => provider,
         Err(_) => adam::instrumentation::disable_instrumentation(),
     }
+}
+
+fn token_file() -> anyhow::Result<String> {
+    let path = std::env::var("SYSTEM_TELEMETRY_TOKEN_FILE")?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)?;
+    anyhow::ensure!(
+        file.metadata()?.is_file() && file.metadata()?.permissions().mode() & 0o777 == 0o600,
+        "telemetry credential must be private"
+    );
+    let mut token = String::new();
+    file.take(512).read_to_string(&mut token)?;
+    let token = token.trim().to_owned();
+    anyhow::ensure!(token.len() == 43, "invalid telemetry credential");
+    Ok(token)
 }
 
 /// The batching span processor for scoped Signals ingestion. Inside the serving runtime it

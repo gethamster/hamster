@@ -500,3 +500,9 @@ async fn close_incident(
         .await?,
     ))
 }
+
+/// Starts Studio's own OTLP export when the standard OpenTelemetry variables configure it.
+/// Call once inside the server's runtime, before serving.
+pub fn start_own_export() {
+    crate::telemetry_http::own::start();
+}
