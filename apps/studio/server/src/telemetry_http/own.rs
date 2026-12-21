@@ -212,13 +212,26 @@ pub(crate) struct ErrorLog<'a> {
     pub location: Option<&'a str>,
 }
 
+/// A dependency's absolute source path without the build machine's directories:
+/// `/home/me/.cargo/registry/src/x/tower-http-0.6/src/a.rs:9` → `tower-http-0.6/src/a.rs:9`.
+fn relative(location: &str) -> &str {
+    if !location.starts_with('/') {
+        return location;
+    }
+    let crate_root = location.rfind("/src/").map_or(location.len(), |end| end);
+    let start = location[..crate_root]
+        .rfind('/')
+        .map_or(0, |slash| slash + 1);
+    &location[start..]
+}
+
 pub(super) fn error_log_request(service: &str, error: &ErrorLog<'_>, at: u128) -> Value {
     let mut attributes = vec![
         attribute("exception.type", error.error_type),
         attribute("exception.message", error.message),
     ];
     if let Some(location) = error.location {
-        attributes.push(attribute("exception.stacktrace", location));
+        attributes.push(attribute("exception.stacktrace", relative(location)));
     }
     json!({"resourceLogs": [{"resource": resource(service), "scopeLogs": [{
         "scope": {"name": "system.studio"},
@@ -401,6 +414,22 @@ mod tests {
                 location: Some("src/source.rs:10"),
             },
             1,
+        );
+        let dependency = error_log_request(
+            "foundry",
+            &ErrorLog {
+                error_type: "tower_http/trace",
+                message: "response failed",
+                location: Some(
+                    "/Users/someone/.cargo/registry/src/index/tower-http-0.6.11/src/trace/on_failure.rs:93",
+                ),
+            },
+            1,
+        );
+        assert_eq!(
+            dependency["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]["attributes"][2]["value"]
+                ["stringValue"],
+            "tower-http-0.6.11/src/trace/on_failure.rs:93"
         );
         let metrics = metrics_request("foundry", 1, 2, 10, 3);
         for request in [&log, &metrics] {
