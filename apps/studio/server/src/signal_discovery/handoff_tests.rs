@@ -32,11 +32,14 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
     let mode = signals.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let origin = format!("http://{}", listener.local_addr()?);
-    let routes = axum::Router::new().fallback(move || {
+    let routes = axum::Router::new().fallback(move |uri: axum::http::Uri| {
         let mode = *mode.lock().unwrap();
         async move {
             match mode {
-                "up" => Json(json!({"items":[],"next_cursor":""})).into_response(),
+                "cursor_missing" if uri.query().is_some_and(|query| query.contains("after=")) => {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+                "up" | "cursor_missing" => Json(json!({"items":[],"next_cursor":""})).into_response(),
                 "slow" => {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     StatusCode::OK.into_response()
@@ -179,6 +182,18 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             assert_eq!((shown["active"].clone(), shown["stopped"].clone()), (json!(false), json!("signals")), "{down}: {shown}");
             assert!(started.elapsed() < Duration::from_secs(10), "{down}");
         }
+        *signals.lock().unwrap() = "up";
+
+        let stale_cursor = Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,$3)")
+            .bind(project).bind(own).bind(&stale_cursor).execute(&state.pool).await?;
+        *signals.lock().unwrap() = "cursor_missing";
+        let shown = body(read(owner).await?).await?;
+        assert_eq!(shown["active"], false);
+        assert_eq!(shown["stopped"], "signals");
+        let cursor: String = sqlx::query_scalar("DELETE FROM signals_discovery_cursors WHERE project_id=$1 RETURNING cursor")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, stale_cursor, "the status read must not reset the cursor");
         *signals.lock().unwrap() = "up";
 
         // Start work changes code, so it turns on only once a repository is selected in Source.
