@@ -340,13 +340,17 @@ pub(super) async fn check_feed(
     binding: (&str, &str),
     project: Uuid,
     grant_id: Uuid,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     if let Some(cursor) = saved_cursor(state, project, grant_id).await? {
-        event_page(client, binding, &cursor).await?;
+        return match event_page(client, binding, &cursor).await {
+            Ok(_) => Ok(true),
+            Err(AppError::NotFound) if !cursor.is_empty() => Ok(false),
+            Err(error) => Err(error),
+        };
     } else {
         event_head(client, binding).await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Initialize from the current scoped head, then consume committed event order.

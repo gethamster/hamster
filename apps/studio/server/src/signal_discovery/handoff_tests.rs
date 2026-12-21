@@ -221,7 +221,7 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         *signals.lock().unwrap() = "cursor_missing";
         let shown = body(read(owner).await?).await?;
         assert_eq!(shown["active"], false);
-        assert_eq!(shown["stopped"], "signals");
+        assert_eq!(shown["stopped"], "cursor");
         let cursor: String = sqlx::query_scalar("DELETE FROM signals_discovery_cursors WHERE project_id=$1 RETURNING cursor")
             .bind(project).fetch_one(&state.pool).await?;
         assert_eq!(cursor, stale_cursor, "the status read must not reset the cursor");
