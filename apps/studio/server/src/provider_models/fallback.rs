@@ -77,15 +77,21 @@ pub(crate) struct Offer {
 /// `admin_only` says only the viewer sees it; otherwise an admin gets the member copy.
 pub(crate) async fn offer(
     state: &AppState,
-    org: Uuid,
+    conversation: Uuid,
     viewer: Uuid,
     reason: &str,
     slack: bool,
     admin_only: bool,
 ) -> AppResult<Option<Offer>> {
-    let Some(text) =
-        crate::provider_models::outage::notice_for(state, org, viewer, reason, slack, admin_only)
-            .await?
+    let Some(text) = crate::provider_models::outage::notice_for(
+        state,
+        conversation,
+        viewer,
+        reason,
+        slack,
+        admin_only,
+    )
+    .await?
     else {
         return Ok(None);
     };
@@ -102,11 +108,7 @@ pub(crate) async fn offer_for_conversation(
     viewer: Uuid,
     reason: &str,
 ) -> AppResult<Option<Offer>> {
-    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
-        .bind(conversation)
-        .fetch_one(&state.pool)
-        .await?;
-    offer(state, org, viewer, reason, false, true).await
+    offer(state, conversation, viewer, reason, false, true).await
 }
 
 pub(crate) fn offer_json(offer: Option<Offer>) -> Value {
@@ -180,11 +182,7 @@ pub(crate) async fn attach_to_failed_ask(
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
-        .bind(conversation)
-        .fetch_one(&state.pool)
-        .await?;
-    let Some(offer) = offer(state, org, viewer, &reason, false, true).await? else {
+    let Some(offer) = offer(state, conversation, viewer, &reason, false, true).await? else {
         return Ok(());
     };
     result["modelFallback"] = offer_json(Some(offer.clone()));
@@ -229,13 +227,9 @@ async fn conversation_outage(
     Query(query): Query<OfferQuery>,
 ) -> AppResult<Json<Value>> {
     crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
-    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
-        .bind(id)
-        .fetch_one(&state.pool)
-        .await?;
     let notice = crate::provider_models::outage::notice_for(
         &state,
-        org,
+        id,
         user.user_id,
         &query.reason,
         false,

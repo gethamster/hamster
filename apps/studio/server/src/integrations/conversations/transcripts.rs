@@ -512,9 +512,6 @@ async fn store(
                 .and_then(|offset| events.get(offset))
         })
     };
-    if new_events().any(|event| event["type"] == "turn.completed") {
-        let _ = crate::provider_models::outage::end_if_team_success(pool, conversation).await;
-    }
     let failure = crate::provider_models::outage::stored_failure(new_events());
     if copied > 0 && has_answer_signal(start, events, &inserted) {
         crate::chat::worker::notify_invocation_updated(pool, conversation).await;
