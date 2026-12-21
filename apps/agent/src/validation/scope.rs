@@ -93,20 +93,82 @@ pub(crate) fn receipt(status: &Value) -> anyhow::Result<&Value> {
         .context("Run delivery_run to freeze the accepted contract before coding")
 }
 
+fn store_name(status: &Value) -> anyhow::Result<String> {
+    Ok(format!("scope-{}.db", pin(status)?))
+}
+
+fn recovery(status: &Value, reason: &str) -> anyhow::Error {
+    let next = status["threadId"].as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .map_or_else(
+            || "Open the change from the thread’s Artifacts tab to reject it.".into(),
+            |thread| format!(
+                "Open [the thread](/threads/{thread}). In Artifacts, select the change and choose Reject."
+            ),
+        );
+    anyhow::anyhow!("{reason} {next} Start a new thread if you still want the change.")
+}
+
 pub(super) fn snapshot(
     root: &Path,
     status: &Value,
     environment: &Value,
 ) -> anyhow::Result<Vec<u8>> {
-    let scope = pin(status)?;
-    let bytes = std::fs::read(root.join(format!("scope-{scope}.db"))).context(
-        "The pre-coding freeze is missing from this sandbox and was not carried over. Freeze the accepted scope again, or reject the change and start a new thread",
-    )?;
+    let name = store_name(status)?;
+    let bytes = crate::code_checkpoint::read_scope_store(root, &name).map_err(|error| {
+        tracing::warn!(%name, %error, "Could not read the saved scope store");
+        recovery(status, "This sandbox couldn’t read the saved scope checks.")
+    })?;
     ensure!(
         environment["verdictStoreSha256"] == format!("{:x}", Sha256::digest(&bytes)),
-        "The pre-coding freeze has changed"
+        recovery(
+            status,
+            "The saved scope checks don’t match the original freeze."
+        )
     );
     Ok(bytes)
+}
+
+pub(super) fn reuse_freeze_result(root: &Path, status: &Value, saved: &Value) -> Value {
+    match reuse_freeze_with(root, status, saved, crate::code_checkpoint::repair_scope) {
+        Ok(()) => json!({"passed":true,"operationId":saved["operationId"]}),
+        Err(error) => json!({"passed":false,"outputTail":error.to_string()}),
+    }
+}
+
+fn reuse_freeze_with(
+    root: &Path,
+    status: &Value,
+    saved: &Value,
+    repair: impl FnOnce(&Path, &str, &str) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let name = store_name(status)?;
+    let environment = &saved["environment"];
+    let digest = environment["verdictStoreSha256"]
+        .as_str()
+        .context("Missing freeze receipt digest")?;
+    if let Err(refused) = snapshot(root, status, environment) {
+        if let Err(error) = repair(root, &name, digest) {
+            tracing::warn!(%name, %error, "Could not recover the saved scope store");
+            return Err(refused);
+        }
+        snapshot(root, status, environment)?;
+    }
+    remember_freeze(root, status, saved);
+    Ok(())
+}
+
+pub(super) fn remember_freeze(root: &Path, status: &Value, saved: &Value) {
+    let retained = || -> anyhow::Result<()> {
+        let name = store_name(status)?;
+        let digest = saved["environment"]["verdictStoreSha256"]
+            .as_str()
+            .context("Missing freeze receipt digest")?;
+        crate::code_checkpoint::remember_scope(root, &name, digest)
+    };
+    if let Err(error) = retained() {
+        tracing::warn!(%error, "Could not mark the scope store for the next checkpoint");
+    }
 }
 
 pub(super) fn observed(workspace: &Path, directory: &Path) -> BTreeMap<String, Revision> {
@@ -430,24 +492,71 @@ mod tests {
     }
 
     #[test]
-    fn scope_store_survives_the_checkpoint_to_a_new_generation() {
-        let temp = tempfile::tempdir().unwrap();
+    fn scope_store_recovery() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
         let (first, second) = (temp.path().join("one"), temp.path().join("two"));
-        sandbox_with_store(&first, b"frozen verdict store");
-        let archive = crate::code_checkpoint::capture(&first).unwrap().unwrap();
-        placed(&archive, &temp.path().join("placed"));
-        std::fs::create_dir_all(&second).unwrap();
-        let report = crate::code_checkpoint::restore(&temp.path().join("placed"), &second);
-        assert_eq!(report["scopeStores"][0], format!("scope-{PIN}.db"));
+        let name = format!("scope-{PIN}.db");
+        let body = b"frozen verdict store";
+        let digest = format!("{:x}", Sha256::digest(body));
+        sandbox_with_store(&first, body);
+        crate::code_checkpoint::remember_scope(&first.join(".coding"), &name, &digest)?;
+
+        let archive = crate::code_checkpoint::capture(&first)?.context("No checkpoint")?;
+        let boot = temp.path().join("placed");
+        placed(&archive, &boot);
+        std::fs::create_dir_all(&second)?;
+        let report = crate::code_checkpoint::restore(&boot, &second);
+        assert_eq!(report["scopeStores"][0], name);
         let status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
-        let environment =
-            json!({"verdictStoreSha256": format!("{:x}", Sha256::digest(b"frozen verdict store"))});
-        let bytes = snapshot(&second.join(".coding"), &status, &environment).unwrap();
-        assert_eq!(bytes, b"frozen verdict store");
-        // A second restore never replaces what the new generation already has.
-        std::fs::write(second.join(format!(".coding/scope-{PIN}.db")), "changed").unwrap();
-        crate::code_checkpoint::restore(&temp.path().join("placed"), &second);
-        assert!(snapshot(&second.join(".coding"), &status, &environment).is_err());
+        let saved = json!({"environment":{"verdictStoreSha256":digest}});
+        let root = second.join(".coding");
+        assert_eq!(snapshot(&root, &status, &saved["environment"])?, body);
+
+        std::fs::write(root.join(&name), "changed")?;
+        let report = crate::code_checkpoint::restore(&boot, &second);
+        assert_eq!(report["status"], "partial");
+        assert_eq!(report["scopeStore"]["name"], name);
+        assert_eq!(std::fs::read(root.join(&name))?, b"changed");
+        assert!(snapshot(&root, &status, &saved["environment"]).is_err());
+        reuse_freeze_with(&root, &status, &saved, |root, name, digest| {
+            crate::code_checkpoint::repair_scope_from(&boot, root, name, digest)
+        })?;
+        assert_eq!(snapshot(&root, &status, &saved["environment"])?, body);
+        Ok(())
+    }
+
+    #[test]
+    fn scope_store_receipt_mismatch() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (first, second) = (temp.path().join("one"), temp.path().join("two"));
+        let name = format!("scope-{PIN}.db");
+        let changed = b"other verdict store";
+        sandbox_with_store(&first, changed);
+        crate::code_checkpoint::remember_scope(
+            &first.join(".coding"),
+            &name,
+            &format!("{:x}", Sha256::digest(changed)),
+        )?;
+
+        let archive = crate::code_checkpoint::capture(&first)?.context("No checkpoint")?;
+        let boot = temp.path().join("placed");
+        placed(&archive, &boot);
+        std::fs::create_dir_all(&second)?;
+        let report = crate::code_checkpoint::restore(&boot, &second);
+        assert_eq!(report["scopeStores"][0], name);
+        let status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
+        let original = format!("{:x}", Sha256::digest(b"original"));
+        let saved = json!({"environment":{"verdictStoreSha256":original}});
+        let root = second.join(".coding");
+        assert!(snapshot(&root, &status, &saved["environment"]).is_err());
+        assert!(
+            reuse_freeze_with(&root, &status, &saved, |root, name, digest| {
+                crate::code_checkpoint::repair_scope_from(&boot, root, name, digest)
+            })
+            .is_err()
+        );
+        assert_eq!(std::fs::read(root.join(name))?, changed);
+        Ok(())
     }
 
     #[test]
@@ -457,10 +566,10 @@ mod tests {
         let environment =
             json!({"verdictStoreSha256": format!("{:x}", Sha256::digest(b"frozen verdict store"))});
         let missing = snapshot(temp.path(), &status, &environment).unwrap_err();
-        assert!(format!("{missing:#}").contains("Freeze the accepted scope again"));
+        assert!(format!("{missing:#}").contains("couldn’t read the saved scope checks"));
         std::fs::write(temp.path().join(format!("scope-{PIN}.db")), "other").unwrap();
         let changed = snapshot(temp.path(), &status, &environment).unwrap_err();
-        assert!(format!("{changed:#}").contains("has changed"));
+        assert!(format!("{changed:#}").contains("don’t match the original freeze"));
     }
 
     #[tokio::test]

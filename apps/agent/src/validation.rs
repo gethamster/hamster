@@ -1171,12 +1171,7 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
                     && let Ok(saved) = scope::receipt(&status)
                 {
                     let (root, _) = crate::coding::sandbox_dirs();
-                    // An unusable store is reported as a failed freeze with its reason, so
-                    // delivery_run can tell the member and not only refuse to start.
-                    if let Err(error) = scope::snapshot(&root, &status, &saved["environment"]) {
-                        return Ok(json!({"passed":false,"outputTail":format!("{error:#}")}));
-                    }
-                    return Ok(json!({"passed":true,"operationId":saved["operationId"]}));
+                    return Ok(scope::reuse_freeze_result(&root, &status, saved));
                 }
                 scope_status = Some(status);
             } else {
@@ -1260,6 +1255,7 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
             saved["environment"]["verdictStoreSha256"] == record.environment["verdictStoreSha256"],
             "The recorded freeze differs from this sandbox's snapshot"
         );
+        scope::remember_freeze(&root, &status, saved);
     }
     let mut result = serde_json::to_value(&record)?;
     result["passed"] = json!(record.passed());
