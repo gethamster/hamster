@@ -112,9 +112,9 @@ asks from Slack. A connection lasts 30 days and never renews, so Studio makes th
 next one once the current one has less than 15 days left, and only while the
 member is active and may still read the project, create its Threads and run its
 agents. A member who is deactivated or can no longer read the project, create its
-Threads or run its agents stops the hand-off on the next pass. Turning it off drops
-the project's event cursor, ends incidents still waiting for analysis and ends
-the connection, unless Thread work was started under it. A replaced or turned-off
+Threads or run its agents stops the hand-off on the next pass. Turning it off clears
+its saved place, marks jobs still waiting for analysis or a thread as failed, and
+ends the connection unless Thread work was started under it. A replaced or turned-off
 connection that Thread work was started under stays listed until it lapses, so
 that work's retries and previews keep working. Once it is on, any member who
 presses **Investigate** runs Chief as the member who turned it on. An operator
@@ -122,12 +122,16 @@ can also set it with private
 `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
 `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
 wins for the projects it names and cannot be changed in Settings. Studio reads both
-on every pass, so neither needs a restart. The card says **Stopped**, and why, when
-the member no longer has the access the hand-off needs, when its connection was
-revoked or has ended, or when Signals does not answer the project's event head
-within 3 seconds; its new incidents are then not analyzed. An operator's hand-off
-reports its own connection and Signals the same way.
-Studio begins at the project's committed Signals event cursor. An incident joins
+on every pass, so neither needs a restart. The card says **Stopped** if the member
+loses access, the connection ends, or the Signals check fails or takes more than
+3 seconds. The hand-off stops analyzing new incidents. Studio checks the latest
+project event before it has saved its place, then checks that it can read from
+that saved place. If Signals no longer has the saved event, the hand-off stops
+without skipping ahead. A project access manager can turn a member-run hand-off
+off and on to start at the latest event. Settings shows the same Signals check
+for an operator-run hand-off but offers no reset.
+
+An incident joins
 its issue's thread (with Start work on, until that thread's change merges;
 below). With no thread to join, an incident opens one only when Chief's analysis
 recommends work; an incident with insufficient evidence, or whose analysis could
