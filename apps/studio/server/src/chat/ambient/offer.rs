@@ -917,7 +917,12 @@ pub(crate) async fn handle_click(
 
     // 1. Permission check: clicking user must be a linked Hamster member (unlinked users get an
     //    ephemeral link-account prompt via `active_link`) and able to start a thread in the project.
-    let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
+    //    The prompt goes in the card's thread, not under the card itself.
+    let in_thread = Message {
+        thread: slack_thread_id.clone(),
+        ..message.clone()
+    };
+    let Some(active) = worker::active_link(state, install, &in_thread, None, false).await? else {
         return Ok(true);
     };
     if state
