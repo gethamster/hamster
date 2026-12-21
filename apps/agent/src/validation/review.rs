@@ -99,6 +99,7 @@ async fn execute_review(
     // recorded local result can be replayed to Studio under the same attempt.
     if replay {
         let prior = replay_record(&root, &command, head)?;
+        scope::verify_freeze(&prior, receipt).map_err(|_| "freeze")?;
         let binding = crate::minion::binding()
             .map_err(|_| "unavailable")?
             .ok_or("unavailable")?;
@@ -155,12 +156,16 @@ fn replay_record(root: &Path, command: &Run, head: &str) -> Result<Record, &'sta
         .display()
         .to_string();
     let revision = prior.revisions.get(&key).ok_or("unavailable")?;
-    if prior.command != command.command
+    if prior.operation_id != command.operation_id
+        || prior.command != command.command
         || prior.environment["workingDirectory"] != key
         || revision.dirty
         || !revision.commit.eq_ignore_ascii_case(head)
     {
         return Err("unavailable");
+    }
+    if verdict_command(&prior.command) {
+        scope::verify_replay(&prior).map_err(|_| "unavailable")?;
     }
     Ok(prior)
 }

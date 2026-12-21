@@ -72,7 +72,7 @@ pub(super) async fn check<E: Effects>(
             )));
         };
         match decision {
-            Decision::Accepted => return Ok(None),
+            Decision::Accepted => {}
             Decision::Missing if evidence_retry => {
                 return Ok(Some(stopped(
                     "The required evidence is still missing after a second check.",
@@ -92,6 +92,14 @@ pub(super) async fn check<E: Effects>(
                     return Ok(Some(Step::Done(message)));
                 }
             }
+        }
+        if !effects.scope_current(&record) {
+            return Ok(Some(stopped(
+                "The checkout changed after validation. Check the current revision before continuing.",
+            )));
+        }
+        if let Decision::Accepted = decision {
+            return Ok(None);
         }
         if let Decision::Rejected(context) = decision {
             if progress.fix_rounds >= FIX_ROUNDS {
@@ -146,43 +154,6 @@ fn approved_text(value: &str, limit: usize) -> String {
         .collect()
 }
 
-// Resolve every citation exactly once before using a failure to request edits.
-// A partial collection can prove a failure. A missing or mismatched citation cannot.
-fn cited_failure<'a>(
-    verdict: &Value,
-    obligation: &Value,
-    row: &Value,
-    observations: &mut BTreeMap<u64, &'a Value>,
-) -> Option<&'a Value> {
-    let producer = obligation["evidence_requirement"]["producer"].as_str()?;
-    let mut failure = None;
-    for id in row["evidence_ids"].as_array()? {
-        let e = observations.remove(&id.as_u64()?)?;
-        if producer.is_empty()
-            || (e["procedure_id"] != producer && e["producer_identity"] != producer)
-            || e["obligation_id"] != obligation["id"]
-            || e["artifact_digest"] != verdict["artifact_digest"]
-            || !(e["artifact_match"] == 1 || e["artifact_match"] == true)
-            || e["environment_id"] != verdict["environment_id"].as_str()?
-            || e["contract_id"] != verdict["contract_id"].as_u64()?
-            || e["tenant_id"] != verdict["tenant_id"].as_str()?
-            || e["attempt_id"] != verdict["attempt_id"].as_str()?
-            || !matches!(
-                e["collection_status"].as_str(),
-                Some("complete" | "partial")
-            )
-        {
-            return None;
-        }
-        if e["observation"]["result"] == "fail"
-            && (failure.is_none() || e["collection_status"] == "complete")
-        {
-            failure = Some(e);
-        }
-    }
-    failure
-}
-
 // The runner has already checked the frozen snapshot, exit code, judgment and
 // evidence digest. Bind the result to this receipt, including on replay.
 fn decision(status: &Value, record: &Value) -> Option<Decision> {
@@ -224,21 +195,7 @@ fn decision(status: &Value, record: &Value) -> Option<Decision> {
             }
         }
     }
-    let mut rows = BTreeMap::new();
-    for row in report["verdict"]["obligations"].as_array()? {
-        if rows.insert(row["obligation_id"].as_str()?, row).is_some() {
-            return None;
-        }
-    }
-    let mut observations = BTreeMap::new();
-    if verdict["decision"] == "reject" {
-        for e in report["evidence"].as_array()? {
-            let id = e["id"].as_u64()?;
-            if id == 0 || observations.insert(id, e).is_some() {
-                return None;
-            }
-        }
-    }
+    let mut rows = scope::checked_results(judgment, report)?;
     let mut required = 0;
     let mut missing = false;
     let mut passed = Vec::new();
@@ -278,11 +235,10 @@ fn decision(status: &Value, record: &Value) -> Option<Decision> {
         if mandatory {
             required += 1;
         }
-        match row["state"].as_str()? {
-            "supported" if passed.len() < 5 => passed.push(label("claim", 200)),
-            "unknown" | "inconclusive" if mandatory => missing = true,
-            "contradicted" if mandatory => {
-                let evidence = cited_failure(verdict, obligation, row, &mut observations)?;
+        match row {
+            scope::CheckedResult::Supported if passed.len() < 5 => passed.push(label("claim", 200)),
+            scope::CheckedResult::Missing if mandatory => missing = true,
+            scope::CheckedResult::Contradicted(evidence) if mandatory => {
                 if failed.len() < 5 {
                     failed.push(label("id", 100));
                 }
@@ -301,8 +257,7 @@ fn decision(status: &Value, record: &Value) -> Option<Decision> {
                 });
                 first = Some(ContextForRepair { summary, feedback });
             }
-            "supported" | "contradicted" | "unknown" | "inconclusive" => {}
-            _ => return None,
+            _ => {}
         }
     }
     if required == 0 || !rows.is_empty() || !expected.is_empty() {

@@ -736,10 +736,17 @@ async fn run_with_scope(
     let working_directory = directory.display().to_string();
     if let Some(prior) = load(root, &input.operation_id)? {
         ensure!(
-            prior.command == input.command
+            prior.operation_id == input.operation_id
+                && prior.command == input.command
                 && prior.environment["workingDirectory"] == working_directory,
             "This operation ID already names a different validation command or directory"
         );
+        if let Some(status) = scope_status
+            && input.command.get(1).is_some_and(|action| action == "run")
+        {
+            scope::verify_replay(&prior)?;
+            scope::verify_freeze(&prior, scope::receipt(status)?)?;
+        }
         return Ok(prior);
     }
     if let Some(status) = scope_status {

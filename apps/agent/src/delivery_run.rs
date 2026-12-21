@@ -522,6 +522,8 @@ pub(crate) trait Effects: Send + Sync {
     /// The directory a session saves screenshots in; nothing outside it is attached.
     fn screenshots(&self) -> PathBuf;
     async fn validate(&self, run: Run) -> anyhow::Result<Value>;
+    /// A validation retry can return a record from before the checkout moved.
+    fn scope_current(&self, record: &Value) -> bool;
     /// Whether the passing runs are of the current revisions and every repository the work
     /// changed is published.
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
@@ -3187,6 +3189,11 @@ impl Effects for Sandbox {
 
     async fn validate(&self, run: Run) -> anyhow::Result<Value> {
         crate::validation::execute(self.client.clone(), run).await
+    }
+
+    fn scope_current(&self, record: &Value) -> bool {
+        let (_, workspace) = crate::coding::sandbox_dirs();
+        scope::current(&workspace, record)
     }
 
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()> {

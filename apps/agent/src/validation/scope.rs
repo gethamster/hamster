@@ -120,6 +120,15 @@ pub(super) fn observed(workspace: &Path, directory: &Path) -> BTreeMap<String, R
     all
 }
 
+pub(crate) fn current(workspace: &Path, record: &Value) -> bool {
+    let Some(directory) = record["environment"]["workingDirectory"].as_str() else {
+        return false;
+    };
+    let revisions = observed(workspace, Path::new(directory));
+    revisions.get(directory).is_some_and(|v| !v.dirty)
+        && serde_json::to_value(revisions).is_ok_and(|now| now == record["revisions"])
+}
+
 pub(super) async fn execute(
     root: &Path,
     workspace: &Path,
@@ -216,6 +225,193 @@ fn confirm_evidence(verdict: &Value, reports: &Value) -> anyhow::Result<()> {
         "Task judgment and evidence disagree"
     );
     Ok(())
+}
+
+// A retried operation may return a record saved by a previous worker. Preserve
+// the original record, but recheck its evidence before sending it to review.
+pub(super) fn verify_replay(record: &Record) -> anyhow::Result<()> {
+    if record.environment["verdictTrusted"] == false {
+        return Ok(());
+    }
+    ensure!(
+        record.environment["verdictTrusted"] == true && record.missing_toolchain.is_none(),
+        "The saved check has no trusted result."
+    );
+    let payload = record
+        .verdict_payload
+        .as_ref()
+        .context("Missing task evidence")?;
+    let expected = match record.exit_code {
+        Some(0) => "accept",
+        Some(1) => "reject",
+        Some(2) => "gather_evidence",
+        _ => bail!("The saved check did not finish."),
+    };
+    ensure!(
+        payload["reports"].as_array().is_some_and(|r| r.len() == 1)
+            && payload["verdicts"].as_array().is_some_and(|v| v.len() == 1)
+            && payload["verdicts"][0]["decision"] == expected
+            && checked_results(&payload["verdicts"][0], &payload["reports"][0]).is_some(),
+        "The saved result does not match the cited evidence."
+    );
+    Ok(())
+}
+
+pub(super) fn verify_freeze(record: &Record, receipt: &Value) -> anyhow::Result<()> {
+    let frozen = &receipt["environment"];
+    ensure!(
+        record.environment["verdictTrusted"] == false
+            || (record.environment["verdictStoreSha256"] == frozen["verdictStoreSha256"]
+                && record.environment["workingDirectory"] == frozen["workingDirectory"]),
+        "The saved result belongs to a different frozen contract."
+    );
+    Ok(())
+}
+
+pub(crate) enum CheckedResult<'a> {
+    Supported,
+    Contradicted(&'a Value),
+    Missing,
+}
+
+// The command and the saved report must describe the same run. Check at
+// collection and again on replay, including before quoting a passing claim.
+pub(crate) fn checked_results<'a>(
+    judgment: &Value,
+    report: &'a Value,
+) -> Option<BTreeMap<&'a str, CheckedResult<'a>>> {
+    let verdict = &report["verdict"];
+    for key in [
+        "id",
+        "tenant_id",
+        "contract_id",
+        "contract_version",
+        "environment_id",
+        "runner_id",
+        "decision",
+        "artifact_digest",
+    ] {
+        if judgment[key].is_null() || judgment[key] != verdict[key] {
+            return None;
+        }
+    }
+    // The CLI embeds its attempt in runner_id. The database also stores it
+    // separately. Row numbers alone can repeat across disposable stores.
+    let attempt = judgment["runner_id"]
+        .as_str()?
+        .strip_prefix("oss-verdict-cli ")?;
+    if !attempt.starts_with("att-") || verdict["attempt_id"] != attempt {
+        return None;
+    }
+    let mut observations = BTreeMap::new();
+    for e in report["evidence"].as_array()? {
+        let id = e["id"].as_u64()?;
+        if id == 0 || observations.insert(id, e).is_some() {
+            return None;
+        }
+    }
+    // Match by requirement ID. Storage is free to reorder the rows.
+    let index = |value: &'a Value| -> Option<BTreeMap<&'a str, &'a Value>> {
+        let mut rows = BTreeMap::new();
+        for row in value["obligations"].as_array()? {
+            if rows.insert(row["obligation_id"].as_str()?, row).is_some() {
+                return None;
+            }
+        }
+        Some(rows)
+    };
+    let mut rows = index(verdict)?;
+    let reported = judgment["obligations"].as_array()?;
+    if reported.len() != rows.len() {
+        return None;
+    }
+    let mut matched = BTreeMap::new();
+    for item in reported {
+        let (id, row) = rows.remove_entry(item["obligation_id"].as_str()?)?;
+        if row["state"] != item["state"] || row["evidence_ids"] != item["evidence_ids"] {
+            return None;
+        }
+        matched.insert(id, row);
+    }
+    let mut results = BTreeMap::new();
+    let mut required = false;
+    let mut expected = "accept";
+    for obligation in report["contract"]["obligations"].as_array()? {
+        let id = obligation["id"].as_str()?;
+        let row = matched.remove(id)?;
+        let state = row["state"].as_str()?;
+        let checked = match state {
+            "supported" | "contradicted" => {
+                cited_result(verdict, obligation, row, &mut observations)?
+            }
+            "unknown" | "inconclusive" => CheckedResult::Missing,
+            _ => return None,
+        };
+        if obligation["mandatory"].as_bool()? {
+            required = true;
+            match checked {
+                CheckedResult::Contradicted(_) => expected = "reject",
+                CheckedResult::Missing if expected == "accept" => expected = "gather_evidence",
+                _ => {}
+            }
+        }
+        results.insert(id, checked);
+    }
+    (required && matched.is_empty() && verdict["decision"] == expected).then_some(results)
+}
+
+// A failure can be decisive even with partial collection. A pass needs at
+// least one citation, and all of its observations must be complete passes.
+fn cited_result<'a>(
+    verdict: &Value,
+    obligation: &Value,
+    row: &Value,
+    observations: &mut BTreeMap<u64, &'a Value>,
+) -> Option<CheckedResult<'a>> {
+    let supported = row["state"] == "supported";
+    let ids = row["evidence_ids"].as_array()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let producer = obligation["evidence_requirement"]["producer"].as_str()?;
+    let mut failure = None;
+    for id in ids {
+        let e = observations.remove(&id.as_u64()?)?;
+        if producer.is_empty()
+            || (e["procedure_id"] != producer && e["producer_identity"] != producer)
+            || e["obligation_id"] != obligation["id"]
+            || e["artifact_digest"] != verdict["artifact_digest"]
+            || !(e["artifact_match"] == 1 || e["artifact_match"] == true)
+            || e["environment_id"] != verdict["environment_id"].as_str()?
+            || e["contract_id"] != verdict["contract_id"].as_u64()?
+            || e["tenant_id"] != verdict["tenant_id"].as_str()?
+            || e["attempt_id"] != verdict["attempt_id"].as_str()?
+            || !matches!(
+                e["collection_status"].as_str(),
+                Some("complete" | "partial")
+            )
+        {
+            return None;
+        }
+        let observed = &e["observation"];
+        if supported
+            && (e["collection_status"] != "complete"
+                || observed["result"] != "pass"
+                || observed["exit_code"].as_i64() != Some(0))
+        {
+            return None;
+        }
+        if observed["result"] == "fail"
+            && (failure.is_none() || e["collection_status"] == "complete")
+        {
+            failure = Some(e);
+        }
+    }
+    if supported {
+        Some(CheckedResult::Supported)
+    } else {
+        failure.map(CheckedResult::Contradicted)
+    }
 }
 
 fn scope_output(
@@ -359,6 +555,10 @@ async fn judge(
             .await
             .context("Missing task evidence")?;
         confirm_evidence(&verdict, &reports)?;
+        ensure!(
+            checked_results(&verdict, &reports[0]).is_some(),
+            "The check results do not match the cited evidence."
+        );
         let mut payload = json!({"verdicts":[verdict],"reports":reports});
         behavior::attach(comparison, &mut payload);
         ensure!(
@@ -683,7 +883,18 @@ check="fail"
                 result.environment["verdictStoreSha256"],
                 frozen.environment["verdictStoreSha256"]
             );
+            verify_replay(&result)?;
+            verify_freeze(&result, &status["validationRuns"][0])?;
+            let mut wrong_freeze = status["validationRuns"][0].clone();
+            wrong_freeze["environment"]["verdictStoreSha256"] = json!("0".repeat(64));
+            assert!(verify_freeze(&result, &wrong_freeze).is_err());
             let mut record = serde_json::to_value(&result)?;
+            assert!(current(&dir, &record));
+            let extra = dir.join("untracked");
+            std::fs::write(&extra, "changed")?;
+            assert!(!current(&dir, &record));
+            std::fs::remove_file(extra)?;
+            assert!(current(&dir, &record));
             record["passed"] = json!(result.passed());
             record["operationId"] = json!(format!("verify:scope:{}", records.len() + 1));
             records.push(record);
