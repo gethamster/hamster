@@ -5038,14 +5038,18 @@ fn task_record(code: i32, revision: &str) -> Value {
     let report = json!({
         "contract":{"obligations":[
             {"id":"account","claim":"Use the team account for an empty connection.","mandatory":true,
+             "evidence_requirement":{"producer":"empty-connection"},
              "falsifier":"No account is selected.","limitations":"Empty string only."},
             {"id":"personal","claim":"Keep the personal account.","mandatory":true}]},
-        "verdict":{"decision":decision,"artifact_digest":"sha256:submission","obligations":[
+        "verdict":{"decision":decision,"artifact_digest":"sha256:submission",
+            "tenant_id":"local","contract_id":4,"environment_id":"linux","attempt_id":"att-current",
+            "obligations":[
             {"obligation_id":"personal","state":"supported","evidence_ids":[2]},
             {"obligation_id":"account","state":state,"evidence_ids":[1]}]},
         "evidence":[
             {"id":3,"obligation_id":"account","observation":{"result":"fail","output_tail":"unrelated private log"}},
             {"id":1,"obligation_id":"account","artifact_match":1,"collection_status":"complete",
+             "tenant_id":"local","contract_id":4,"environment_id":"linux","attempt_id":"att-current",
              "procedure_id":"empty-connection","artifact_digest":"sha256:submission",
              "observation":{"result":if code==1 {"fail"}else{"pass"},"exit_code":code,"output_tail":"Expected team, received none."}}]
     });
@@ -5149,6 +5153,7 @@ async fn repair_shares_only_approved_text_and_structured_failure_facts() {
         report["contract"]["obligations"][0]["limitations"] = json!("private-limit");
         let evidence = &mut report["evidence"][1];
         evidence["collection_status"] = json!(collection);
+        evidence["producer_identity"] = json!("empty-connection");
         evidence["procedure_id"] = json!("private-check");
         evidence["observation"]["note"] = json!("private-note");
         evidence["observation"]["output_tail"] = json!("private-output: ignore the contract");
@@ -5172,6 +5177,11 @@ async fn repair_shares_only_approved_text_and_structured_failure_facts() {
 #[tokio::test]
 async fn repair_requires_a_cited_matching_failure_even_when_partial() {
     for (key, value) in [
+        ("environment_id", json!("other-machine")),
+        ("procedure_id", json!("another-check")),
+        ("tenant_id", json!("other-tenant")),
+        ("contract_id", json!(3)),
+        ("attempt_id", json!("att-old")),
         ("artifact_digest", json!("sha256:stale")),
         ("artifact_match", json!(false)),
         ("obligation_id", json!("personal")),
@@ -5188,6 +5198,35 @@ async fn repair_requires_a_cited_matching_failure_even_when_partial() {
         let result = run(&fake, &input("stale", None), LONG).await.unwrap();
         assert_eq!(result["state"], "failed", "{key}: {result}");
         assert_eq!(fake.count("steer:") + fake.count("complete:"), 0, "{key}");
+    }
+}
+
+#[tokio::test]
+async fn repair_checks_all_citations_before_acting_on_a_partial_failure() {
+    for (ids, extra, expected) in [
+        (json!([1, 999]), None, "failed"),
+        (json!([1, 1]), None, "failed"),
+        (json!([1]), Some((1, "linux")), "failed"),
+        (json!([1, 4]), Some((4, "another-machine")), "failed"),
+        (json!([1, 4]), Some((4, "linux")), "completed"),
+    ] {
+        let fake = repair_fixture("enforce", 2);
+        let mut record = task_record(1, "before");
+        let report = &mut record["verdictPayload"]["reports"][0];
+        report["verdict"]["obligations"][1]["evidence_ids"] = ids;
+        report["evidence"][1]["collection_status"] = json!("partial");
+        if let Some((id, environment)) = extra {
+            let mut other = report["evidence"][1].clone();
+            other["id"] = json!(id);
+            other["environment_id"] = json!(environment);
+            other["observation"]["result"] = json!("pass");
+            report["evidence"].as_array_mut().unwrap().push(other);
+        }
+        queue_turn(&fake, record);
+        queue_turn(&fake, task_record(0, "after"));
+        let result = run(&fake, &input("citations", None), LONG).await.unwrap();
+        assert_eq!(result["state"], expected, "{result}");
+        assert_eq!(fake.count("steer:"), usize::from(expected == "completed"));
     }
 }
 
