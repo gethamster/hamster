@@ -8,7 +8,7 @@ import { useMountEffect } from './hooks/useMountEffect';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 
-/** Why a hand-off that is on cannot run: its member lost the access it needs, its connection ended, or its read from Signals failed. */
+/** Why a hand-off that is on cannot run: its member lost the access it needs, its connection ended, its saved event is missing, or its read from Signals failed. */
 type Stopped = 'access' | 'connection' | 'signals' | 'cursor' | null;
 
 /** `GET …/telemetry/handoff`: off, set by the operator, or turned on by a member and run as them. */
