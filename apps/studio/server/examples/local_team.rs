@@ -251,6 +251,8 @@ async fn serve() -> anyhow::Result<()> {
     studio::telemetry::start_own_export();
     // Merged changes the local Releases host published or deployed, told on their threads.
     tokio::spawn(studio::telemetry::watch_releases(state.clone()));
+    // As `studio serve`: applications added from Slack, told of their first batch.
+    tokio::spawn(studio::telemetry::watch_setups(state.clone()));
     tokio::spawn(studio::managed_releases::thread_holds::run(state.clone()));
     // As `studio serve`: media nobody attached, and the stored files of deleted media.
     tokio::spawn(studio::media::run(state.clone()));
