@@ -68,7 +68,7 @@ pub(crate) enum Step {
     Reply(&'static str),
     /// Nothing to say yet, or Signals could not be read: the next pass reads again.
     Wait,
-    /// Unread for a week: no longer watched, with no reply.
+    /// Unread for a week: no longer watched; one line says so, with Check again.
     GiveUp,
 }
 
@@ -90,18 +90,11 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool, stale: bool) 
         tracing::warn!(%error, setup = %setup.id, "telemetry setup unread; trying again next pass");
     }
     let read = read.ok();
-    let column = match step(read.as_ref(), overdue, stale) {
+    let next = step(read.as_ref(), overdue, stale);
+    let column = match next {
         Step::Close => return setups::mark_revoked(state, setup.id).await,
         Step::Wait => return Ok(()),
-        Step::GiveUp => {
-            sqlx::query(
-                "UPDATE telemetry_setups SET timed_out_at=COALESCE(timed_out_at,now()) WHERE id=$1",
-            )
-            .bind(setup.id)
-            .execute(&state.pool)
-            .await?;
-            return Ok(());
-        }
+        Step::GiveUp => "timed_out_at",
         Step::Reply(column) => column,
     };
     let received = match read {
@@ -130,6 +123,17 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool, stale: bool) 
     };
     let link = telemetry::telemetry_link(state, setup.project);
     let posted = match received {
+        None if next == Step::GiveUp => {
+            let (text, blocks) = unread(setup);
+            api::post_in_thread(
+                &install.token,
+                &setup.channel,
+                &setup.thread_ts,
+                &text,
+                blocks,
+            )
+            .await
+        }
         Some(at) => {
             let text = first_batch(&setup.name, &at, &link);
             api::post_in_thread_raw_mrkdwn(&install.token, &setup.channel, &setup.thread_ts, &text)
@@ -181,6 +185,20 @@ fn received(at: &str) -> String {
         ),
         Err(_) => at.to_owned(),
     }
+}
+
+/// Signals could not be read for [`GIVE_UP_DAYS`]: the watcher stops, and Check again stays.
+pub(crate) fn unread(setup: &Setup) -> (String, Vec<Value>) {
+    let text = format!(
+        "Hamster could not check telemetry for *{}* for {GIVE_UP_DAYS} days, so it stopped checking.",
+        setup.name
+    );
+    let blocks = vec![
+        json!({"type":"section","text":{"type":"mrkdwn","text":cut(&text, 2900)}}),
+        json!({"type":"actions","block_id":"telemetry_setup_watch","elements":[
+            button("Check again", CHECK, &setup.id.to_string())]}),
+    ];
+    (text, blocks)
 }
 
 /// The likely causes, and Check again and Revoke key for an admin.

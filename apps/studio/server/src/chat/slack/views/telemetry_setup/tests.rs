@@ -153,7 +153,7 @@ fn a_key_revoked_in_settings_ends_the_waiting_setup() {
 }
 
 /// When Signals cannot be read, the setup is unknown: no timeout reply, no closing, and the
-/// next pass reads again. Only a week unread ends the watch, quietly.
+/// next pass reads again. Only a week unread ends the watch, with one line and Check again.
 #[test]
 fn an_unreadable_signals_never_sends_the_timeout() {
     use crate::telemetry::setups::Reading;
@@ -171,6 +171,22 @@ fn an_unreadable_signals_never_sends_the_timeout() {
         Step::Reply("first_batch_at")
     );
     assert_eq!(step(Some(&Reading::Revoked), true, false), Step::Close);
+}
+
+/// A week without a Signals read is said once in the thread, never as a timeout, and Check
+/// again stays.
+#[test]
+fn a_week_unread_says_so_once_with_check_again() {
+    let setup = setup();
+    let (text, blocks) = watch::unread(&setup);
+    assert_eq!(
+        text,
+        "Hamster could not check telemetry for *card-check* for 7 days, so it stopped checking."
+    );
+    let buttons = blocks[1]["elements"].as_array().expect("buttons");
+    assert_eq!(buttons.len(), 1);
+    assert_eq!(buttons[0]["action_id"], CHECK);
+    assert_eq!(buttons[0]["value"], setup.id.to_string());
 }
 
 /// Not now stays with the admins: anyone else is told privately, in Hamster's name.
