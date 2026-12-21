@@ -1555,9 +1555,7 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
 }
 
 pub(crate) const STOP_ANSWER_ACTION_ID: &str = "chief_stop_answer";
-/// Run this one failed request on one of the asker's existing API-key connections.
-pub(crate) const MODEL_FALLBACK_PICK_ACTION_ID: &str = "model_fallback_pick";
-/// Rerun the same request, including after the asker adds a connection.
+/// Rerun the same request after a long-lasting team-model failure.
 pub(crate) const MODEL_FALLBACK_RETRY_ACTION_ID: &str = "model_fallback_retry";
 /// Slack `action_id` for per-question radio buttons on a question-set card.
 pub(crate) const PROMPT_RADIO_ACTION_ID: &str = "prompt_radio";
@@ -1963,7 +1961,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     }
     if matches!(
         action_id,
-        MODEL_FALLBACK_PICK_ACTION_ID | MODEL_FALLBACK_RETRY_ACTION_ID
+        MODEL_FALLBACK_RETRY_ACTION_ID
     ) && action_type == "button"
     {
         let value = action.value.as_deref()?.trim();

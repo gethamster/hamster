@@ -4324,40 +4324,16 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
     text
 }
 
-fn fallback_buttons(
-    offer: &crate::provider_models::fallback::Offer,
-    conversation: Uuid,
-) -> Vec<Value> {
-    let mut blocks = Vec::new();
-    let mut elements = Vec::new();
-    if offer.kind == crate::provider_models::fallback::OfferKind::Switch {
-        for (id, label) in &offer.choices {
-            if elements.len() == 5 {
-                blocks.push(json!({"type": "actions", "elements": elements}));
-                elements = Vec::new();
-            }
-            let text: String = label.chars().take(75).collect();
-            elements.push(json!({
-                "type": "button",
-                "style": "primary",
-                "action_id": super::slack::MODEL_FALLBACK_PICK_ACTION_ID,
-                "text": {"type": "plain_text", "text": text},
-                "value": format!("{}:{id}", offer.ask_id),
-            }));
-        }
-    }
-    if elements.len() == 5 {
-        blocks.push(json!({"type": "actions", "elements": elements}));
-        elements = Vec::new();
-    }
-    elements.push(json!({
-        "type": "button",
-        "action_id": super::slack::MODEL_FALLBACK_RETRY_ACTION_ID,
-        "text": {"type": "plain_text", "text": crate::provider_models::fallback::TRY_AGAIN},
-        "value": conversation.to_string(),
-    }));
-    blocks.push(json!({"type": "actions", "elements": elements}));
-    blocks
+fn fallback_buttons(conversation: Uuid) -> Vec<Value> {
+    vec![json!({
+        "type": "actions",
+        "elements": [{
+            "type": "button",
+            "action_id": super::slack::MODEL_FALLBACK_RETRY_ACTION_ID,
+            "text": {"type": "plain_text", "text": crate::provider_models::fallback::TRY_AGAIN},
+            "value": conversation.to_string(),
+        }],
+    })]
 }
 
 async fn model_fallback_click(
@@ -4385,74 +4361,18 @@ async fn model_fallback_click(
         mentions_other: false,
         files: Vec::new(),
     };
-    if !message.direct {
-        tell(
-            install,
-            &message,
-            "This choice is only in a direct message with me.",
-        )
-        .await?;
-        return Ok(true);
-    }
     let Some(link) = active_link(state, install, &message, None, false).await? else {
         return Ok(true);
     };
-    if action == super::slack::MODEL_FALLBACK_RETRY_ACTION_ID {
-        let Some(conversation_id) = Uuid::parse_str(value).ok() else {
-            return Ok(true);
-        };
-        match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id).await {
-            Ok(_) => {
-                tell(install, &message, "Trying this request again.").await?;
-            }
-            Err(error) => {
-                tell(install, &message, &failed_action_message(&error)).await?;
-            }
-        }
+    if action != super::slack::MODEL_FALLBACK_RETRY_ACTION_ID {
         return Ok(true);
     }
-    if action != super::slack::MODEL_FALLBACK_PICK_ACTION_ID {
-        return Ok(true);
-    }
-    let Some((ask, connection)) = value.split_once(':') else {
+    let Some(conversation_id) = Uuid::parse_str(value).ok() else {
         return Ok(true);
     };
-    let Some(ask_id) = Uuid::parse_str(ask).ok() else {
-        return Ok(true);
-    };
-    let connection_id = Uuid::parse_str(connection).ok();
-    let Some((conversation_id, asker)) =
-        crate::provider_models::fallback::lookup_click(&state.pool, ask_id).await?
-    else {
-        tell(install, &message, "That choice is no longer available.").await?;
-        return Ok(true);
-    };
-    if asker != link.actor_id {
-        tell(
-            install,
-            &message,
-            "Only the person who asked can switch this request.",
-        )
-        .await?;
-        return Ok(true);
-    }
-    match crate::provider_models::fallback::answer(
-        state,
-        conversation_id,
-        link.actor_id,
-        ask_id,
-        true,
-        connection_id,
-    )
-    .await
-    {
+    match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id).await {
         Ok(_) => {
-            tell(
-                install,
-                &message,
-                "Running this one request on that connection.",
-            )
-            .await?;
+            tell(install, &message, "Trying this request again.").await?;
         }
         Err(error) => {
             tell(install, &message, &failed_action_message(&error)).await?;
@@ -4781,42 +4701,20 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             )
             .await;
             let mut text = failed_ask(&result["error"], streamed);
-            let private = install.provider.private_conversation(&ask.conversation);
-            let offer = if private {
-                let reason = result["error"]["failure"]["code"]
-                    .as_str()
-                    .unwrap_or_default();
-                let sentence = result["error"]["failure"]["reason"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| text.clone());
-                crate::provider_models::fallback::offer(
-                    state,
-                    grant.org_id,
-                    invocation,
-                    grant.actor_id,
-                    Some(invocation),
-                    turn_prompt.as_deref().unwrap_or("Continue."),
-                    reason,
-                    &sentence,
-                    false,
-                )
-                .await
-                .ok()
-                .flatten()
-            } else {
-                None
-            };
-            if let Ok(Some(notice)) = crate::provider_models::outage::notice_for(
+            let reason = result["error"]["failure"]["code"]
+                .as_str()
+                .unwrap_or_default();
+            let _ = crate::provider_models::outage::ensure_notified(state, grant.org_id, reason).await;
+            let offer = crate::provider_models::fallback::offer(
                 state,
                 grant.org_id,
-                result["error"]["failure"]["code"].as_str().unwrap_or_default(),
+                grant.actor_id,
+                reason,
                 true,
             )
             .await
-            {
-                text = format!("{text} {notice}");
-            }
+            .ok()
+            .flatten();
             if let Some(offer) = &offer {
                 let shown = crate::provider_models::fallback::slack_text(&offer.text);
                 text = format!("{text}\n{shown}");
@@ -4836,13 +4734,8 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 .await?;
             if let (Some(thread), Some(offer)) = (posted, offer)
                 && buttons(&install)
-                && matches!(
-                    offer.kind,
-                    crate::provider_models::fallback::OfferKind::Switch
-                        | crate::provider_models::fallback::OfferKind::NoKey
-                )
             {
-                let blocks = fallback_buttons(&offer, invocation);
+                let blocks = fallback_buttons(invocation);
                 if let Err(error) = super::slack::api::post_in_thread(
                     &install.token,
                     &ask.conversation,
@@ -4852,7 +4745,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 )
                 .await
                 {
-                    tracing::warn!(%error, install = %install.id, "slack provider-switch buttons not posted");
+                    tracing::warn!(%error, install = %install.id, "slack try-again button not posted");
                 }
             }
         }

@@ -626,7 +626,6 @@ fn effect(operation: &str) -> Effect {
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
-        "chief.fallback_answer" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
         // Hides a question whose session ended; it starts and changes no agent work.
         "chief.dismiss" => Effect::Records,
@@ -844,7 +843,6 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.follow",
             "team.stop",
             "chief.update",
-            "chief.fallback_answer",
             "chief.cancel",
             "chief.dismiss",
             "knowledge.decide",
@@ -1852,13 +1850,6 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "chief.fallback",
             json!({"invocationId":I}),
-        ),
-        (
-            Verb::Update,
-            format!("discovery/{I}/model-fallback"),
-            Some("{\"askId\":\"00000000-0000-0000-0000-000000000001\",\"connectionId\":\"00000000-0000-0000-0000-000000000002\"}"),
-            "chief.fallback_answer",
-            json!({"invocationId":I,"answer":"{\"askId\":\"00000000-0000-0000-0000-000000000001\",\"connectionId\":\"00000000-0000-0000-0000-000000000002\"}"}),
         ),
         (
             Verb::Read,

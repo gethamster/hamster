@@ -45,7 +45,6 @@ import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mj
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import { ModelFallbackAsk } from "./components/ModelFallbackAsk";
-import { OutageNotice } from "./components/OutageNotice";
 import { StatusRegion } from "./components/StatusRegion";
 import { Button } from "./components/ui/button";
 import { Skeleton } from "./components/ui/skeleton";
@@ -885,7 +884,6 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
           {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||requestTooLarge||hasPendingSend?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
           <FailedTurn message={turnError||deliveryError} model={turnError?undefined:failedModel}/>
-          <OutageNotice conversationId={conversationId} reason={failedReason}/>
           <ModelFallbackAsk conversationId={conversationId} reason={failedReason} reasonSentence={turnError||deliveryError}/>
           {accessError&&<div className="flex flex-col items-start gap-3 py-4"><p role="alert" className="m-0 text-sm text-foreground">{accessError}</p><Button type="button" variant="secondary" size="sm" onClick={()=>startNew()}>Start new conversation</Button></div>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}

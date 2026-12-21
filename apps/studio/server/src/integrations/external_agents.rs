@@ -534,7 +534,7 @@ async fn execute_observed(
             .await
         }
         "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel"
-        | "chief.list" | "chief.dismiss" | "chief.fallback" | "chief.fallback_answer" => {
+        | "chief.list" | "chief.dismiss" | "chief.fallback" => {
             chief::execute(state, grant, operation, args).await
         }
         "projects.list" => {
@@ -904,13 +904,13 @@ pub(crate) mod decisions;
 pub(crate) mod features;
 #[cfg(test)]
 pub(crate) use chief::studio_ask;
-#[cfg(test)]
-pub(crate) use chief::{Continuing, ContinuingTimesForTest};
 pub(crate) use chief::{
     ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED, cancel_ask,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
     sweep_discovery,
 };
+#[cfg(test)]
+pub(crate) use chief::{Continuing, ContinuingTimesForTest};
 #[cfg(test)]
 mod held_ask_smoke;
 #[cfg(test)]

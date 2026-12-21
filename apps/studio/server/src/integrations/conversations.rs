@@ -1097,8 +1097,6 @@ async fn send_scoped(
         MessageOrigin::Team => "external_agent",
     };
     let conversation = authorized(state, actor, id, "comment").await?;
-    crate::provider_models::fallback::clear_grant_unless_retry(&state.pool, id, actor, operation)
-        .await?;
     if matches!(conversation.dream_run, Some("signals" | "knowledge")) && source_kind != "system" {
         return Err(AppError::Forbidden);
     }

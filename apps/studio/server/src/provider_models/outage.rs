@@ -1,45 +1,48 @@
-//! One Slack DM to each instance admin for a team-model outage. A recorded send is
-//! not repeated until a call on the team key succeeds. "Admins have been told" is
-//! shown only after a recorded send.
+//! One Slack DM to each instance admin for a team-model outage. The send is claimed
+//! before the first DM, so two failures at once produce one round of DMs. A page
+//! read never sends. A successful team-model turn clears the claim.
 
 use super::fallback::long_lasting_reason;
 use crate::{AppState, error::AppResult};
 use sqlx::Row;
 use uuid::Uuid;
 
-pub(crate) const TOLD: &str = "Admins have been told.";
+pub(crate) const TOLD_PREFIX: &str =
+    "Only an admin can switch the team to another provider. I've told them: ";
+pub(crate) const ASK_PREFIX: &str = "Ask ";
 
-fn people_url(origin: &str) -> String {
-    crate::system_mcp::links::SettingsPage::OrganizationPeople.url(origin)
+fn models_url(origin: &str) -> String {
+    crate::system_mcp::links::SettingsPage::instance_models_url(origin)
 }
 
-fn inference_url(origin: &str) -> String {
-    crate::system_mcp::links::SettingsPage::InstanceInference.url(origin)
+fn models_label() -> &'static str {
+    "Settings → Instance → Inference → Models"
 }
 
-pub(crate) fn tell_admin_markdown(origin: &str) -> String {
-    format!("[Tell an admin]({})", people_url(origin))
-}
-
-pub(crate) fn tell_admin_slack(origin: &str) -> String {
-    format!("<{}|Tell an admin>", people_url(origin))
-}
-
-pub(crate) fn notice(told: bool, slack: bool, origin: &str) -> String {
-    if told {
-        TOLD.to_owned()
-    } else if slack {
-        tell_admin_slack(origin)
+/// Admin recovery: the Models page, and nothing else.
+pub(crate) fn admin_line(slack: bool, origin: &str) -> String {
+    let url = models_url(origin);
+    if slack {
+        format!("<{}|{}>", url, super::fallback::CHOOSE_ANOTHER)
     } else {
-        tell_admin_markdown(origin)
+        format!("[{}]({})", super::fallback::CHOOSE_ANOTHER, url)
     }
 }
 
-pub(crate) fn admin_dm(provider: &str, error: &str, since: &str, origin: &str) -> String {
-    let url = inference_url(origin);
-    let label = crate::system_mcp::links::SettingsPage::InstanceInference.label();
+/// Non-admin recovery. Names the instance admins. Never links to Settings.
+pub(crate) fn member_line(told: bool, names: &str) -> String {
+    if told {
+        format!("{TOLD_PREFIX}{names}.")
+    } else {
+        format!("{ASK_PREFIX}{names}.")
+    }
+}
+
+pub(crate) fn admin_dm(error: &str, since: &str, origin: &str) -> String {
+    let url = models_url(origin);
     format!(
-        "The team's model failed. Provider: {provider}. Error: {error}. Since: {since}. Fix it in <{url}|{label}>."
+        "The team's model failed. {error}. Since: {since}. Choose another provider in <{url}|{}>.",
+        models_label()
     )
 }
 
@@ -52,66 +55,49 @@ fn error_plain(reason: &str) -> &'static str {
     }
 }
 
-fn provider_label(library: &str) -> &'static str {
-    match library {
-        "anthropic" => "Anthropic",
-        "openai" => "OpenAI",
-        "openrouter" => "OpenRouter",
-        "tuara" => "Tuara",
-        "openai-compatible" => "OpenAI-compatible",
-        "bedrock" => "Amazon Bedrock",
-        _ => "the team's provider",
-    }
-}
-
-/// Try to DM linked instance admins once, and return whether a send is recorded.
-pub(crate) async fn ensure_notified(state: &AppState, org: Uuid, reason: &str) -> AppResult<bool> {
-    if !long_lasting_reason(reason) {
-        return Ok(false);
-    }
-    if recorded(&state.pool, org).await? {
-        return Ok(true);
-    }
-    let provider = team_provider(&state.pool).await?;
-    let error = error_plain(reason);
-    notify_admins(state, org, &provider, error).await?;
-    recorded(&state.pool, org).await
-}
-
+/// The copy for this viewer. Reads the recorded send and does not send a DM.
 pub(crate) async fn notice_for(
     state: &AppState,
     org: Uuid,
+    viewer: Uuid,
     reason: &str,
     slack: bool,
 ) -> AppResult<Option<String>> {
     if !long_lasting_reason(reason) {
         return Ok(None);
     }
-    let told = ensure_notified(state, org, reason).await.unwrap_or(false);
-    Ok(Some(notice(told, slack, state.config.origin())))
+    let told = recorded(&state.pool, org).await.unwrap_or(false);
+    let admin = crate::auth::identity::installation_administrator(&state.pool, viewer)
+        .await
+        .unwrap_or(false);
+    let origin = state.config.origin();
+    if admin {
+        return Ok(Some(admin_line(slack, origin)));
+    }
+    let names = admin_names(state)
+        .await
+        .unwrap_or_else(|_| "an instance admin".into());
+    Ok(Some(member_line(told, &names)))
 }
 
-/// A successful turn on the team key ends the open outage.
-pub(crate) async fn end_if_team_success(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<()> {
-    let granted: bool = sqlx::query_scalar(
-        "SELECT EXISTS(\
-            SELECT 1 FROM chat_prompts \
-            WHERE kind='model_fallback' AND state='answered' AND target_id=$1\
-         ) OR EXISTS(\
-            SELECT 1 FROM intelligence_native_inputs i \
-            WHERE conversation_id=$1 AND native_request->>'kind'='model_fallback' \
-              AND state='resolved' AND reply_value->>'accept'='true' \
-              AND NOT EXISTS (SELECT 1 FROM conversation_question_endings e \
-                              WHERE e.conversation_id=i.conversation_id \
-                                AND e.input_request_id=i.input_request_id)\
-         )",
-    )
-    .bind(conversation)
-    .fetch_one(pool)
-    .await?;
-    if granted {
-        return Ok(());
+/// Claim the outage and DM linked instance admins once. A later failure sees the claim.
+pub(crate) async fn ensure_notified(state: &AppState, org: Uuid, reason: &str) -> AppResult<bool> {
+    if !long_lasting_reason(reason) {
+        return Ok(false);
     }
+    if !claim(&state.pool, org).await? {
+        return recorded(&state.pool, org).await;
+    }
+    let error = error_plain(reason);
+    if notify_admins(state, org, error).await? {
+        return Ok(true);
+    }
+    release(&state.pool, org).await?;
+    Ok(false)
+}
+
+/// A successful turn on the team model ends the open outage.
+pub(crate) async fn end_if_team_success(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<()> {
     let org: Option<Uuid> =
         sqlx::query_scalar("SELECT org_id FROM agent_conversations WHERE id=$1")
             .bind(conversation)
@@ -127,16 +113,28 @@ pub(crate) async fn end_if_team_success(pool: &sqlx::PgPool, conversation: Uuid)
     Ok(())
 }
 
-async fn team_provider(pool: &sqlx::PgPool) -> AppResult<String> {
-    let library: Option<String> = sqlx::query_scalar(
-        "SELECT library_id FROM provider_connections \
-         WHERE tenant_id=$1 AND scope='instance' AND state='active' AND selected \
-         ORDER BY updated_at DESC NULLS LAST, id LIMIT 1",
-    )
-    .bind(super::tenant()?)
-    .fetch_optional(pool)
-    .await?;
-    Ok(provider_label(library.as_deref().unwrap_or("")).to_owned())
+/// After a stored transcript batch, DM admins once for a long-lasting team-model failure.
+pub(crate) async fn note_stored_failures(
+    state: &AppState,
+    conversation: Uuid,
+    events: &[serde_json::Value],
+) {
+    let Some(reason) = events.iter().rev().find_map(|event| {
+        studio_core::turn_failure::TurnFailure::from_event(event)
+            .map(|failure| failure.code)
+            .filter(|code| long_lasting_reason(code))
+    }) else {
+        return;
+    };
+    let Ok(Some(org)) =
+        sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM agent_conversations WHERE id=$1")
+            .bind(conversation)
+            .fetch_optional(&state.pool)
+            .await
+    else {
+        return;
+    };
+    let _ = ensure_notified(state, org, &reason).await;
 }
 
 async fn recorded(pool: &sqlx::PgPool, org: Uuid) -> AppResult<bool> {
@@ -147,16 +145,70 @@ async fn recorded(pool: &sqlx::PgPool, org: Uuid) -> AppResult<bool> {
         .map_err(Into::into)
 }
 
-async fn notify_admins(state: &AppState, org: Uuid, provider: &str, error: &str) -> AppResult<()> {
+async fn claim(pool: &sqlx::PgPool, org: Uuid) -> AppResult<bool> {
+    let claimed = sqlx::query(
+        "UPDATE organizations SET model_outage_notified_at=now() \
+         WHERE id=$1 AND model_outage_notified_at IS NULL",
+    )
+    .bind(org)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(claimed == 1)
+}
+
+async fn release(pool: &sqlx::PgPool, org: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE organizations SET model_outage_notified_at=NULL WHERE id=$1")
+        .bind(org)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn admin_names(state: &AppState) -> AppResult<String> {
     let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
-        return Ok(());
+        return Ok("an instance admin".into());
     };
-    let started = chrono::Utc::now();
-    let since = started.format("%-d %b %Y, %H:%M UTC").to_string();
-    let origin = state.config.origin();
-    let text = admin_dm(provider, error, &since, origin);
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT COALESCE(NULLIF(btrim(u.name), ''), 'an admin') \
+         FROM identity_administrators a \
+         JOIN external_identities e ON e.id=a.identity_id \
+         JOIN users u ON u.id=e.user_id AND u.active \
+         WHERE e.issuer=$1 \
+         ORDER BY 1",
+    )
+    .bind(&config.issuer)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(join_names(&rows))
+}
+
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => "an instance admin".into(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        many => {
+            let last = many
+                .last()
+                .map(String::as_str)
+                .unwrap_or("an instance admin");
+            let head = many[..many.len() - 1].join(", ");
+            format!("{head}, and {last}")
+        }
+    }
+}
+
+async fn notify_admins(state: &AppState, org: Uuid, error: &str) -> AppResult<bool> {
+    let Some(config) = crate::auth::identity::IdentityConfig::from_env()? else {
+        return Ok(false);
+    };
+    let since = chrono::Utc::now()
+        .format("%-d %b %Y, %H:%M UTC")
+        .to_string();
+    let text = admin_dm(error, &since, state.config.origin());
     let rows = sqlx::query(
-        "SELECT DISTINCT u.id AS admin_id, l.external_user_id, i.id AS install_id, i.token_reference \
+        "SELECT DISTINCT l.external_user_id, i.id AS install_id, i.token_reference \
          FROM identity_administrators a \
          JOIN external_identities e ON e.id=a.identity_id \
          JOIN users u ON u.id=e.user_id AND u.active \
@@ -164,7 +216,7 @@ async fn notify_admins(state: &AppState, org: Uuid, provider: &str, error: &str)
          JOIN chat_installs i ON i.id=l.install_id AND i.org_id=$1 \
            AND i.provider='slack' AND i.revoked_at IS NULL \
          WHERE e.issuer=$2 \
-         ORDER BY u.id",
+         ORDER BY l.external_user_id",
     )
     .bind(org)
     .bind(&config.issuer)
@@ -190,16 +242,7 @@ async fn notify_admins(state: &AppState, org: Uuid, provider: &str, error: &str)
         }
         sent = true;
     }
-    if sent {
-        sqlx::query(
-            "UPDATE organizations SET model_outage_notified_at=now() \
-             WHERE id=$1 AND model_outage_notified_at IS NULL",
-        )
-        .bind(org)
-        .execute(&state.pool)
-        .await?;
-    }
-    Ok(())
+    Ok(sent)
 }
 
 #[cfg(test)]
@@ -209,40 +252,58 @@ mod tests {
     const ORIGIN: &str = "https://studio.example";
 
     #[test]
-    fn told_only_after_a_recorded_send() {
-        assert_eq!(notice(true, false, ORIGIN), "Admins have been told.");
-        assert_eq!(notice(true, true, ORIGIN), "Admins have been told.");
-        let studio = notice(false, false, ORIGIN);
-        assert!(studio.contains(&people_url(ORIGIN)), "{studio}");
-        assert!(studio.contains("Tell an admin"), "{studio}");
-        let slack = notice(false, true, ORIGIN);
+    fn the_three_copy_variants_and_the_models_link() {
+        let models = models_url(ORIGIN);
         assert!(
-            slack.contains(&format!("<{}|Tell an admin>", people_url(ORIGIN))),
+            models.contains("#settings/instance-inference?tab=models"),
+            "{models}"
+        );
+        assert!(!models.contains("personal-inference"), "{models}");
+        let admin = admin_line(false, ORIGIN);
+        assert!(
+            admin.contains(&format!("[Choose another provider]({models})")),
+            "{admin}"
+        );
+        assert!(!admin.contains("I've told them"), "{admin}");
+        assert!(!admin.contains("personal-inference"), "{admin}");
+        let slack = admin_line(true, ORIGIN);
+        assert!(
+            slack.contains(&format!("<{models}|Choose another provider>")),
             "{slack}"
         );
-        assert!(!slack.contains("Admins have been told"));
-        assert!(!studio.contains("foundry.tryhamster.com"));
-    }
-
-    #[test]
-    fn the_admin_dm_names_provider_error_and_the_inference_page() {
-        let text = admin_dm(
-            "Anthropic",
+        let told = member_line(true, "Ada and Lin");
+        assert_eq!(
+            told,
+            "Only an admin can switch the team to another provider. I've told them: Ada and Lin."
+        );
+        assert!(!told.contains("#settings"), "{told}");
+        let ask = member_line(false, "Ada");
+        assert_eq!(ask, "Ask Ada.");
+        assert!(!ask.contains("Choose another provider"), "{ask}");
+        let dm = admin_dm(
             "the team's model account is out of credit",
             "21 Dec 2026, 00:05 UTC",
             ORIGIN,
         );
-        assert!(text.contains("Provider: Anthropic"), "{text}");
-        assert!(text.contains("out of credit"), "{text}");
-        assert!(text.contains("Since: 21 Dec 2026"), "{text}");
+        assert!(dm.contains("out of credit"), "{dm}");
         assert!(
-            text.contains(&format!(
-                "<{}|Settings → Instance → Inference>",
-                inference_url(ORIGIN)
-            )),
-            "{text}"
+            dm.contains(&format!("<{models}|{}>", models_label())),
+            "{dm}"
         );
-        assert!(!text.contains("Chief"), "{text}");
-        assert!(!text.contains("foundry.tryhamster.com"), "{text}");
+        assert!(!dm.contains("Provider:"), "{dm}");
+        assert!(!dm.contains("@"), "{dm}");
+        assert!(!dm.contains("personal-inference"), "{dm}");
+        assert!(!dm.contains("foundry.tryhamster.com"), "{dm}");
+    }
+
+    #[test]
+    fn names_join_without_an_at_mention() {
+        assert_eq!(join_names(&[]), "an instance admin");
+        assert_eq!(join_names(&["Ada".into()]), "Ada");
+        assert_eq!(join_names(&["Ada".into(), "Lin".into()]), "Ada and Lin");
+        assert_eq!(
+            join_names(&["Ada".into(), "Lin".into(), "Mo".into()]),
+            "Ada, Lin, and Mo"
+        );
     }
 }

@@ -18,6 +18,8 @@ export function startAgentConversation({
   eventKey,
   agentStreamStart,
   agentFailureReason,
+  latestTurnFailure,
+  failureSentence,
   stoppedTurn,
   isAccessRefusal,
   userMessage,
@@ -69,7 +71,7 @@ export function startAgentConversation({
     currentMessages = [];
     onMessages([], false);
     onLoaded(true);
-    onFailedTurn("");
+    onFailedTurn("", "");
     onRefusal(userMessage(cause));
   };
 
@@ -89,6 +91,11 @@ export function startAgentConversation({
     currentSession = session;
     currentMessages = agentMessages(combined);
     onMessages(currentMessages, keep);
+    if (typeof latestTurnFailure === "function") {
+      const failure = latestTurnFailure(combined);
+      if (failure) onFailedTurn(typeof failureSentence === "function" ? failureSentence(failure) : stoppedTurn, failure.code || "");
+      else onFailedTurn("", "");
+    }
   };
 
   const publishStreamEvent = (event) => {
@@ -154,8 +161,11 @@ export function startAgentConversation({
             events.push(event);
             publishStreamEvent(event);
           }
-          if (["turn.failed", "session.failed"].includes(event.type)) onFailedTurn(agentFailureReason(event) ?? stoppedTurn);
-          else if (event.type === "turn.started") onFailedTurn("");
+          if (["turn.failed", "session.failed"].includes(event.type) && typeof latestTurnFailure !== "function") {
+            onFailedTurn(agentFailureReason(event) ?? stoppedTurn, "");
+          } else if (event.type === "turn.started" && typeof latestTurnFailure !== "function") {
+            onFailedTurn("", "");
+          }
         }, controller.signal).catch(failed).finally(() => { streaming = false; });
       }
     } catch (cause) {

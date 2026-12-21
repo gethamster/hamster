@@ -139,6 +139,11 @@ impl SettingsPage {
         let origin = origin.trim_end_matches('/');
         format!("{origin}/{}", self.hash())
     }
+
+    /// Instance Inference, Models tab. The query stays on the hash the settings panel reads.
+    pub(crate) fn instance_models_url(origin: &str) -> String {
+        format!("{}?tab=models", Self::InstanceInference.url(origin))
+    }
     /// The page as `organization` shows it, so Studio opens that organization rather than the last one used.
     pub(crate) fn organization_url(self, origin: &str, organization: Uuid) -> String {
         format!("{}?organization={organization}", self.url(origin))
@@ -582,7 +587,11 @@ fn names_the_page(before: &str, found: &str) -> bool {
     if !found.starts_with("Source") {
         return true;
     }
-    let previous = before.trim_end().rsplit(char::is_whitespace).next().unwrap_or("");
+    let previous = before
+        .trim_end()
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or("");
     before.ends_with(' ')
         && (previous.eq_ignore_ascii_case("in") || previous.eq_ignore_ascii_case("open"))
 }

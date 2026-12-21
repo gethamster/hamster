@@ -429,6 +429,7 @@ pub(crate) async fn sync(
         route,
     )
     .await?;
+    crate::provider_models::outage::note_stored_failures(state, conversation.id, &events).await;
     Ok(Sync::Copied(copied))
 }
 
@@ -829,6 +830,12 @@ impl Live {
             self.conversation.minion.as_ref().map(|route| route.binding),
         )
         .await?;
+        crate::provider_models::outage::note_stored_failures(
+            &self.state,
+            self.conversation.id,
+            batch,
+        )
+        .await;
         Ok(())
     }
 
@@ -854,16 +861,27 @@ impl Drop for Live {
         };
         let start = self.stored_cursor();
         let batch = std::mem::take(&mut self.held);
-        let pool = self.state.pool.clone();
+        let state = self.state.clone();
         let conversation = self.conversation.id;
         let dream_run = self.conversation.dream_run;
         let generation = self.generation;
         let route = self.conversation.minion.as_ref().map(|route| route.binding);
         runtime.spawn(async move {
-            if let Err(error) =
-                store(&pool, conversation, dream_run, generation, start, &batch, route).await
+            if let Err(error) = store(
+                &state.pool,
+                conversation,
+                dream_run,
+                generation,
+                start,
+                &batch,
+                route,
+            )
+            .await
             {
                 tracing::debug!(%error, "streamed pieces left for the next transcript copy");
+            } else {
+                crate::provider_models::outage::note_stored_failures(&state, conversation, &batch)
+                    .await;
             }
         });
     }
