@@ -65,6 +65,7 @@ export function IncidentErrorMute({ base, incident }: { base: string; incident: 
       <MutedUntil mute={mute} />
       {data.canManage && <Button variant="outline" disabled={pending} onClick={() => void change(incidentId)}>End mute</Button>}
     </div> : choosing ? <div className="grid gap-2">
+      <p className="text-sm text-muted-foreground">Failing routes can still open incidents.</p>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Mute duration">
         {[1, 7, 30].map(duration => <Button key={duration} variant={days === duration ? "secondary" : "outline"}
           aria-pressed={days === duration} disabled={pending} onClick={() => setDays(duration)}>
