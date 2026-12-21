@@ -1202,7 +1202,7 @@ mod scope_checkpoint_tests {
     }
 
     #[test]
-    fn scope_store_is_not_restored_across_threads() -> anyhow::Result<()> {
+    fn scope_store_stays_in_its_thread() -> anyhow::Result<()> {
         let placed = tempfile::tempdir()?;
         let sandbox = tempfile::tempdir()?;
         let store = Store {
