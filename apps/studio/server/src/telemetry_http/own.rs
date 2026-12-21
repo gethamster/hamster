@@ -216,7 +216,7 @@ fn relative(location: &str) -> &str {
     if !location.starts_with('/') {
         return location;
     }
-    let crate_root = location.rfind("/src/").map_or(location.len(), |end| end);
+    let crate_root = location.rfind("/src/").unwrap_or(location.len());
     let start = location[..crate_root]
         .rfind('/')
         .map_or(0, |slash| slash + 1);
