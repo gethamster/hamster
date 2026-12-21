@@ -126,10 +126,9 @@ on every pass, so neither needs a restart. The card says **Stopped** if the memb
 loses access, the connection ends, or the Signals check fails or takes more than
 3 seconds. The hand-off stops analyzing new incidents. Studio checks the latest
 project event before it has saved its place, then checks that it can read from
-that saved place. If Signals no longer has the saved event, the hand-off stops
-without skipping ahead. A project access manager can turn a member-run hand-off
-off and on to start at the latest event. Settings shows the same Signals check
-for an operator-run hand-off but offers no reset.
+that saved place. If Signals reports that the saved place can’t be found, the
+hand-off stops without skipping ahead. This check is the same for operator-run
+hand-offs, which can’t be changed in Settings.
 
 An incident joins
 its issue's thread (with Start work on, until that thread's change merges;
