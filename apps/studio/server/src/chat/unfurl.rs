@@ -1680,30 +1680,7 @@ async fn unfurl_incident(
         }
     };
 
-    let title = inc
-        .get("title")
-        .or_else(|| inc.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            let service = inc
-                .get("service")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Service");
-            let detail = inc
-                .pointer("/evidence/product/route")
-                .or_else(|| inc.pointer("/evidence/name"))
-                .or_else(|| inc.get("kind"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("incident");
-            format!("{service}: {detail}")
-        });
+    let title = incident_card_title(&inc);
 
     let status = inc
         .get("status")
@@ -2051,6 +2028,25 @@ fn open_in_hamster_action(canonical_url: &str) -> Value {
         "action_id": "open_in_hamster",
         "url": canonical_url,
     })
+}
+
+pub(super) fn incident_card_title(incident: &Value) -> String {
+    let text = |path| {
+        incident
+            .pointer(path)?
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    if let Some(title) = text("/title").or_else(|| text("/summary")) {
+        return title.to_owned();
+    }
+    let service = text("/service").unwrap_or("Service");
+    let detail = text("/evidence/product/route")
+        .or_else(|| text("/evidence/name"))
+        .or_else(|| text("/kind"))
+        .unwrap_or("incident");
+    format!("{service}: {detail}")
 }
 
 fn default_flexpane_actions(canonical_url: &str) -> Value {
@@ -3999,14 +3995,7 @@ async fn flexpane_incident(
             Err(_) => return Ok(None),
         };
 
-    let title = inc
-        .get("title")
-        .or_else(|| inc.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| "Incident".to_owned());
+    let title = incident_card_title(&inc);
     let status = inc
         .get("status")
         .and_then(Value::as_str)
@@ -4285,6 +4274,32 @@ fn capitalize(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slack_incident_titles_share_the_card_fallbacks() {
+        for (incident, expected) in [
+            (
+                json!({"title":" Explicit ","summary":"Summary"}),
+                "Explicit",
+            ),
+            (json!({"title":"   ","summary":" Summary "}), "Summary"),
+            (
+                json!({"summary":"  ","service":" checkout ","evidence":{"product":{"route":" POST /buy "}}}),
+                "checkout: POST /buy",
+            ),
+            (
+                json!({"service":"  ","evidence":{"product":{"route":" "},"name":" checkout.failures "}}),
+                "Service: checkout.failures",
+            ),
+            (
+                json!({"service":" broker ","kind":" inference.failed "}),
+                "broker: inference.failed",
+            ),
+            (json!({"service":" ","kind":" "}), "Service: incident"),
+        ] {
+            assert_eq!(incident_card_title(&incident), expected);
+        }
+    }
 
     #[test]
     fn flexpane_conflict_or_invalid_notice_preserves_non_empty_conflict() {
@@ -9246,6 +9261,20 @@ mod tests {
                         flexpane_incident(&state, org, owner, origin, project, incident_id)
                             .await?
                             .expect("owner incident flexpane");
+                    assert_eq!(
+                        owner_inc["entity_payload"]["attributes"]["title"]["text"],
+                        "API latency spike"
+                    );
+                    let dialog = super::super::slack::views::load_incident_close_fixture(
+                        &state,
+                        &install,
+                        "U_OWNER",
+                        &json!({
+                            "team": {"id": "T_ACT"},
+                            "actions": [{"value": format!("{project}:{incident_id}")}]
+                        }),
+                    ).await?;
+                    assert_eq!(dialog["blocks"][0]["text"]["text"], "Incident · API latency spike");
                     let inc_primary = owner_inc["entity_payload"]["actions"]["primary_actions"]
                         .as_array()
                         .unwrap();
