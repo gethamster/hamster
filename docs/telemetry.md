@@ -208,6 +208,43 @@ Thread; otherwise the queued report waits and **Feedback** still lists it. Neith
 work: a member starts the Thread. A report can then be started twice, once from
 **Feedback** and once from its suggestion; both carry the same `feedbackId`.
 
+### Recover the suggestions index after an interrupted build
+
+PostgreSQL can leave `signals_discovery_jobs_suggested_recent` invalid after
+an interrupted build. The migration can then report success without making
+it usable. Suggestions still load, but the query may run slower.
+
+Stop other migration or index work on this database before repairing it.
+Check the index and the receipt in Studio’s schema:
+
+```sql
+SELECT named.oid::regclass AS object_name, i.indisvalid,
+       i.indrelid::regclass AS table_name, pg_get_indexdef(i.indexrelid) AS definition
+FROM pg_class AS named
+LEFT JOIN pg_index AS i ON i.indexrelid = named.oid
+WHERE named.oid = to_regclass('signals_discovery_jobs_suggested_recent');
+
+SELECT success FROM _sqlx_migrations WHERE version = 20261221114907;
+```
+
+Leave a valid, matching index alone. If the name resolves to an unexpected
+object, table or definition, stop. Drop only the confirmed invalid index with
+`DROP INDEX CONCURRENTLY signals_discovery_jobs_suggested_recent`, outside a
+transaction and with a bounded lock wait. If it is absent, skip the drop.
+
+- **No successful receipt:** run `studio migrate` again.
+- **Successful receipt:** run the following outside a transaction. Do not edit
+  the receipt.
+
+```sql
+CREATE INDEX CONCURRENTLY signals_discovery_jobs_suggested_recent
+    ON signals_discovery_jobs (project_id, created_at DESC, id DESC)
+    WHERE kind <> 'incident' AND state = 'suggested';
+```
+
+Check that the index is valid and matches this definition, and that the migration
+receipt is successful. If the build fails, inspect the index again before retrying.
+
 ## GitHub intake
 
 In **Settings > Telemetry > GitHub intake**, each repository selected in
