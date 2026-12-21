@@ -1173,7 +1173,10 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     // Continuing without the repository is offered first; an unknown cause blames no host.
     assert_eq!(result["options"][0], "Continue without it (recommended)");
     assert!(
-        !result["context"].as_str().unwrap().contains("administrator"),
+        !result["context"]
+            .as_str()
+            .unwrap()
+            .contains("administrator"),
         "{result}"
     );
 
@@ -3257,10 +3260,11 @@ fn the_relay_takes_only_configured_hosted_models_and_other_routes_take_the_deliv
     let relay = ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1");
     assert!(route(&[vertex, relay]));
     assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "bedrock"), relay]));
-    assert!(!route(&[
+    assert!(route(&[
         ("SYSTEM_AGENT_MODEL_PROVIDER", "openrouter"),
         relay
     ]));
+    assert!(!route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "unknown"), relay]));
     // Hosted instances: OpenShell's Vertex provider, no relay.
     assert!(route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "placeholder")]));
     // Self-hosted installs: the Delivery model with the sandbox's own credential.
@@ -4974,7 +4978,10 @@ fn a_checkout_question_ends_gits_text_before_the_fix() {
     let bare = context("fatal: Remote branch release not found in upstream origin");
     assert!(bare.contains("upstream origin. "), "{bare}");
     let stopped = context("fatal: repository not found.");
-    assert!(stopped.contains("not found. ") && !stopped.contains(".."), "{stopped}");
+    assert!(
+        stopped.contains("not found. ") && !stopped.contains(".."),
+        "{stopped}"
+    );
     let long = context(&"x".repeat(2000));
     assert!(long.chars().count() <= 600, "{}", long.len());
 }

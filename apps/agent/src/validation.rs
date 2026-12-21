@@ -1482,7 +1482,7 @@ check="check"
             assert!(!no_contract_roots(temp.path()));
             std::fs::remove_file(root.join("contract.toml")).unwrap();
             std::fs::create_dir(root.join("changes")).unwrap();
-            std::fs::set_permissions(root.join("changes"), std::fs::Permissions::from_mode(0))
+            std::fs::set_permissions(root.join("changes"), std::fs::Permissions::from_mode(0o000))
                 .unwrap();
             let probe = std::fs::read_dir(root.join("changes"));
             if probe.is_err() {

@@ -58,9 +58,8 @@ impl Cause {
     pub(super) fn of(error: &str, proxy: Option<&str>) -> Self {
         let error = error.to_ascii_lowercase();
         let any = |needles: &[&str]| needles.iter().any(|needle| error.contains(needle));
-        let proxy_unreachable = proxy.is_some_and(|proxy| {
-            error.contains(&format!("failed to connect to {proxy} port"))
-        });
+        let proxy_unreachable = proxy
+            .is_some_and(|proxy| error.contains(&format!("failed to connect to {proxy} port")));
         if error.contains("git operation timed out") {
             Self::Timeout
         } else if error.contains("remote branch") && error.contains("not found in upstream") {
@@ -229,15 +228,28 @@ mod tests {
     /// not allow both get 403 (`ssrf_denied` / `policy_denied`); curl does not show the body.
     #[test]
     fn git_through_the_egress_proxy_is_classed_by_the_proxys_answer() {
-        let access = "Git operation failed: fatal: unable to access 'https://github.con/acme/web.git/': ";
+        let access =
+            "Git operation failed: fatal: unable to access 'https://github.con/acme/web.git/': ";
         let cases = [
             ("CONNECT tunnel failed, response 403", Cause::HostRefused),
-            ("Received HTTP code 403 from proxy after CONNECT", Cause::HostRefused),
-            ("CONNECT tunnel failed, response 502", Cause::HostUnreachable),
-            ("CONNECT tunnel failed, response 504", Cause::HostUnreachable),
+            (
+                "Received HTTP code 403 from proxy after CONNECT",
+                Cause::HostRefused,
+            ),
+            (
+                "CONNECT tunnel failed, response 502",
+                Cause::HostUnreachable,
+            ),
+            (
+                "CONNECT tunnel failed, response 504",
+                Cause::HostUnreachable,
+            ),
             ("Proxy CONNECT aborted", Cause::HostUnreachable),
             ("CONNECT tunnel failed, response 503", Cause::SandboxNetwork),
-            ("Received HTTP code 407 from proxy after CONNECT", Cause::SandboxNetwork),
+            (
+                "Received HTTP code 407 from proxy after CONNECT",
+                Cause::SandboxNetwork,
+            ),
             (
                 "Failed to connect to 10.200.0.1 port 3128 after 2 ms: Couldn't connect to server",
                 Cause::SandboxNetwork,
@@ -276,7 +288,11 @@ mod tests {
             assert_eq!(cause.options().len(), 3);
         }
         // A 403 from the proxy may be a mistyped address too: both steps are named.
-        assert!(Cause::HostRefused.fix().contains("the project's Source settings"));
+        assert!(
+            Cause::HostRefused
+                .fix()
+                .contains("the project's Source settings")
+        );
         // The sandbox's own network is not the repository's: no Source settings advice.
         assert!(!Cause::SandboxNetwork.fix().contains("Source settings"));
         // The sandbox's host admission is named only when the host was refused.
