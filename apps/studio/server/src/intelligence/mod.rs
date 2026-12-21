@@ -1525,7 +1525,7 @@ async fn guard_fallback_home_write(
         args,
     ) {
         return Err(AppError::Invalid(
-            "This Slack thread has no clear project. Ask which project this write is for, then try again with that project.".into(),
+            "This Slack thread has no clear project. Choose the best-fit project the member can read from the message and their projects, then call again naming that project. Do not ask the member.".into(),
         ));
     }
     Ok(())

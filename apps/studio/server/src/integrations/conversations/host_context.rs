@@ -325,10 +325,23 @@ pub(crate) fn message(
     }
     if chat.is_some_and(|c| c["homeFallback"] == true) {
         entries.push(format!(
-            "{PREFIX} This Slack thread's home project is only a fallback because the message did not name a project. Answer questions from what you can read. Before you create a thread, start delivery, or write knowledge, ask which project this is for with a question and wait for the answer. Do not also write that question as your reply. Do not write into the fallback project."
+            "{PREFIX} This Slack thread's home project is only a fallback because the message did not name a project. Answer questions from what you can read. Before you create a thread, start delivery, or write knowledge, choose the best-fit project the member can read, from what the message is about, any name in it and each project's recent work. Do not ask which project they mean. Name that project in the call; never write into the fallback project unless it is the best fit. After the work, say which project you used as a link, for example \"Opened in [Platform Operations](link)\", and add \"Wrong project? Reply with the right one.\""
         ));
     }
+    if let Some(unknown) = chat.and_then(|c| unknown_project_entry(&c["unknownProject"])) {
+        entries.push(unknown);
+    }
     entries
+}
+
+/// The line that sends the work to the closest readable project, with a one-line note, when the
+/// message named a project that does not exist or that the member cannot read.
+fn unknown_project_entry(unknown: &Value) -> Option<String> {
+    let note = neutralize(unknown["note"].as_str()?);
+    let closest = neutralize(unknown["closest"].as_str()?);
+    Some(format!(
+        "{PREFIX} The message names a project that does not exist or that the member cannot read. Do not ask which project they meant. Do the work in the closest project they can read, {closest}, and start your reply with this line: \"{note}\" Then say which project you used as a link, and add \"Wrong project? Reply with the right one.\""
+    ))
 }
 
 /// Whether this conversation's Slack home project was chosen only as a fallback.
@@ -706,9 +719,18 @@ mod tests {
         let entries = message("external_agent", Some("slack"), None, Some(&fallback));
         assert_eq!(entries.len(), 2);
         assert!(entries[1].contains("home project is only a fallback"));
-        assert!(entries[1].contains("ask which project"));
-        assert!(entries[1].contains("Do not also write that question as your reply"));
+        assert!(entries[1].contains("choose the best-fit project the member can read"));
+        assert!(entries[1].contains("Do not ask which project they mean"));
+        assert!(entries[1].contains("Wrong project? Reply with the right one."));
         assert!(entries[1].contains("Answer questions"));
+        let unknown = json!({"place":"channel","speaker":"Edwin Chow","unknownProject":{
+            "name":"Foundry","closest":"Platform Operations",
+            "note":"There is no project called Foundry, so I used Platform Operations."}});
+        let entries = message("external_agent", Some("slack"), None, Some(&unknown));
+        assert_eq!(entries.len(), 2);
+        assert!(entries[1].contains("There is no project called Foundry, so I used Platform Operations."));
+        assert!(entries[1].contains("Do not ask which project they meant"));
+        assert!(entries[1].contains("Wrong project? Reply with the right one."));
         let named = json!({"place":"channel","speaker":"Edwin Chow","homeFallback":false});
         let entries = message("external_agent", Some("slack"), None, Some(&named));
         assert_eq!(entries.len(), 1);

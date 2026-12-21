@@ -2681,6 +2681,7 @@ pub(super) async fn route_chief_turn(
                 return Ok(false);
             };
             mark_chat_home_fallback(&mut chat, home_fallback);
+            mark_chat_unknown_project(state, active, message, &mut chat).await?;
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2775,6 +2776,7 @@ pub(super) async fn route_chief_turn(
                 return Ok(false);
             };
             mark_chat_home_fallback(&mut chat, home_fallback);
+            mark_chat_unknown_project(state, active, message, &mut chat).await?;
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2851,6 +2853,24 @@ enum PreparedChief {
         /// Where the message came from and who sent it (`addressee::origin`).
         chat: Value,
     },
+}
+
+/// Marks the turn when the message names a project the member cannot find: the work goes to the
+/// closest project they can read, and the reply says so. Only readable projects are considered.
+async fn mark_chat_unknown_project(
+    state: &AppState,
+    active: &ActiveLink,
+    message: &Message,
+    chat: &mut Value,
+) -> AppResult<()> {
+    let readable =
+        super::project_routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
+    if let Some(unknown) = super::unknown_project::unknown_project(&message.text, &readable)
+        && let Some(object) = chat.as_object_mut()
+    {
+        object.insert("unknownProject".into(), unknown.to_chat_value());
+    }
+    Ok(())
 }
 
 fn mark_chat_home_fallback(chat: &mut Value, fallback: bool) {
