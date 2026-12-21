@@ -5029,29 +5029,51 @@ fn repair_fixture(mode: &'static str, turns: usize) -> Fake {
 }
 
 fn task_record(code: i32, revision: &str) -> Value {
-    let (decision, state) = match code {
-        0 => ("accept", "supported"),
-        1 => ("reject", "contradicted"),
-        _ => ("gather_evidence", "unknown"),
+    let (decision, state, observation) = match code {
+        0 => (
+            "accept",
+            "supported",
+            json!({"result":"pass","exit_code":0}),
+        ),
+        1 => (
+            "reject",
+            "contradicted",
+            json!({"result":"fail","exit_code":1,"output_tail":"Expected team, received none."}),
+        ),
+        2 => ("gather_evidence", "unknown", json!({"result":"error"})),
+        _ => panic!("unexpected verdict exit code {code}"),
     };
-    let judgment = json!({"decision":decision,"artifact_digest":"sha256:submission"});
+    let judgment = json!({
+        "id":7,"decision":decision,"artifact_digest":"sha256:submission",
+        "tenant_id":"local","contract_id":4,"contract_version":1,"environment_id":"linux",
+        "runner_id":"oss-verdict-cli att-current",
+        "obligations":[
+            {"obligation_id":"personal","state":"supported","evidence_ids":[2],"reason":"1 fresh view(s) weighed"},
+            {"obligation_id":"account","state":state,"evidence_ids":[1],"reason":"1 fresh view(s) weighed"}]
+    });
+    // The SQLite row also carries the attempt ID, which the CLI omits.
+    let mut verdict = judgment.clone();
+    verdict["attempt_id"] = json!("att-current");
+    let evidence = |id: u64, obligation: &str, procedure: &str, observation: Value| {
+        json!({
+            "id":id,"obligation_id":obligation,"artifact_match":1,"collection_status":"complete",
+            "tenant_id":"local","contract_id":4,"environment_id":"linux","attempt_id":"att-current",
+            "procedure_id":procedure,"producer_identity":"oss-verdict-cli",
+            "artifact_digest":"sha256:submission","observation":observation
+        })
+    };
     let report = json!({
-        "contract":{"obligations":[
+        "contract":{"id":4,"tenant_id":"local","version":1,"obligations":[
             {"id":"account","claim":"Use the team account for an empty connection.","mandatory":true,
              "evidence_requirement":{"producer":"empty-connection"},
              "falsifier":"No account is selected.","limitations":"Empty string only."},
-            {"id":"personal","claim":"Keep the personal account.","mandatory":true}]},
-        "verdict":{"decision":decision,"artifact_digest":"sha256:submission",
-            "tenant_id":"local","contract_id":4,"environment_id":"linux","attempt_id":"att-current",
-            "obligations":[
-            {"obligation_id":"personal","state":"supported","evidence_ids":[2]},
-            {"obligation_id":"account","state":state,"evidence_ids":[1]}]},
+            {"id":"personal","claim":"Keep the personal account.","mandatory":true,
+             "evidence_requirement":{"producer":"personal-connection"}}]},
+        "verdict":verdict,
         "evidence":[
-            {"id":3,"obligation_id":"account","observation":{"result":"fail","output_tail":"unrelated private log"}},
-            {"id":1,"obligation_id":"account","artifact_match":1,"collection_status":"complete",
-             "tenant_id":"local","contract_id":4,"environment_id":"linux","attempt_id":"att-current",
-             "procedure_id":"empty-connection","artifact_digest":"sha256:submission",
-             "observation":{"result":if code==1 {"fail"}else{"pass"},"exit_code":code,"output_tail":"Expected team, received none."}}]
+            evidence(2, "personal", "personal-connection", json!({"result":"pass","exit_code":0})),
+            evidence(1, "account", "empty-connection", observation),
+            evidence(3, "account", "unrelated", json!({"result":"fail","exit_code":1,"output_tail":"unrelated private log"}))]
     });
     json!({
         "passed":code==0,"exitCode":code,"outputTail":"unused raw log",
@@ -5059,6 +5081,11 @@ fn task_record(code: i32, revision: &str) -> Value {
         "revisions":{"/sandbox/repos/oss-system":{"commit":revision,"dirty":false}},
         "verdictPayload":{"reports":[report],"verdicts":[judgment]}
     })
+}
+
+fn sync_task_obligations(record: &mut Value) {
+    let payload = &mut record["verdictPayload"];
+    payload["verdicts"][0]["obligations"] = payload["reports"][0]["verdict"]["obligations"].clone();
 }
 
 // Replay the real CLI records through the same delivery path as the sandbox.
@@ -5089,6 +5116,81 @@ fn queue_turn(fake: &Fake, judgment: Value) {
     let mut queue = fake.validations.lock().unwrap();
     queue.push_back(json!({"passed":true,"exitCode":0}));
     queue.push_back(judgment);
+}
+
+async fn assert_untrusted_task(record: Value, case: &str) {
+    let fake = repair_fixture("enforce", 2);
+    queue_turn(&fake, record);
+    queue_turn(&fake, task_record(0, "after"));
+    let result = run(&fake, &input("repair", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{case}: {result}");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("no trusted result"),
+        "{case}: {result}"
+    );
+    assert_eq!(fake.count("validate:repair:scope:"), 1, "{case}");
+    assert_eq!(fake.count("steer:"), 0, "{case}");
+    assert_eq!(fake.count("submit:") + fake.count("complete:"), 0, "{case}");
+}
+
+#[tokio::test]
+async fn repair_requires_matching_citations_for_each_supported_requirement_on_accept() {
+    for ids in [
+        json!([]),
+        json!([999]),
+        json!([2]),
+        json!([1, 999]),
+        json!([1, 1]),
+    ] {
+        let mut record = task_record(0, "before");
+        record["verdictPayload"]["reports"][0]["verdict"]["obligations"][1]["evidence_ids"] =
+            ids.clone();
+        sync_task_obligations(&mut record);
+        assert_untrusted_task(record, &ids.to_string()).await;
+    }
+}
+
+#[tokio::test]
+async fn repair_requires_complete_passing_observations_on_accept() {
+    for (key, value) in [
+        ("procedure_id", json!("another-check")),
+        ("obligation_id", json!("personal")),
+        ("attempt_id", json!("att-old")),
+        ("collection_status", json!("partial")),
+        ("observation", json!({"result":"fail","exit_code":1})),
+        ("observation", json!({"result":"error"})),
+    ] {
+        let mut record = task_record(0, "before");
+        record["verdictPayload"]["reports"][0]["evidence"][1][key] = value;
+        assert_untrusted_task(record, key).await;
+    }
+}
+
+#[tokio::test]
+async fn repair_never_steers_with_unsupported_passing_behavior() {
+    let mut record = task_record(1, "before");
+    // The account failure is genuine, but nothing backs the personal claim.
+    record["verdictPayload"]["reports"][0]["evidence"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    assert_untrusted_task(record, "missing personal evidence").await;
+}
+
+#[tokio::test]
+async fn repair_refuses_an_accept_when_cli_and_stored_obligations_disagree() {
+    for (key, value) in [
+        ("state", json!("contradicted")),
+        ("evidence_ids", json!([999])),
+        ("obligation_id", json!("different")),
+    ] {
+        let mut record = task_record(0, "before");
+        record["verdictPayload"]["verdicts"][0]["obligations"][1][key] = value;
+        assert_untrusted_task(record, key).await;
+    }
 }
 
 #[tokio::test]
@@ -5185,7 +5287,7 @@ async fn repair_requires_a_cited_matching_failure_even_when_partial() {
         ("artifact_digest", json!("sha256:stale")),
         ("artifact_match", json!(false)),
         ("obligation_id", json!("personal")),
-        ("id", json!(2)),
+        ("id", json!(9)),
         ("collection_status", json!("unexpected")),
         ("observation", json!({"result":"pass"})),
     ] {
@@ -5219,9 +5321,11 @@ async fn repair_checks_all_citations_before_acting_on_a_partial_failure() {
             let mut other = report["evidence"][1].clone();
             other["id"] = json!(id);
             other["environment_id"] = json!(environment);
-            other["observation"]["result"] = json!("pass");
+            other["collection_status"] = json!("complete");
+            other["observation"] = json!({"result":"pass","exit_code":0});
             report["evidence"].as_array_mut().unwrap().push(other);
         }
+        sync_task_obligations(&mut record);
         queue_turn(&fake, record);
         queue_turn(&fake, task_record(0, "after"));
         let result = run(&fake, &input("citations", None), LONG).await.unwrap();
@@ -5254,8 +5358,10 @@ async fn repair_uses_positions_for_legacy_snapshots_without_approved_text() {
 async fn repair_requires_evidence_for_each_mandatory_failure() {
     let fake = repair_fixture("enforce", 1);
     let mut record = task_record(1, "before");
-    record["verdictPayload"]["reports"][0]["verdict"]["obligations"][0]["state"] =
-        json!("contradicted");
+    let personal = &mut record["verdictPayload"]["reports"][0]["verdict"]["obligations"][0];
+    personal["state"] = json!("contradicted");
+    personal["evidence_ids"] = json!([]);
+    sync_task_obligations(&mut record);
     queue_turn(&fake, record);
     let result = run(&fake, &input("uncited", None), LONG).await.unwrap();
     assert_eq!(result["state"], "failed");
@@ -5427,6 +5533,7 @@ async fn repair_checks_the_accepted_list_even_if_a_pass_drops_both_rows() {
         .as_array_mut()
         .unwrap()
         .pop();
+    sync_task_obligations(&mut partial);
     queue_turn(&fake, partial);
     let result = run(&fake, &input("repair", None), LONG).await.unwrap();
     assert_eq!(result["state"], "failed");
