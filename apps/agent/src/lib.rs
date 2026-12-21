@@ -44,6 +44,7 @@ pub mod code_checkpoint;
 pub mod coding;
 pub mod coding_auth;
 pub mod conversation_sandbox;
+mod decisions_list;
 mod knowledge_dream;
 pub mod knowledge_fetch;
 pub mod knowledge_files;
