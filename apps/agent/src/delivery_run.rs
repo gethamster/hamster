@@ -2853,6 +2853,12 @@ pub(crate) async fn run<E: Effects>(
             effects.save(&progress)?;
         }
         if result["passed"] != true {
+            if let Some(guidance) = result["scopeRecovery"].as_str() {
+                return Ok(failed(
+                    guidance,
+                    "Report the recovery steps to the requester. Do not start coding or replace the original freeze.",
+                ));
+            }
             return Ok(failed(
                 "The accepted scope could not be frozen before coding. Inspect the validation record.",
                 "Restore the pinned scope and Verdict toolchain or request a corrected scope from Chief.",

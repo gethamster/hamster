@@ -155,7 +155,9 @@ pub(super) fn reuse_freeze_result(root: &Path, status: &Value, saved: &Value) ->
     match reuse_freeze_with(root, status, saved, crate::code_checkpoint::repair_scope) {
         Ok(()) => json!({"passed":true,"operationId":saved["operationId"]}),
         Err(error) => {
-            json!({"passed":false,"outputTail":recovery(status, &error.to_string()).to_string()})
+            // This diagnostic comes from the worker, never a check's output.
+            let guidance = recovery(status, &error.to_string()).to_string();
+            json!({"passed":false,"outputTail":guidance,"scopeRecovery":guidance})
         }
     }
 }

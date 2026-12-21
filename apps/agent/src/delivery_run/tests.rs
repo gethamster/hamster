@@ -651,6 +651,25 @@ async fn scope_contract_failed_freeze_never_starts_a_session() {
 }
 
 #[tokio::test]
+async fn scope_recovery_explains_the_missing_freeze_without_forwarding_check_output() {
+    let fake = Fake {
+        offered: one_repository(),
+        verdict_mode: Some("enforce"),
+        scope_contract: true,
+        ..Fake::default()
+    };
+    let guidance = "The saved scope checks are missing. Start a new thread to try again.";
+    fake.validations.lock().unwrap().push_back(json!({
+        "passed":false, "scopeRecovery":guidance, "outputTail":"private log"
+    }));
+    let result = run(&fake, &input("resume", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["what"], guidance);
+    assert!(!result.to_string().contains("private log"));
+    assert_eq!(fake.count("start:") + fake.count("steer:"), 0);
+}
+
+#[tokio::test]
 async fn report_verdict_is_run_without_blocking_completion() {
     for result in [
         json!({"passed":false,"exitCode":1}),
