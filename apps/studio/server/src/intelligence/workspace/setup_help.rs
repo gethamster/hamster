@@ -193,6 +193,7 @@ pub(crate) fn build_help(
             "topic": "telemetry",
             "title": "Set up error telemetry",
             "note": "Open a project, then ask again. Hamster takes standard OpenTelemetry (OTLP); you need no special library. Never ask for, repeat or store a token.",
+            "answer": "Open a project, then ask again. Hamster takes standard OpenTelemetry (OTLP); you need no special library.",
         }),
     };
     if let Some(requested) = unknown_topic {

@@ -103,7 +103,25 @@ pub(crate) async fn setup_guide_with(
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
     let audience_can_read = audience_reads_project(state, actor, audience, org, project).await?;
-    let facts = gather(state, actor, org, project, audience_can_read, credentials).await?;
+    // "You can add" speaks to the asker alone, so a shared audience gets the named admins.
+    let asker_alone = audience.iter().all(|member| *member == actor);
+    let can_manage = asker_alone
+        && state
+            .authz
+            .permissions(actor, org, project, &["manage_access"])
+            .await
+            .map(|perms| perms.allows("manage_access"))
+            .unwrap_or(false);
+    let facts = gather(
+        state,
+        actor,
+        org,
+        project,
+        audience_can_read,
+        can_manage,
+        credentials,
+    )
+    .await?;
     Ok(receipt(&facts))
 }
 
@@ -155,6 +173,7 @@ async fn gather(
     org: Uuid,
     project: Uuid,
     audience_can_read: bool,
+    can_manage: bool,
     credentials: KnownCredentials<'_>,
 ) -> AppResult<GuideFacts> {
     let project_name: String =
@@ -172,12 +191,6 @@ async fn gather(
     });
     let endpoint = endpoints["endpoint"].as_str().unwrap_or("").to_owned();
     let grpc_endpoint = endpoints["grpc_endpoint"].as_str().unwrap_or("").to_owned();
-    let can_manage = state
-        .authz
-        .permissions(actor, org, project, &["manage_access"])
-        .await
-        .map(|perms| perms.allows("manage_access"))
-        .unwrap_or(false);
     let setup_state = detect_state(state, actor, org, project, credentials).await;
     let mut facts = GuideFacts {
         state: setup_state,
@@ -986,6 +999,11 @@ mod postgres_tests {
                 .unwrap()
                 .contains("Maya Lee")
         );
+
+        let shared = setup_guide(&state, admin, &[admin, member], org, project).await?;
+        assert_eq!(shared["state"], "no_application");
+        assert_eq!(shared["canAdd"], false);
+        assert!(shared["answer"].as_str().unwrap().contains("Maya Lee can do it here"));
 
         let mixed = setup_guide(&state, admin, &[admin, outsider], org, project).await?;
         assert!(mixed["state"].is_null());
