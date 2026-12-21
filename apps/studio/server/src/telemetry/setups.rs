@@ -115,13 +115,22 @@ pub(crate) async fn by_id(state: &AppState, id: Uuid) -> AppResult<Option<Setup>
 /// already made. Needs the install's app-secret key, so a key is never made that Studio
 /// cannot keep.
 pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
-    if let Some(done) = by_operation(state, &new.operation).await? {
-        return Ok(done);
-    }
     if !sealed::available() {
         return Err(AppError::Unavailable(
             "This installation cannot keep a new key safely yet.".into(),
         ));
+    }
+    let (keys, _) = sealed::ready()?;
+    // One submit at a time per operation: a second worker on the same Slack event waits
+    // here and then finds the row, so it never takes Signals' token-less replay for an orphan.
+    // The sealed key and its row commit together, so neither outlives the other.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(&new.operation)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(done) = by_operation(state, &new.operation).await? {
+        return Ok(done);
     }
     let created = application::create(
         state,
@@ -157,7 +166,8 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
         ));
     };
     let id = Uuid::new_v4();
-    let key_ref = sealed::store(new.actor, Uuid::new_v4(), token).await?;
+    let key_ref =
+        sealed::store_with(&mut *tx, keys, new.actor, Uuid::new_v4(), token, None).await?;
     let inserted = sqlx::query(&format!(
         "INSERT INTO telemetry_setups(id,operation,org_id,project_id,created_by,credential_id,name,environment,repository,host,key_ref,key_expires_at,install_id,channel,thread_ts,host_label,host_url) \
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now()+make_interval(hours=>$12),$13,$14,$15,$16,$17) \
@@ -180,12 +190,15 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
     .bind(&new.thread_ts)
     .bind(new.host_page.as_ref().map(|(label, _)| label))
     .bind(new.host_page.as_ref().map(|(_, url)| url))
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *tx)
     .await?;
     match inserted {
-        Some(row) => Ok(from_row(&row)),
+        Some(row) => {
+            tx.commit().await?;
+            Ok(from_row(&row))
+        }
         None => {
-            sealed::revoke(new.actor, &key_ref).await?;
+            drop(tx);
             by_operation(state, &new.operation)
                 .await?
                 .ok_or(AppError::NotFound)
@@ -204,6 +217,9 @@ pub(crate) async fn set_thread(state: &AppState, setup: Uuid, thread: Uuid) -> A
 
 /// Deletes the sealed key of one setup (or of every setup past its time) and forgets it.
 pub(crate) async fn drop_keys(state: &AppState, only: Option<Uuid>) -> AppResult<u64> {
+    // The secret and its reference go in one transaction: a failure leaves both for the
+    // next pass, never a secret nothing points to.
+    let mut tx = state.pool.begin().await?;
     let rows = sqlx::query(
         "WITH old AS (SELECT id,created_by,key_ref FROM telemetry_setups WHERE key_ref IS NOT NULL \
          AND (id=$1 OR ($1::uuid IS NULL AND key_expires_at<=now())) FOR UPDATE) \
@@ -211,13 +227,14 @@ pub(crate) async fn drop_keys(state: &AppState, only: Option<Uuid>) -> AppResult
          RETURNING old.created_by, old.key_ref AS old",
     )
     .bind(only)
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
         if let Some(old) = row.get::<Option<String>, _>("old") {
-            sealed::revoke(row.get("created_by"), &old).await?;
+            sealed::revoke_with(&mut *tx, row.get("created_by"), &old).await?;
         }
     }
+    tx.commit().await?;
     Ok(rows.len() as u64)
 }
 
@@ -254,7 +271,14 @@ async fn keys(
     .await?;
     let mut items = Vec::new();
     for row in rows {
-        let key = sealed::read(user.user_id, row.get::<&str, _>("key_ref")).await?;
+        let key = match sealed::read(user.user_id, row.get::<&str, _>("key_ref")).await {
+            Ok(key) => key,
+            Err(error) => {
+                // One unreadable key must not hide the others.
+                tracing::warn!(%error, setup = %row.get::<Uuid, _>("id"), "telemetry key not opened");
+                continue;
+            }
+        };
         items.push(json!({
             "id": row.get::<Uuid, _>("id"),
             "name": row.get::<String, _>("name"),

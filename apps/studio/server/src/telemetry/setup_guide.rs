@@ -1048,12 +1048,7 @@ mod postgres_tests {
         let shared = setup_guide(&state, admin, &[admin, member], org, project).await?;
         assert_eq!(shared["state"], "no_application");
         assert_eq!(shared["canAdd"], false);
-        assert!(
-            shared["answer"]
-                .as_str()
-                .unwrap()
-                .contains("Maya Lee can do it here")
-        );
+        assert!(shared["answer"].as_str().unwrap().contains("Maya Lee can do it here"));
 
         let mixed = setup_guide(&state, admin, &[admin, outsider], org, project).await?;
         assert!(mixed["state"].is_null());

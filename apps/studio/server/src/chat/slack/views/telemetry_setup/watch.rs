@@ -43,7 +43,16 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
 }
 
 async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<()> {
-    let received = setups::last_received(state, setup).await?;
+    let received = match setups::last_received(state, setup).await {
+        Ok(received) => received,
+        // A setup Studio can no longer read still ends at the timeout, so it never stays
+        // waiting and holds a place in every later pass.
+        Err(error) if overdue => {
+            tracing::warn!(%error, setup = %setup.id, "telemetry setup unread at timeout");
+            None
+        }
+        Err(error) => return Err(error),
+    };
     let column = match (&received, overdue) {
         (Some(_), _) => "first_batch_at",
         (None, true) => "timed_out_at",
@@ -52,7 +61,7 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<
     // Claimed before Slack is told, so two Studio processes never reply twice.
     let claimed = sqlx::query(&format!(
         "UPDATE telemetry_setups SET {column}=now() WHERE id=$1 AND {column} IS NULL \
-         AND first_batch_at IS NULL AND timed_out_at IS NULL"
+         AND first_batch_at IS NULL AND timed_out_at IS NULL AND revoked_at IS NULL"
     ))
     .bind(setup.id)
     .execute(&state.pool)
@@ -66,7 +75,7 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<
         return Ok(());
     };
     let link = telemetry::telemetry_link(state, setup.project);
-    match received {
+    let posted = match received {
         Some(at) => {
             let text = first_batch(&setup.name, &at, &link);
             api::post(
@@ -88,7 +97,17 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<
             )
             .await
         }
+    };
+    if posted.is_err() {
+        // Let the next pass reply instead.
+        sqlx::query(&format!(
+            "UPDATE telemetry_setups SET {column}=NULL WHERE id=$1"
+        ))
+        .bind(setup.id)
+        .execute(&state.pool)
+        .await?;
     }
+    posted
 }
 
 pub(crate) fn first_batch(name: &str, at: &str, link: &str) -> String {
