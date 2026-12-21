@@ -360,7 +360,7 @@ pub fn render_aws_config(
     Ok(format!(
         "[profile dev-bedrock]\n\
          region = {region}\n\
-         credential_process = env {config_env} -u AWS_SHARED_CREDENTIALS_FILE \
+         credential_process = env -u AWS_SHARED_CREDENTIALS_FILE {config_env} \
          aws configure export-credentials --profile {profile} --format process\n"
     ))
 }
@@ -867,7 +867,7 @@ mod tests {
         assert!(text.contains("[profile dev-bedrock]\n"));
         assert!(text.contains("region = us-west-2\n"));
         assert!(text.contains(
-            "credential_process = env -u AWS_CONFIG_FILE -u AWS_SHARED_CREDENTIALS_FILE \
+            "credential_process = env -u AWS_SHARED_CREDENTIALS_FILE -u AWS_CONFIG_FILE \
              aws configure export-credentials --profile dev_sso-1.0 --format process\n"
         ));
 
@@ -878,8 +878,11 @@ mod tests {
             Some("/Users/dev/.aws/custom config"),
         )
         .unwrap();
-        assert!(text.contains("AWS_CONFIG_FILE='/Users/dev/.aws/custom config'"));
-        assert!(text.contains("-u AWS_SHARED_CREDENTIALS_FILE"));
+        assert!(text.contains(concat!(
+            "credential_process = env -u AWS_SHARED_CREDENTIALS_FILE ",
+            "AWS_CONFIG_FILE='/Users/dev/.aws/custom config' ",
+            "aws configure export-credentials --profile my-sso --format process\n"
+        )));
 
         let text = render_aws_config(
             "dev-bedrock",
@@ -888,7 +891,7 @@ mod tests {
             Some("/state/model-broker/aws-config"),
         )
         .unwrap();
-        assert!(text.contains("env -u AWS_CONFIG_FILE -u AWS_SHARED_CREDENTIALS_FILE"));
+        assert!(text.contains("env -u AWS_SHARED_CREDENTIALS_FILE -u AWS_CONFIG_FILE"));
 
         for bad in ["", "foo bar", "foo;id", "../evil", "-flag", "a\nb"] {
             assert!(

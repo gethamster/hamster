@@ -116,7 +116,7 @@ fn recovery(status: &Value, reason: &str) -> anyhow::Error {
     )
 }
 
-fn store_read_failure(error: anyhow::Error, environment: &Value) -> anyhow::Error {
+fn store_read_failure(error: &anyhow::Error, environment: &Value) -> anyhow::Error {
     let missing = error
         .downcast_ref::<std::io::Error>()
         .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
@@ -129,7 +129,7 @@ fn store_read_failure(error: anyhow::Error, environment: &Value) -> anyhow::Erro
         (true, false) => "The saved scope checks are missing.",
         (false, _) => "The saved scope checks can’t be used.",
     };
-    anyhow::anyhow!("{reason} ({error})")
+    anyhow::anyhow!("{reason}")
 }
 
 pub(super) fn snapshot(
@@ -142,7 +142,7 @@ pub(super) fn snapshot(
         crate::code_checkpoint::read_scope_store(root, &name, crate::code_checkpoint::MAX_BYTES)
             .map_err(|error| {
                 tracing::warn!(%name, %error, "Could not read the saved scope store");
-                store_read_failure(error, environment)
+                store_read_failure(&error, environment)
             })?;
     ensure!(
         environment["verdictStoreSha256"] == format!("{:x}", Sha256::digest(&bytes)),
@@ -174,7 +174,7 @@ fn reuse_freeze_with(
     if let Err(refused) = snapshot(root, status, environment) {
         if let Err(error) = repair(root, &name, digest) {
             tracing::warn!(%name, %error, "Could not recover the saved scope store");
-            bail!("{refused} Couldn’t restore the saved checks: {error:#}.");
+            bail!("{refused} Couldn’t restore the saved checks.");
         }
         snapshot(root, status, environment)?;
     }
@@ -638,9 +638,10 @@ mod tests {
         })
         .unwrap_err()
         .to_string();
-        assert!(missing.contains("The saved scope checks are missing."));
-        assert!(missing.contains("No such file or directory"));
-        assert!(missing.contains("Couldn’t restore the saved checks: No saved copy."));
+        assert_eq!(
+            missing,
+            "The saved scope checks are missing. Couldn’t restore the saved checks."
+        );
         assert_eq!(
             recovery(&status, &missing).to_string(),
             format!("{missing} Start a new thread to try again.")
