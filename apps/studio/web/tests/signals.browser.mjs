@@ -102,7 +102,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
   const params = Object.fromEntries(url.searchParams);
   const path = url.pathname.slice(base.length);
   switch (path) {
-    case "/sources": return reply(route, { items: [{ scope, environment }] });
+    case "/sources": return reply(route, { scopes: [scope, "inference"], items: [{ scope, environment }] });
     case "/traces":
       traceRequests.push(params);
       if (params.q === "slow") return;

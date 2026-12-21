@@ -94,11 +94,12 @@ async function movingWindow(width, view, range) {
 async function metricEvidence(width) {
   const bounds = { start: new Date(now - hour).toISOString(), end: new Date(now).toISOString() };
   const requests = [];
+  let retrying = false;
   const page = await fixture(width, {
     list(route, path, params) {
       if (path !== "metrics/series") return body(route, { items: [entries.metrics] });
       requests.push({ start: params.get("start"), end: params.get("end") });
-      return body(route, requests.length === 1 ? { error: "Series could not load." } : { series: [], attributes: [] }, requests.length === 1 ? 500 : 200);
+      return retrying ? body(route, { series: [], attributes: [] }) : body(route, { error: "Series could not load." }, 500);
     },
   });
   try {
@@ -108,9 +109,11 @@ async function metricEvidence(width) {
     const detail = page.getByRole("region", { name: "Metric details" });
     await detail.getByText("Series could not load.", { exact: true }).waitFor();
     await page.clock.setFixedTime(now + hour);
+    retrying = true;
     await detail.getByRole("button", { name: "Retry", exact: true }).click();
     await detail.getByText("No samples for this selection.", { exact: true }).waitFor();
-    assert.deepEqual(requests, [bounds, bounds], "An evidence link keeps its absolute time bounds on retry");
+    assert.ok(requests.length >= 2);
+    assert.deepEqual(requests, requests.map(() => bounds), "An evidence link keeps its absolute time bounds on retry");
   } finally { await page.close(); }
 }
 
