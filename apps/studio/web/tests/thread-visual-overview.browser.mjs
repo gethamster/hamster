@@ -110,6 +110,7 @@ const MEDIA_PAYLOADS = new Map([
 ]);
 
 function makeActiveThread() {
+  const opening = '## Goal\n\nShow **progress** in the Overview.\n\n- Keep `status` visible\n- Link to [details](https://example.org)\n\n<iframe></iframe> [unsafe](javascript:alert(1))';
   return {
     id: THREAD_ID,
     orgId: 'org-1',
@@ -119,8 +120,7 @@ function makeActiveThread() {
     runId: null,
     title: 'Visual-first thread overview in Studio',
     summary: '',
-    brief: 'Visual-first thread overview in Studio',
-    executionBrief: 'Replace the chronological agent timeline as the default thread view with an inline visual summary so teammates see context, status, latest visuals, milestones, and discussion immediately.',
+    brief: opening,
     phase: 'building',
     revision: 0,
     stage: 'Review',
@@ -134,7 +134,7 @@ function makeActiveThread() {
     ],
     permissions: { comment: true, execute: true },
     messages: [
-      { id: 'msg-open', authorId: 'u-max', author: 'Max Tuzzolino', text: 'Replace the chronological agent timeline as the default thread view with an inline visual summary so teammates see context, status, latest visuals, milestones, and discussion immediately.', at: t(1) },
+      { id: 'msg-open', authorId: 'u-max', author: 'Max Tuzzolino', text: opening, at: t(1) },
       { id: 'msg-jordan', authorId: 'u-jordan', author: 'Jordan Lee', text: 'Keeping the composer pinned at the bottom makes steering work seamless.', at: t(12) },
     ],
     conversation: [
@@ -432,7 +432,14 @@ try {
   );
 
   // Redundant CONTEXT / WHERE WE'RE AT eyebrows and desktop-only helper text are omitted.
-  assert.equal(await overview.locator('[data-overview-section="context"] h2').count(), 0);
+  const description = overview.locator('[data-overview-section="context"]');
+  assert.equal(await description.locator('h2').count(), 0);
+  assert.equal(await description.getByRole('heading').innerText(), 'Goal');
+  assert.equal(await description.locator('strong').innerText(), 'progress');
+  assert.equal(await description.getByRole('listitem').count(), 2);
+  assert.equal(await description.locator('code').innerText(), 'status');
+  assert.equal(await description.getByRole('link').getAttribute('href'), 'https://example.org');
+  assert.equal(await description.locator('iframe').count(), 0);
   assert.equal(await whereSection.locator('h2').count(), 0);
   assert.equal(await overview.getByText(/drag split to compare/i).count(), 0);
 
@@ -472,7 +479,7 @@ try {
     const chipStyle = chipEl ? getComputedStyle(chipEl) : null;
     const firstMeta = document.querySelector('[data-thread-header-meta-part]');
     const firstMetaRect = firstMeta?.getBoundingClientRect();
-    const overviewMetaCount = document.querySelectorAll('[data-thread-overview] [data-overview-section="context"] div').length;
+    const overviewMetaCount = document.querySelectorAll('[data-thread-overview] [data-overview-section="context"] [data-thread-header-meta-part]').length;
     if (!row2 || !tabs || !firstMetaRect) return null;
     return {
       row2BorderBottom: getComputedStyle(row2).borderBottomWidth,

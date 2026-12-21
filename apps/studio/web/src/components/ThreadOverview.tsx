@@ -1035,10 +1035,8 @@ export function ThreadOverview({
     <div data-thread-overview className="flex flex-col gap-6 pt-1 pb-6">
       {/* 1. Context (omits duplicate H1 summary; project chip and metadata live in header Row 2) */}
       {context.summary && (
-        <section aria-label="Context" data-overview-section="context" className="flex flex-col gap-2">
-          <p className="m-0 max-w-prose text-sm leading-relaxed text-secondary-foreground">
-            {context.summary}
-          </p>
+        <section aria-label="Context" data-overview-section="context" className="min-w-0 max-w-prose">
+          <MarkdownView compact frontmatter={false} omitTitle={thread.title} content={context.summary} />
         </section>
       )}
 
