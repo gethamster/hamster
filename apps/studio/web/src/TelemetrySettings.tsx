@@ -22,8 +22,8 @@ import { SignalsHandoff } from './SignalsHandoff';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string; envLines?: string[] };
-const fallbackEnvLines = (endpoint: string, grpc: string) => [
-  `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint} (\`${grpc}\` for gRPC)`,
+const fallbackEnvLines = (endpoint: string) => [
+  `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}`,
   'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
   'OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>',
   'OTEL_SERVICE_NAME=<your app>',
@@ -103,8 +103,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     finally { if (current === generation.current) setBusy(false); }
   }
   const envSource = data ?? issued.current;
-  const envLines = envSource ? guideLinesForProtocol(envSource.envLines ?? fallbackEnvLines(envSource.endpoint, envSource.grpc_endpoint), protocol, envSource.endpoint, envSource.grpc_endpoint) : [];
-  const snippet = issued.current && token ? configurationFromGuide(issued.current.envLines ?? fallbackEnvLines(issued.current.endpoint, issued.current.grpc_endpoint), token, protocol, issued.current.endpoint, issued.current.grpc_endpoint, name || 'my-application') : '';
+  const envLines = envSource ? guideLinesForProtocol(envSource.envLines ?? fallbackEnvLines(envSource.endpoint), protocol, envSource.endpoint, envSource.grpc_endpoint) : [];
+  const snippet = issued.current && token ? configurationFromGuide(issued.current.envLines ?? fallbackEnvLines(issued.current.endpoint), token, protocol, issued.current.endpoint, issued.current.grpc_endpoint, name || 'my-application') : '';
   const items = data ? [...data.items, ...data.confirmed] : [];
   const setupEndpoints = data ?? (token ? issued.current : null);
   const setupState = token ? 'configuration' : adding ? 'adding' : items.length ? 'listed' : 'first';

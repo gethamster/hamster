@@ -2,7 +2,7 @@
 //! Telemetry page. It never carries a token: env lines use the placeholder `<your token>`.
 use crate::{
     AppState,
-    error::{AppError, AppResult},
+    error::AppResult,
     integrations::clients::Clients,
     system_mcp::links::{self, ProjectSettingsPage},
 };
@@ -47,10 +47,30 @@ pub(crate) struct GuideFacts {
     pub endpoint: String,
     pub grpc_endpoint: String,
     pub can_add: bool,
-    pub who_can_add: Value,
+    /// Up to three admin names; empty when the audience cannot read or no admin has a name.
+    pub who_can_add: Vec<String>,
     pub offer_thread: bool,
     pub repository: Option<String>,
     pub audience_can_read: bool,
+}
+
+impl GuideFacts {
+    /// Only the application states take setup steps, env lines and a thread offer.
+    fn actionable(&self) -> bool {
+        self.audience_can_read
+            && matches!(
+                self.state,
+                SetupState::NoApplication | SetupState::WaitingFirstBatch | SetupState::Sending
+            )
+    }
+}
+
+/// Credentials a caller already read, so the guide does not read them again.
+#[derive(Clone, Copy)]
+pub(crate) enum KnownCredentials<'a> {
+    Fetch,
+    Read(&'a [Value]),
+    Unreachable,
 }
 
 /// Build the setup guide for one actor and audience. A DM uses the asker alone.
@@ -61,9 +81,21 @@ pub(crate) async fn setup_guide(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Value> {
+    setup_guide_with(state, actor, audience, org, project, KnownCredentials::Fetch).await
+}
+
+/// [`setup_guide`] with credentials the caller already read.
+pub(crate) async fn setup_guide_with(
+    state: &AppState,
+    actor: Uuid,
+    audience: &[Uuid],
+    org: Uuid,
+    project: Uuid,
+    credentials: KnownCredentials<'_>,
+) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
     let audience_can_read = audience_reads_project(state, actor, audience, org, project).await?;
-    let facts = gather(state, actor, org, project, audience_can_read).await?;
+    let facts = gather(state, actor, org, project, audience_can_read, credentials).await?;
     Ok(receipt(&facts))
 }
 
@@ -115,6 +147,7 @@ async fn gather(
     org: Uuid,
     project: Uuid,
     audience_can_read: bool,
+    credentials: KnownCredentials<'_>,
 ) -> AppResult<GuideFacts> {
     let project_name: String =
         sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
@@ -125,7 +158,7 @@ async fn gather(
             .unwrap_or_else(|| "this project".into());
     let origin = state.config.origin();
     let link = links::project_settings(origin, project, ProjectSettingsPage::Telemetry);
-    let signals_link = format!("{origin}/#signals&view=incidents&project={project}");
+    let signals_link = links::signals_incidents(origin, project);
     let endpoints = super::endpoints(state).unwrap_or_else(|_| {
         json!({"endpoint": format!("{}/otlp", origin.trim_end_matches('/')), "grpc_endpoint": origin})
     });
@@ -137,26 +170,9 @@ async fn gather(
         .await
         .map(|perms| perms.allows("manage_access"))
         .unwrap_or(false);
-    let repository = connected_repository(&state.pool, org, project).await?;
-    let setup_state = detect_state(state, actor, org, project).await;
-    let can_add = can_manage
-        && audience_can_read
-        && matches!(
-            setup_state,
-            SetupState::NoApplication | SetupState::WaitingFirstBatch | SetupState::Sending
-        );
-    let who_can_add = if audience_can_read {
-        json!(admin_names(&state.pool, org, project).await)
-    } else {
-        json!("a project admin")
-    };
-    Ok(GuideFacts {
-        state: if audience_can_read {
-            setup_state
-        } else {
-            // Audience restriction withholds project state; copy uses generic steps.
-            setup_state
-        },
+    let setup_state = detect_state(state, actor, org, project, credentials).await;
+    let mut facts = GuideFacts {
+        state: setup_state,
         project_name: if audience_can_read {
             project_name
         } else {
@@ -166,20 +182,28 @@ async fn gather(
         signals_link,
         endpoint,
         grpc_endpoint,
-        can_add,
-        who_can_add,
-        offer_thread: audience_can_read
-            && repository.is_some()
-            && matches!(
-                setup_state,
-                SetupState::NoApplication | SetupState::WaitingFirstBatch | SetupState::Sending
-            ),
-        repository: if audience_can_read { repository } else { None },
+        can_add: false,
+        who_can_add: vec![],
+        offer_thread: false,
+        repository: None,
         audience_can_read,
-    })
+    };
+    if facts.actionable() {
+        facts.can_add = can_manage;
+        facts.who_can_add = admin_names(&state.pool, org, project).await;
+        facts.repository = connected_repository(&state.pool, org, project).await?;
+        facts.offer_thread = facts.repository.is_some();
+    }
+    Ok(facts)
 }
 
-async fn detect_state(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> SetupState {
+async fn detect_state(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    credentials: KnownCredentials<'_>,
+) -> SetupState {
     let Ok((tenant, backend)) =
         crate::integrations::telemetry_scope(&state.pool, org, project).await
     else {
@@ -189,19 +213,23 @@ async fn detect_state(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -
         return SetupState::NotConnected;
     };
     let clients = clients.within_signals_project(project);
-    match clients.signals_read_enabled(&backend, &tenant) {
-        Ok(true) => {}
-        Ok(false) | Err(_) => return SetupState::NotConnected,
+    if !matches!(clients.signals_read_enabled(&backend, &tenant), Ok(true)) {
+        return SetupState::NotConnected;
     }
     match clients.uses_private_signals(&backend, &tenant) {
         Ok(true) => return SetupState::PlatformSource,
         Ok(false) => {}
         Err(_) => return SetupState::Unreachable,
     }
-    match super::records(state, actor, org, project, Some("credentials")).await {
-        Ok(items) => classify_credentials(&items),
-        Err(AppError::Unavailable(_)) | Err(AppError::Internal(_)) => SetupState::Unreachable,
-        Err(_) => SetupState::Unreachable,
+    match credentials {
+        KnownCredentials::Read(items) => classify_credentials(items),
+        KnownCredentials::Unreachable => SetupState::Unreachable,
+        KnownCredentials::Fetch => {
+            match super::records(state, actor, org, project, Some("credentials")).await {
+                Ok(items) => classify_credentials(&items),
+                Err(_) => SetupState::Unreachable,
+            }
+        }
     }
 }
 
@@ -256,50 +284,60 @@ async fn connected_repository(
     Ok(github)
 }
 
+/// Named project admins only. A failed query is logged; the copy then says "A project admin".
 async fn admin_names(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT COALESCE(NULLIF(btrim(u.name), ''), 'a project admin') FROM users u
+        "SELECT btrim(u.name) FROM users u
          JOIN memberships m ON m.user_id=u.id
-         WHERE m.org_id=$1 AND m.active AND u.active AND authz_member_valid($1,u.id)
+         WHERE m.org_id=$1 AND m.active AND u.active AND NULLIF(btrim(u.name), '') IS NOT NULL
+         AND authz_member_valid($1,u.id)
          AND authz_permission_valid($1,u.id,$2,'manage_access',false,ARRAY[]::uuid[])
-         ORDER BY u.name,u.id LIMIT $3",
+         ORDER BY btrim(u.name),u.id LIMIT $3",
     )
     .bind(org)
     .bind(project)
     .bind(NAMED_ADMINS)
     .fetch_all(pool)
     .await
-    .unwrap_or_default()
+    .unwrap_or_else(|error| {
+        tracing::warn!(%org, %project, %error, "telemetry setup guide could not read project admin names");
+        vec![]
+    })
 }
 
-pub(crate) fn env_lines(endpoint: &str, grpc_endpoint: &str) -> Vec<String> {
+/// Copyable env lines. Each is `KEY=value` only, so a client can write them to a `.env` file.
+pub(crate) fn env_lines(endpoint: &str) -> Vec<String> {
     vec![
-        format!("OTEL_EXPORTER_OTLP_ENDPOINT={endpoint} (`{grpc_endpoint}` for gRPC)"),
+        format!("OTEL_EXPORTER_OTLP_ENDPOINT={endpoint}"),
         "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf".into(),
         format!("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20{TOKEN_PLACEHOLDER}"),
         format!("OTEL_SERVICE_NAME={APP_PLACEHOLDER}"),
     ]
 }
 
+/// The receipt carries setup values only in the states where they apply: `envLines`
+/// and endpoints in the application states, `threadBrief` only with `offerThread`.
 pub(crate) fn receipt(facts: &GuideFacts) -> Value {
-    let env = env_lines(&facts.endpoint, &facts.grpc_endpoint);
+    let actionable = facts.actionable();
+    let offer_thread = actionable && facts.offer_thread;
     let copy = copy_for(facts);
     json!({
         "state": facts.audience_can_read.then_some(facts.state.as_str()),
         "link": facts.link,
         "studioUrl": facts.link,
-        "endpoint": facts.endpoint,
-        "grpcEndpoint": facts.grpc_endpoint,
-        "envLines": env,
-        "canAdd": facts.can_add,
-        "whoCanAdd": facts.who_can_add,
-        "offerThread": facts.offer_thread,
-        "threadBrief": thread_brief(facts),
+        "endpoint": actionable.then_some(&facts.endpoint),
+        "grpcEndpoint": actionable.then_some(&facts.grpc_endpoint),
+        "envLines": actionable.then(|| env_lines(&facts.endpoint)),
+        "canAdd": actionable && facts.can_add,
+        "whoCanAdd": if actionable { facts.who_can_add.clone() } else { vec![] },
+        "offerThread": offer_thread,
+        "threadBrief": offer_thread.then(|| thread_brief(facts)),
         "title": "Set up error telemetry",
         "summary": copy.summary,
         "steps": copy.steps,
         "answer": copy.answer,
         "permissionNote": copy.permission_note,
+        "nextStep": {"action": copy.next_action, "studioUrl": facts.link},
     })
 }
 
@@ -308,93 +346,80 @@ struct Copy {
     steps: Vec<String>,
     answer: String,
     permission_note: String,
+    /// One linked sentence: what the reader does next.
+    next_action: String,
+}
+
+impl Copy {
+    /// A state whose whole answer is one linked sentence.
+    fn single(text: String, permission_note: &str) -> Self {
+        Self {
+            summary: text.clone(),
+            steps: vec![text.clone()],
+            answer: text.clone(),
+            permission_note: permission_note.into(),
+            next_action: text,
+        }
+    }
 }
 
 fn md_link(label: &str, url: &str) -> String {
     format!("[{label}]({url})")
 }
 
+/// "Maya Lee, Riley Chen" or, with no named admin, "A project admin" (starts a sentence).
 fn who_phrase(facts: &GuideFacts) -> String {
-    if !facts.audience_can_read {
-        return "a project admin".into();
-    }
-    match &facts.who_can_add {
-        Value::Array(names) if !names.is_empty() => names
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(", "),
-        Value::String(text) => text.clone(),
-        _ => "a project admin".into(),
+    if facts.who_can_add.is_empty() {
+        "A project admin".into()
+    } else {
+        facts.who_can_add.join(", ")
     }
 }
 
 fn copy_for(facts: &GuideFacts) -> Copy {
     let telemetry = md_link("Settings → Telemetry", &facts.link);
-    let signals = md_link("Signals", &facts.signals_link);
-    let env = env_lines(&facts.endpoint, &facts.grpc_endpoint);
-    let env_block = env
-        .iter()
-        .map(|line| format!("`{line}`"))
-        .collect::<Vec<_>>()
-        .join("\n");
     if !facts.audience_can_read {
-        let summary = format!(
-            "Hamster takes standard OpenTelemetry (OTLP); you need no special library. Adding an application needs a project admin. {telemetry}."
+        return Copy::single(
+            format!(
+                "Hamster takes standard OpenTelemetry (OTLP); you need no special library. Adding an application needs a project admin: {telemetry}."
+            ),
+            "Adding an application needs a project admin.",
         );
-        return Copy {
-            summary: summary.clone(),
-            steps: vec![
-                format!(
-                    "Ask a project admin to add an application in {telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
-                ),
-                format!("Set these where your app runs:\n{env_block}"),
-            ],
-            answer: summary,
-            permission_note: "Adding an application needs a project admin.".into(),
-        };
     }
     match facts.state {
-        SetupState::NotConnected => {
-            let summary = format!(
+        SetupState::NotConnected => Copy::single(
+            format!(
                 "Signals is not connected for {}. An installation administrator connects it. {telemetry} shows the state.",
                 facts.project_name
-            );
-            Copy {
-                summary: summary.clone(),
-                steps: vec![summary.clone()],
-                answer: summary,
-                permission_note: "An installation administrator connects Signals.".into(),
-            }
-        }
-        SetupState::PlatformSource => {
-            let summary = format!(
-                "{} gets its telemetry from a platform source, so you cannot add an application to it. Add one to a project of your own: {telemetry}.",
+            ),
+            "An installation administrator connects Signals.",
+        ),
+        SetupState::PlatformSource => Copy::single(
+            format!(
+                "{} gets its telemetry from a platform source, so no application can be added to it. To send telemetry from your own app, a project admin adds an application in another project. {telemetry} shows this project's state.",
                 facts.project_name
-            );
-            Copy {
-                summary: summary.clone(),
-                steps: vec![summary.clone()],
-                answer: summary,
-                permission_note: "A platform source does not take an added application.".into(),
-            }
-        }
-        SetupState::Unreachable => {
-            let summary = "I cannot reach Signals now. Try again in a few minutes.".to_owned();
-            Copy {
-                summary: summary.clone(),
-                steps: vec![summary.clone()],
-                answer: summary,
-                permission_note: "Signals did not answer.".into(),
-            }
-        }
+            ),
+            "A platform source does not take an added application.",
+        ),
+        SetupState::Unreachable => Copy::single(
+            format!(
+                "I cannot reach Signals now. Try again in a few minutes. {telemetry} shows the state."
+            ),
+            "Signals did not answer.",
+        ),
         SetupState::NoApplication | SetupState::WaitingFirstBatch | SetupState::Sending => {
-            application_copy(facts, &telemetry, &signals, &env_block)
+            application_copy(facts, &telemetry)
         }
     }
 }
 
-fn application_copy(facts: &GuideFacts, telemetry: &str, signals: &str, env_block: &str) -> Copy {
+fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
+    let signals = md_link("Signals", &facts.signals_link);
+    let env_block = env_lines(&facts.endpoint)
+        .iter()
+        .map(|line| format!("`{line}`"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let permission_note = if facts.can_add {
         format!(
             "You can add an application in {telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
@@ -429,44 +454,36 @@ fn application_copy(facts: &GuideFacts, telemetry: &str, signals: &str, env_bloc
             ),
             if facts.can_add {
                 format!(
-                    "{telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
+                    "Add an application in {telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
                 )
             } else {
-                format!(
-                    "Adding an application needs a project admin. {} can do it here: {telemetry}.",
-                    who_phrase(facts)
-                )
+                permission_note.clone()
             },
         ),
     };
-    let mut steps = vec![
-        first_step,
-        format!("Set these where your app runs:\n{env_block}"),
-        format!(
-            "Hamster opens an incident when errors repeat. Today nobody is messaged about it; you see it on {signals}."
-        ),
-    ];
-    if facts.offer_thread {
-        let repo = facts.repository.as_deref().unwrap_or("this repository");
-        steps.push(format!(
-            "Want me to open a thread that adds OpenTelemetry to `{repo}`? It reads the endpoint and token from environment variables."
-        ));
-    }
-    let mut answer = format!(
-        "{summary}\n1. {}\n2. Set these where your app runs:\n{env_block}\n3. Hamster opens an incident when errors repeat. Today nobody is messaged about it; you see it on {signals}.",
-        steps[0]
+    let env_step = format!(
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}",
+        facts.grpc_endpoint
     );
+    let incident_step = format!(
+        "Hamster opens an incident when errors repeat. Today nobody is messaged about it; you see it on {signals}."
+    );
+    let mut steps = vec![first_step.clone(), env_step.clone(), incident_step.clone()];
+    let mut answer = format!("{summary}\n1. {first_step}\n2. {env_step}\n3. {incident_step}");
     if facts.offer_thread {
         let repo = facts.repository.as_deref().unwrap_or("this repository");
-        answer.push_str(&format!(
-            "\n\nWant me to open a thread that adds OpenTelemetry to `{repo}`? It reads the endpoint and token from environment variables."
-        ));
+        let offer = format!(
+            "Want me to open a thread that adds OpenTelemetry to `{repo}`? It reads the endpoint and token from environment variables."
+        );
+        answer.push_str(&format!("\n\n{offer}"));
+        steps.push(offer);
     }
     Copy {
         summary,
         steps,
         answer,
         permission_note,
+        next_action: first_step,
     }
 }
 
@@ -493,87 +510,134 @@ pub(crate) fn contains_token_key(value: &Value) -> bool {
 mod tests {
     use super::*;
 
+    const LINK: &str = "https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000001/telemetry";
+    const ALL: [SetupState; 6] = [
+        SetupState::NotConnected,
+        SetupState::PlatformSource,
+        SetupState::NoApplication,
+        SetupState::WaitingFirstBatch,
+        SetupState::Sending,
+        SetupState::Unreachable,
+    ];
+    const ACTIONABLE: [SetupState; 3] = [
+        SetupState::NoApplication,
+        SetupState::WaitingFirstBatch,
+        SetupState::Sending,
+    ];
+
+    /// Facts as `gather` would build them. The receipt gates itself too, so tests
+    /// also pass values `gather` would never combine.
     fn facts(state: SetupState, can_add: bool, audience: bool) -> GuideFacts {
         GuideFacts {
             state,
             project_name: "Foundry".into(),
-            link: "https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000001/telemetry".into(),
+            link: LINK.into(),
             signals_link: "https://foundry.tryhamster.com/#signals&view=incidents&project=00000000-0000-0000-0000-000000000001".into(),
             endpoint: "https://foundry.tryhamster.com/otlp".into(),
             grpc_endpoint: "https://foundry.tryhamster.com".into(),
             can_add,
-            who_can_add: if audience {
-                json!(["Maya Lee"])
-            } else {
-                json!("a project admin")
-            },
-            offer_thread: audience,
-            repository: audience.then(|| "gethamster/foundry".into()),
+            who_can_add: vec!["Maya Lee".into()],
+            offer_thread: true,
+            repository: Some("gethamster/foundry".into()),
             audience_can_read: audience,
         }
     }
 
-    fn assert_guide_shape(guide: &Value, link: &str) {
-        assert_eq!(guide["link"], link);
-        assert_eq!(guide["studioUrl"], link);
-        assert!(guide["link"].as_str().unwrap().starts_with("https://"));
+    fn assert_common(guide: &Value) {
+        assert_eq!(guide["link"], LINK);
+        assert_eq!(guide["studioUrl"], LINK);
+        assert_eq!(guide["nextStep"]["studioUrl"], LINK);
         assert!(!contains_token_key(guide), "{guide}");
-        let text = guide.to_string();
-        assert!(!text.to_ascii_lowercase().contains("\"token\""), "{text}");
-        for line in guide["envLines"].as_array().unwrap() {
-            assert!(
-                line.as_str().unwrap().contains("<your token>")
-                    || !line.as_str().unwrap().contains("Bearer"),
-                "{line}"
-            );
-        }
         assert!(
-            guide["envLines"]
-                .as_array()
+            guide["nextStep"]["action"]
+                .as_str()
                 .unwrap()
-                .iter()
-                .any(|line| line.as_str().unwrap().contains("<your token>"))
+                .contains(&format!("]({LINK})")),
+            "{guide}"
+        );
+        assert!(
+            guide["answer"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("]({LINK})")),
+            "{guide}"
         );
     }
 
     #[test]
-    fn every_state_admin_and_non_admin_receipt_has_absolute_link_and_no_token() {
-        let link = "https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000001/telemetry";
+    fn non_actionable_states_carry_no_env_lines_or_thread_brief() {
         for state in [
             SetupState::NotConnected,
             SetupState::PlatformSource,
-            SetupState::NoApplication,
-            SetupState::WaitingFirstBatch,
-            SetupState::Sending,
             SetupState::Unreachable,
         ] {
             for can_add in [true, false] {
                 let guide = receipt(&facts(state, can_add, true));
+                assert_common(&guide);
                 assert_eq!(guide["state"], state.as_str());
-                assert_guide_shape(&guide, link);
-                assert_eq!(guide["whoCanAdd"], json!(["Maya Lee"]));
+                assert!(guide["envLines"].is_null(), "{state:?}");
+                assert!(guide["endpoint"].is_null(), "{state:?}");
+                assert!(guide["threadBrief"].is_null(), "{state:?}");
+                assert_eq!(guide["offerThread"], false, "{state:?}");
+                assert_eq!(guide["canAdd"], false, "{state:?}");
+                assert_eq!(guide["whoCanAdd"], json!([]), "{state:?}");
+                let text = guide.to_string();
+                assert!(!text.contains("<your token>"), "{state:?}: {text}");
+                assert!(!text.contains("OTEL_"), "{state:?}: {text}");
+                assert!(!text.contains("gethamster/foundry"), "{state:?}: {text}");
+                assert!(!text.contains("Want me to open a thread"), "{state:?}");
             }
         }
     }
 
     #[test]
-    fn audience_without_read_withholds_names_and_state() {
-        let guide = receipt(&facts(SetupState::NoApplication, false, false));
-        assert!(guide["state"].is_null());
-        assert_eq!(guide["whoCanAdd"], "a project admin");
-        assert_eq!(guide["canAdd"], false);
-        assert_eq!(guide["offerThread"], false);
-        assert!(
-            guide["answer"]
-                .as_str()
-                .unwrap()
-                .contains("a project admin")
-        );
-        assert!(!guide.to_string().contains("Maya Lee"));
-        assert_guide_shape(
-            &guide,
-            "https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000001/telemetry",
-        );
+    fn unreadable_audience_carries_no_env_lines_thread_or_names_in_any_state() {
+        for state in ALL {
+            let guide = receipt(&facts(state, true, false));
+            assert_common(&guide);
+            assert!(guide["state"].is_null());
+            assert!(guide["envLines"].is_null());
+            assert!(guide["threadBrief"].is_null());
+            assert_eq!(guide["offerThread"], false);
+            assert_eq!(guide["canAdd"], false);
+            assert_eq!(guide["whoCanAdd"], json!([]));
+            let text = guide.to_string();
+            assert!(!text.contains("Maya Lee"), "{text}");
+            assert!(!text.contains("Foundry"), "{text}");
+            assert!(!text.contains("OTEL_"), "{text}");
+            assert!(
+                guide["answer"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Adding an application needs a project admin")
+            );
+        }
+    }
+
+    #[test]
+    fn actionable_states_carry_env_lines_and_thread_only_when_offered() {
+        for state in ACTIONABLE {
+            for can_add in [true, false] {
+                let guide = receipt(&facts(state, can_add, true));
+                assert_common(&guide);
+                assert_eq!(guide["state"], state.as_str());
+                assert_eq!(guide["canAdd"], can_add);
+                assert_eq!(guide["whoCanAdd"], json!(["Maya Lee"]));
+                let lines = guide["envLines"].as_array().unwrap();
+                assert_eq!(
+                    lines[0],
+                    "OTEL_EXPORTER_OTLP_ENDPOINT=https://foundry.tryhamster.com/otlp"
+                );
+                assert!(lines.iter().any(|line| line.as_str().unwrap().contains("<your token>")));
+                assert_eq!(guide["offerThread"], true);
+                assert!(guide["threadBrief"].as_str().unwrap().contains("gethamster/foundry"));
+                let mut no_offer = facts(state, can_add, true);
+                no_offer.offer_thread = false;
+                let guide = receipt(&no_offer);
+                assert!(guide["threadBrief"].is_null());
+                assert!(!guide["answer"].as_str().unwrap().contains("Want me to open a thread"));
+            }
+        }
     }
 
     #[test]
@@ -583,15 +647,13 @@ mod tests {
         assert!(answer.contains("Foundry has no application sending telemetry yet"));
         assert!(answer.contains("standard OpenTelemetry (OTLP)"));
         assert!(answer.contains("you need no special library"));
-        assert!(answer.contains("[Settings → Telemetry](https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000001/telemetry)"));
+        assert!(answer.contains(&format!("Add an application in [Settings → Telemetry]({LINK})")));
         assert!(answer.contains("Do not paste it here"));
         assert!(answer.contains("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>"));
         assert!(answer.contains("[Signals](https://foundry.tryhamster.com/#signals&view=incidents&project=00000000-0000-0000-0000-000000000001)"));
-        assert!(
-            answer.contains(
-                "Want me to open a thread that adds OpenTelemetry to `gethamster/foundry`?"
-            )
-        );
+        assert!(answer.contains(
+            "Want me to open a thread that adds OpenTelemetry to `gethamster/foundry`?"
+        ));
         assert!(!answer.to_ascii_lowercase().contains("sdk"));
     }
 
@@ -603,34 +665,43 @@ mod tests {
             answer
                 .contains("Adding an application needs a project admin. Maya Lee can do it here:")
         );
+        assert!(!answer.contains("Add an application in"));
         assert!(
-            guide["permissionNote"]
+            guide["nextStep"]["action"]
                 .as_str()
                 .unwrap()
-                .contains("Maya Lee")
+                .contains("Maya Lee can do it here")
         );
+    }
+
+    #[test]
+    fn no_named_admin_starts_the_sentence_with_a_capital() {
+        let mut nameless = facts(SetupState::NoApplication, false, true);
+        nameless.who_can_add = vec![];
+        let guide = receipt(&nameless);
+        assert!(guide["answer"].as_str().unwrap().contains(
+            "Adding an application needs a project admin. A project admin can do it here:"
+        ));
+        assert_eq!(guide["whoCanAdd"], json!([]));
     }
 
     #[test]
     fn not_connected_platform_and_unreachable_copy() {
         let not_connected = receipt(&facts(SetupState::NotConnected, false, true));
-        assert!(
-            not_connected["answer"]
-                .as_str()
-                .unwrap()
-                .contains("Signals is not connected for Foundry")
-        );
+        let answer = not_connected["answer"].as_str().unwrap();
+        assert!(answer.contains("Signals is not connected for Foundry"));
+        assert!(answer.contains(&format!("[Settings → Telemetry]({LINK}) shows the state.")));
         let platform = receipt(&facts(SetupState::PlatformSource, false, true));
+        let answer = platform["answer"].as_str().unwrap();
+        assert!(answer.contains("platform source"));
+        assert!(!answer.contains("Add one"));
+        assert!(answer.contains("a project admin adds an application in another project"));
+        let unreachable = receipt(&facts(SetupState::Unreachable, false, true));
         assert!(
-            platform["answer"]
+            unreachable["answer"]
                 .as_str()
                 .unwrap()
-                .contains("platform source")
-        );
-        let unreachable = receipt(&facts(SetupState::Unreachable, false, true));
-        assert_eq!(
-            unreachable["answer"],
-            "I cannot reach Signals now. Try again in a few minutes."
+                .starts_with("I cannot reach Signals now. Try again in a few minutes.")
         );
     }
 
@@ -848,6 +919,8 @@ mod postgres_tests {
         assert_eq!(not_connected_admin["state"], "not_connected");
         assert_eq!(not_connected_admin["link"], expected_link(project));
         assert_eq!(not_connected_admin["offerThread"], false);
+        assert!(not_connected_admin["envLines"].is_null());
+        assert!(not_connected_admin["threadBrief"].is_null());
         assert!(!contains_token_key(&not_connected_admin));
         let not_connected_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(not_connected_member["state"], "not_connected");
@@ -883,7 +956,9 @@ mod postgres_tests {
 
         let mixed = setup_guide(&state, admin, &[admin, outsider], org, project).await?;
         assert!(mixed["state"].is_null());
-        assert_eq!(mixed["whoCanAdd"], "a project admin");
+        assert_eq!(mixed["whoCanAdd"], json!([]));
+        assert!(mixed["envLines"].is_null());
+        assert!(mixed["threadBrief"].is_null());
         assert!(!mixed.to_string().contains("Maya Lee"));
         assert_eq!(mixed["canAdd"], false);
 
@@ -910,6 +985,10 @@ mod postgres_tests {
         fixture.down.store(true, Ordering::SeqCst);
         let unreachable = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(unreachable["state"], "unreachable");
+        assert!(unreachable["envLines"].is_null());
+        let unreachable_member = setup_guide(&state, member, &[member], org, project).await?;
+        assert_eq!(unreachable_member["state"], "unreachable");
+        assert_eq!(unreachable_member["canAdd"], false);
         fixture.down.store(false, Ordering::SeqCst);
 
         configure_signals(org, project, &url, true);
@@ -917,6 +996,8 @@ mod postgres_tests {
         assert_eq!(platform_admin["state"], "platform_source");
         assert_eq!(platform_admin["canAdd"], false);
         assert_eq!(platform_admin["offerThread"], false);
+        assert!(platform_admin["threadBrief"].is_null());
+        assert!(platform_admin["envLines"].is_null());
         let platform_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(platform_member["state"], "platform_source");
 

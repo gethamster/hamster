@@ -9,7 +9,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECU
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
 const credential = { id: 'credential-1', name: 'web', scope: 'product', environment: 'development' };
 const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https://otel-grpc.example.test', envLines: [
-  'OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.test (`https://otel-grpc.example.test` for gRPC)',
+  'OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.test',
   'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
   'OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>',
   'OTEL_SERVICE_NAME=<your app>',

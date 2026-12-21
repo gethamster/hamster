@@ -36,10 +36,6 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             format!("x-access-token:{MASK}@"),
         ),
         (
-            r"(?i)(\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+)[^\s'\x22]+",
-            format!("${{1}}{MASK}"),
-        ),
-        (
             r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{32,}",
             MASK.to_owned(),
         ),
@@ -67,6 +63,25 @@ static SECRET_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
     })
     .collect()
 });
+
+/// `Authorization: Bearer|Basic|Token <value>`. A documentation placeholder in angle
+/// brackets (`<your token>`: letters, spaces, `_` and `-` only) is kept, so setup copy that a
+/// model rewrote with a real space stays copyable.
+static AUTHORIZATION_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(\bauthorization\s*[:=]\s*(?:bearer|basic|token)\s+)(<[A-Za-z][A-Za-z _-]{0,38}>|[^\s'\x22]+)",
+    )
+    .expect("authorization redaction pattern")
+});
+
+fn is_placeholder(value: &str) -> bool {
+    value.len() > 2
+        && value.starts_with('<')
+        && value.ends_with('>')
+        && value[1..value.len() - 1]
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b' ' | b'_' | b'-'))
+}
 
 /// Bare `Bearer <token>` matcher used by [`redact_secrets`] with a token-shape guard so
 /// ordinary English prose (such as "bearer authentication" or "bearer credentials") is
@@ -130,6 +145,20 @@ pub fn redact_secrets(input: &str) -> Cow<'_, str> {
             current = Cow::Owned(replaced);
         }
     }
+    if AUTHORIZATION_PATTERN.is_match(&current) {
+        let mut changed = false;
+        let replaced = AUTHORIZATION_PATTERN.replace_all(&current, |caps: &Captures<'_>| {
+            if is_placeholder(&caps[2]) {
+                caps[0].to_owned()
+            } else {
+                changed = true;
+                format!("{}{MASK}", &caps[1])
+            }
+        });
+        if changed {
+            current = Cow::Owned(replaced.into_owned());
+        }
+    }
     if BARE_BEARER_PATTERN.is_match(&current) {
         let mut changed = false;
         let replaced = BARE_BEARER_PATTERN.replace_all(&current, |caps: &Captures<'_>| {
@@ -168,6 +197,30 @@ pub fn redact_log(log: &str) -> String {
 mod tests {
     use super::{redact_log, redact_secrets};
     use std::borrow::Cow;
+
+    #[test]
+    fn redact_secrets_keeps_the_token_placeholder_copyable() {
+        for text in [
+            "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>",
+            "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <your token>",
+            "Authorization: Bearer <your token>",
+            "`OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer <your-token>`",
+        ] {
+            assert!(matches!(redact_secrets(text), Cow::Borrowed(_)), "{text}");
+        }
+        assert_eq!(
+            redact_secrets("Authorization=Bearer abcDEF123456789xyz"),
+            "Authorization=Bearer [redacted]"
+        );
+        assert_eq!(
+            redact_secrets("Authorization: Bearer <abc123realtoken>"),
+            "Authorization: Bearer [redacted]"
+        );
+        assert_eq!(
+            redact_secrets("authorization=bearer realtoken"),
+            "authorization=bearer [redacted]"
+        );
+    }
 
     #[test]
     fn redact_secrets_scrubs_all_supported_credential_formats() {

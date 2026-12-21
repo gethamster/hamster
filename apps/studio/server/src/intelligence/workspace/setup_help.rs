@@ -108,6 +108,9 @@ pub async fn execute(
                 .into(),
         )
     })?;
+    if let (Topic::Telemetry, Some(project)) = (parse_topic(input.topic.as_deref()).0, context.project_id) {
+        return telemetry_help(state, context, project).await;
+    }
     let can_manage_org = state
         .authz
         .permissions(
@@ -133,10 +136,6 @@ pub async fn execute(
             .unwrap_or(can_manage_org),
         None => can_manage_org,
     };
-    let (topic, _) = parse_topic(input.topic.as_deref());
-    if topic == Topic::Telemetry {
-        return telemetry_help(state, context).await;
-    }
     build_help(
         state.config.origin(),
         context.project_id,
@@ -148,16 +147,12 @@ pub async fn execute(
     )
 }
 
-async fn telemetry_help(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
-    let Some(project) = context.project_id else {
-        // A channel with no project keeps the existing setup-help behaviour: no new picker.
-        return Ok(json!({
-            "topic": "telemetry",
-            "title": "Set up error telemetry",
-            "availableTopics": AVAILABLE_TOPICS,
-            "note": "Open a project, then ask again. Hamster takes standard OpenTelemetry (OTLP); you need no special library. Never ask for, repeat or store a token.",
-        }));
-    };
+/// The project's setup guide. Without a project, [`build_help`] answers (no new picker).
+async fn telemetry_help(
+    state: &AppState,
+    context: &ExecutionContext,
+    project: Uuid,
+) -> AppResult<Value> {
     let mut guide = crate::telemetry::setup_guide(
         state,
         context.actor_id,
@@ -191,10 +186,11 @@ pub(crate) fn build_help(
         Topic::Models => models_help(origin),
         Topic::Webhooks => webhooks_help(origin),
         Topic::Source => source_help(origin, project_id, perms),
+        // A conversation with no project; `execute` answers a project's guide itself.
         Topic::Telemetry => json!({
             "topic": "telemetry",
             "title": "Set up error telemetry",
-            "note": "Call workspace_setup_help with topic telemetry from a project conversation.",
+            "note": "Open a project, then ask again. Hamster takes standard OpenTelemetry (OTLP); you need no special library. Never ask for, repeat or store a token.",
         }),
     };
     if let Some(requested) = unknown_topic {
@@ -960,11 +956,12 @@ mod tests {
         }
         let overview = build_help(
             ORIGIN,
-            Some(Uuid::new_v4()),
+            None,
             Some("telemetry"),
             MemberPermissions::default(),
         )
         .unwrap();
+        assert!(overview["note"].as_str().unwrap().contains("Open a project"));
         assert_eq!(overview["topic"], "telemetry");
         assert!(
             overview["availableTopics"]
