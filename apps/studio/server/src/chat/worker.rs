@@ -1564,7 +1564,7 @@ async fn act(
     }
     // A button click on a prompt is not a message.
     if let Some(click) = super::prompts::Click::of(envelope) {
-        return super::prompts::click(state, &install, click, event_id)
+        return Box::pin(super::prompts::click(state, &install, click, event_id))
             .await
             .map(EventOutcome::from_acted);
     }
@@ -1926,10 +1926,18 @@ async fn route(
     const WAITING_FOR_ANSWER: &str =
         "Open a new message to ask this while this thread is waiting for an answer.";
     // A reply under a prompt answers it, as the member who replied (`prompts`).
+    let mut card_project = None;
     if !suggested_ask
         && let Some(grant) = base_grant.as_ref()
-        && let Some(sentence) =
-            super::prompts::reply(state, install, &message, grant, event_id).await?
+        && let Some(sentence) = Box::pin(super::prompts::route_reply(
+            state,
+            install,
+            &message,
+            grant,
+            event_id,
+            &mut card_project,
+        ))
+        .await?
     {
         // A recorded answer is a reaction on the person's own reply; words only when Slack
         // took no reaction.
@@ -2008,17 +2016,19 @@ async fn route(
     let pinned_project: Option<Uuid> = ask
         .as_ref()
         .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"))
-        .or_else(|| alignment_card.as_ref().map(|card| card.project_id));
-    let renamed_project = match pinned_project {
-        Some(pinned) => super::project_routing::named_project(
-            state,
-            active.actor_id,
-            active.org_id,
-            &message.text,
-        )
-        .await?
-        .filter(|named| *named != pinned),
-        None => None,
+        .or_else(|| alignment_card.as_ref().map(|card| card.project_id))
+        .or(card_project);
+    let renamed_project = if let Some(pinned) = pinned_project.filter(|_| card_project.is_none()) {
+        let readable =
+            super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
+                .await?;
+        super::project_routing::explicit_project_override(&message.text, &readable)
+            .or_else(|| super::project_routing::bare_project_reply(&message.text, &readable))
+            .map(|idx| &readable[idx])
+            .filter(|named| named.id != pinned)
+            .map(|named| (named.id, named.name.clone()))
+    } else {
+        None
     };
     // A reply while a delivery question is open answers that question, rather than starting
     // another ask. The delivery decides whether the answer can be taken. A reply that moves the
@@ -2517,7 +2527,7 @@ pub(super) async fn route_chief_turn(
     ask: Option<sqlx::postgres::PgRow>,
     recent_dm: Option<DmTurn>,
     pinned_project: Option<Uuid>,
-    renamed_project: Option<Uuid>,
+    renamed_project: Option<(Uuid, String)>,
     skip_fallback: bool,
     mut turn_channel: super::audience::TurnChannel,
 ) -> AppResult<bool> {
@@ -2527,8 +2537,14 @@ pub(super) async fn route_chief_turn(
     } else {
         None
     };
-    let project = if let Some(pinned) = renamed_project.or(pinned_project) {
-        pinned
+    let (project, home_fallback, choices) = if let Some((id, _)) = &renamed_project {
+        (*id, false, Vec::new())
+    } else if let Some(pinned) = pinned_project {
+        (
+            pinned,
+            ask.as_ref().is_some_and(|row| row.get("home_fallback")),
+            Vec::new(),
+        )
     } else {
         let external = !message.direct
             && turn_channel
@@ -2542,7 +2558,7 @@ pub(super) async fn route_chief_turn(
             .as_ref()
             .and_then(|ctx| ctx.project_id)
             .or_else(|| recent_dm.as_ref().and_then(|turn| turn.project_id));
-        match super::project_routing::resolve_for_message(
+        let (route, choices) = super::project_routing::resolve_for_message(
             state,
             install,
             active.actor_id,
@@ -2552,11 +2568,15 @@ pub(super) async fn route_chief_turn(
             external,
             message,
         )
-        .await?
-        {
-            super::project_routing::RouteOutcome::Routed { project_id, .. } => project_id,
+        .await?;
+        match route {
+            super::project_routing::RouteOutcome::Routed { project_id, reason } => (
+                project_id,
+                matches!(reason, super::project_routing::RouteReason::Fallback),
+                choices,
+            ),
             super::project_routing::RouteOutcome::ChannelAccessDenied => {
-                tell(
+                say(
                     install,
                     message,
                     "You cannot read the project mapped to this channel. Ask an admin of this instance for access.",
@@ -2564,17 +2584,9 @@ pub(super) async fn route_chief_turn(
                 .await?;
                 return Ok(false);
             }
-            super::project_routing::RouteOutcome::AskProject(names) => {
-                tell(
-                    install,
-                    message,
-                    &super::project_routing::ask_project_text(&names, message.direct),
-                )
-                .await?;
-                return Ok(false);
-            }
-            super::project_routing::RouteOutcome::NoReadableProject => {
-                tell(
+            super::project_routing::RouteOutcome::AskProject(_)
+            | super::project_routing::RouteOutcome::NoReadableProject => {
+                say(
                     install,
                     message,
                     "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
@@ -2631,6 +2643,7 @@ pub(super) async fn route_chief_turn(
             &key,
             event_id,
             skip_fallback,
+            home_fallback,
         )
         .await
         {
@@ -2649,11 +2662,12 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
-                chat,
+                mut chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, earlier).await?
             else {
                 return Ok(false);
             };
+            mark_chat_project(&mut chat, home_fallback, &message.text, &choices);
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2742,11 +2756,15 @@ pub(super) async fn route_chief_turn(
             let PreparedChief::Send {
                 mut text,
                 media_ids,
-                chat,
+                mut chat,
             } = prepare_chief_message(state, install, message, &grant, event_id, None).await?
             else {
                 return Ok(false);
             };
+            mark_chat_project(&mut chat, home_fallback, &message.text, &choices);
+            if let Some((_, name)) = renamed_project {
+                chat["redoProject"] = json!(name);
+            }
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2809,6 +2827,7 @@ pub(super) async fn route_chief_turn(
                 &key,
                 event_id,
                 skip_fallback,
+                home_fallback,
             )
             .await
         }
@@ -2823,6 +2842,28 @@ enum PreparedChief {
         /// Where the message came from and who sent it (`addressee::origin`).
         chat: Value,
     },
+}
+
+/// Give Chief the same choices routing already authorized. A conversation's
+/// home can be the only project in its connection even when the speaker has more.
+fn mark_chat_project(
+    chat: &mut Value,
+    fallback: bool,
+    text: &str,
+    choices: &[super::project_routing::ProjectCandidate],
+) {
+    mark_chat_home_fallback(chat, fallback);
+    if let Some(unknown) = super::unknown_project::unknown_project(text, choices) {
+        chat["unknownProject"] = unknown.to_chat_value();
+    } else if fallback && choices.len() > 1 {
+        chat["projectChoices"] = json!(choices.iter().take(3).map(|p| &p.name).collect::<Vec<_>>());
+    }
+}
+
+fn mark_chat_home_fallback(chat: &mut Value, fallback: bool) {
+    if let Some(object) = chat.as_object_mut() {
+        object.insert("homeFallback".into(), json!(fallback));
+    }
 }
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
@@ -3130,6 +3171,7 @@ const DM_TURN: &str = "
     SELECT r.prior IS NULL AS exact, a.link_id, a.invocation_id, a.state, a.last_event_id,
            a.stopped_at IS NOT NULL AS stopped, l.external_user_id=$4 AS last_speaker,
            l.external_user_id AS starter, c.project_id AS ask_project_id,
+           EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
            (l.external_user_id=$4 OR EXISTS(
                SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id
                AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id
@@ -3171,7 +3213,7 @@ async fn thread_ask(
     thread: &str,
     user: &str,
 ) -> AppResult<Option<sqlx::postgres::PgRow>> {
-    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install)
         .bind(conversation)
         .bind(thread)
@@ -3341,15 +3383,17 @@ async fn continue_ask(
     key: &str,
     event_id: &str,
     skip_fallback: bool,
+    home_fallback: bool,
 ) -> AppResult<bool> {
     let PreparedChief::Send {
         text,
         media_ids,
-        chat,
+        mut chat,
     } = prepare_chief_message(state, install, message, grant, event_id, Some(earlier)).await?
     else {
         return Ok(false);
     };
+    mark_chat_home_fallback(&mut chat, home_fallback);
     let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier, "chat": chat});
     if !media_ids.is_empty() {
         args["mediaIds"] = json!(media_ids);
@@ -3418,7 +3462,7 @@ pub(crate) async fn carry_on(
     let ask = sqlx::query(
         "INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,$2,$3,$4,$5,$6,'answered') \
          ON CONFLICT(install_id,conversation_id,thread_id) DO UPDATE SET state=CASE WHEN chat_asks.state='waiting' THEN 'answered' ELSE chat_asks.state END,updated_at=now() \
-         RETURNING state,last_event_id",
+         RETURNING state,last_event_id,EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=$7 AND op.resource_id=$5 AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback",
     )
     .bind(install.id)
     .bind(&message.conversation)
@@ -3426,6 +3470,7 @@ pub(crate) async fn carry_on(
     .bind(link)
     .bind(invocation)
     .bind(event_id)
+    .bind(grant.org_id)
     .fetch_one(&state.pool)
     .await?;
     record_ask_origin(state, install, message, invocation).await?;
@@ -3435,7 +3480,16 @@ pub(crate) async fn carry_on(
     }
     let key = format!("chat:{event_id}");
     continue_ask(
-        state, install, message, grant, link, invocation, &key, event_id, false,
+        state,
+        install,
+        message,
+        grant,
+        link,
+        invocation,
+        &key,
+        event_id,
+        false,
+        ask.get("home_fallback"),
     )
     .await
 }
@@ -3751,7 +3805,10 @@ async fn send_link_offer(
 
 /// Returns a readable grant for `active` (preferring its home project, falling back to the first
 /// readable non-archived project in the org if the home project was archived or lost access).
-async fn member_base_grant(state: &AppState, active: &ActiveLink) -> AppResult<Option<Grant>> {
+pub(super) async fn member_base_grant(
+    state: &AppState,
+    active: &ActiveLink,
+) -> AppResult<Option<Grant>> {
     match agent_access::home_grant(state, active.connection_id).await {
         Ok(grant) => return Ok(Some(grant)),
         Err(AppError::Forbidden | AppError::NotFound) => {}
@@ -4118,7 +4175,9 @@ pub(super) async fn run(
     args: Value,
 ) -> AppResult<Value> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
-    external_agents::call(
+    // The dispatcher contains every operation. Keep it off the nested Slack
+    // reply and decision futures, which otherwise overflow a Tokio worker stack.
+    Box::pin(external_agents::call(
         state,
         guard,
         grant,
@@ -4126,7 +4185,7 @@ pub(super) async fn run(
         &args,
         ASK_HOLD,
         |_, _| async {},
-    )
+    ))
     .await
 }
 
@@ -6206,21 +6265,15 @@ async fn chief_card_action_click(
             else {
                 return Ok(true);
             };
-            let Some(grant) = grant_for_project(
-                state,
-                install,
-                &reply_message,
-                &active,
-                active.home_project_id,
-            )
-            .await?
-            else {
+            // messages.respond resolves and checks the recipient and the message's
+            // own project in one transaction. The link only identifies the member.
+            let Some(grant) = member_base_grant(state, &active).await? else {
                 return Ok(true);
             };
             if !ensure_chief_card_member_proven(state, install, &grant, &reply_message).await? {
                 return Ok(true);
             }
-            let operation = format!("chat:chief_card_msg_ack:{event_id}");
+            let operation = format!("chat:chief_card_msg_ack:{message_id}:{}", grant.actor_id);
             match run(
                 state,
                 &grant,
@@ -6248,7 +6301,6 @@ async fn chief_card_action_click(
                     .await
                     {
                         tracing::warn!(%error, install = %install.id, "chief message card update failed");
-                        tell(install, &reply_message, &plain).await?;
                     }
                 }
                 Err(error) => {

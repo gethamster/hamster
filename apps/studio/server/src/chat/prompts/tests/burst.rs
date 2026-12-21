@@ -253,9 +253,30 @@ async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_is_a_fresh_top_lev
             assert!(shown.contains(body), "{body} missing from {shown}");
         }
         assert!(!shown.contains("one more thing"), "{shown}");
-        // The follow-up card settles independently and shows its own outcome once.
-        sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Seen\"}}' WHERE state='open' AND kind='message' AND message_ts=$1")
-            .bind(&follow_card).execute(&pool).await?;
+        // The button settles just the follow-up card. A retry and a new click on
+        // stale Slack UI are both silent, including private responses.
+        let app = crate::chat::install(&state, install).await?.expect("active app");
+        let prompt = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE target_id=$1")
+            .bind(fourth).fetch_one(&pool).await?;
+        let action = || Click {
+            user: "UBOB".into(),
+            conversation: "D1".into(),
+            message_ts: follow_card.clone(),
+            prompt,
+            option: "ack".into(),
+        };
+        let clicked_row = clicked(&pool, install, &action()).await?.expect("posted card");
+        assert_eq!(target_project(&pool, &clicked_row).await?, Some(ana.project_id));
+        for event in ["ack-1", "ack-1", "ack-2"] {
+            assert!(click(&state, &app, action(), event).await?);
+        }
+        let seen: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM team_message_recipients
+             WHERE message_id=ANY($1) AND recipient_id=$2 AND state='acknowledged'",
+        ).bind(&[fourth, fifth]).bind(bob.actor_id).fetch_one(&pool).await?;
+        assert_eq!(seen, 2);
+        assert_eq!(posts(&calls).len(), 2, "no reply to an acknowledgement");
+        assert!(!calls.lock().unwrap().iter().any(|(m, _)| m == "chat.postEphemeral"));
         while show_next(&state).await? {}
         let edited = edits(&calls);
         assert_eq!(edited.len(), 2, "{edited:?}");
