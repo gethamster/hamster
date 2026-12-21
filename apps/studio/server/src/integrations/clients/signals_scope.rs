@@ -60,7 +60,6 @@ pub(super) fn platform_response(
     mut data: Value,
     segments: &[&str],
     studio: &str,
-    attribution_sent: bool,
 ) -> AppResult<Value> {
     let named = |row: &Value| {
         row["attributed_project_id"] == studio
@@ -101,7 +100,6 @@ pub(super) fn platform_response(
                 rows_wrong_attribution,
                 rows_bad_scope,
                 continuation_present,
-                attribution_sent,
                 "Studio filtered out platform trace rows"
             );
         }
@@ -408,12 +406,12 @@ mod tests {
             ] {
                 output.lock().unwrap().clear();
                 let page = json!({"items":[row],"next_cursor":"private-marker"});
-                let shown = platform_response(page, segments, "p", true).unwrap();
+                let shown = platform_response(page, segments, "p").unwrap();
                 assert_eq!(shown, json!({"items":[]}));
                 let log = String::from_utf8(output.lock().unwrap().clone()).unwrap();
                 let [missing, wrong, scope] = counts;
                 let fields = format!(
-                    "rows_returned=1 rows_kept=0 rows_missing_attribution={missing} rows_wrong_attribution={wrong} rows_bad_scope={scope} continuation_present=true attribution_sent=true"
+                    "rows_returned=1 rows_kept=0 rows_missing_attribution={missing} rows_wrong_attribution={wrong} rows_bad_scope={scope} continuation_present=true"
                 );
                 assert!(
                     log.contains(&format!("Studio filtered out platform trace rows {fields}")),
@@ -438,7 +436,7 @@ mod tests {
             (&["v1", "telemetry", "traces", "t"], "spans"),
         ] {
             let page = json!({key: rows.clone(), "next_cursor": "more"});
-            let shown = platform_response(page, segments, "p", true).unwrap();
+            let shown = platform_response(page, segments, "p").unwrap();
             assert_eq!(shown[key], json!([rows[0]]), "{segments:?}");
             assert_eq!(shown["next_cursor"], "more", "{segments:?}");
         }
@@ -457,11 +455,11 @@ mod tests {
             (&["v1", "telemetry", "traces", "t"], "spans"),
         ] {
             let page = json!({key: [{"scope": "system"}], "next_cursor": "more"});
-            let shown = platform_response(page, segments, "p", true).unwrap();
+            let shown = platform_response(page, segments, "p").unwrap();
             assert_eq!(shown, json!({key: []}), "{segments:?}");
 
             let empty = json!({key: [], "next_cursor": "more"});
-            let shown = platform_response(empty.clone(), segments, "p", true).unwrap();
+            let shown = platform_response(empty.clone(), segments, "p").unwrap();
             assert_eq!(shown, empty, "{segments:?}");
         }
     }

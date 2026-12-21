@@ -193,7 +193,7 @@ impl Clients {
                 .await,
         )
         .await?;
-        signals_scope::platform_response(data, segments, &studio, true)
+        signals_scope::platform_response(data, segments, &studio)
     }
 
     pub fn signals_read_enabled(&self, project: &str, tenant: &str) -> AppResult<bool> {
