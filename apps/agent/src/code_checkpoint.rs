@@ -35,7 +35,7 @@ const SNAPSHOT_REF: &str = "refs/system/checkpoint";
 const RESTORE_REFS: &str = "refs/system/restore";
 const MARKER: &str = "system-code-checkpoint";
 const MAX_REPOSITORIES: usize = 32;
-const MAX_SCOPE_STORE_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_SCOPE_STORE_BYTES: usize = 1024 * 1024;
 const MAX_SCOPE_METADATA_BYTES: usize = 1024;
 const SCOPE_TRAILER: &[u8; 8] = b"SYSSCOP1";
 const SCOPE_PIN_FILE: &str = "checkpoint-scope.json";
@@ -213,13 +213,13 @@ fn read_regular(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn read_scope_store(root: &Path, name: &str) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn read_scope_store(root: &Path, name: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
     ensure!(valid_store(name), "Unsafe scope store name");
     ensure!(
         std::fs::symlink_metadata(root)?.is_dir(),
         "Not the scope store directory"
     );
-    read_regular(&root.join(name), MAX_SCOPE_STORE_BYTES)
+    read_regular(&root.join(name), limit)
 }
 
 fn frozen_store(root: &Path) -> anyhow::Result<Option<(Store, Vec<u8>)>> {
@@ -241,7 +241,7 @@ fn frozen_store(root: &Path) -> anyhow::Result<Option<(Store, Vec<u8>)>> {
         Err(error) => return Err(error),
     };
     let store: Store = serde_json::from_slice(&marker)?;
-    let bytes = read_scope_store(&root, &store.name)?;
+    let bytes = read_scope_store(&root, &store.name, MAX_SCOPE_STORE_BYTES)?;
     ensure!(
         sha256(&bytes) == store.sha256,
         "Scope store no longer matches its saved digest"
@@ -923,7 +923,7 @@ fn restore_store(root: &Path, store: &Store, bytes: &[u8]) -> anyhow::Result<()>
         Ok(_) => {}
         Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
             ensure!(
-                read_scope_store(&dir, &store.name)? == bytes,
+                read_scope_store(&dir, &store.name, MAX_SCOPE_STORE_BYTES)? == bytes,
                 "Existing scope store differs"
             );
         }
@@ -1198,6 +1198,29 @@ mod scope_checkpoint_tests {
         let restricted = restrict(&newer, &[])?.context("Checkpoint was not restricted")?;
         let (filtered, bundles, extension) = parse(&restricted)?;
         assert!(filtered.repositories.is_empty() && bundles.is_empty() && extension.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn scope_store_is_not_restored_across_threads() -> anyhow::Result<()> {
+        let placed = tempfile::tempdir()?;
+        let sandbox = tempfile::tempdir()?;
+        let store = Store {
+            name: name('a'),
+            sha256: sha256(b"db"),
+        };
+        let mut bytes = encode(&manifest(Vec::new()), &[])?;
+        bytes.extend_from_slice(&encode_store(&store, b"db")?);
+        place(placed.path(), &bytes)?;
+
+        let report = restore_checkpoint(placed.path(), sandbox.path(), false);
+        assert_eq!(report["status"], "restored");
+        assert!(report["scopeStore"].is_null());
+        assert!(!sandbox.path().join(".coding").exists());
+        assert_eq!(
+            restore(placed.path(), sandbox.path())["scopeStore"]["status"],
+            "restored"
+        );
         Ok(())
     }
 
