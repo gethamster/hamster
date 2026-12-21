@@ -803,13 +803,14 @@ Search, read or update a setting as the person behind this connection. `scope` i
 | read | `settings/<scope>/<setting>` | none | Reads one setting using its key from search. |
 | update | `settings/<scope>/<setting>[?expectedValue=<last value or revision>]` | new value as plain text for a single setting; JSON form for a row or a page change | Changes one writable setting. `expectedValue` applies only to a row that carries a `revision` and to a single setting whose `state` is `changeable`; a page change takes none. If the saved value changed, read it again. |
 
-A page entry's `value` is what that Settings page shows this person. When its `state` is `needs_person`, give the person its `url` instead. Each key in its `changes` is a change the page offers this person now: after the person confirms, update that key with no `expectedValue`. When `forms` names the key, the body is that form as a JSON object, filled in from `value`, as the page saves it; a form that already holds values, such as the release an install names, is sent back exactly as the person confirmed it, and is refused if the page shows something else by then. Otherwise send no body. A page change saves as the page does: the last save wins. When the route answers with a request it accepted, such as an update check, the answer's `receipt` names it; the request may still be running. On Telemetry, the incident hand-off, Start work and GitHub intake are switched on only by the person on the page; give them its `url`.
+A page entry's `value` is what that Settings page shows this person. When its `state` is `needs_person`, give the person its `url` instead. Each key in its `changes` is a change the page offers this person now: after the person confirms, update that key with no `expectedValue`. When `forms` names the key, the body is that form as a JSON object, filled in from `value`, as the page saves it; a form that already holds values, such as the release an install names, is sent back exactly as the person confirmed it, and is refused if the page shows something else by then. Otherwise send no body. A page change saves as the page does: the last save wins. When the route answers with a request it accepted, such as an update check, the answer's `receipt` names it; the request may still be running.
 
 For a Project Variables row, put the last read revision in `expectedValue` and send the whole row form as JSON. Confirm with the person before saving or removing a row. When `canRemove` is true, remove it with `update settings/project/<setting>/removal?expectedValue=<revision>` and no body. Removing a secret revokes it. A stale revision is refused; read the row again. Creation stays on the existing Variables path, and secret values are never sent through Settings.
 
 These settings follow their Settings page and its rules, so use them for these changes. The older paths named after each one still work for clients that call them, with their own requests and answers; not every older request has a setting that does the same.
 
 - Delivery: `settings/project/delivery/general`, change `delivery/general/save` (older: `read delivery`, `update delivery`).
+- Telemetry: `settings/project/telemetry`. The changes `telemetry/handoff-off`, `telemetry/start-work` and `telemetry/github` only turn things off. To turn them on or add an application, give the person the page’s `url`. Revoke a credential separately with `update signals/credentials/<credentialId>/revocation?key=<key>`.
 - Project variables and secrets: the rows `settings/project/variables/<variableId>` (older: `read variables`, `update variables/<variableId>`, its `removal` and `update secrets/<secretId>/removal`). Creating a variable stays `create variables`.
 - Models: `settings/personal/inference/models` and `settings/instance/inference/models`, changes `inference/models/default` and `inference/models/reasoning`, and on the personal page `inference/models/coding-agent` (older: `read models`, `update models/defaults/<job>` and its `removal`). A connection's catalog stays `read models/connections/<connectionId>/catalog`.
 - People: `settings/organization/people` lists members, their roles and pending invitations, with changes `people/suspend`, `people/restore`, `people/set-workspace-role`, `people/reset-workspace-role`, `people/set-project-role` and `people/remove-project-role` (older: `read members`, `members/<memberId>/suspension`, `/restoration`, and `grants` across this instance). The page needs a connection that covers every project; a connection limited to some projects reads `settings/project/access` for a project's people and access, or `read members`.
@@ -864,6 +865,8 @@ settings); these paths still work.
 ## help
 
 A guide to connecting this instance, working as a team, and choosing the right tools.
+
+To connect an app’s OpenTelemetry, read `signals` for setup and `settings/project/telemetry` for the project’s settings.
 
 ### Start working together
 
