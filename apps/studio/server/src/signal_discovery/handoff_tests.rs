@@ -185,8 +185,19 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(org).bind(project).execute(&state.pool).await?;
         let results = super::suggestions_for(&state, owner, org, project).await?;
         let items = results["items"].as_array().expect("suggestions list");
-        assert_eq!(items.len(), 100);
+        assert_eq!(items.len(), 101);
         assert_eq!(items.iter().filter(|item| item["status"] == "suggested").count(), 1);
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,state,created_at)
+                     SELECT gen_random_uuid(),$1,$2,'older:' || item,'feedback','Older suggestion','{}','suggested', now() - interval '2 hours'
+                     FROM generate_series(1, 100) AS item")
+            .bind(org).bind(project).execute(&state.pool).await?;
+        sqlx::query("UPDATE signals_discovery_jobs SET state='pending' WHERE project_id=$1 AND source_key='failed:1'")
+            .bind(project).execute(&state.pool).await?;
+        let results = super::suggestions_for(&state, owner, org, project).await?;
+        let items = results["items"].as_array().expect("suggestions list");
+        for (status, count) in [("suggested", 100), ("failed", 99), ("pending", 1)] {
+            assert_eq!(items.iter().filter(|item| item["status"] == status).count(), count);
+        }
         sqlx::query("DELETE FROM signals_discovery_jobs WHERE project_id=$1")
             .bind(project).execute(&state.pool).await?;
 
