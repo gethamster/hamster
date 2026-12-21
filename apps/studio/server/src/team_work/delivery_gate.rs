@@ -3,11 +3,12 @@
 //! Chief's `startDelivery` flag is not the intent: a Slack "look into it and fix it" once opened a
 //! record-only thread because Chief chose `false`. The team's decision model (Jev) reads the
 //! member's own words and Chief's brief and answers three yes/no questions. A clear ask starts
-//! delivery (shape A). An ask the member builds elsewhere, a risky area the member did not
-//! explicitly ask to build, or a model that cannot answer opens the thread with no work and
-//! offers "Build in the cloud" and "Build with my local agent" (shape B). Nothing here matches
-//! words; a model that fails never starts work. An installation with no decision model at all
-//! keeps Chief's own choice, as before this gate.
+//! delivery (shape A). An ask the member builds elsewhere, or a risky area the member did not
+//! explicitly ask to build, opens the thread with no work and offers "Build in the cloud" and
+//! "Build with my local agent" (shape B). When the decision model cannot answer, Hamster asks
+//! the person whether the work touches a risky area instead of refusing. A "no" starts work.
+//! A "yes" waits for a clear go-ahead, as a risky hold does today. An installation with no
+//! decision model at all keeps Chief's own choice, as before this gate.
 use crate::chat::ambient::{
     decide::{Answer, Answers, Question},
     provider, settings,
@@ -43,7 +44,10 @@ pub(crate) enum Hold {
     BuildsElsewhere,
     /// Sign-in, billing, migrations or deploy settings, and the member did not say "build it".
     Risky,
-    /// The decision model could not answer, so nothing starts on a guess.
+    /// The decision model could not answer. Hamster asks whether the work touches a risky
+    /// area before any work starts.
+    AskRisk,
+    /// A blocked hold was fixed; the build is offered again and waits for a go-ahead.
     Unconfirmed,
     /// No decision model is set up and Chief asked for a record only.
     Requested,
@@ -61,6 +65,7 @@ impl Hold {
         match self {
             Self::BuildsElsewhere => "builds_elsewhere",
             Self::Risky => "risky",
+            Self::AskRisk => "ask_risk",
             Self::Unconfirmed => "unconfirmed",
             Self::Requested => "requested",
             Self::Blocked(Block::Permission) => "blocked_permission",
@@ -77,6 +82,7 @@ impl Hold {
         Some(match reason {
             "builds_elsewhere" => Self::BuildsElsewhere,
             "risky" => Self::Risky,
+            "ask_risk" => Self::AskRisk,
             "unconfirmed" => Self::Unconfirmed,
             "requested" => Self::Requested,
             "blocked_permission" => Self::Blocked(Block::Permission),
@@ -95,7 +101,7 @@ impl Hold {
     pub(crate) fn home_when_unsure(self) -> bool {
         matches!(
             self,
-            Self::BuildsElsewhere | Self::Unconfirmed | Self::Requested
+            Self::BuildsElsewhere | Self::AskRisk | Self::Unconfirmed | Self::Requested
         )
     }
 }
@@ -153,7 +159,7 @@ fn yes(answers: &Answers, key: &str) -> bool {
 /// so a detail added to an idea the member chose to build elsewhere never starts work.
 pub(crate) fn combine(answers: Option<&Answers>, held: Option<Hold>) -> Intent {
     // A failed or partial reply decides nothing: an earlier hold keeps its reason.
-    let unanswered = Intent::Hold(held.unwrap_or(Hold::Unconfirmed));
+    let unanswered = Intent::Hold(held.unwrap_or(Hold::AskRisk));
     let Some(answers) = answers else {
         return unanswered;
     };
@@ -168,10 +174,91 @@ pub(crate) fn combine(answers: Option<&Answers>, held: Option<Hold>) -> Intent {
         Intent::Hold(Hold::BuildsElsewhere)
     } else if yes(answers, RISKY) && !yes(answers, EXPLICIT) {
         Intent::Hold(Hold::Risky)
+    } else if held == Some(Hold::AskRisk) {
+        // The model is back. An ordinary ask starts; a risky one already held above.
+        Intent::Deliver
     } else if let Some(held) = held.filter(|_| !yes(answers, EXPLICIT)) {
         Intent::Hold(held)
     } else {
         Intent::Deliver
+    }
+}
+
+/// The question Hamster asks when the decision model cannot answer.
+pub(crate) const ASK_RISK: &str =
+    "Does this work touch sign-in, billing, the database schema or infrastructure?";
+
+fn folded(text: &str) -> String {
+    text.trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase()
+}
+
+/// The person's answer to [`ASK_RISK`]. `None` when the words are not a yes or a no.
+pub(crate) fn answered_risk(text: &str) -> Option<bool> {
+    let t = folded(text);
+    if t.is_empty() {
+        return None;
+    }
+    let no = t == "n"
+        || t == "no"
+        || t == "nope"
+        || t.starts_with("no ")
+        || t.starts_with("no,")
+        || t.contains("does not")
+        || t.contains("doesn't")
+        || t.contains("do not")
+        || t.contains("none of");
+    let yes = t == "y"
+        || t == "yes"
+        || t == "yep"
+        || t.starts_with("yes ")
+        || t.starts_with("yes,")
+        || t.contains("it does")
+        || t.contains("it touches");
+    match (yes, no) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
+/// A clear go-ahead. After the build offer, a short yes, ok or "1" counts, as Jev reads it.
+pub(crate) fn go_ahead(text: &str, offered: bool) -> bool {
+    let t = folded(text);
+    t.contains("build it in the cloud")
+        || t.contains("build it")
+        || t.contains("go ahead")
+        || t.contains("start delivery")
+        || t == "1"
+        || t.starts_with("1.")
+        || (offered && (t == "yes" || t == "y" || t == "ok" || t == "okay" || t.starts_with("yes")))
+}
+
+/// When the decision model cannot answer, ask the person instead of refusing.
+pub(crate) fn when_unanswered(member: Option<&str>, held: Option<Hold>) -> Intent {
+    match held {
+        None => Intent::Hold(Hold::AskRisk),
+        Some(Hold::AskRisk) => {
+            let Some(words) = member else {
+                return Intent::Hold(Hold::AskRisk);
+            };
+            match answered_risk(words) {
+                Some(false) => Intent::Deliver,
+                Some(true) if go_ahead(words, false) => Intent::Deliver,
+                Some(true) => Intent::Hold(Hold::Risky),
+                None if go_ahead(words, false) => Intent::Deliver,
+                None => Intent::Hold(Hold::AskRisk),
+            }
+        }
+        Some(Hold::Risky) => {
+            if member.is_some_and(|words| go_ahead(words, true)) {
+                Intent::Deliver
+            } else {
+                Intent::Hold(Hold::Risky)
+            }
+        }
+        Some(other) => Intent::Hold(other),
     }
 }
 
@@ -213,6 +300,11 @@ fn bounded(text: &str) -> String {
 /// record, so a short answer ("yes", "1", "2") can be read. The choices are in the order the
 /// reply gives them (`RECORD_NOTE`). `None` when nothing was offered.
 pub(crate) fn offer(delivery: &Value) -> Option<String> {
+    if delivery["reason"].as_str().and_then(Hold::parse) == Some(Hold::AskRisk) {
+        return Some(format!(
+            "Before the member's latest words, Hamster asked: {ASK_RISK}"
+        ));
+    }
     if delivery["offer"] != true {
         return None;
     }
@@ -224,6 +316,7 @@ pub(crate) fn offer(delivery: &Value) -> Option<String> {
         Hold::ProjectUnsure => {
             "Hamster was not sure which project holds the code and opened it in its best guess"
         }
+        Hold::AskRisk => return None,
         Hold::Unconfirmed | Hold::Requested => {
             "Hamster could not confirm the member wanted it built"
         }
@@ -281,10 +374,11 @@ fn not_configured(error: &str) -> bool {
     error.starts_with("not_configured")
 }
 
-/// Asks the decision model about one `team.delegate` call. A failed call is
-/// [`Hold::Unconfirmed`]; no decision model at all is [`Intent::Unconfigured`]. `member` is
-/// the newest human message ([`member_words`]); `held` and `offered` describe the thread this
-/// chat already opened with no work ([`combine`], [`offer`]).
+/// Asks the decision model about one `team.delegate` call. A failed call asks the person
+/// whether the work is risky ([`when_unanswered`]); no decision model at all is
+/// [`Intent::Unconfigured`]. `member` is the newest human message ([`member_words`]); `held`
+/// and `offered` describe the thread this chat already opened with no work ([`combine`],
+/// [`offer`]).
 pub(crate) async fn ask(
     state: &AppState,
     context: &ExecutionContext,
@@ -311,7 +405,8 @@ pub(crate) async fn ask(
         };
     let intent = match &answers {
         Err(error) if not_configured(error) => Intent::Unconfigured,
-        _ => combine(answers.as_ref().ok(), held),
+        Ok(answers) => combine(Some(answers), held),
+        Err(_) => when_unanswered(member, held),
     };
     match &answers {
         Err(error) if not_configured(error) => tracing::info!(
@@ -327,7 +422,7 @@ pub(crate) async fn ask(
         Err(error) => tracing::warn!(
             conversation = ?context.conversation_id,
             %error,
-            "delivery gate: decision model did not answer; no work starts"
+            "delivery gate: decision model did not answer; asking whether the work is risky"
         ),
     }
     intent
@@ -387,17 +482,51 @@ mod tests {
     }
 
     #[test]
-    fn a_model_that_does_not_answer_never_starts_work() {
-        assert_eq!(combine(None, None), Intent::Hold(Hold::Unconfirmed));
+    fn a_model_that_does_not_answer_asks_whether_the_work_is_risky() {
+        assert_eq!(combine(None, None), Intent::Hold(Hold::AskRisk));
         let mut partial = answers(0.0, 0.0, 0.0);
         partial.remove(RISKY);
-        assert_eq!(
-            combine(Some(&partial), None),
-            Intent::Hold(Hold::Unconfirmed)
-        );
+        assert_eq!(combine(Some(&partial), None), Intent::Hold(Hold::AskRisk));
         let mut wrong = answers(0.0, 0.0, 0.0);
         wrong.insert(RISKY.into(), Answer::Score(vec![1.0]));
-        assert_eq!(combine(Some(&wrong), None), Intent::Hold(Hold::Unconfirmed));
+        assert_eq!(combine(Some(&wrong), None), Intent::Hold(Hold::AskRisk));
+        assert_eq!(when_unanswered(None, None), Intent::Hold(Hold::AskRisk));
+        assert_eq!(
+            when_unanswered(Some("Fix the login button."), None),
+            Intent::Hold(Hold::AskRisk)
+        );
+        assert_eq!(
+            when_unanswered(Some("No."), Some(Hold::AskRisk)),
+            Intent::Deliver
+        );
+        assert_eq!(
+            when_unanswered(Some("Yes."), Some(Hold::AskRisk)),
+            Intent::Hold(Hold::Risky)
+        );
+        assert_eq!(
+            when_unanswered(Some("Yes, build it in the cloud."), Some(Hold::AskRisk)),
+            Intent::Deliver
+        );
+        assert_eq!(
+            when_unanswered(Some("Build it in the cloud."), Some(Hold::Risky)),
+            Intent::Deliver
+        );
+        assert_eq!(
+            when_unanswered(Some("Yes."), Some(Hold::Risky)),
+            Intent::Deliver
+        );
+        assert_eq!(
+            when_unanswered(Some("Also check Safari."), Some(Hold::Risky)),
+            Intent::Hold(Hold::Risky)
+        );
+        assert_eq!(
+            combine(Some(&answers(0.05, 0.2, 0.1)), Some(Hold::AskRisk)),
+            Intent::Deliver
+        );
+        assert_eq!(answered_risk("no"), Some(false));
+        assert_eq!(answered_risk("Yes, it does."), Some(true));
+        assert_eq!(answered_risk("Fix login"), None);
+        assert!(ASK_RISK.contains("sign-in, billing, the database schema or infrastructure"));
     }
 
     #[test]
@@ -477,6 +606,7 @@ mod tests {
         for hold in [
             Hold::BuildsElsewhere,
             Hold::Risky,
+            Hold::AskRisk,
             Hold::Unconfirmed,
             Hold::Requested,
             Hold::Blocked(Block::Permission),
@@ -526,5 +656,7 @@ mod tests {
             None
         );
         assert_eq!(offer(&Value::Null), None);
+        let asked = offer(&json!({"reason": "ask_risk", "offer": false})).expect("ask");
+        assert!(asked.contains(ASK_RISK), "{asked}");
     }
 }

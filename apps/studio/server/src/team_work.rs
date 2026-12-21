@@ -3280,7 +3280,7 @@ pub(crate) async fn delegate(
     let mut gated = args.clone();
     gated["startDelivery"] = json!(deliver);
     let args = &gated;
-    let gate = delivery_gate::Gate {
+    let mut gate = delivery_gate::Gate {
         hold,
         offer,
         alternates,
@@ -3288,6 +3288,10 @@ pub(crate) async fn delegate(
         fresh,
         fix: None,
     };
+    // The risk question is not the two build choices.
+    if gate.hold == Some(delivery_gate::Hold::AskRisk) {
+        gate.offer = false;
+    }
     // `followsFrom` (studio-agent-api L14): the thread this new one follows from, such as a Closed
     // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
     let follows_from: Option<Uuid> = match args.get("followsFrom").filter(|v| !v.is_null()) {
@@ -4666,6 +4670,8 @@ pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppRes
 
 /// What Chief tells the person about a record thread. It must never say work is underway.
 const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent.";
+/// What Chief tells the person when the decision model could not answer.
+const ASK_RISK_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link. Ask exactly: Does this work touch sign-in, billing, the database schema or infrastructure? Do not offer to build it in the cloud or hand it to a local agent until they answer.";
 /// What Chief tells a member who may not approve: the plan waits for an approver. The words
 /// follow it, so the reply cannot imply a build started or drop the link.
 const APPROVAL_NOTE: &str = "No build started on this thread, and none starts until someone with approve accepts the plan. Reply to the person with the words below, unchanged, keeping the link. Do not offer to build it in the cloud or hand it to a local agent.";
@@ -4739,6 +4745,8 @@ async fn receipt(
     }
     let lead = if receipt["startDelivery"] == true {
         DELIVERY_NOTE.to_owned()
+    } else if receipt["delivery"]["reason"] == delivery_gate::Hold::AskRisk.as_str() {
+        ASK_RISK_NOTE.to_owned()
     } else if receipt["delivery"]["reason"] == delivery_gate::Hold::AwaitingApproval.as_str()
         && let Some(project) = receipt["project"]["id"]
             .as_str()
