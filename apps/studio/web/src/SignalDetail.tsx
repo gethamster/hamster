@@ -9,6 +9,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { toast } from "./components/ui/sonner";
 import { Button, buttonVariants } from "./components/ui/button";
 import { Input } from "./components/ui/input";
+import { IncidentErrorMute } from "./ErrorMutes";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { useSignalRead } from "./signals-requests";
 import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash, thresholdComparison } from "./signals.mjs";
@@ -126,6 +127,8 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
         {lastFailure && <div><dt>Last failure</dt><dd><SignalTime value={lastFailure} /></dd></div>}
         {observations[0] && <div><dt>Latest observation</dt><dd><span>{observations[0].failed ? "Failed" : "Successful"}</span><SignalTime value={observations[0].observed_at} /></dd></div>}
       </dl>
+      {incident && item.scope === "product" && item.kind === "service.error_log" && item.id && item.affected_id &&
+        <IncidentErrorMute key={item.id} base={base} incident={item} />}
       {canClose && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
       {canClose && closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>
         <label htmlFor="signal-closure-reason">Closure reason</label><Input id="signal-closure-reason" autoFocus required maxLength={2048} value={reason} aria-invalid={!!error || undefined} aria-describedby={error ? "signal-closure-error" : undefined} onChange={event => { setReason(event.target.value); operation.current = ""; }} />

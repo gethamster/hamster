@@ -470,6 +470,38 @@ impl Clients {
         )
         .await
     }
+    pub(crate) async fn signals_error_mutes(
+        &self,
+        project: &str,
+        tenant: &str,
+        method: reqwest::Method,
+        body: Option<&Value>,
+    ) -> AppResult<Value> {
+        if signals_telemetry_off() || self.uses_private_signals(project, tenant)? {
+            return Err(AppError::NotFound);
+        }
+        let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;
+        let mut request = self
+            .http
+            .request(
+                method,
+                endpoint(&base, &["v1", "telemetry", "error-mutes"])?,
+            )
+            .bearer_auth(token)
+            .header("X-Tenant-ID", tenant)
+            .query(&[("project_id", project)]);
+        if let Some(body) = body {
+            request = request.json(body);
+        }
+        json_response(request.send().await)
+            .await
+            .map_err(|error| match error {
+                AppError::Unavailable(_) => AppError::Unavailable(
+                    "Signals is unavailable. Try again in a few minutes.".into(),
+                ),
+                other => other,
+            })
+    }
     pub async fn signals_read(
         &self,
         project: &str,

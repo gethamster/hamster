@@ -74,6 +74,10 @@ pub fn router() -> Router<AppState> {
             post(close_incident),
         )
         .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/error-mutes",
+            get(error_mutes).post(mute_error).delete(unmute_error),
+        )
+        .route(
             "/otlp/v1/{signal}",
             post(ingest).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
         )
@@ -499,6 +503,96 @@ async fn close_incident(
         )
         .await?,
     ))
+}
+
+async fn error_mutes(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+    let client = Clients::configured(org)?.within_signals_project(project);
+    let mut result = match client
+        .signals_error_mutes(&backend, &tenant, reqwest::Method::GET, None)
+        .await
+    {
+        Ok(value) => value,
+        Err(AppError::NotFound) => return Ok(private(json!({"supported":false}))),
+        Err(error) => return Err(error),
+    };
+    result["supported"] = json!(true);
+    result["canManage"] = json!(
+        state
+            .authz
+            .check(user.user_id, org, project, "manage_access")
+            .await
+            .is_ok()
+    );
+    Ok(private(result))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ErrorMuteChange {
+    incident_id: Uuid,
+    days: Option<u8>,
+    reason: Option<String>,
+}
+
+async fn mute_error(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(change): Json<ErrorMuteChange>,
+) -> AppResult<Response> {
+    change_error_mute(&state, user.user_id, org, project, change, false).await
+}
+
+async fn unmute_error(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(change): Json<ErrorMuteChange>,
+) -> AppResult<Response> {
+    change_error_mute(&state, user.user_id, org, project, change, true).await
+}
+
+async fn change_error_mute(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    change: ErrorMuteChange,
+    end: bool,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(state, actor, org, project, true).await?;
+    let days = change.days.unwrap_or(7);
+    if !end && !matches!(days, 1 | 7 | 30) {
+        return Err(AppError::Invalid("Choose 1, 7, or 30 days.".into()));
+    }
+    let (method, default_reason) = if end {
+        (reqwest::Method::DELETE, "Ended manually")
+    } else {
+        (reqwest::Method::POST, "Muted manually")
+    };
+    let reason = change.reason.as_deref().map(str::trim).unwrap_or(default_reason);
+    if reason.is_empty() || reason.len() > 1024 {
+        return Err(AppError::Invalid("Enter a reason of 1 to 1024 bytes.".into()));
+    }
+    let mut result = Clients::configured(org)?
+        .within_signals_project(project)
+        .signals_error_mutes(
+            &backend,
+            &tenant,
+            method,
+            Some(&json!({
+                "incident_id": change.incident_id, "actor": actor, "reason": reason, "days": days,
+            })),
+        )
+        .await?;
+    result["supported"] = json!(true);
+    result["canManage"] = json!(true);
+    Ok(private(result))
 }
 
 /// Starts Studio's own OTLP export when the standard OpenTelemetry variables configure it.

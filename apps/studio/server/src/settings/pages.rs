@@ -168,6 +168,10 @@ fn our_git_selectable(read: &Value) -> bool {
 }
 
 /// The hand-off's Turn off shows to a manager while a member's hand-off is on.
+fn error_mutes_manageable(read: &Value) -> bool {
+    read["errorMutes"]["supported"] == true && read["errorMutes"]["canManage"] == true
+}
+
 fn handoff_turn_off(read: &Value) -> bool {
     let handoff = &read["handoff"];
     handoff["canManage"] == true && handoff["on"] == true && handoff["operator"] == false
@@ -2291,6 +2295,7 @@ pub(super) const PAGES: &[Page] = &[
             "otel",
             "handoff",
             "github issues",
+            "muted errors",
         ],
         who: Who::ProjectAction("read"),
         router: crate::signal_discovery::router,
@@ -2311,12 +2316,47 @@ pub(super) const PAGES: &[Page] = &[
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
                 fields: &[],
             },
+            Also {
+                name: "errorMutes",
+                service_sign_in: false,
+                router: crate::telemetry::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/error-mutes",
+                fields: &[],
+            },
         ],
         // A credential is revoked through `update signals/credentials/<credentialId>/revocation`,
         // which takes a key, and one is created only in Studio, where its token is shown once.
         // Turning the hand-off, Start work or GitHub intake on sets up work that runs in the
         // person's name with nobody watching, so only switching them off is a change here.
         writes: &[
+            Write {
+                name: "mute-error",
+                router: crate::telemetry::router,
+                method: Method::POST,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/error-mutes",
+                send: Send::Form {
+                    form: r#"{"incidentId":"the incident ID","days":"1, 7 (default), or 30","reason":"why you are muting this error (optional)"}"#,
+                    fixed: None,
+                    fits: any_fields,
+                    whole: true,
+                },
+                offered: error_mutes_manageable,
+                extra: Extra::NONE,
+            },
+            Write {
+                name: "end-error-mute",
+                router: crate::telemetry::router,
+                method: Method::DELETE,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/error-mutes",
+                send: Send::Form {
+                    form: r#"{"incidentId":"the incident ID on the current mute","reason":"why you are ending the mute (optional)"}"#,
+                    fixed: None,
+                    fits: any_fields,
+                    whole: true,
+                },
+                offered: error_mutes_manageable,
+                extra: Extra::NONE,
+            },
             Write {
                 name: "handoff-off",
                 router: crate::signal_discovery::router,
@@ -3639,6 +3679,17 @@ fn secret(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn telemetry_muting_requires_capability_and_admin() {
+        for supported in [false, true] {
+            for admin in [false, true] {
+                let value = serde_json::json!({"errorMutes": {"supported": supported, "canManage": admin}});
+                assert_eq!(super::error_mutes_manageable(&value), supported && admin);
+            }
+        }
+        assert!(!super::error_mutes_manageable(&serde_json::Value::Null));
+    }
+
     use super::*;
 
     /// A route that answers every request with 401, as an identity route does when the
