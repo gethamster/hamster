@@ -8782,6 +8782,12 @@ CREATE INDEX signals_discovery_github_subject ON public.signals_discovery_jobs U
 CREATE INDEX signals_discovery_jobs_due ON public.signals_discovery_jobs USING btree (project_id, next_attempt_at, id) WHERE (state = ANY (ARRAY['pending'::text, 'thread_pending'::text]));
 
 --
+-- Name: signals_discovery_jobs_suggested_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_jobs_suggested_recent ON public.signals_discovery_jobs USING btree (project_id, created_at DESC, id DESC) WHERE ((kind <> 'incident'::text) AND (state = 'suggested'::text));
+
+--
 -- Name: signals_discovery_jobs_suggested_thread; Type: INDEX; Schema: public; Owner: -
 --
 
