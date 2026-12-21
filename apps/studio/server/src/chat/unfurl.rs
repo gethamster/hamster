@@ -8523,7 +8523,7 @@ mod tests {
                                 "tenant_id": "workspace",
                                 "project_id": p,
                                 "scope": "product",
-                                "evidence": {"product": {"route": "GET /checkout"}},
+                                "title": "API latency spike",
                                 "status": st,
                                 "severity": "high",
                                 "service": "api",
@@ -9246,7 +9246,7 @@ mod tests {
                             .expect("owner incident flexpane");
                     assert_eq!(
                         owner_inc["entity_payload"]["attributes"]["title"]["text"],
-                        "api: GET /checkout"
+                        "API latency spike"
                     );
                     let dialog = super::super::slack::views::load_incident_close_fixture(
                         &state,
@@ -9257,7 +9257,7 @@ mod tests {
                             "actions": [{"value": format!("{project}:{incident_id}")}]
                         }),
                     ).await?;
-                    assert_eq!(dialog["blocks"][0]["text"]["text"], "Incident · api: GET /checkout");
+                    assert_eq!(dialog["blocks"][0]["text"]["text"], "Incident · API latency spike");
                     let inc_primary = owner_inc["entity_payload"]["actions"]["primary_actions"]
                         .as_array()
                         .unwrap();
