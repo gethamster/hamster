@@ -158,6 +158,19 @@ async function keepPagedErrorOpen(width) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     assert.equal(reads, initialReads, "An idle view does not reload the first page");
     assert.equal(await detail.isVisible(), true, "An open detail from page two stays open");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      window.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    if (process.env.SIGNALS_FOCUS_BASELINE) {
+      await page.getByText("This error isn’t in the loaded results.", { exact: true }).waitFor();
+    }
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    await capture(page, "paged-error-focus");
+    assert.equal(reads, initialReads, "Returning to the tab keeps the loaded pages");
+    assert.equal(await detail.isVisible(), true, "The error detail survives a focus change");
   } finally { await page.close(); }
 }
 
