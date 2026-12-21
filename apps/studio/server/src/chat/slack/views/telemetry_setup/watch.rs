@@ -78,13 +78,8 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<
     let posted = match received {
         Some(at) => {
             let text = first_batch(&setup.name, &at, &link);
-            api::post(
-                &install.token,
-                &setup.channel,
-                Some(&setup.thread_ts),
-                &text,
-            )
-            .await
+            api::post_in_thread_raw_mrkdwn(&install.token, &setup.channel, &setup.thread_ts, &text)
+                .await
         }
         None => {
             let (text, blocks) = timed_out(setup, &link);
@@ -113,10 +108,25 @@ async fn check_one(state: &AppState, setup: &Setup, overdue: bool) -> AppResult<
     posted
 }
 
+/// Slack mrkdwn: the time shows in each reader's own time zone, with a UTC fallback.
 pub(crate) fn first_batch(name: &str, at: &str, link: &str) -> String {
     format!(
-        "✓ *{name}* sent its first batch (Last received {at}). Signals now watches it for repeated errors. [Settings → Telemetry]({link}) shows it."
+        "✓ *{name}* sent its first batch (last received {}). Signals now watches it for repeated errors. <{link}|Settings → Telemetry> shows it.",
+        received(at)
     )
+}
+
+/// Signals' RFC 3339 time as Slack's date token; a time Studio cannot read is shown as sent.
+fn received(at: &str) -> String {
+    match chrono::DateTime::parse_from_rfc3339(at) {
+        Ok(time) => format!(
+            "<!date^{}^{{date_short_pretty}} at {{time}}|{}>",
+            time.timestamp(),
+            time.with_timezone(&chrono::Utc)
+                .format("%Y-%m-%d %H:%M UTC")
+        ),
+        Err(_) => at.to_owned(),
+    }
 }
 
 /// The likely causes, and Check again and Revoke key for an admin.
@@ -161,13 +171,13 @@ pub(super) async fn check_message(state: &AppState, setup: &Setup) -> String {
             first_batch(&setup.name, &at, &link)
         }
         Ok(None) => format!(
-            "Still nothing from *{}*. [Settings → Telemetry]({link}) shows Last received.",
+            "Still nothing from *{}*. <{link}|Settings → Telemetry> shows Last received.",
             setup.name
         ),
         Err(error) => {
             tracing::warn!(%error, setup = %setup.id, "telemetry setup check failed");
             format!(
-                "I cannot reach Signals now. Try again in a few minutes. [Settings → Telemetry]({link}) shows the state."
+                "I cannot reach Signals now. Try again in a few minutes. <{link}|Settings → Telemetry> shows the state."
             )
         }
     }

@@ -129,10 +129,39 @@ fn after_the_timeout_hamster_names_causes_and_offers_check_again_and_a_confirmed
     let revoke = &blocks[1]["elements"][1];
     assert_eq!(revoke["confirm"]["confirm"]["text"], "Revoke key");
     assert_eq!(revoke["value"], setup_id_of(&blocks));
+}
 
-    let first = watch::first_batch("card-check", "2026-12-21T10:00:00Z", "https://h.example/t");
-    assert!(first.contains("sent its first batch (Last received 2026-12-21T10:00:00Z)"));
-    assert!(first.contains("[Settings → Telemetry](https://h.example/t)"));
+/// The thread asks its pull request to say it is safe to merge before the key is set.
+#[test]
+fn the_thread_brief_asks_for_the_merge_order_line() {
+    let brief = thread_brief("card-check", "card-check");
+    assert!(brief.contains(
+        "\"Safe to merge before the key is set; telemetry starts once the OTEL_* variables are set.\""
+    ));
+    assert!(brief.contains("pull request description"));
+}
+
+/// The first-batch reply shows Signals' time in each reader's own time zone, never raw RFC 3339.
+#[test]
+fn the_first_batch_time_reads_in_each_readers_own_time_zone() {
+    let first = watch::first_batch(
+        "card-check",
+        "2026-12-21T18:27:29.443899584Z",
+        "https://h.example/t",
+    );
+    assert!(
+        first.contains(
+            "last received <!date^1797877649^{date_short_pretty} at {time}|2026-12-21 18:27 UTC>"
+        ),
+        "{first}"
+    );
+    assert!(!first.contains("18:27:29.4"), "{first}");
+    assert!(first.contains("<https://h.example/t|Settings → Telemetry>"));
+    // A time Studio cannot read is shown as Signals sent it.
+    assert!(
+        watch::first_batch("card-check", "soon", "https://h.example/t")
+            .contains("last received soon)")
+    );
 }
 
 fn setup_id_of(blocks: &[Value]) -> Value {

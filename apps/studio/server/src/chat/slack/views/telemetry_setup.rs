@@ -542,7 +542,8 @@ pub(crate) fn thread_brief(name: &str, repo: &str) -> String {
          Use the standard OpenTelemetry SDK for the project's language and configure it only from the environment: \
          OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_PROTOCOL, OTEL_EXPORTER_OTLP_HEADERS and OTEL_SERVICE_NAME. \
          Never put a key or token in code, configuration files, tests, logs or this thread. \
-         Document the four variables where the project documents its configuration."
+         Document the four variables where the project documents its configuration. {}",
+        crate::telemetry::merge_order_ask()
     )
 }
 
@@ -671,7 +672,11 @@ pub(super) async fn act(
         .await;
     }
     match action {
-        CHECK => tell(watch::check_message(state, &setup).await).await,
+        // Slack mrkdwn, so Last received shows in the reader's own time zone.
+        CHECK => {
+            let text = watch::check_message(state, &setup).await;
+            api::post_in_thread_raw_mrkdwn(&install.token, &channel, &thread_ts, &text).await
+        }
         REVOKE => {
             let operation = Uuid::new_v5(
                 &Uuid::NAMESPACE_OID,

@@ -40,7 +40,7 @@ pub(crate) mod trace_snapshot;
 #[cfg(test)]
 pub(crate) use setup_guide::{GuideFacts, SetupState, receipt as guide_receipt};
 pub(crate) use setup_guide::{
-    KnownCredentials, admin_names, connected_repositories, contains_token_key, env_lines,
+    KnownCredentials, admin_names, merge_order_ask, connected_repositories, contains_token_key, env_lines,
     not_configured_message, setup_guide, setup_guide_with, telemetry_link,
 };
 

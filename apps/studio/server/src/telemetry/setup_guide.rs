@@ -539,10 +539,20 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     }
 }
 
+/// The line every telemetry thread's pull request carries, so reviewers know the merge order.
+pub(crate) const MERGE_ORDER: &str =
+    "Safe to merge before the key is set; telemetry starts once the OTEL_* variables are set.";
+
+/// What a telemetry thread's brief asks for its pull request description.
+pub(crate) fn merge_order_ask() -> String {
+    format!("Put this line in the pull request description: \"{MERGE_ORDER}\"")
+}
+
 fn thread_brief(facts: &GuideFacts) -> String {
     let repo = facts.repository.as_deref().unwrap_or("this repository");
     format!(
-        "Add OpenTelemetry to {repo}. Read the endpoint and token from environment variables. Never put a token in code, logs or the thread."
+        "Add OpenTelemetry to {repo}. Read the endpoint and token from environment variables. Never put a token in code, logs or the thread. {}",
+        merge_order_ask()
     )
 }
 
@@ -691,6 +701,12 @@ mod tests {
                         .as_str()
                         .unwrap()
                         .contains("gethamster/foundry")
+                );
+                assert!(
+                    guide["threadBrief"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("\"{}\"", super::MERGE_ORDER))
                 );
                 let mut no_offer = facts(state, can_add, true);
                 no_offer.offer_thread = false;
