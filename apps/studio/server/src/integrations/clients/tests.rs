@@ -642,6 +642,70 @@ async fn customer_diagnosis_fails_before_mutation_on_an_old_signals_server() {
 }
 
 #[tokio::test]
+async fn an_unavailable_signals_read_gives_read_recovery_guidance() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new()
+                .route(
+                    "/v1/telemetry/errors",
+                    get(|| async { "x".repeat(2 * 1024 * 1024 + 1) }),
+                )
+                .fallback(|| async {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({"error":"private backend detail"})),
+                    )
+                }),
+        )
+        .await
+        .unwrap();
+    });
+    let project = Uuid::new_v4();
+    let client = instance_clients(&origin, project);
+    for (segments, scope, message) in [
+        (
+            &["v1", "telemetry", "traces"][..],
+            "product",
+            "Signals couldn't read telemetry. Retry shortly or narrow the time range.",
+        ),
+        (
+            &["v1", "telemetry", "traces"][..],
+            "system",
+            "Signals couldn't read telemetry. Retry shortly or narrow the time range.",
+        ),
+        (
+            &["v1", "telemetry", "errors"][..],
+            "product",
+            "Signals returned too much telemetry. Narrow the time range.",
+        ),
+        (
+            &["v1", "incidents"][..],
+            "product",
+            "Signals couldn't complete this read. Retry shortly.",
+        ),
+    ] {
+        let response = client
+            .signals_read_query(
+                &project.to_string(),
+                "workspace",
+                segments,
+                &[("scope", scope)],
+            )
+            .await
+            .unwrap_err()
+            .into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["error"], message);
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_project_reads_only_the_platform_traces_that_name_it() {
     let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let requests = observed.clone();
