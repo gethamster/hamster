@@ -118,22 +118,29 @@ async function metricEvidence(width) {
   } finally { await page.close(); }
 }
 
-async function tracePages(width) {
+async function emptyPage(width, view) {
   const page = await fixture(width, {
     list(route, path, params) {
-      return body(route, { items: [], next_cursor: params.has("cursor") ? null : "page-2" });
+      const items = view === "errors" && !params.has("cursor") ? [entries.errors] : [];
+      return body(route, { items, next_cursor: params.has("cursor") ? null : "page-2" });
     },
   });
   try {
-    await page.goto(`${origin}#signals`);
+    await page.goto(`${origin}#signals&view=${view}`);
+    if (view === "errors") {
+      await page.getByRole("textbox", { name: "Search errors" }).fill("no match");
+      await page.getByRole("table", { name: "Errors" }).waitFor({ state: "hidden" });
+    }
     const more = page.getByRole("button", { name: "Load more", exact: true });
     await more.waitFor();
-    await capture(page, "trace-pagination");
-    const empty = page.getByText("No matching traces.", { exact: true });
+    await capture(page, `empty-page-${view}`);
+    const empty = page.getByText(`No matching ${view}.`, { exact: true });
     const premature = await empty.count();
+    const status = await page.getByText("More results to check.", { exact: true }).count();
     await more.click();
     await empty.waitFor();
     assert.equal(premature, 0, "A remaining page rules out a final empty state");
+    assert.equal(status, 1, "Explain why Load more is still available");
   } finally { await page.close(); }
 }
 
@@ -204,7 +211,8 @@ try {
     const scenarios = [
       ...Object.keys(labels).flatMap(view => [1, 24].map(range => [`${view} ${range}h`, () => movingWindow(width, view, range)])),
       ["absolute metric evidence", () => metricEvidence(width)],
-      ["trace pagination", () => tracePages(width)], ["error detail retry", () => errorRetry(width)],
+      ...Object.keys(labels).map(view => [`empty page ${view}`, () => emptyPage(width, view)]),
+      ["error detail retry", () => errorRetry(width)],
       ["keep paged error open", () => keepPagedErrorOpen(width)],
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
