@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { apiSession, request } from "./api";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { toast } from "./components/ui/sonner";
@@ -17,6 +17,7 @@ export function useSignalRead<T>(
   url: string | null,
   pollMs: number | ((data: T | undefined) => number | false) = 0,
   read: (url: string, options: RequestInit) => Promise<T> = request<T>,
+  refetchOnWindowFocus?: (query: Query<T | null>) => boolean,
 ) {
   const active = useContext(SignalActivity);
   const scope = useContext(SignalScope);
@@ -35,6 +36,7 @@ export function useSignalRead<T>(
     enabled: !!url && active,
     staleTime: 15_000,
     retry: false,
+    ...(refetchOnWindowFocus && { refetchOnWindowFocus }),
     refetchInterval: pollMs && active
       ? q => {
           if (typeof document !== "undefined" && document.hidden) return false;
@@ -86,14 +88,20 @@ export function useSignalRead<T>(
   return { data, error, refused, loading: !!url && !data && !error, refresh, refreshAfter };
 }
 
-export function useWindowedSignalRead<T>(url: string | null, hours?: number) {
+type WindowedResult<T> = { result: T; url: string; window?: ReturnType<typeof signalWindow> };
+
+export function useWindowedSignalRead<T>(
+  url: string | null,
+  hours?: number,
+  refetchOnWindowFocus?: (query: Query<WindowedResult<T> | null>) => boolean,
+) {
   const key = url && hours != null ? `${url}#${hours}` : url;
-  return useSignalRead(key, 0, async (_, options) => {
+  return useSignalRead<WindowedResult<T>>(key, 0, async (_, options) => {
     const window = hours == null ? undefined : signalWindow(hours);
     const separator = url!.includes("?") ? "&" : "?";
     const readUrl = window ? `${url}${separator}${new URLSearchParams(window)}` : url!;
     return { result: await request<T>(readUrl, options), url: readUrl, window };
-  });
+  }, refetchOnWindowFocus);
 }
 
 type Collection = "items" | "spans";
@@ -101,12 +109,16 @@ type Page<T> = Partial<Record<Collection, T[]>> & { next_cursor?: string | null 
 
 export function useSignalPages<T>(url: string | null, collection: Collection = "items", hours?: number) {
   const active = useContext(SignalActivity);
-  const first = useWindowedSignalRead<Page<T>>(url, hours);
-  const snapshot = first.data;
-  const page = snapshot?.result ?? null;
-  const [more, setMore] = useState<{ first: typeof snapshot; items: T[]; cursor: string | null; error: string; refused: boolean } | null>(null);
+  const [more, setMore] = useState<{
+    first: WindowedResult<Page<T>>; items: T[]; cursor: string | null; error: string; refused: boolean;
+  } | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const pending = useRef<AbortController | null>(null);
+  const first = useWindowedSignalRead<Page<T>>(url, hours, query => {
+    return !more || more.first !== query.state.data || more.refused || (!more.items.length && !pending.current);
+  });
+  const snapshot = first.data;
+  const page = snapshot?.result ?? null;
   const current = more?.first === snapshot ? more : null;
   const items = [...(page?.[collection] ?? []), ...(current?.items ?? [])];
   const cursor = current ? current.cursor : page?.next_cursor;
@@ -118,7 +130,7 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
 
   async function next() {
     const pageUrl = snapshot?.url;
-    if (!active || !pageUrl || !page || !cursor || pending.current) return;
+    if (!active || !snapshot || !pageUrl || !page || !cursor || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setLoadingMore(true);

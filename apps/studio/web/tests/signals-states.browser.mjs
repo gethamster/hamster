@@ -165,6 +165,16 @@ async function keepPagedErrorOpen(width) {
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
     assert.equal(reads, initialReads, "An idle view does not reload the first page");
     assert.equal(await detail.isVisible(), true, "An open detail from page two stays open");
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      window.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    await capture(page, "paged-error-focus");
+    assert.equal(reads, initialReads, "Returning to the tab keeps the loaded pages");
+    assert.equal(await detail.isVisible(), true, "The error detail survives a focus change");
   } finally { await page.close(); }
 }
 
@@ -192,6 +202,14 @@ async function errorRetry(width) {
     assert.equal(reads, initialReads + 1, "Retry reloads the Error list even when the list pane is hidden");
     assert.equal(await retry.count(), 0, "A successful read without the row is not a read failure");
     await capture(page, "error-missing");
+    const showList = detail.getByRole("button", { name: "Show list", exact: true });
+    if (width === 1280) {
+      assert.equal(await showList.count(), 0, "The desktop list is already visible");
+    } else {
+      await showList.click();
+      await page.getByRole("heading", { name: "Signals", exact: true }).waitFor();
+      assert.equal(await detail.isVisible(), false, "Show list returns to Errors without changing filters");
+    }
   } finally { await page.close(); }
 }
 

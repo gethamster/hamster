@@ -281,7 +281,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
             onCreateAlert={input => { setAlertDraft(input); navigate("alerts"); }} />
           : configured && view === "errors" && route.signal ? <UnavailableDetail close={close}
             loading={errors.loading || filtering} message={errors.error || undefined} retry={errors.refresh}
-            empty={errors.data ? "This error isn’t in the loaded results." : undefined} />
+            empty={errors.data ? "This error isn’t in the loaded results." : undefined} showList={stacked} />
           : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={windowForDetail} hours={fixedWindow ? undefined : hours}
             service={route.service ?? serviceQuery.trim()} initialFilters={route} onClose={close} onInvestigate={input => void investigate(input)} />
             : configured && record ? <RecordDetail key={`${route.view}:${route.signal}`} base={base} project={project} route={route} item={selectedIncident} close={close}
@@ -291,12 +291,13 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   </ReorderablePanels>;
 }
 
-function UnavailableDetail({ message, close, loading = false, retry = () => {}, empty }: {
-  message?: string; close: () => void; loading?: boolean; retry?: () => void; empty?: string;
+function UnavailableDetail({ message, close, loading = false, retry = () => {}, empty, showList }: {
+  message?: string; close: () => void; loading?: boolean; retry?: () => void; empty?: string; showList?: boolean;
 }) {
   return <>
     <div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close signal" onClick={close}><X size={16} /></Button></div>
-    <SignalResults loading={loading} error={message ?? ""} refresh={retry} empty={empty} />
+    <SignalResults loading={loading} error={message ?? ""} refresh={retry} empty={empty}
+      emptyAction={showList ? { label: "Show list", onClick: close } : undefined} />
   </>;
 }
 
