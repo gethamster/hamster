@@ -165,15 +165,9 @@ pub(super) async fn close_incident_form(
     if !crate::chat::unfurl::incident_can_close(&inc) {
         return Ok(notice("This incident is already closed."));
     }
-    let title = inc
-        .get("title")
-        .or_else(|| inc.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Incident");
+    let title = crate::chat::unfurl::incident_card_title(&inc);
     let blocks = vec![
-        section(&format!("Incident · {}", cut(title, 180))),
+        section(&format!("Incident · {}", cut(&title, 180))),
         input(
             "Reason",
             json!({

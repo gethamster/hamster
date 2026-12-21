@@ -445,6 +445,23 @@ async fn home_review_retry(
     Ok(())
 }
 
+#[cfg(test)]
+pub(in crate::chat) async fn load_incident_close_fixture(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    raw: &Value,
+) -> AppResult<Value> {
+    load(
+        state,
+        install,
+        user,
+        super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID,
+        raw,
+    )
+    .await
+}
+
 async fn load(
     state: &AppState,
     install: &Install,
