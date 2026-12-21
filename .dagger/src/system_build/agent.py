@@ -15,8 +15,19 @@ def output(source, source_inputs, source_identity, platform, variables, artifact
     required = {'EXECUTION_PROFILE', 'SANDBOX_BACKEND', 'MODEL_PROVIDER', 'MODEL_ID', 'CONTEXT_WINDOW_TOKENS'}
     if set(values) != required:
         raise ValueError('Explicit Agent execution settings are required')
-    container = (dag.container(platform=dagger.Platform(platform)).from_(BUILD)
-                 .with_exec(['sh', '-ec', 'apt-get update && apt-get install -y --no-install-recommends python3 libssl-dev pkg-config clang cmake && rm -rf /var/lib/apt/lists/*'])
+    # Cargo, build scripts and proc macros always run on the x86 worker. Only the
+    # packaged executable runs under the target runner, including the session probe.
+    arm = platform == 'linux/arm64'
+    packages = 'python3 libssl-dev pkg-config clang cmake'
+    if arm:
+        packages += ' g++-aarch64-linux-gnu libssl-dev:arm64 qemu-user'
+    setup = ('dpkg --add-architecture arm64 && ' if arm else '') + (
+        'apt-get update && apt-get install -y --no-install-recommends ' + packages
+        + ' && rm -rf /var/lib/apt/lists/*')
+    if arm:
+        setup += ' && rustup target add aarch64-unknown-linux-gnu'
+    container = (dag.container(platform=dagger.Platform('linux/amd64')).from_(BUILD)
+                 .with_exec(['sh', '-ec', setup])
                  # Agent projects build concurrently on one engine. Cargo's download lock lives in
                  # CARGO_HOME, so the whole home is the shared volume, not only registry/ and git/.
                  .with_mounted_cache('/cargo-home', dag.cache_volume('system-agent-cargo-home'))
@@ -31,10 +42,8 @@ def output(source, source_inputs, source_identity, platform, variables, artifact
         # package is built as before.
         container = container.with_directory('/artifacts', artifact_inputs)
         command += ['--artifact-inputs', '/artifacts']
-    if platform == 'linux/arm64':
-        # GCC crashes under the managed worker's ARM emulator. The packaging
-        # subprocesses preserve PATH while intentionally clearing compiler env.
-        container = container.with_exec(['ln', '-s', '/usr/bin/clang', '/usr/local/bin/cc'])
+    if arm:
+        command += ['--target', 'aarch64-unknown-linux-gnu']
     for name, value in values.items():
         container = container.with_env_variable(name, value)
     # managed-agent.py builds from a fresh clone of the admitted commit, so its source is
@@ -74,7 +83,7 @@ def sandbox_bundle(source, source_inputs, source_identity, variables, artifact_i
             .with_new_file('/expected-model.env', model)
             .with_exec(['sh', '-ec', 'mkdir /probe && tar -xzf /bundle/agent.tar.gz -C /probe bin/system-agent model.env '
                         '&& cmp /expected-model.env /probe/model.env '
-                        '&& reply=$(/probe/bin/system-agent check-p384-session) '
+                        '&& reply=$(qemu-aarch64 /probe/bin/system-agent check-p384-session) '
                         '&& test "$reply" = "P-384 Studio session verified" && echo "$reply"'])
             .directory('/bundle'))
 
