@@ -633,6 +633,11 @@ pub(crate) fn thread_document(origin: &str, thread_id: &str, doc_id: &str) -> St
     format!("{origin}/threads/{thread_id}?doc={doc_id}")
 }
 
+/// `{origin}/#signals&view=incidents&project=…`: a project's Signals incidents.
+pub(crate) fn signals_incidents(origin: &str, project: Uuid) -> String {
+    format!("{origin}/#signals&view=incidents&project={project}")
+}
+
 /// `{origin}/#signals&view=issues&signal=…&project=…`: one Signals issue's page.
 pub(crate) fn signals_issue(origin: &str, project: Uuid, id: &str) -> String {
     format!("{origin}/#signals&view=issues&signal={id}&project={project}")
