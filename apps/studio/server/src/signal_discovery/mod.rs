@@ -24,7 +24,6 @@ use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
-pub(crate) use worker::incident_title;
 pub(crate) use handoff::CLIENT as HANDOFF_CLIENT;
 pub use worker::start;
 

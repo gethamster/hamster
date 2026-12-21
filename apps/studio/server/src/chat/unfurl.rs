@@ -1680,30 +1680,7 @@ async fn unfurl_incident(
         }
     };
 
-    let title = inc
-        .get("title")
-        .or_else(|| inc.get("summary"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            let service = inc
-                .get("service")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Service");
-            let detail = inc
-                .pointer("/evidence/product/route")
-                .or_else(|| inc.pointer("/evidence/name"))
-                .or_else(|| inc.get("kind"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("incident");
-            format!("{service}: {detail}")
-        });
+    let title = incident_card_title(&inc);
 
     let status = inc
         .get("status")
@@ -2053,30 +2030,23 @@ fn open_in_hamster_action(canonical_url: &str) -> Value {
     })
 }
 
-pub(super) fn incident_headline(incident: &Value) -> String {
-    if let Some(title) = incident["title"].as_str().or(incident["summary"].as_str())
-        .map(str::trim).filter(|title| !title.is_empty())
-    {
+pub(super) fn incident_card_title(incident: &Value) -> String {
+    let text = |path| {
+        incident
+            .pointer(path)?
+            .as_str()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    };
+    if let Some(title) = text("/title").or_else(|| text("/summary")) {
         return title.to_owned();
     }
-    let evidence = &incident["evidence"];
-    let product = &evidence["product"];
-    if product.is_object() {
-        let route = product["route"].as_str().filter(|route| !route.is_empty());
-        let target = route.or_else(|| {
-            product["errors"].as_array()?.iter().find_map(|error| {
-                error["error_type"].as_str().filter(|name| !name.is_empty())
-            })
-        });
-        let service = incident["service"].as_str().filter(|name| !name.is_empty());
-        let headline = [service, target].into_iter().flatten().collect::<Vec<_>>().join(": ");
-        if !headline.is_empty() {
-            return headline;
-        }
-    } else if let Some(name) = evidence["name"].as_str().filter(|name| !name.is_empty()) {
-        return name.to_owned();
-    }
-    crate::signal_discovery::incident_title(incident["service"].as_str())
+    let service = text("/service").unwrap_or("Service");
+    let detail = text("/evidence/product/route")
+        .or_else(|| text("/evidence/name"))
+        .or_else(|| text("/kind"))
+        .unwrap_or("incident");
+    format!("{service}: {detail}")
 }
 
 fn default_flexpane_actions(canonical_url: &str) -> Value {
@@ -4018,7 +3988,7 @@ async fn flexpane_incident(
             Err(_) => return Ok(None),
         };
 
-    let title = incident_headline(&inc);
+    let title = incident_card_title(&inc);
     let status = inc
         .get("status")
         .and_then(Value::as_str)
@@ -4300,11 +4270,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slack_incident_headlines_use_the_product_route_or_thread_title() {
-        let product = json!({"service":"checkout", "evidence":{"product":{"route":"POST /buy"}}});
-        assert_eq!(incident_headline(&product), "checkout: POST /buy");
-        let inferred = json!({"service":"broker", "kind":"inference.failed"});
-        assert_eq!(incident_headline(&inferred), "Investigate broker incident");
+    fn slack_incident_titles_share_the_card_fallbacks() {
+        for (incident, expected) in [
+            (
+                json!({"title":" Explicit ","summary":"Summary"}),
+                "Explicit",
+            ),
+            (json!({"title":"   ","summary":" Summary "}), "Summary"),
+            (
+                json!({"summary":"  ","service":" checkout ","evidence":{"product":{"route":" POST /buy "}}}),
+                "checkout: POST /buy",
+            ),
+            (
+                json!({"service":"  ","evidence":{"product":{"route":" "},"name":" checkout.failures "}}),
+                "Service: checkout.failures",
+            ),
+            (
+                json!({"service":" broker ","kind":" inference.failed "}),
+                "broker: inference.failed",
+            ),
+            (json!({"service":" ","kind":" "}), "Service: incident"),
+        ] {
+            assert_eq!(incident_card_title(&incident), expected);
+        }
     }
 
     #[test]
@@ -8535,7 +8523,7 @@ mod tests {
                                 "tenant_id": "workspace",
                                 "project_id": p,
                                 "scope": "product",
-                                "title": "API latency spike",
+                                "evidence": {"product": {"route": "GET /checkout"}},
                                 "status": st,
                                 "severity": "high",
                                 "service": "api",
@@ -9256,6 +9244,20 @@ mod tests {
                         flexpane_incident(&state, org, owner, origin, project, incident_id)
                             .await?
                             .expect("owner incident flexpane");
+                    assert_eq!(
+                        owner_inc["entity_payload"]["attributes"]["title"]["text"],
+                        "api: GET /checkout"
+                    );
+                    let dialog = super::super::slack::views::load_incident_close_fixture(
+                        &state,
+                        &install,
+                        "U_OWNER",
+                        &json!({
+                            "team": {"id": "T_ACT"},
+                            "actions": [{"value": format!("{project}:{incident_id}")}]
+                        }),
+                    ).await?;
+                    assert_eq!(dialog["blocks"][0]["text"]["text"], "Incident · api: GET /checkout");
                     let inc_primary = owner_inc["entity_payload"]["actions"]["primary_actions"]
                         .as_array()
                         .unwrap();
