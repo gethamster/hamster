@@ -402,7 +402,7 @@ fn copy_for(facts: &GuideFacts) -> Copy {
     if !facts.audience_can_read {
         return Copy::single(
             format!(
-                "Hamster takes standard OpenTelemetry (OTLP); you need no special library. Adding an application needs a project admin: {telemetry}."
+                "Use a standard OpenTelemetry (OTLP) exporter. No Hamster library is needed. Adding an application needs a project admin: {telemetry}."
             ),
             "Adding an application needs a project admin.",
         );
@@ -454,7 +454,7 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     let (summary, first_step) = match facts.state {
         SetupState::WaitingFirstBatch => (
             format!(
-                "{} has an application waiting for its first telemetry batch. Hamster takes standard OpenTelemetry (OTLP); you need no special library.",
+                "{} has an application waiting for its first telemetry batch. Use a standard OpenTelemetry (OTLP) exporter. No Hamster library is needed.",
                 facts.project_name
             ),
             format!(
@@ -463,14 +463,14 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         ),
         SetupState::Sending => (
             format!(
-                "{} is sending telemetry. Hamster takes standard OpenTelemetry (OTLP); you need no special library.",
+                "{} is sending telemetry. Use a standard OpenTelemetry (OTLP) exporter. No Hamster library is needed.",
                 facts.project_name
             ),
             format!("See last received on {telemetry}."),
         ),
         _ => (
             format!(
-                "{} has no application sending telemetry yet. Hamster takes standard OpenTelemetry (OTLP); you need no special library.",
+                "{} has no application sending telemetry yet. Use a standard OpenTelemetry (OTLP) exporter. No Hamster library is needed.",
                 facts.project_name
             ),
             if facts.can_add {
@@ -483,7 +483,7 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         ),
     };
     let env_step = format!(
-        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}",
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}\nAfter deploying, make one request, reload Telemetry for Last received, then find the service or trace ID in Traces.",
         facts.grpc_endpoint
     );
     let incident_step = format!(
@@ -681,7 +681,8 @@ mod tests {
         let answer = guide["answer"].as_str().unwrap();
         assert!(answer.contains("Foundry has no application sending telemetry yet"));
         assert!(answer.contains("standard OpenTelemetry (OTLP)"));
-        assert!(answer.contains("you need no special library"));
+        assert!(answer.contains("No Hamster library is needed"));
+        assert!(answer.contains("After deploying, make one request, reload Telemetry for Last received, then find the service or trace ID in Traces."));
         assert!(answer.contains(&format!(
             "Add an application in [Settings → Telemetry]({LINK})"
         )));

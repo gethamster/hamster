@@ -1,5 +1,7 @@
 # Setup: connect a local session to your Hamster instance
 
+To connect an app’s OpenTelemetry, read `signals` for setup and `settings/project/telemetry` for the project’s settings.
+
 Ask the developer for their instance name first. The address is
 `https://<instance>.tryhamster.dev/mcp`; a self-hosted instance gives its own. Name the
 MCP server after the instance (the account MCP's connect steps use
