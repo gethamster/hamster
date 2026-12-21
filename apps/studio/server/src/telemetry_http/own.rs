@@ -46,6 +46,9 @@ pub(super) fn config(
     get: impl Fn(&str) -> Option<String>,
     read_token_file: impl FnOnce(&str) -> anyhow::Result<String>,
 ) -> anyhow::Result<Option<Config>> {
+    // As on main, a named token file means the platform path even when empty (export then
+    // fails to start), so a blank value never turns on the standard path.
+    let token_file = get("SYSTEM_TELEMETRY_TOKEN_FILE");
     let get = |name: &str| get(name).filter(|value| !value.trim().is_empty());
     let Some(origin) = get("OTEL_EXPORTER_OTLP_ENDPOINT") else {
         return Ok(None);
@@ -64,7 +67,7 @@ pub(super) fn config(
     // A platform producer environment names its token file (and, written by
     // configure-telemetry.py, repeats the same token in the header): request spans as
     // `studio`, exactly as before.
-    if let Some(path) = get("SYSTEM_TELEMETRY_TOKEN_FILE") {
+    if let Some(path) = token_file {
         return Ok(Some(Config {
             origin,
             token: read_token_file(&path)?,
@@ -389,6 +392,17 @@ mod tests {
             (file.token.as_str(), file.service.as_str(), file.standard),
             ("file-token", "studio", false)
         );
+        // An empty token file value still means the platform path, whose read then fails.
+        let empty = config(
+            |name| match name {
+                "OTEL_EXPORTER_OTLP_ENDPOINT" => Some("http://127.0.0.1:1/otlp".into()),
+                "OTEL_EXPORTER_OTLP_HEADERS" => Some(headers.clone()),
+                "SYSTEM_TELEMETRY_TOKEN_FILE" => Some(String::new()),
+                _ => None,
+            },
+            read_token_file,
+        );
+        assert!(empty.is_err());
     }
 
     #[test]

@@ -85,7 +85,8 @@ pub fn client_from_env() -> Result<reqwest::Client, Error> {
 /// The bearer token in an `OTEL_EXPORTER_OTLP_HEADERS` value
 /// (`Authorization=Bearer%20<token>`, comma-separated `key=value` pairs, values
 /// percent-encoded), without its `Bearer ` prefix. `None` when no usable `Authorization`
-/// pair is present.
+/// pair is present, or the token is not visible ASCII. Other pairs are dropped: Signals
+/// needs only the bearer token.
 pub fn authorization(headers: &str) -> Option<String> {
     let value = headers.split(',').find_map(|pair| {
         let (key, value) = pair.split_once('=')?;
@@ -99,7 +100,7 @@ pub fn authorization(headers: &str) -> Option<String> {
         _ if value.eq_ignore_ascii_case("bearer") => "",
         _ => value,
     };
-    (!token.is_empty() && !token.bytes().any(|b| b.is_ascii_control() || b == b' '))
+    (!token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
         .then(|| token.to_owned())
 }
 
@@ -309,6 +310,7 @@ mod tests {
             "Authorization=",
             "Authorization=Bearer%20",
             "Authorization=%zz",
+            "Authorization=Bearer%20t%C3%A9st",
         ] {
             assert_eq!(authorization(headers), None, "{headers}");
         }
