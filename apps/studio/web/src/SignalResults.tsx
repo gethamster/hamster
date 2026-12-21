@@ -5,17 +5,18 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { Button } from "./components/ui/button";
 import { TableTitle, TableTitleText } from "./components/ui/table";
 
-export function SignalResults({ loading, error, refresh, empty, children }: {
+export function SignalResults({ loading, error, refresh, empty, emptyAction, children }: {
   loading: boolean;
   error: string;
   refresh: () => void;
   empty?: string;
+  emptyAction?: { label: string; onClick: () => void };
   children?: ReactNode;
 }) {
   return <div className="signals-results" aria-busy={loading}>
     {error && <EmptyList role="alert" message={error} action={{ label: "Retry", onClick: refresh }} />}
     {loading && <LoadingPulse label="Loading…" />}
-    {empty && !loading && !error && <EmptyList message={empty} />}
+    {empty && !loading && !error && <EmptyList message={empty} action={emptyAction} />}
     {children}
   </div>;
 }
