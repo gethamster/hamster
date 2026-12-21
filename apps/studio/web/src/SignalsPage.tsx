@@ -212,7 +212,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const unconfigured = !project ? "Select a project to view Signals."
     : !accessible ? "This project is unavailable." : !configured ? "Telemetry isn’t configured for this project." : "";
   const list = view === "traces" ? traces : view === "metrics" ? metrics : view === "errors" ? errors : incidents;
-  const empty = unconfigured || (view === "traces" && traces.data && !traceItems.length ? "No matching traces."
+  const empty = unconfigured || (view === "traces" && traces.data && !traces.hasMore && !traceItems.length ? "No matching traces."
     : view === "metrics" && metrics.data && !metrics.items.length ? "No matching metrics."
       : view === "incidents" && incidents.data && !visibleIncidents.length ? "No matching incidents."
         : view === "errors" && errors.data && !visibleErrors.length ? "No matching errors." : undefined);
