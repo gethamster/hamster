@@ -81,7 +81,15 @@ pub(crate) async fn setup_guide(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Value> {
-    setup_guide_with(state, actor, audience, org, project, KnownCredentials::Fetch).await
+    setup_guide_with(
+        state,
+        actor,
+        audience,
+        org,
+        project,
+        KnownCredentials::Fetch,
+    )
+    .await
 }
 
 /// [`setup_guide`] with credentials the caller already read.
@@ -628,14 +636,28 @@ mod tests {
                     lines[0],
                     "OTEL_EXPORTER_OTLP_ENDPOINT=https://foundry.tryhamster.com/otlp"
                 );
-                assert!(lines.iter().any(|line| line.as_str().unwrap().contains("<your token>")));
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.as_str().unwrap().contains("<your token>"))
+                );
                 assert_eq!(guide["offerThread"], true);
-                assert!(guide["threadBrief"].as_str().unwrap().contains("gethamster/foundry"));
+                assert!(
+                    guide["threadBrief"]
+                        .as_str()
+                        .unwrap()
+                        .contains("gethamster/foundry")
+                );
                 let mut no_offer = facts(state, can_add, true);
                 no_offer.offer_thread = false;
                 let guide = receipt(&no_offer);
                 assert!(guide["threadBrief"].is_null());
-                assert!(!guide["answer"].as_str().unwrap().contains("Want me to open a thread"));
+                assert!(
+                    !guide["answer"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Want me to open a thread")
+                );
             }
         }
     }
@@ -647,13 +669,17 @@ mod tests {
         assert!(answer.contains("Foundry has no application sending telemetry yet"));
         assert!(answer.contains("standard OpenTelemetry (OTLP)"));
         assert!(answer.contains("you need no special library"));
-        assert!(answer.contains(&format!("Add an application in [Settings → Telemetry]({LINK})")));
+        assert!(answer.contains(&format!(
+            "Add an application in [Settings → Telemetry]({LINK})"
+        )));
         assert!(answer.contains("Do not paste it here"));
         assert!(answer.contains("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>"));
         assert!(answer.contains("[Signals](https://foundry.tryhamster.com/#signals&view=incidents&project=00000000-0000-0000-0000-000000000001)"));
-        assert!(answer.contains(
-            "Want me to open a thread that adds OpenTelemetry to `gethamster/foundry`?"
-        ));
+        assert!(
+            answer.contains(
+                "Want me to open a thread that adds OpenTelemetry to `gethamster/foundry`?"
+            )
+        );
         assert!(!answer.to_ascii_lowercase().contains("sdk"));
     }
 

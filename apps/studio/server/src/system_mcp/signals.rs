@@ -345,7 +345,10 @@ async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value> {
     };
     let credentials: Vec<Value>;
     let (receipt, known) = match fetched {
-        None => (setup_receipt(origin, project, None), KnownCredentials::Fetch),
+        None => (
+            setup_receipt(origin, project, None),
+            KnownCredentials::Fetch,
+        ),
         Some(Ok((observed, read))) => {
             credentials = read;
             (
@@ -354,7 +357,11 @@ async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value> {
             )
         }
         Some(Err(AppError::Unavailable(_) | AppError::Internal(_))) => (
-            setup_receipt(origin, project, Some((json!({"items": [], "scopes": []}), vec![]))),
+            setup_receipt(
+                origin,
+                project,
+                Some((json!({"items": [], "scopes": []}), vec![])),
+            ),
             KnownCredentials::Unreachable,
         ),
         Some(Err(error)) => return Err(error),
@@ -478,11 +485,25 @@ mod tests {
                 assert_eq!(merged["state"], state.as_str());
                 assert_eq!(merged["nextStep"]["studioUrl"], link);
                 let action = merged["nextStep"]["action"].as_str().unwrap();
-                assert!(action.contains(&format!("]({link})")), "{state:?}: {action}");
-                for key in ["answer", "steps", "permissionNote", "envLines", "threadBrief"] {
+                assert!(
+                    action.contains(&format!("]({link})")),
+                    "{state:?}: {action}"
+                );
+                for key in [
+                    "answer",
+                    "steps",
+                    "permissionNote",
+                    "envLines",
+                    "threadBrief",
+                ] {
                     assert_eq!(merged[key], guide[key], "{state:?} {key}");
                 }
-                assert!(merged["answer"].as_str().unwrap().contains(&format!("]({link})")));
+                assert!(
+                    merged["answer"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("]({link})"))
+                );
                 assert!(!crate::telemetry::contains_token_key(&merged));
                 if state == SetupState::NoApplication && !can_add {
                     assert!(action.contains("Maya Lee can do it here"), "{action}");

@@ -108,7 +108,9 @@ pub async fn execute(
                 .into(),
         )
     })?;
-    if let (Topic::Telemetry, Some(project)) = (parse_topic(input.topic.as_deref()).0, context.project_id) {
+    if let (Topic::Telemetry, Some(project)) =
+        (parse_topic(input.topic.as_deref()).0, context.project_id)
+    {
         return telemetry_help(state, context, project).await;
     }
     let can_manage_org = state
@@ -961,7 +963,12 @@ mod tests {
             MemberPermissions::default(),
         )
         .unwrap();
-        assert!(overview["note"].as_str().unwrap().contains("Open a project"));
+        assert!(
+            overview["note"]
+                .as_str()
+                .unwrap()
+                .contains("Open a project")
+        );
         assert_eq!(overview["topic"], "telemetry");
         assert!(
             overview["availableTopics"]
