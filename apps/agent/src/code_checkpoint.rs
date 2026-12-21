@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -33,6 +35,11 @@ const SNAPSHOT_REF: &str = "refs/system/checkpoint";
 const RESTORE_REFS: &str = "refs/system/restore";
 const MARKER: &str = "system-code-checkpoint";
 const MAX_REPOSITORIES: usize = 32;
+pub(crate) const MAX_SCOPE_STORE_BYTES: usize = 1024 * 1024;
+const MAX_SCOPE_METADATA_BYTES: usize = 1024;
+const SCOPE_TRAILER: &[u8; 8] = b"SYSSCOP1";
+const SCOPE_PIN_FILE: &str = "checkpoint-scope.json";
+const BOOT_CHECKPOINT: &str = "/sandbox/.system-minion/current/code";
 
 #[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -98,8 +105,13 @@ pub(crate) async fn restore_retained(
         !crate::coding::Supervisor::in_sandbox()?.any_running()?,
         "A coding session started; retained code was not restored"
     );
-    let mut report =
-        tokio::task::spawn_blocking(move || restore(placed.path(), Path::new(SANDBOX))).await?;
+    let same_thread = crate::minion::binding()?
+        .and_then(|binding| binding.thread_id)
+        .is_some_and(|thread| metadata["sourceThreadId"] == thread.to_string());
+    let mut report = tokio::task::spawn_blocking(move || {
+        restore_checkpoint(placed.path(), Path::new(SANDBOX), same_thread)
+    })
+    .await?;
     report["sourceThreadId"] = metadata["sourceThreadId"].clone();
     std::fs::create_dir_all(
         Path::new(REPORT)
@@ -147,11 +159,94 @@ struct Entry {
     length: usize,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Store {
+    name: String,
+    sha256: String,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
     version: u32,
     repositories: Vec<Entry>,
+}
+
+fn valid_store(name: &str) -> bool {
+    name.strip_prefix("scope-")
+        .and_then(|n| n.strip_suffix(".db"))
+        .is_some_and(|pin| pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+pub(crate) fn remember_scope(root: &Path, name: &str, digest: &str) -> anyhow::Result<()> {
+    ensure!(
+        std::fs::symlink_metadata(root)?.is_dir(),
+        "Not the scope store directory"
+    );
+    let mut staged = tempfile::NamedTempFile::new_in(root)?;
+    serde_json::to_writer(
+        &mut staged,
+        &Store {
+            name: name.into(),
+            sha256: digest.into(),
+        },
+    )?;
+    staged.persist(root.join(SCOPE_PIN_FILE))?;
+    Ok(())
+}
+
+fn read_regular(path: &Path, limit: usize) -> anyhow::Result<Vec<u8>> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    ensure!(
+        metadata.is_file() && metadata.len() <= limit as u64,
+        "Not a bounded regular file"
+    );
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    ensure!(file.metadata()?.is_file(), "Not a regular file");
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "File exceeds its size limit");
+    Ok(bytes)
+}
+
+pub(crate) fn read_scope_store(root: &Path, name: &str, limit: usize) -> anyhow::Result<Vec<u8>> {
+    ensure!(valid_store(name), "Unsafe scope store name");
+    ensure!(
+        std::fs::symlink_metadata(root)?.is_dir(),
+        "Not the scope store directory"
+    );
+    read_regular(&root.join(name), limit)
+}
+
+fn frozen_store(root: &Path) -> anyhow::Result<Option<(Store, Vec<u8>)>> {
+    let root = root.join(".coding");
+    match std::fs::symlink_metadata(&root) {
+        Ok(metadata) => ensure!(metadata.is_dir(), "Not the scope store directory"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    }
+    let marker = match read_regular(&root.join(SCOPE_PIN_FILE), MAX_SCOPE_METADATA_BYTES) {
+        Ok(marker) => marker,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let store: Store = serde_json::from_slice(&marker)?;
+    let bytes = read_scope_store(&root, &store.name, MAX_SCOPE_STORE_BYTES)?;
+    ensure!(
+        sha256(&bytes) == store.sha256,
+        "Scope store no longer matches its saved digest"
+    );
+    Ok(Some((store, bytes)))
 }
 
 /// A captured checkpoint ready for upload.
@@ -161,6 +256,7 @@ pub struct Archive {
     pub digest: String,
     /// sha256 of the repository states: unchanged work yields the same value.
     pub state_digest: String,
+    store_digest: Option<String>,
     pub repositories: Vec<RepositoryState>,
 }
 
@@ -362,15 +458,28 @@ pub fn capture(root: &Path) -> anyhow::Result<Option<Archive>> {
     }
     let repositories: Vec<RepositoryState> = entries.iter().map(|e| e.state.clone()).collect();
     let state_digest = sha256(&serde_json::to_vec(&repositories)?);
-    let manifest = serde_json::to_vec(&Manifest {
+    let manifest = Manifest {
         version: 1,
         repositories: entries,
-    })?;
-    let mut bytes = Vec::with_capacity(12 + manifest.len() + bundles.len());
-    bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&u32::try_from(manifest.len())?.to_be_bytes());
-    bytes.extend_from_slice(&manifest);
-    bytes.extend_from_slice(&bundles);
+    };
+    let mut bytes = encode(&manifest, &bundles)?;
+    let store = match frozen_store(root) {
+        Ok(store) => store,
+        Err(error) => {
+            tracing::warn!(%error, "Skipping the saved scope store");
+            None
+        }
+    };
+    let mut store_digest = None;
+    if let Some((store, data)) = store {
+        let extension = encode_store(&store, &data)?;
+        if bytes.len() + extension.len() <= MAX_BYTES {
+            store_digest = Some(sha256(&extension));
+            bytes.extend_from_slice(&extension);
+        } else {
+            tracing::warn!(name = %store.name, "Scope store does not fit in the checkpoint");
+        }
+    }
     ensure!(
         bytes.len() <= MAX_BYTES,
         "The code checkpoint is {} MiB, over the {} MiB limit; commit and push the work so it survives on the remote, and keep large generated files out of the repository or in .gitignore",
@@ -380,12 +489,23 @@ pub fn capture(root: &Path) -> anyhow::Result<Option<Archive>> {
     Ok(Some(Archive {
         digest: sha256(&bytes),
         state_digest,
+        store_digest,
         repositories,
         bytes,
     }))
 }
 
-fn parse(bytes: &[u8]) -> anyhow::Result<(Manifest, &[u8])> {
+fn encode(manifest: &Manifest, bundles: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let manifest = serde_json::to_vec(manifest)?;
+    let mut bytes = Vec::with_capacity(12 + manifest.len() + bundles.len());
+    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(&u32::try_from(manifest.len())?.to_be_bytes());
+    bytes.extend_from_slice(&manifest);
+    bytes.extend_from_slice(bundles);
+    Ok(bytes)
+}
+
+fn parse(bytes: &[u8]) -> anyhow::Result<(Manifest, &[u8], &[u8])> {
     ensure!(
         bytes.len() >= 12 && &bytes[..8] == MAGIC,
         "Not a code checkpoint"
@@ -398,46 +518,70 @@ fn parse(bytes: &[u8]) -> anyhow::Result<(Manifest, &[u8])> {
         manifest.repositories.len() <= MAX_REPOSITORIES,
         "Too many repositories in checkpoint"
     );
-    let bundles = &bytes[12 + length..];
+    let payload = &bytes[12 + length..];
+    let mut bundle_end = 0;
     for entry in &manifest.repositories {
         ensure!(valid_dir(&entry.state.dir), "Unsafe checkpoint directory");
-        ensure!(
-            entry
-                .offset
-                .checked_add(entry.length)
-                .is_some_and(|end| end <= bundles.len()),
-            "Checkpoint bundle out of range"
-        );
+        let end = entry
+            .offset
+            .checked_add(entry.length)
+            .filter(|&end| end <= payload.len())
+            .context("Checkpoint bundle out of range")?;
+        bundle_end = bundle_end.max(end);
     }
-    Ok((manifest, bundles))
+    Ok((manifest, &payload[..bundle_end], &payload[bundle_end..]))
+}
+
+fn encode_store(store: &Store, data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let metadata = serde_json::to_vec(store)?;
+    let mut extension = Vec::new();
+    extension.extend_from_slice(SCOPE_TRAILER);
+    extension.extend_from_slice(&u32::try_from(metadata.len())?.to_be_bytes());
+    extension.extend_from_slice(&metadata);
+    extension.extend_from_slice(data);
+    Ok(extension)
+}
+
+fn parse_store(extension: &[u8]) -> anyhow::Result<(Store, &[u8])> {
+    ensure!(
+        extension.len() >= 12 && &extension[..8] == SCOPE_TRAILER,
+        "Unknown scope store extension"
+    );
+    let length = u32::from_be_bytes(extension[8..12].try_into()?) as usize;
+    ensure!(
+        length <= MAX_SCOPE_METADATA_BYTES,
+        "Scope store metadata is too large"
+    );
+    let metadata = extension
+        .get(12..12 + length)
+        .context("Truncated scope store extension")?;
+    let store: Store = serde_json::from_slice(metadata)?;
+    ensure!(valid_store(&store.name), "Unsafe checkpoint store name");
+    let bytes = &extension[12 + length..];
+    ensure!(
+        bytes.len() <= MAX_SCOPE_STORE_BYTES,
+        "Checkpoint store is too large"
+    );
+    Ok((store, bytes))
 }
 
 /// Remove bundles for sources the replacement sandbox is no longer allowed to read.
 pub(crate) fn restrict(bytes: &[u8], directories: &[String]) -> anyhow::Result<Option<Vec<u8>>> {
-    let (mut manifest, bundles) = parse(bytes)?;
-    if manifest
-        .repositories
-        .iter()
-        .all(|entry| entry.state.dir == "app" || directories.contains(&entry.state.dir))
-    {
+    let (mut manifest, bundles, _) = parse(bytes)?;
+    let allowed =
+        |entry: &Entry| entry.state.dir == "app" || directories.contains(&entry.state.dir);
+    if manifest.repositories.iter().all(allowed) {
         return Ok(None);
     }
-    manifest
-        .repositories
-        .retain(|entry| entry.state.dir == "app" || directories.contains(&entry.state.dir));
-    let mut allowed = Vec::new();
+    manifest.repositories.retain(allowed);
+    let mut retained = Vec::new();
     for entry in &mut manifest.repositories {
-        let offset = allowed.len();
-        allowed.extend_from_slice(&bundles[entry.offset..entry.offset + entry.length]);
+        let offset = retained.len();
+        retained.extend_from_slice(&bundles[entry.offset..entry.offset + entry.length]);
         entry.offset = offset;
     }
-    let manifest = serde_json::to_vec(&manifest)?;
-    let mut result = Vec::with_capacity(12 + manifest.len() + allowed.len());
-    result.extend_from_slice(MAGIC);
-    result.extend_from_slice(&u32::try_from(manifest.len())?.to_be_bytes());
-    result.extend_from_slice(&manifest);
-    result.extend_from_slice(&allowed);
-    Ok(Some(result))
+    // The store holds evidence from a checkout. If any repo was excluded, do not copy it.
+    Ok(Some(encode(&manifest, &retained)?))
 }
 
 #[derive(Debug, Serialize)]
@@ -685,7 +829,8 @@ struct Placed {
 }
 
 fn read_placed(dir: &Path) -> anyhow::Result<(Placed, Vec<u8>)> {
-    let placed: Placed = serde_json::from_slice(&std::fs::read(dir.join("checkpoint.json"))?)?;
+    let placed: Placed =
+        serde_json::from_slice(&read_regular(&dir.join("checkpoint.json"), PART_BYTES)?)?;
     if let Some(error) = &placed.error {
         bail!("System could not provide the checkpoint: {error}");
     }
@@ -695,7 +840,10 @@ fn read_placed(dir: &Path) -> anyhow::Result<(Placed, Vec<u8>)> {
     );
     let mut bytes = Vec::new();
     for index in 0..placed.parts {
-        bytes.extend(std::fs::read(dir.join(format!("part-{index:04}")))?);
+        bytes.extend(read_regular(
+            &dir.join(format!("part-{index:04}")),
+            PART_BYTES,
+        )?);
         ensure!(bytes.len() <= MAX_BYTES, "Checkpoint too large");
     }
     ensure!(
@@ -708,11 +856,15 @@ fn read_placed(dir: &Path) -> anyhow::Result<(Placed, Vec<u8>)> {
 /// Restore the checkpoint the owner placed in `placed` into `root`. Always
 /// returns a report; a failure is described, never fatal to the entry.
 pub fn restore(placed: &Path, root: &Path) -> Value {
+    restore_checkpoint(placed, root, true)
+}
+
+fn restore_checkpoint(placed: &Path, root: &Path, restore_scope: bool) -> Value {
     let (receipt, bytes) = match read_placed(placed) {
         Ok(read) => read,
         Err(error) => return json!({"status":"failed","error":format!("{error:#}")}),
     };
-    let (manifest, bundles) = match parse(&bytes) {
+    let (manifest, bundles, extension) = match parse(&bytes) {
         Ok(parsed) => parsed,
         Err(error) => {
             return json!({"status":"failed","checkpointId":receipt.id,"error":format!("{error:#}")});
@@ -724,9 +876,88 @@ pub fn restore(placed: &Path, root: &Path) -> Value {
         .map(|entry| restore_one(root, &receipt.id, entry, bundles))
         .collect();
     let failed = repositories.iter().any(|r| r.status == "failed");
-    json!({"status": if failed {"partial"} else {"restored"},
+    let store =
+        (restore_scope && !extension.is_empty()).then(|| restore_extension(root, extension));
+    let partial = failed
+        || store
+            .as_ref()
+            .is_some_and(|store| store["status"] == "failed");
+    let restored = store
+        .iter()
+        .filter(|s| s["status"] == "restored")
+        .map(|s| &s["name"])
+        .collect::<Vec<_>>();
+    json!({"status": if partial {"partial"} else {"restored"},
         "checkpointId": receipt.id, "savedAt": receipt.saved_at,
-        "generation": receipt.generation, "repositories": repositories})
+        "generation": receipt.generation, "repositories": repositories,
+        "scopeStores": restored, "scopeStore": store})
+}
+
+fn restore_extension(root: &Path, extension: &[u8]) -> Value {
+    let (store, bytes) = match parse_store(extension) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("Scope store was not restored: {error:#}");
+            return json!({"status":"failed","error":error.to_string()});
+        }
+    };
+    if let Err(error) = restore_store(root, &store, bytes) {
+        eprintln!("Scope store {} was not restored: {error:#}", store.name);
+        return json!({"name":store.name,"status":"failed","error":error.to_string()});
+    }
+    json!({"name":store.name,"status":"restored"})
+}
+
+fn restore_store(root: &Path, store: &Store, bytes: &[u8]) -> anyhow::Result<()> {
+    ensure!(sha256(bytes) == store.sha256, "Scope store digest mismatch");
+    let dir = root.join(".coding");
+    std::fs::create_dir_all(&dir)?;
+    ensure!(
+        std::fs::symlink_metadata(&dir)?.is_dir(),
+        "Not the scope store directory"
+    );
+    let target = dir.join(&store.name);
+    let mut staged = tempfile::NamedTempFile::new_in(&dir)?;
+    staged.write_all(bytes)?;
+    match staged.persist_noclobber(&target) {
+        Ok(_) => {}
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(
+                read_scope_store(&dir, &store.name, MAX_SCOPE_STORE_BYTES)? == bytes,
+                "Existing scope store differs"
+            );
+        }
+        Err(error) => return Err(error.error.into()),
+    }
+    remember_scope(&dir, &store.name, &store.sha256)
+}
+
+pub(crate) fn repair_scope(root: &Path, name: &str, digest: &str) -> anyhow::Result<()> {
+    repair_scope_from(Path::new(BOOT_CHECKPOINT), root, name, digest)
+}
+
+pub(crate) fn repair_scope_from(
+    placed: &Path,
+    root: &Path,
+    name: &str,
+    digest: &str,
+) -> anyhow::Result<()> {
+    let (_, bytes) = read_placed(placed)?;
+    let (_, _, extension) = parse(&bytes)?;
+    let (store, data) = parse_store(extension)?;
+    ensure!(
+        store.name == name && store.sha256 == digest && sha256(data) == digest,
+        "Checkpoint does not match the Studio freeze receipt"
+    );
+    std::fs::create_dir_all(root)?;
+    ensure!(
+        std::fs::symlink_metadata(root)?.is_dir(),
+        "Not the scope store directory"
+    );
+    let mut staged = tempfile::NamedTempFile::new_in(root)?;
+    staged.write_all(data)?;
+    staged.persist(root.join(name))?;
+    Ok(())
 }
 
 /// `system-agent code-restore <placed-dir>`: entry-time restore into /sandbox.
@@ -742,7 +973,7 @@ pub fn main(arguments: &[String]) -> i32 {
     let repeated = report["repositories"]
         .as_array()
         .is_some_and(|r| !r.is_empty() && r.iter().all(|r| r["status"] == "already_restored"));
-    if repeated && Path::new(REPORT).is_file() {
+    if repeated && report["status"] == "restored" && Path::new(REPORT).is_file() {
         return 0;
     }
     let written = Path::new(REPORT)
@@ -761,6 +992,8 @@ pub fn main(arguments: &[String]) -> i32 {
 #[serde(rename_all = "camelCase")]
 struct Saved {
     state_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    store_digest: Option<String>,
     checkpoint_id: Value,
     #[serde(default)]
     saved_at: u64,
@@ -805,9 +1038,9 @@ pub async fn save(client: &crate::client::StudioClient, settled: bool) -> anyhow
     let Some(archive) = tokio::task::spawn_blocking(|| capture(Path::new(SANDBOX))).await?? else {
         return Ok(json!({"saved":false,"reason":"no repositories"}));
     };
-    let unchanged = last
-        .as_ref()
-        .is_some_and(|s| s.state_digest == archive.state_digest);
+    let unchanged = last.as_ref().is_some_and(|s| {
+        s.state_digest == archive.state_digest && s.store_digest == archive.store_digest
+    });
     // Unchanged work is confirmed to System at most once a minute, so the time of
     // its latest checkpoint is when this state was last captured, which is what
     // a replacement measures its capture window from.
@@ -829,6 +1062,7 @@ pub async fn save(client: &crate::client::StudioClient, settled: bool) -> anyhow
     };
     let record = Saved {
         state_digest: archive.state_digest.clone(),
+        store_digest: archive.store_digest.clone(),
         checkpoint_id: receipt["checkpointId"].clone(),
         saved_at: now(),
         digest: archive.digest.clone(),
@@ -871,4 +1105,152 @@ async fn upload(
         receipt = client.execute("team.code_checkpoint", body).await?;
     }
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod scope_checkpoint_tests {
+    use super::*;
+
+    fn name(pin: char) -> String {
+        format!("scope-{}.db", pin.to_string().repeat(64))
+    }
+
+    fn manifest(repositories: Vec<Entry>) -> Manifest {
+        Manifest {
+            version: 1,
+            repositories,
+        }
+    }
+
+    fn place(dir: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+        std::fs::write(dir.join("part-0000"), bytes)?;
+        std::fs::write(
+            dir.join("checkpoint.json"),
+            json!({"id":"c1","parts":1,"digest":sha256(bytes)}).to_string(),
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn scope_store_capture() -> anyhow::Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let root = sandbox.path().join(".coding");
+        std::fs::create_dir(&root)?;
+        let current = root.join(name('a'));
+        let stale = root.join(name('b'));
+        std::fs::write(&stale, b"stale")?;
+        assert!(frozen_store(sandbox.path())?.is_none());
+        remember_scope(&root, &name('a'), &sha256(b"current"))?;
+        std::fs::write(&current, b"current")?;
+        let (store, bytes) = frozen_store(sandbox.path())?.context("No current store")?;
+        assert_eq!(store.name, name('a'));
+        assert_eq!(bytes, b"current");
+
+        std::fs::remove_file(&current)?;
+        std::os::unix::fs::symlink(&stale, &current)?;
+        assert!(frozen_store(sandbox.path()).is_err());
+        std::fs::remove_file(&current)?;
+        std::fs::File::create(&current)?.set_len(MAX_SCOPE_STORE_BYTES as u64 + 1)?;
+        assert!(frozen_store(sandbox.path()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn checkpoint_legacy_compatibility() -> anyhow::Result<()> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct LegacyManifest {
+            version: u32,
+            repositories: Vec<Entry>,
+        }
+        let manifest = manifest(vec![Entry {
+            state: RepositoryState {
+                dir: "repos/example".into(),
+                head: Head {
+                    branch: None,
+                    commit: None,
+                },
+                snapshot: String::new(),
+                branches: Vec::new(),
+                base: None,
+            },
+            offset: 0,
+            length: 3,
+        }]);
+        let legacy = encode(&manifest, b"git")?;
+        assert!(parse(&legacy)?.2.is_empty());
+        let mut newer = legacy.clone();
+        let store = Store {
+            name: name('a'),
+            sha256: sha256(b"db"),
+        };
+        newer.extend_from_slice(&encode_store(&store, b"db")?);
+
+        let manifest_end = 12 + u32::from_be_bytes(newer[8..12].try_into()?) as usize;
+        let old: LegacyManifest = serde_json::from_slice(&newer[12..manifest_end])?;
+        assert_eq!(old.version, 1);
+
+        let entry = &old.repositories[0];
+        let payload = &newer[manifest_end..];
+        assert_eq!(&payload[entry.offset..entry.offset + entry.length], b"git");
+        assert_eq!(parse(&newer)?.1, b"git");
+        assert!(restrict(&newer, &["repos/example".into()])?.is_none());
+        let restricted = restrict(&newer, &[])?.context("Checkpoint was not restricted")?;
+        let (filtered, bundles, extension) = parse(&restricted)?;
+        assert!(filtered.repositories.is_empty() && bundles.is_empty() && extension.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn scope_store_stays_in_its_thread() -> anyhow::Result<()> {
+        let placed = tempfile::tempdir()?;
+        let sandbox = tempfile::tempdir()?;
+        let store = Store {
+            name: name('a'),
+            sha256: sha256(b"db"),
+        };
+        let mut bytes = encode(&manifest(Vec::new()), &[])?;
+        bytes.extend_from_slice(&encode_store(&store, b"db")?);
+        place(placed.path(), &bytes)?;
+
+        let report = restore_checkpoint(placed.path(), sandbox.path(), false);
+        assert_eq!(report["status"], "restored");
+        assert!(report["scopeStore"].is_null());
+        assert!(!sandbox.path().join(".coding").exists());
+        assert_eq!(
+            restore(placed.path(), sandbox.path())["scopeStore"]["status"],
+            "restored"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scope_store_restore_failures() -> anyhow::Result<()> {
+        let placed = tempfile::tempdir()?;
+        let sandbox = tempfile::tempdir()?;
+        let legacy = encode(&manifest(Vec::new()), &[])?;
+        for (name, digest, reason) in [
+            (
+                "../scope.db".into(),
+                sha256(b"db"),
+                "Unsafe checkpoint store name",
+            ),
+            (name('a'), sha256(b"old-db"), "Scope store digest mismatch"),
+        ] {
+            let mut bytes = legacy.clone();
+            bytes.extend_from_slice(&encode_store(
+                &Store {
+                    name,
+                    sha256: digest,
+                },
+                b"db",
+            )?);
+            place(placed.path(), &bytes)?;
+            let report = restore(placed.path(), sandbox.path());
+            assert_eq!(report["status"], "partial");
+            assert_eq!(report["scopeStore"]["error"], reason);
+            assert!(!sandbox.path().join(".coding").exists());
+        }
+        Ok(())
+    }
 }

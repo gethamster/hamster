@@ -1171,8 +1171,7 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
                     && let Ok(saved) = scope::receipt(&status)
                 {
                     let (root, _) = crate::coding::sandbox_dirs();
-                    scope::snapshot(&root, &status, &saved["environment"])?;
-                    return Ok(json!({"passed":true,"operationId":saved["operationId"]}));
+                    return Ok(scope::reuse_freeze_result(&root, &status, saved));
                 }
                 scope_status = Some(status);
             } else {
@@ -1256,6 +1255,7 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
             saved["environment"]["verdictStoreSha256"] == record.environment["verdictStoreSha256"],
             "The recorded freeze differs from this sandbox's snapshot"
         );
+        scope::remember_freeze(&root, &status, saved);
     }
     let mut result = serde_json::to_value(&record)?;
     result["passed"] = json!(record.passed());
