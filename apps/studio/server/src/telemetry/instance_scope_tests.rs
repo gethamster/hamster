@@ -620,3 +620,82 @@ async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_
     )
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_otlp_http_accepts_four_mib_and_preserves_retry_after() -> anyhow::Result<()> {
+    use axum::{extract::DefaultBodyLimit, http::header, routing::post};
+    use opentelemetry_proto::tonic::{
+        collector::logs::v1::ExportLogsServiceRequest,
+        common::v1::{AnyValue, any_value::Value as OtlpValue},
+        logs::v1::{LogRecord, ResourceLogs, ScopeLogs},
+    };
+    use prost::Message;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let upstream = tokio::spawn(async move {
+        let fixture = Router::new()
+            .route(
+                "/otlp/v1/logs",
+                post(|body: axum::body::Bytes| async move {
+                    let batch = ExportLogsServiceRequest::decode(body).unwrap();
+                    assert_eq!(batch.resource_logs.len(), 1);
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        [(header::RETRY_AFTER, "5")],
+                    )
+                }),
+            )
+            .layer(DefaultBodyLimit::max(4 * 1024 * 1024));
+        axum::serve(listener, fixture).await.unwrap();
+    });
+    let previous = std::env::var_os("STUDIO_SIGNALS_URL");
+    unsafe { std::env::set_var("STUDIO_SIGNALS_URL", &url) };
+    let result = studio_db::test_util::isolated("otlp_http_export", |pool| async move {
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let app = crate::router(state(pool, url, authz));
+        for (size, status) in [
+            (2500 * 1024, StatusCode::SERVICE_UNAVAILABLE),
+            (4 * 1024 * 1024, StatusCode::PAYLOAD_TOO_LARGE),
+        ] {
+            let batch = ExportLogsServiceRequest {
+                resource_logs: vec![ResourceLogs {
+                    scope_logs: vec![ScopeLogs {
+                        log_records: vec![LogRecord {
+                            body: Some(AnyValue {
+                                value: Some(OtlpValue::StringValue("x".repeat(size))),
+                            }),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            };
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::post("/otlp/v1/logs")
+                        .header(header::AUTHORIZATION, "Bearer fixture-token")
+                        .header(header::CONTENT_TYPE, "application/x-protobuf")
+                        .body(Body::from(batch.encode_to_vec()))?,
+                )
+                .await?;
+            assert_eq!(response.status(), status);
+            if status == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!(response.headers()[header::RETRY_AFTER], "5");
+            }
+        }
+        Ok(())
+    })
+    .await;
+    unsafe {
+        match previous {
+            Some(previous) => std::env::set_var("STUDIO_SIGNALS_URL", previous),
+            None => std::env::remove_var("STUDIO_SIGNALS_URL"),
+        }
+    }
+    upstream.abort();
+    result
+}
