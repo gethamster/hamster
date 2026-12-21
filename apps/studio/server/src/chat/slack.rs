@@ -2558,8 +2558,12 @@ fn card_top_blocks(card: &Value) -> Vec<Value> {
         lines.push(markdown::truncate_mrkdwn(&converted, why_cap));
     }
     if !lines.is_empty() {
-        blocks
-            .push(json!({"type": "section", "text": {"type": "mrkdwn", "text": lines.join("\n")}}));
+        let mut text = json!({"type": "mrkdwn", "text": lines.join("\n")});
+        // Slack does not turn names, channels or addresses in this card's words into links.
+        if card["verbatim"] == true {
+            text["verbatim"] = json!(true);
+        }
+        blocks.push(json!({"type": "section", "text": text}));
     }
     if let Some(source) = words("source") {
         blocks.push(json!({"type": "context", "elements": [plain(source.trim())]}));

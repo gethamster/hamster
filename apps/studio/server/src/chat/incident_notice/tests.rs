@@ -2,6 +2,8 @@ use super::*;
 use crate::agent_access::Grant;
 use crate::system_mcp::events::tests as events;
 
+mod delivery;
+
 #[test]
 fn only_product_production_incidents_count() {
     assert!(is_production("product", "production"));
@@ -15,11 +17,14 @@ fn only_product_production_incidents_count() {
 fn the_card_names_what_failed_without_messages_or_traces() {
     let http = json!({"service": "checkout", "kind": "service.http_5xx",
         "evidence": {"product": {"route": "/pay", "errors": [{"error_type": "Timeout", "trace_id": "abc123"}]}}});
-    assert_eq!(what_failed(&http), "HTTP 5xx on /pay in checkout (production)");
+    assert_eq!(
+        what_failed(&http),
+        "HTTP 5xx on `/pay` in `checkout` (production)"
+    );
     let log = json!({"service": "api", "kind": "service.error_log",
         "evidence": {"product": {"route": "worker", "errors": [{"error_type": "KeyError", "message": "secret row 42"}]}}});
     let text = what_failed(&log);
-    assert_eq!(text, "KeyError in api (production)");
+    assert_eq!(text, "`KeyError` in `api` (production)");
     assert!(!text.contains("secret"));
     let long = json!({"service": "x".repeat(300), "kind": "service.http_5xx", "evidence": {"product": {"route": "/r"}}});
     assert!(what_failed(&long).chars().count() < 140);
@@ -31,14 +36,23 @@ fn the_guide_names_exactly_the_enabled_destinations() {
     let signals = "[Signals](https://h/#signals)";
     let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let both = guide_line(&names(&["Ana", "Ben"]), Some("ops"), settings, signals);
-    assert!(both.contains("I will DM Ana and Ben and post in #ops."), "{both}");
+    assert!(
+        both.contains("I will DM Ana and Ben and post in #ops."),
+        "{both}"
+    );
     let dm = guide_line(&names(&["Ana", "Ben", "Cy"]), None, settings, signals);
     assert!(dm.contains("I will DM Ana, Ben and Cy."), "{dm}");
     assert!(!dm.contains("post in"), "{dm}");
     let channel = guide_line(&[], Some("ops"), settings, signals);
-    assert!(channel.contains("I will post in #ops.") && !channel.contains("DM"), "{channel}");
+    assert!(
+        channel.contains("I will post in #ops.") && !channel.contains("DM"),
+        "{channel}"
+    );
     let nobody = guide_line(&[], None, settings, signals);
-    assert!(nobody.contains("Nobody is told") && nobody.contains(signals), "{nobody}");
+    assert!(
+        nobody.contains("Nobody is told") && nobody.contains(signals),
+        "{nobody}"
+    );
     for line in [both, dm, channel, nobody] {
         assert!(line.contains(settings), "{line}");
         assert!(!line.contains("Today nobody is messaged"));
@@ -64,11 +78,27 @@ fn the_card_links_settings_and_opens_the_incident() {
     );
     let text = serde_json::to_string(&blocks).unwrap();
     assert!(text.contains("Open incident"), "{text}");
-    assert!(text.contains(&format!("https://h/projects/{project}/incidents/{}", facts.incident)), "{text}");
-    assert!(text.contains(&format!("<https://h/#settings/projects/{project}/telemetry|Settings → Telemetry>")), "{text}");
+    assert!(
+        text.contains(&format!(
+            "https://h/projects/{project}/incidents/{}",
+            facts.incident
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "<https://h/#settings/projects/{project}/telemetry|Settings → Telemetry>"
+        )),
+        "{text}"
+    );
     assert!(!text.contains("Chief"));
     let two = dm_detail("https://h", project, &facts, &["a".into(), "b".into()]);
-    assert!(two["card"]["title"].as_str().unwrap().starts_with("2 production incidents opened"));
+    assert!(
+        two["card"]["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("2 production incidents opened")
+    );
     assert_eq!(two["card"]["open"], "Open incidents");
 }
 
@@ -78,6 +108,11 @@ fn incident(id: Uuid, environment: &str) -> Value {
     json!({"id": id.to_string(), "scope": "product", "environment": environment, "status": "open",
         "service": "checkout", "kind": "service.http_5xx", "opened_at": "2026-12-22T10:00:00Z",
         "evidence": {"product": {"route": "/pay"}}})
+}
+
+/// Whether an incident DM may go to this person now.
+async fn may_dm(pool: &PgPool, install: Uuid, user: &str, project: Uuid) -> AppResult<bool> {
+    still_told(pool, install, user, project, &json!({"incidents": []})).await
 }
 
 async fn install(pool: &PgPool, org: Uuid, project: Uuid) -> anyhow::Result<Uuid> {
@@ -96,17 +131,35 @@ async fn link(pool: &PgPool, install: Uuid, user: &str, grant: &Grant) -> anyhow
 /// A member with a live connection and no role on the project.
 async fn outsider(pool: &PgPool, of: &Grant) -> anyhow::Result<Grant> {
     let actor = Uuid::new_v4();
-    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outsider')").bind(actor).execute(pool).await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outsider')")
+        .bind(actor)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
-        .bind(of.org_id).bind(actor).execute(pool).await?;
+        .bind(of.org_id)
+        .bind(actor)
+        .execute(pool)
+        .await?;
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Out',$5,now()+interval '1 hour')")
         .bind(id).bind(actor).bind(of.org_id).bind(of.project_id).bind(Uuid::new_v4().to_string()).execute(pool).await?;
-    Ok(Grant { id, actor_id: actor, org_id: of.org_id, project_id: of.project_id, client_id: "other".into() })
+    Ok(Grant {
+        id,
+        actor_id: actor,
+        org_id: of.org_id,
+        project_id: of.project_id,
+        client_id: "other".into(),
+    })
 }
 
 /// An application `who` created (the Set it up change owns `telemetry_applications`).
-async fn application(pool: &PgPool, project: Uuid, who: &Grant, environment: &str, revoked: bool) -> anyhow::Result<()> {
+async fn application(
+    pool: &PgPool,
+    project: Uuid,
+    who: &Grant,
+    environment: &str,
+    revoked: bool,
+) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO telemetry_applications(credential_id,project_id,environment,created_by,revoked_at) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() END)")
         .bind(Uuid::new_v4()).bind(project).bind(environment).bind(who.actor_id).bind(revoked).execute(pool).await?;
     Ok(())
@@ -232,16 +285,16 @@ async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> an
         assert_eq!(rows().await?, [(first.to_string(), "open".into())]);
         // Stored facts are the cleaned summary only.
         let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_channel_posts").fetch_one(&pool).await?;
-        assert_eq!(detail["what"], "HTTP 5xx on /pay in checkout (production)");
+        assert_eq!(detail["what"], "HTTP 5xx on `/pay` in `checkout` (production)");
         // A second incident in the bucket joins the first: one card, updated with the count.
         // Once posted, a second incident in the bucket joins it and marks it for a count update.
         sqlx::query("UPDATE chat_channel_posts SET state='posted',message_ts='1.1'").execute(&pool).await?;
         let second = Uuid::new_v4();
         notify(&state, org, project, &incident(second, "production")).await?;
         assert_eq!(rows().await?, [(first.to_string(), "posted".into()), (second.to_string(), "joined".into())]);
-        let dirty: Value = sqlx::query_scalar("SELECT detail->'dirty' FROM chat_channel_posts WHERE target_id=$1")
+        let size: Value = sqlx::query_scalar("SELECT detail->'size' FROM chat_channel_posts WHERE target_id=$1")
             .bind(first).fetch_one(&pool).await?;
-        assert_eq!(dirty, json!(true));
+        assert_eq!(size, json!(2));
         // The guide names the live channel, and not a stopped one.
         assert_eq!(channel(&pool, project).await?.live().map(|(_, c)| c.name), Some(Some("ops".into())));
         // No DMs: both boxes are off.
@@ -254,8 +307,8 @@ async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> an
         sqlx::query("UPDATE chat_project_channels SET stopped_at=NULL").execute(&pool).await?;
         notify(&state, org, project, &incident(Uuid::new_v4(), "development")).await?;
         assert_eq!(rows().await?.len(), 2);
-        // Old, finished rows are pruned; waiting ones stay.
-        sqlx::query("UPDATE chat_channel_posts SET created_at=now()-interval '31 days'").execute(&pool).await?;
+        // Old rows are pruned, a waiting one too.
+        sqlx::query("UPDATE chat_channel_posts SET created_at=now()-interval '31 days',state=CASE WHEN target_id=$1 THEN 'open' ELSE state END").bind(first).execute(&pool).await?;
         assert_eq!(prune(&pool).await?, 2);
         assert!(rows().await?.is_empty());
         Ok(())
@@ -265,14 +318,49 @@ async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> an
 
 #[test]
 fn a_restricted_channel_card_names_nothing_but_the_link() {
-    let latest = json!({"what": "HTTP 5xx on /pay in checkout (production)", "projectName": "Shop"});
+    let latest =
+        json!({"what": "HTTP 5xx on /pay in checkout (production)", "projectName": "Shop"});
     let (project, incident) = (Uuid::from_u128(1), Uuid::from_u128(2));
     let (card, text, link) = channel::card("https://h", project, incident, &latest, 1, true);
     let shown = format!("{card}{text}");
-    assert!(!shown.contains("/pay") && !shown.contains("checkout") && !shown.contains("Shop"), "{shown}");
+    assert!(
+        !shown.contains("/pay") && !shown.contains("checkout") && !shown.contains("Shop"),
+        "{shown}"
+    );
     assert!(link.ends_with(&format!("/incidents/{incident}")));
     let (card, _, link) = channel::card("https://h", project, incident, &latest, 3, false);
-    assert!(card["title"].as_str().unwrap().starts_with("3 production incidents opened. Latest: HTTP 5xx"));
+    assert!(
+        card["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("3 production incidents opened. Latest: HTTP 5xx")
+    );
     assert_eq!(card["open"], "Open incidents");
     assert!(!link.contains("/incidents/"));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_hand_off_notice_is_skipped_only_for_people_told() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_notice_handoff", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (owner, _) = events::decider_and_editor(&state).await?;
+        let (org, project) = (owner.org_id, owner.project_id);
+        let app = install(&pool, org, project).await?;
+        link(&pool, app, "UOWNER", &owner).await?;
+        let (told, thread) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+            .bind(thread).bind(org).bind(project).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Incident','Brief','building')")
+            .bind(thread).execute(&pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,incident_id,title,reference,thread_id) VALUES($1,$2,$3,'incident','incident',$4,'t','{}',$5)")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(told).bind(thread).execute(&pool).await?;
+        let event = json!({"name": "thread.updated", "data": {"change": "started", "threadId": thread}});
+        assert!(!already_told(&pool, app, "UOWNER", &event).await?);
+        notify(&state, org, project, &incident(told, "production")).await?;
+        assert!(already_told(&pool, app, "UOWNER", &event).await?);
+        assert!(!already_told(&pool, app, "UOTHER", &event).await?);
+        Ok(())
+    })
+    .await
 }

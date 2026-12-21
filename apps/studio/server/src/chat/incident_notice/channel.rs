@@ -1,12 +1,17 @@
 //! Incident posts in the project's chosen private channel (`chat_channel_posts`, kind
 //! [`KIND`]). One row per incident per channel. Within [`STORM_MINUTES`] the first row leads:
 //! later incidents are stored as `joined` rows pointing at it, and the leader's card is updated
-//! in place with the count. A channel where someone may not read the project gets a minimal card.
+//! in place with the count. A leader Slack has not taken yet holds every incident until it is
+//! posted, so an outage delays incidents and loses none. A channel where someone may not read
+//! the project gets a minimal card.
+//!
+//! The leader's `detail.size` counts its incidents and `detail.count` those its message shows;
+//! the message is edited while they differ.
 
-use super::{CHANNEL_PURPOSE, Facts, STORM_MINUTES};
+use super::{CHANNEL_PURPOSE, Facts, KEEP_DAYS, STORM_MINUTES, code};
 use crate::{
     AppState,
-    chat::{Install, alignment, thread_list},
+    chat::{Install, alignment, slack::api, thread_list},
     error::AppResult,
     system_mcp::links::{self, ProjectSettingsPage},
 };
@@ -18,9 +23,7 @@ pub(super) const KIND: &str = "incident";
 /// Kinds this code knows how to post. Claims filter on it, so an older pod never claims a kind
 /// added later.
 const KNOWN_KINDS: &[&str] = &[KIND];
-const MAX_POST_ATTEMPTS: i64 = 5;
 const CLAIM_LEASE_SECS: f64 = 120.0;
-const PRUNE_DAYS: i32 = 30;
 
 /// Stores the incident for the channel, joined to an open bucket when there is one. True when
 /// something new waits to be posted or refreshed.
@@ -53,22 +56,24 @@ pub(super) async fn queue(
     if added == 0 {
         return Ok(false);
     }
-    let leader: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT target_id,state FROM chat_channel_posts \
+    // The row lock orders this with `finish`: either it sees the new size, or the leader is
+    // closed and this incident leads.
+    let leader: Option<Uuid> = sqlx::query_scalar(
+        "SELECT target_id FROM chat_channel_posts \
          WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND project_id=$4 AND target_id<>$5 \
-           AND state IN ('open','posted') AND NOT detail ? 'leader' \
-           AND created_at>now()-make_interval(mins=>$6) \
-         ORDER BY created_at LIMIT 1 FOR UPDATE",
+           AND (state='open' OR (state='posted' \
+             AND COALESCE((detail->>'postedAt')::timestamptz,created_at)>now()-make_interval(mins=>$6))) \
+         ORDER BY created_at DESC LIMIT 1 FOR UPDATE",
     )
     .bind(install)
     .bind(channel)
     .bind(KIND)
     .bind(project)
     .bind(facts.incident)
-    .bind(STORM_MINUTES as i32)
+    .bind(STORM_MINUTES)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((leader, state)) = leader {
+    if let Some(leader) = leader {
         sqlx::query(
             "UPDATE chat_channel_posts SET state='joined',detail=detail||jsonb_build_object('leader',$5::text),updated_at=now() \
              WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=$4",
@@ -80,40 +85,53 @@ pub(super) async fn queue(
         .bind(leader.to_string())
         .execute(&mut *tx)
         .await?;
-        // A leader not posted yet shows the count when it is posted.
-        if state == "posted" {
-            sqlx::query(
-                "UPDATE chat_channel_posts SET detail=detail||'{\"dirty\":true}'::jsonb,updated_at=now() \
-                 WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=$4",
-            )
-            .bind(install)
-            .bind(channel)
-            .bind(KIND)
-            .bind(leader)
-            .execute(&mut *tx)
-            .await?;
-        }
+        sqlx::query(
+            "UPDATE chat_channel_posts SET updated_at=now(), \
+               detail=detail||jsonb_build_object('size',COALESCE((detail->>'size')::bigint,1)+1) \
+             WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=$4",
+        )
+        .bind(install)
+        .bind(channel)
+        .bind(KIND)
+        .bind(leader)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(true)
 }
 
 /// The card: full, or minimal (nothing about the incident beyond its link).
-pub(super) fn card(origin: &str, project: Uuid, incident: Uuid, latest: &Value, count: i64, minimal: bool) -> (Value, String, String) {
+pub(super) fn card(
+    origin: &str,
+    project: Uuid,
+    incident: Uuid,
+    latest: &Value,
+    count: i64,
+    minimal: bool,
+) -> (Value, String, String) {
     let one = count <= 1;
     let link = if one {
         links::incident(origin, project, &incident.to_string())
     } else {
         links::signals_incidents(origin, project)
     };
-    let open = if one { "Open incident" } else { "Open incidents" };
+    let open = if one {
+        "Open incident"
+    } else {
+        "Open incidents"
+    };
     if minimal {
         let title = if one {
             "A production incident opened.".to_owned()
         } else {
             format!("{count} production incidents opened.")
         };
-        return (json!({"kind": "notice", "title": title, "open": open}), title, link);
+        return (
+            json!({"kind": "notice", "title": title, "open": open}),
+            title,
+            link,
+        );
     }
     let what = latest["what"].as_str().unwrap_or("A production incident");
     let project_name = latest["projectName"].as_str().unwrap_or("a project");
@@ -126,6 +144,7 @@ pub(super) fn card(origin: &str, project: Uuid, incident: Uuid, latest: &Value, 
         "kind": "notice",
         "context": format!("New incident · {project_name}"),
         "title": title,
+        "verbatim": true,
         "open": open,
         "footer": {
             "text": "Posted because of the incident alerts in",
@@ -145,30 +164,30 @@ struct Post {
     channel: String,
     target: Uuid,
     project: Uuid,
-    state: String,
+    /// The posted message, when there is one: it is edited.
     message_ts: Option<String>,
-    attempts: i64,
+    attempts: i32,
+    /// Incidents this message stands for.
+    size: i64,
 }
 
 /// Claims one post to send, or one posted card whose count changed.
 async fn claim(pool: &PgPool) -> AppResult<Option<Post>> {
-    let kinds: Vec<String> = KNOWN_KINDS.iter().map(|k| k.to_string()).collect();
     let row = sqlx::query(
-        "UPDATE chat_channel_posts SET claimed_until=now()+make_interval(secs=>$2), \
-           attempts=attempts+CASE WHEN state='open' THEN 1 ELSE 0 END, \
-           detail=detail-'dirty',updated_at=now() \
+        "UPDATE chat_channel_posts SET claimed_until=now()+make_interval(secs=>$1),attempts=attempts+1,updated_at=now() \
          WHERE (install_id,channel_id,kind,target_id)=( \
            SELECT install_id,channel_id,kind,target_id FROM chat_channel_posts \
-           WHERE kind=ANY($3) \
-             AND ((state='open' AND attempts<$1) OR (state='posted' AND detail ? 'dirty')) \
+           WHERE kind=ANY($2) \
+             AND (state='open' OR (state='posted' \
+               AND COALESCE((detail->>'size')::bigint,1)>COALESCE((detail->>'count')::bigint,1))) \
              AND (claimed_until IS NULL OR claimed_until<=now()) \
              AND (next_attempt_at IS NULL OR next_attempt_at<=now()) \
            ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) \
-         RETURNING install_id,channel_id,target_id,project_id,state,message_ts,attempts",
+         RETURNING install_id,channel_id,target_id,project_id,message_ts,attempts, \
+           COALESCE((detail->>'size')::bigint,1) AS size",
     )
-    .bind(MAX_POST_ATTEMPTS)
     .bind(CLAIM_LEASE_SECS)
-    .bind(&kinds)
+    .bind(KNOWN_KINDS)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|row| Post {
@@ -176,16 +195,26 @@ async fn claim(pool: &PgPool) -> AppResult<Option<Post>> {
         channel: row.get("channel_id"),
         target: row.get("target_id"),
         project: row.get("project_id"),
-        state: row.get("state"),
         message_ts: row.get("message_ts"),
         attempts: row.get("attempts"),
+        size: row.get("size"),
     }))
 }
 
-async fn finish(pool: &PgPool, post: &Post, state: &str, ts: Option<&str>, extra: Value) -> AppResult<()> {
+/// Ends this claim. `detail.count` is the size that was claimed, so an incident that joined
+/// since leaves the row due for an edit.
+async fn finish(
+    pool: &PgPool,
+    post: &Post,
+    state: &str,
+    ts: Option<&str>,
+    extra: Value,
+) -> AppResult<()> {
     sqlx::query(
-        "UPDATE chat_channel_posts SET state=$5,message_ts=COALESCE($6,message_ts),claimed_until=NULL, \
-           next_attempt_at=NULL,detail=detail||$7,updated_at=now() \
+        "UPDATE chat_channel_posts SET state=$5,message_ts=COALESCE($6,message_ts),attempts=0,claimed_until=NULL, \
+           next_attempt_at=NULL,updated_at=now(), \
+           detail=detail||jsonb_build_object('count',$7::bigint)||$8 \
+             ||CASE WHEN $5='posted' AND message_ts IS NULL THEN jsonb_build_object('postedAt',now()) ELSE '{}'::jsonb END \
          WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=$4",
     )
     .bind(post.install)
@@ -194,26 +223,53 @@ async fn finish(pool: &PgPool, post: &Post, state: &str, ts: Option<&str>, extra
     .bind(post.target)
     .bind(state)
     .bind(ts)
+    .bind(post.size)
     .bind(extra)
     .execute(pool)
     .await?;
     Ok(())
 }
 
-/// The bucket's size and newest incident's facts.
-async fn bucket(pool: &PgPool, post: &Post) -> AppResult<(i64, Value)> {
-    let (count, latest): (i64, Value) = sqlx::query_as(
-        "SELECT count(*), (array_agg(detail ORDER BY created_at DESC))[1] FROM chat_channel_posts \
+/// A message that will not be sent or edited: an unposted row closes, a posted one stays as it is.
+async fn give_up(pool: &PgPool, post: &Post, reason: &str) -> AppResult<()> {
+    let state = if post.message_ts.is_some() {
+        "posted"
+    } else {
+        "closed"
+    };
+    finish(pool, post, state, None, json!({"closedReason": reason})).await
+}
+
+/// Tries again later (5 s, then longer, at most 5 minutes apart) until [`prune`] removes the row.
+async fn retry_later(pool: &PgPool, post: &Post) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE chat_channel_posts SET claimed_until=NULL,next_attempt_at=now()+make_interval(secs=>$5),updated_at=now() \
+         WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=$4",
+    )
+    .bind(post.install)
+    .bind(&post.channel)
+    .bind(KIND)
+    .bind(post.target)
+    .bind(alignment::backoff_secs(post.attempts) as f64)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The newest incident's facts in this bucket.
+async fn latest(pool: &PgPool, post: &Post) -> AppResult<Value> {
+    Ok(sqlx::query_scalar(
+        "SELECT detail FROM chat_channel_posts \
          WHERE install_id=$1 AND channel_id=$2 AND kind=$3 \
-           AND (target_id=$4 OR detail->>'leader'=$4::text)",
+           AND (target_id=$4 OR detail->>'leader'=$4::text) \
+         ORDER BY created_at DESC LIMIT 1",
     )
     .bind(post.install)
     .bind(&post.channel)
     .bind(KIND)
     .bind(post.target)
     .fetch_one(pool)
-    .await?;
-    Ok((count, latest))
+    .await?)
 }
 
 /// Posts one waiting channel card, or updates one whose count changed. True when a row was handled.
@@ -221,9 +277,17 @@ pub(crate) async fn post_channel_next(state: &AppState) -> AppResult<bool> {
     let Some(post) = claim(&state.pool).await? else {
         return Ok(false);
     };
+    if let Err(error) = deliver(state, &post).await {
+        tracing::warn!(project = %post.project, %error, "incident channel post failed; tried again later");
+        retry_later(&state.pool, &post).await?;
+    }
+    Ok(true)
+}
+
+/// Any error returned here is tried again.
+async fn deliver(state: &AppState, post: &Post) -> AppResult<()> {
     let Some(install) = crate::chat::install(state, post.install).await? else {
-        finish(&state.pool, &post, "closed", None, json!({"closedReason": "install_unavailable"})).await?;
-        return Ok(true);
+        return give_up(&state.pool, post, "install_unavailable").await;
     };
     let org: Option<Uuid> = sqlx::query_scalar(
         "SELECT p.org_id FROM projects p JOIN chat_installs i ON i.org_id=p.org_id AND i.id=$2 AND i.revoked_at IS NULL \
@@ -234,79 +298,104 @@ pub(crate) async fn post_channel_next(state: &AppState) -> AppResult<bool> {
     .fetch_optional(&state.pool)
     .await?;
     let Some(org) = org else {
-        finish(&state.pool, &post, "closed", None, json!({"closedReason": "project_unavailable"})).await?;
-        return Ok(true);
+        return give_up(&state.pool, post, "project_unavailable").await;
     };
-    let full = match alignment::check_post_audience(state, &install, org, post.project, &post.channel).await? {
-        alignment::AudienceVerdict::Allow => true,
-        alignment::AudienceVerdict::Refused(_) => false,
-        alignment::AudienceVerdict::Stopped(stop) => {
-            if post.state == "open" {
-                finish(&state.pool, &post, "closed", None, json!({"closedReason": "channel_stopped"})).await?;
+    let full =
+        match alignment::check_post_audience(state, &install, org, post.project, &post.channel)
+            .await?
+        {
+            alignment::AudienceVerdict::Allow => true,
+            alignment::AudienceVerdict::Refused(_) => false,
+            alignment::AudienceVerdict::Stopped(stop) => {
+                stopped(state, &install, org, post.project, &post.channel, &stop).await?;
+                return give_up(&state.pool, post, "channel_stopped").await;
             }
-            stopped(state, &install, post.project, &post.channel, &stop).await?;
-            return Ok(true);
-        }
-    };
-    let (count, latest) = bucket(&state.pool, &post).await?;
+        };
     let origin = state.config.origin().trim_end_matches('/').to_owned();
-    let (card, text, link) = card(&origin, post.project, post.target, &latest, count, !full);
+    let latest = latest(&state.pool, post).await?;
+    let (card, text, link) = card(
+        &origin,
+        post.project,
+        post.target,
+        &latest,
+        post.size,
+        !full,
+    );
     let blocks = crate::chat::slack::prompt_card_blocks(&card, post.target, &[], &link);
-    let sent = match post.message_ts.as_deref().filter(|_| post.state == "posted") {
-        Some(ts) => crate::chat::slack::api::update_blocks(&install.token, &post.channel, ts, &text, blocks)
+    let id = post.target.to_string();
+    // An earlier try may have reached Slack before its answer was saved: edit that message.
+    let posted = match &post.message_ts {
+        Some(ts) => Some(ts.clone()),
+        None if post.attempts > 1 => {
+            api::find_alignment_card_in_history(&install.token, &post.channel, &id)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(project = %post.project, %error, "incident channel history did not load");
+                    None
+                })
+        }
+        None => None,
+    };
+    let sent = match posted {
+        Some(ts) => api::update_blocks(&install.token, &post.channel, &ts, &text, blocks)
             .await
-            .map(|_| ts.to_owned()),
-        None => crate::chat::slack::api::post_blocks(&install.token, &post.channel, None, &text, blocks)
+            .map(|_| ts),
+        None => {
+            let metadata =
+                json!({"event_type": "hamster_incident_post", "event_payload": {"card_id": id}});
+            api::post_blocks_with_metadata(
+                &install.token,
+                &post.channel,
+                None,
+                &text,
+                blocks,
+                metadata,
+            )
             .await
-            .map(|(_, ts)| ts),
+            .map(|(_, ts)| ts)
+        }
     };
     match sent {
-        Ok(ts) => finish(&state.pool, &post, "posted", Some(&ts), json!({"full": full, "count": count})).await?,
-        Err(error) => {
-            tracing::warn!(project = %post.project, %error, "incident channel post failed");
-            let permanent = alignment::is_permanent_slack_error(&error.to_string());
-            if post.state == "posted" {
-                // A count update that fails leaves the posted card as it was.
-                finish(&state.pool, &post, "posted", None, json!({})).await?;
-            } else if permanent || post.attempts >= MAX_POST_ATTEMPTS {
-                finish(&state.pool, &post, "closed", None, json!({"closedReason": "post_failed"})).await?;
-                if let Ok(Some(stop)) = thread_list::channel_stopped(&install.token, &post.channel).await {
-                    stopped(state, &install, post.project, &post.channel, &stop).await?;
-                }
-            } else {
-                sqlx::query(
-                    "UPDATE chat_channel_posts SET claimed_until=NULL,next_attempt_at=now()+make_interval(secs=>$5),updated_at=now() \
-                     WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=$4",
-                )
-                .bind(post.install)
-                .bind(&post.channel)
-                .bind(KIND)
-                .bind(post.target)
-                .bind(alignment::backoff_secs(post.attempts.min(i32::MAX.into()) as i32) as f64)
-                .execute(&state.pool)
-                .await?;
-            }
+        Ok(ts) => {
+            finish(
+                &state.pool,
+                post,
+                "posted",
+                Some(&ts),
+                json!({"full": full}),
+            )
+            .await
         }
+        Err(error) if alignment::is_permanent_slack_error(&error.to_string()) => {
+            tracing::warn!(project = %post.project, %error, "Slack refused an incident channel post");
+            if let Some(stop) = thread_list::channel_stopped(&install.token, &post.channel).await? {
+                stopped(state, &install, org, post.project, &post.channel, &stop).await?;
+            }
+            give_up(&state.pool, post, "post_failed").await
+        }
+        Err(error) => Err(error),
     }
-    Ok(true)
 }
 
-/// Removes posts older than 30 days that are no longer waiting.
+/// Removes posts older than [`KEEP_DAYS`].
 pub(crate) async fn prune(pool: &PgPool) -> AppResult<u64> {
-    Ok(sqlx::query(
-        "DELETE FROM chat_channel_posts WHERE created_at<now()-make_interval(days=>$1) AND state<>'open'",
+    Ok(
+        sqlx::query(
+            "DELETE FROM chat_channel_posts WHERE created_at<now()-make_interval(days=>$1)",
+        )
+        .bind(KEEP_DAYS)
+        .execute(pool)
+        .await?
+        .rows_affected(),
     )
-    .bind(PRUNE_DAYS)
-    .execute(pool)
-    .await?
-    .rows_affected())
 }
 
-/// Hamster can no longer post in the channel: mark it on the setting, and when the channel was
-/// the only destination, tell the admins once.
+/// Hamster can no longer post in the channel: mark it on the setting, and when nobody gets a DM
+/// about incidents either, tell the admins who read the project once.
 async fn stopped(
     state: &AppState,
     install: &Install,
+    org: Uuid,
     project: Uuid,
     channel: &str,
     stop: &thread_list::ChannelStop,
@@ -322,10 +411,12 @@ async fn stopped(
     .bind(channel)
     .fetch_optional(&state.pool)
     .await?;
-    tracing::info!(%project, channel, reason = stop.reason.key(), "incident channel stopped");
     let Some(at) = at else { return Ok(()) };
-    let choices = super::dm_choices(&state.pool, project).await?;
-    if choices.admins || choices.adders {
+    tracing::info!(%project, channel, reason = stop.reason.key(), "incident channel stopped");
+    if !super::recipients(&state.pool, org, project)
+        .await?
+        .is_empty()
+    {
         return Ok(());
     }
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
@@ -337,26 +428,32 @@ async fn stopped(
     let name = stop
         .channel_name
         .as_deref()
-        .map(|n| format!("#{n}"))
+        .map(|n| code(&format!("#{n}")))
         .unwrap_or_else(|| "its incident channel".into());
     let title = format!(
-        "Hamster can no longer post incidents for {project_name} in {name}, so nobody is told about them. Add Hamster back or choose another channel."
+        "Hamster can no longer post incidents for {} in {name}, so nobody is told about them. Add Hamster back or choose another channel.",
+        code(&project_name)
     );
     let detail = json!({
         "notice": true,
+        "channelStopped": true,
         "card": {"kind": "notice", "context": format!("Incident alerts · {project_name}"), "title": title,
-                 "open": "Open Settings → Telemetry"},
+                 "verbatim": true, "open": "Open Settings → Telemetry"},
         "text": title,
         "link": settings,
     });
-    for user in crate::chat::slack::update_notice::linked_org_admins(&state.pool, install.id).await? {
+    let admins = super::reading_admins(&state.pool, org, project).await?;
+    if admins.is_empty() {
+        tracing::warn!(%project, "incident channel stopped and no admin can be told in Slack");
+    }
+    for (install, user, _) in admins {
         let item = crate::chat::prompts::Item {
             kind: "notice",
             target: project,
             request: format!("channel-stopped:{}", at.timestamp()),
             detail: detail.clone(),
         };
-        crate::chat::prompts::insert(&state.pool, install.id, &user, &item).await?;
+        crate::chat::prompts::insert(&state.pool, install, &user, &item).await?;
     }
     crate::chat::worker::wake_prompts();
     Ok(())

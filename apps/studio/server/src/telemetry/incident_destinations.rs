@@ -12,7 +12,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::header,
     response::{IntoResponse, Response},
     routing::get,
@@ -45,7 +45,11 @@ fn private(value: Value) -> Response {
 }
 
 async fn allowed(state: &AppState, actor: Uuid, org: Uuid, resource: Uuid, action: &str) -> bool {
-    state.authz.check(actor, org, resource, action).await.is_ok()
+    state
+        .authz
+        .check(actor, org, resource, action)
+        .await
+        .is_ok()
 }
 
 /// The org's live Slack install, newest first.
@@ -107,7 +111,14 @@ async fn choosable(
     Ok(mine)
 }
 
-async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppResult<Value> {
+/// `refresh` asks Slack for the channels again instead of using the list read lately.
+async fn view(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    refresh: bool,
+) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
     let choices = incident_notice::dm_choices(&state.pool, project).await?;
     let chosen = incident_notice::channel(&state.pool, project).await?.0;
@@ -115,20 +126,26 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
     let install = slack_install(state, org).await?;
     let (channels, channels_error) = match (&install, can_manage) {
         (Some(install), true) => {
+            if refresh {
+                chat::slack::invalidate_private_channels(install.id);
+            }
             let org_admin = allowed(state, actor, org, org, "manage_org").await;
             match choosable(state, install, actor, org_admin).await {
                 Ok(list) => (list, None),
                 Err(error) => {
                     tracing::warn!(%project, %error, "incident channel list did not load");
-                    (Vec::new(), Some("Slack did not list the channels. Refresh to try again."))
+                    (
+                        Vec::new(),
+                        Some("Slack did not list the channels. Refresh to try again."),
+                    )
                 }
             }
         }
         _ => (Vec::new(), None),
     };
-    let channel = chosen.as_ref().map(|c| {
-        json!({"id": c.id, "name": c.name.clone().unwrap_or_else(|| c.id.clone())})
-    });
+    let channel = chosen
+        .as_ref()
+        .map(|c| json!({"id": c.id, "name": c.name.clone().unwrap_or_else(|| c.id.clone())}));
     Ok(json!({
         "notifyAdmins": choices.admins,
         "notifyAdders": choices.adders,
@@ -141,12 +158,21 @@ async fn view(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> AppRes
     }))
 }
 
+#[derive(Default, Deserialize)]
+struct ShowQuery {
+    #[serde(default)]
+    refresh: bool,
+}
+
 async fn show(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
+    Query(query): Query<ShowQuery>,
 ) -> AppResult<Response> {
-    Ok(private(view(&state, user.user_id, org, project).await?))
+    Ok(private(
+        view(&state, user.user_id, org, project, query.refresh).await?,
+    ))
 }
 
 async fn save(
@@ -155,12 +181,25 @@ async fn save(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Save>,
 ) -> AppResult<Response> {
-    Ok(private(store(&state, user.user_id, org, project, input).await?))
+    Ok(private(
+        store(&state, user.user_id, org, project, input).await?,
+    ))
 }
 
-async fn store(state: &AppState, actor: Uuid, org: Uuid, project: Uuid, input: Save) -> AppResult<Value> {
+async fn store(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    input: Save,
+) -> AppResult<Value> {
     let state = state.clone();
-    state.authz.check(actor, org, project, "manage_access").await?;
+    // The answer shows the setting, so changing it needs `read` too.
+    state.authz.check(actor, org, project, "read").await?;
+    state
+        .authz
+        .check(actor, org, project, "manage_access")
+        .await?;
     let live: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL)",
     )
@@ -172,7 +211,10 @@ async fn store(state: &AppState, actor: Uuid, org: Uuid, project: Uuid, input: S
         return Err(AppError::NotFound);
     }
     let current = incident_notice::channel(&state.pool, project).await?.0;
-    let channel = input.channel.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+    let channel = input
+        .channel
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty());
     let chosen = match (channel, current) {
         (None, _) => None,
         // Keeping the saved, working channel needs no new check. Choosing a stopped one again
@@ -230,9 +272,13 @@ async fn store(state: &AppState, actor: Uuid, org: Uuid, project: Uuid, input: S
         }
     }
     tx.commit().await?;
+    if let Some((install, ..)) = &chosen {
+        // A repaired channel is checked again at the next incident, not judged by an old answer.
+        chat::alignment::invalidate_health_cache_for_install(*install);
+    }
     tracing::info!(%project, %actor, admins = input.notify_admins, adders = input.notify_adders,
         channel = chosen.is_some(), "incident destinations saved");
-    view(&state, actor, org, project).await
+    view(&state, actor, org, project, false).await
 }
 
 /// A channel this person may choose: a private channel in this workspace that Hamster is in,
@@ -265,7 +311,11 @@ async fn check_channel(
     let name = chat::slack::private_channels_cached(install.id, &install.token)
         .await
         .ok()
-        .and_then(|list| list.into_iter().find(|(id, _)| id == channel).map(|(_, n)| n));
+        .and_then(|list| {
+            list.into_iter()
+                .find(|(id, _)| id == channel)
+                .map(|(_, n)| n)
+        });
     Ok((install.id, channel.to_owned(), name))
 }
 
@@ -282,7 +332,7 @@ mod tests {
             let (owner, editor) = events::decider_and_editor(&state).await?;
             let (org, project) = (owner.org_id, owner.project_id);
             // No row: both DM choices on, no channel, no Slack.
-            let shown = view(&state, editor.actor_id, org, project).await?;
+            let shown = view(&state, editor.actor_id, org, project, false).await?;
             assert_eq!((shown["notifyAdmins"].clone(), shown["notifyAdders"].clone()), (json!(true), json!(true)));
             assert_eq!(shown["canManage"], false);
             assert_eq!(shown["slackConnected"], false);
@@ -296,8 +346,35 @@ mod tests {
             let saved = store(&state, owner.actor_id, org, project, off()).await?;
             assert_eq!((saved["notifyAdmins"].clone(), saved["notifyAdders"].clone()), (json!(false), json!(false)));
             assert_eq!(saved["canManage"], true);
-            let shown = view(&state, editor.actor_id, org, project).await?;
+            let shown = view(&state, editor.actor_id, org, project, false).await?;
             assert_eq!(shown["notifyAdmins"], false);
+            // Only an admin may change the channel: an editor and an org admin who cannot read the
+            // project are refused, and the chosen channel stays.
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,revoked_at) VALUES($1,$2,'slack','T1','UBOT','ref',5,$3,NULL)")
+                .bind(install).bind(org).bind(project).execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C1','ops')")
+                .bind(install).bind(project).execute(&pool).await?;
+            let steward = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Steward')").bind(steward).execute(&pool).await?;
+            sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')").bind(org).bind(steward).execute(&pool).await?;
+            let role = Uuid::new_v4();
+            sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Org only',ARRAY['manage_org'])")
+                .bind(role).bind(org).execute(&pool).await?;
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$2,'user',$3,$4,'allow')")
+                .bind(Uuid::new_v4()).bind(org).bind(steward).bind(role).execute(&pool).await?;
+            for actor in [editor.actor_id, steward] {
+                for channel in [None, Some("C1"), Some("C2")] {
+                    let save = Save { notify_admins: true, notify_adders: true, channel: channel.map(str::to_owned) };
+                    assert!(matches!(store(&state, actor, org, project, save).await, Err(AppError::Forbidden)), "{channel:?}");
+                }
+            }
+            let kept: (Option<String>, bool) = sqlx::query_as(
+                "SELECT c.channel_id,d.notify_admins FROM chat_project_channels c JOIN telemetry_incident_destinations d USING(project_id)",
+            )
+            .fetch_one(&pool).await?;
+            assert_eq!(kept, (Some("C1".into()), false));
+            sqlx::query("UPDATE chat_installs SET revoked_at=now()").execute(&pool).await?;
             // A channel needs Slack.
             let channel = Save { notify_admins: true, notify_adders: true, channel: Some("C1".into()) };
             assert!(matches!(store(&state, owner.actor_id, org, project, channel).await, Err(AppError::Invalid(_))));

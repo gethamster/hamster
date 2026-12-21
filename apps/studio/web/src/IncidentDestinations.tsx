@@ -20,9 +20,9 @@ export function useIncidentDestinations(base: string, enabled: boolean) {
   const [state, setState] = useState<IncidentDestinations | null>(null);
   const [error, setError] = useState('');
   const path = `${base}/incident-destinations`;
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const load = useCallback(async (signal?: AbortSignal, refresh = false) => {
     try {
-      const next = await request<IncidentDestinations>(path, { signal });
+      const next = await request<IncidentDestinations>(refresh ? `${path}?refresh=true` : path, { signal });
       if (!Array.isArray(next?.channels) || typeof next.notifyAdmins !== 'boolean') throw new Error('Incident alerts did not load. Refresh to try again.');
       if (!signal?.aborted) { setState(next); setError(''); }
     }

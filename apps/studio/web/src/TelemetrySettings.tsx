@@ -175,7 +175,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           setRevoking(null);
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
-    {configured && hasProduction && <IncidentDestinationsSection state={incidents.state} error={incidents.error} path={incidents.path} onChange={incidents.setState} onRefresh={() => incidents.load()} />}
+    {configured && hasProduction && <IncidentDestinationsSection state={incidents.state} error={incidents.error} path={incidents.path} onChange={incidents.setState} onRefresh={() => incidents.load(undefined, true)} />}
     {configured && <SignalsHandoff key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />}
     <GitHubIntake key={`github:${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />
     </div>

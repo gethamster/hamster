@@ -1308,7 +1308,7 @@ pub(crate) async fn record(
         && all_updates
         && let Some(notice) = notice(&event)
         // The incident's own DM already told them; the hand-off thread starting is the same news.
-        && !super::incident_notice::is_handoff_start(&state.pool, &event).await?
+        && !super::incident_notice::already_told(&state.pool, install, &user, &event).await?
     {
         items.push(notice);
     }
@@ -2162,9 +2162,10 @@ fn should_run_cleanup() -> bool {
 pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
     if should_run_cleanup() {
         // A prompt whose posts keep failing ends, so it is not tried for ever. A sender's messages
-        // end with it: they were tried with it.
-        sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND NOT p.detail ?| array['quiet','summary'] AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
-            .bind(MAX_POSTS).execute(&state.pool).await?;
+        // end with it: they were tried with it. An incident notice is tried until it is too old to
+        // matter: it may hold incidents nobody was told about.
+        sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND (NOT p.detail ? 'incidents' OR p.created_at<now()-make_interval(days=>$2)) AND NOT p.detail ?| array['quiet','summary'] AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
+            .bind(MAX_POSTS).bind(super::incident_notice::KEEP_DAYS).execute(&state.pool).await?;
         // Close any queued proposal or document-review DMs once their shared Alignment Channel card
         // has been posted.
         sqlx::query(
@@ -2183,7 +2184,7 @@ pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
          FROM (SELECT p.id AS candidate, p.kind IN ('proposal','review') AND EXISTS( \
              SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id \
                AND a.state='open' AND a.message_ts IS NOT NULL) AS covered \
-         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT},updated_at",
+         FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (p.kind<>'review' OR updated_at<=now()) AND (attempts=0 OR updated_at<now()-make_interval(mins=>LEAST(attempts,{MAX_POSTS})*3)) AND (p.kind NOT IN ('proposal','review') OR NOT EXISTS(SELECT 1 FROM slack_alignment_cards a WHERE a.install_id=p.install_id AND a.document_id=p.target_id AND a.state='open' AND a.message_ts IS NULL)) AND (p.kind<>'discovery_input' OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='discovery_input' AND q.target_id=p.target_id AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.created_at, q.id) < (p.created_at, p.id))) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) due WHERE id=due.candidate RETURNING {PROMPT},updated_at",
         *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
@@ -2271,11 +2272,15 @@ async fn post(
             close(&state.pool, prompt.id, "closed").await?;
             return Ok(());
         };
-        // An incident notice goes only to someone still told about this project's incidents.
         if prompt.kind == "notice"
-            && prompt.detail.get("incidents").is_some()
-            && !super::incident_notice::may_dm(&state.pool, install.id, &prompt.user, prompt.target)
-                .await?
+            && !super::incident_notice::still_told(
+                &state.pool,
+                install.id,
+                &prompt.user,
+                prompt.target,
+                &prompt.detail,
+            )
+            .await?
         {
             close(&state.pool, prompt.id, "closed").await?;
             return Ok(());
@@ -2368,14 +2373,20 @@ async fn post(
         .await?;
     // A card keeps the link its button opens, so its outcome can link there too: a teammate's
     // message has no link of its own until it is read here. Reset `attempts` so a dirty in-place
-    // refresh does not inherit post retry backoff.
+    // refresh does not inherit post retry backoff. An incident that joined the notice while
+    // Slack took it is not on the card yet: the row keeps its new link and stays `dirty`.
     sqlx::query(
-        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,detail=detail||$4,updated_at=now() WHERE id=$1",
+        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,updated_at=now(), \
+           detail=CASE WHEN $5::jsonb IS NULL THEN detail||$4 \
+             WHEN detail->'incidents'=$5 THEN (detail-'dirty')||jsonb_build_object('postedAt',now()) \
+             ELSE detail||jsonb_build_object('postedAt',now(),'dirty',true) END \
+         WHERE id=$1",
     )
     .bind(prompt.id)
     .bind(conversation)
     .bind(ts)
     .bind(posted_link(card.is_some(), &link))
+    .bind(prompt.detail.get("incidents"))
     .execute(&state.pool)
     .await?;
     Ok(())
@@ -2721,7 +2732,7 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     Ok(shown)
 }
 
-/// Refreshes the next open posted approval or proposal card whose change was updated (`detail.dirty = true`)
+/// Refreshes the next open posted approval, proposal or incident card that changed (`detail.dirty = true`)
 /// by editing the existing Slack DM message in place instead of posting a duplicate card.
 /// Returns whether there was one.
 pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
@@ -2730,11 +2741,13 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
          WHERE id=(SELECT id FROM chat_prompts \
            WHERE state='open' AND kind IN ('approval','proposal','notice') AND detail @> '{{\"dirty\":true}}' \
              AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
-             AND attempts<$1 AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts)) \
+             AND (attempts<$1 OR (detail ? 'incidents' AND created_at>now()-make_interval(days=>$2))) \
+             AND (attempts=0 OR updated_at<now()-make_interval(mins=>LEAST(attempts,$1))) \
            ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
          RETURNING {PROMPT},conversation_id,message_ts,attempts"
     ))
     .bind(MAX_POSTS)
+    .bind(super::incident_notice::KEEP_DAYS)
     .fetch_optional(&state.pool)
     .await?
     else {
@@ -2769,22 +2782,42 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
         None => text(&prompt.detail, None),
     };
     let section = text(&shown, None);
-    if let Err(error) = install
-        .provider
-        .restore_prompt(
-            &install,
-            &conversation,
-            &ts,
-            &fallback,
-            &section,
-            prompt.id,
-            buttons,
-            card.map(|c| (c, link)),
-        )
-        .await
-    {
+    let told = match prompt.kind.as_str() {
+        "notice" => {
+            super::incident_notice::still_told(
+                &state.pool,
+                install.id,
+                &prompt.user,
+                prompt.target,
+                &prompt.detail,
+            )
+            .await
+        }
+        _ => Ok(true),
+    };
+    let edited = match told {
+        // They may no longer read it: the message stays as it was when they could.
+        Ok(false) => close(&state.pool, prompt.id, "closed").await.map(drop),
+        Ok(true) => {
+            install
+                .provider
+                .restore_prompt(
+                    &install,
+                    &conversation,
+                    &ts,
+                    &fallback,
+                    &section,
+                    prompt.id,
+                    buttons,
+                    card.map(|c| (c, link)),
+                )
+                .await
+        }
+        Err(error) => Err(error),
+    };
+    if let Err(error) = edited {
         tracing::warn!(prompt = %prompt.id, %error, "chat card refresh failed");
-        if attempts < MAX_POSTS {
+        if attempts < MAX_POSTS || prompt.detail.get("incidents").is_some() {
             let _ = sqlx::query(
                 "UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,updated_at=now() WHERE id=$1 AND state='open'",
             )

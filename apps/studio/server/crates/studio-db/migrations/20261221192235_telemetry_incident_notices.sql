@@ -48,8 +48,12 @@ CREATE TABLE signals_event_cursors (
 );
 
 -- One channel post per kind and target per channel (today kind `incident`, target the incident).
--- Claimed with FOR UPDATE SKIP LOCKED and the claimed_until lease. Rows older than 30 days that
--- are no longer open are pruned.
+-- Claimed with FOR UPDATE SKIP LOCKED and the claimed_until lease. Rows older than 30 days are
+-- pruned. state is one of:
+--   open    waits to be posted; retried until Slack takes it
+--   posted  in the channel; detail.size above detail.count means its count must be edited
+--   joined  shown by another row's message, named in detail.leader; never posted itself
+--   closed  not posted: the channel, Slack app or project is gone, or Slack refused for good
 CREATE TABLE chat_channel_posts (
     install_id uuid NOT NULL REFERENCES chat_installs(id) ON DELETE CASCADE,
     channel_id text NOT NULL CHECK (char_length(channel_id) BETWEEN 1 AND 256),
@@ -58,7 +62,9 @@ CREATE TABLE chat_channel_posts (
     project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     message_ts text CHECK (message_ts IS NULL OR char_length(message_ts) BETWEEN 1 AND 64),
     state text NOT NULL DEFAULT 'open' CHECK (char_length(state) BETWEEN 1 AND 32),
-    attempts bigint NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    -- A retry counter that prune ends within 30 days, like chat_prompts.attempts.
+    -- squawk-ignore prefer-bigint-over-int
+    attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
     claimed_until timestamptz,
     next_attempt_at timestamptz,
     detail jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(detail) = 'object'),
@@ -67,11 +73,11 @@ CREATE TABLE chat_channel_posts (
     PRIMARY KEY (install_id, channel_id, kind, target_id)
 );
 
--- Claims of waiting posts, and the per-channel bucket lookup.
+-- Claims of waiting posts, oldest first.
 CREATE INDEX chat_channel_posts_open_idx
     ON chat_channel_posts (created_at)
     WHERE state = 'open';
 
--- Pruning by age.
+-- Pruning by age, and claims of posted rows whose count must be edited.
 CREATE INDEX chat_channel_posts_created_idx
     ON chat_channel_posts (created_at);

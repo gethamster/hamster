@@ -16,7 +16,7 @@ const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https
 ] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -28,7 +28,7 @@ async function open(canManageAccess, items, binding = { backendProjectId: 'backe
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints }));
   await page.route('**/telemetry/handoff', route => reply(route, { on: false, canManage: canManageAccess }));
-  await page.route('**/telemetry/incident-destinations', route => reply(route, { notifyAdmins: true, notifyAdders: true, channel: null, channelStopped: false, canManage: canManageAccess, slackConnected: false, channels: [], channelsError: null }));
+  await page.route('**/telemetry/incident-destinations*', route => reply(route, { notifyAdmins: true, notifyAdders: true, channel: null, channelStopped: false, canManage: canManageAccess, slackConnected: false, channels: [], channelsError: null, ...incidents }));
   await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
   return { page, errors, telemetry: page.getByRole('region', { name: 'Telemetry', exact: true }) };
@@ -74,6 +74,21 @@ try {
   console.log('PASS Telemetry offers Add application and Revoke only to a member who manages access, with or without a repository.');
 
   const production = { ...credential, environment: 'production' };
+  // Refresh asks Slack again, so a channel Hamster was just invited to is listed.
+  const alerts = await open(true, [production], undefined, { slackConnected: true, channels: [{ id: 'C1', name: 'ops' }] });
+  const section = alerts.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  const asked = alerts.page.waitForRequest('**/telemetry/incident-destinations?refresh=true');
+  await section.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await asked;
+  if (process.env.INCIDENT_ALERTS_SCREENSHOT) await alerts.page.screenshot({ path: process.env.INCIDENT_ALERTS_SCREENSHOT });
+  assert.deepEqual(alerts.errors, []);
+  await alerts.page.close();
+  const reader = await open(false, [production], undefined, { slackConnected: true, channel: { id: 'C1', name: 'ops' } });
+  const locked = reader.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  await locked.getByText('Only a project admin can change this.', { exact: true }).waitFor();
+  assert.equal(await locked.getByLabel('Channel', { exact: true }).isDisabled(), true);
+  assert.equal(await locked.getByRole('button', { name: 'Save', exact: true }).count(), 0);
+  await reader.page.close();
   const { page, telemetry, errors } = await open(true, [production]);
   await telemetry.getByText('web', { exact: true }).waitFor();
   const filter = telemetry.getByRole('combobox', { name: 'Environment', exact: true });

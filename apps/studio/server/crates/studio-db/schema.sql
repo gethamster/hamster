@@ -1227,7 +1227,7 @@ CREATE TABLE public.chat_channel_posts (
     project_id uuid NOT NULL,
     message_ts text,
     state text DEFAULT 'open'::text NOT NULL,
-    attempts bigint DEFAULT 0 NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
     claimed_until timestamp with time zone,
     next_attempt_at timestamp with time zone,
     detail jsonb DEFAULT '{}'::jsonb NOT NULL,

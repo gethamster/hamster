@@ -23,9 +23,11 @@ pub(crate) use channel::{post_channel_next, prune};
 
 /// One DM, and one channel post, per project per this many minutes; later incidents in the
 /// window update it with the count. The one place to change the storm bucket.
-pub(crate) const STORM_MINUTES: i64 = 10;
+pub(crate) const STORM_MINUTES: i32 = 10;
 /// The `chat_project_channels` purpose for incident posts.
 pub(crate) const CHANNEL_PURPOSE: &str = "incidents";
+/// How long an unsent notice is still tried, and how long channel posts are kept.
+pub(crate) const KEEP_DAYS: i32 = 30;
 /// Customer-written values (service, route, error type) are cleaned and cut to this length.
 const VALUE_MAX: usize = 80;
 
@@ -45,18 +47,26 @@ fn cleaned(value: Option<&str>) -> Option<String> {
     let value = value.map(str::trim).filter(|v| !v.is_empty())?;
     let clean = sanitize_error(value, VALUE_MAX * 4);
     let cut: String = clean.chars().take(VALUE_MAX).collect();
-    (!cut.trim().is_empty()).then_some(cut)
+    (!cut.trim().is_empty()).then(|| code(&cut))
 }
 
-/// What failed, from the incident's own evidence: `HTTP 5xx on <route>` or the first error type.
+/// A name as a Slack code span, where Slack makes no mention, channel, link or formatting of it.
+fn code(name: &str) -> String {
+    format!("`{}`", name.trim().replace('`', "ˋ"))
+}
+
+/// What failed, from the incident's own evidence: `HTTP 5xx on <route>` or the first error type,
+/// each customer-written value in a code span.
 /// Never the error message, stack trace, log body or trace id.
 pub(crate) fn what_failed(incident: &Value) -> String {
     let service = cleaned(incident["service"].as_str()).unwrap_or_else(|| "a service".into());
     let product = &incident["evidence"]["product"];
     let route = cleaned(product["route"].as_str());
-    let error_type = product["errors"]
-        .as_array()
-        .and_then(|errors| errors.iter().find_map(|e| cleaned(e["error_type"].as_str())));
+    let error_type = product["errors"].as_array().and_then(|errors| {
+        errors
+            .iter()
+            .find_map(|e| cleaned(e["error_type"].as_str()))
+    });
     let what = match (incident["kind"].as_str(), route, error_type) {
         (Some("service.http_5xx"), Some(route), _) => format!("HTTP 5xx on {route}"),
         (_, _, Some(error_type)) => error_type,
@@ -123,8 +133,7 @@ pub(crate) async fn channel(pool: &PgPool, project: Uuid) -> AppResult<ChosenCha
 
 /// Who gets a DM now, one Slack user per member (their newest live link): still an active
 /// reader of the live project, with a live link and agent connection, DMs not turned off, and
-/// still in a chosen reason (admin, or creator of a live production application). `$3`/`$4`
-/// narrow it to one Slack user at post time.
+/// for one of `{REASON}`. `$3`/`$4` narrow it to one Slack user at post time.
 const RECIPIENTS: &str = "SELECT DISTINCT ON (l.actor_id) l.install_id,l.external_user_id,l.actor_id \
      FROM chat_installs i \
      JOIN chat_links l ON l.install_id=i.id AND l.revoked_at IS NULL \
@@ -136,14 +145,24 @@ const RECIPIENTS: &str = "SELECT DISTINCT ON (l.actor_id) l.install_id,l.externa
        AND ($3::uuid IS NULL OR (l.install_id=$3 AND l.external_user_id=$4)) \
        AND {REACHES} AND {OPTED_IN} \
        AND authz_permission_valid(i.org_id,l.actor_id,p.id,'read',false,ARRAY[]::uuid[]) \
-       AND ((COALESCE(d.notify_admins,true) AND authz_permission_valid(i.org_id,l.actor_id,i.org_id,'manage_org',false,ARRAY[]::uuid[])) \
-         OR (COALESCE(d.notify_adders,true) AND EXISTS(SELECT 1 FROM telemetry_applications a \
-           WHERE a.project_id=p.id AND a.created_by=l.actor_id AND a.revoked_at IS NULL \
-             AND lower(btrim(a.environment)) IN ('production','prod')))) \
+       AND ({REASON}) \
      ORDER BY l.actor_id, l.created_at DESC";
 
-fn recipients_sql() -> String {
+/// Told about an incident: an admin or the creator of a live production application, while that
+/// box is on.
+const CHOSEN: &str = "(COALESCE(d.notify_admins,true) AND {ADMIN}) \
+     OR (COALESCE(d.notify_adders,true) AND EXISTS(SELECT 1 FROM telemetry_applications a \
+       WHERE a.project_id=p.id AND a.created_by=l.actor_id AND a.revoked_at IS NULL \
+         AND lower(btrim(a.environment)) IN ('production','prod')))";
+
+/// Told that the incident channel stopped, whatever the boxes say.
+const ADMIN: &str =
+    "authz_permission_valid(i.org_id,l.actor_id,i.org_id,'manage_org',false,ARRAY[]::uuid[])";
+
+fn recipients_sql(reason: &str) -> String {
     RECIPIENTS
+        .replace("{REASON}", reason)
+        .replace("{ADMIN}", ADMIN)
         .replace("{REACHES}", super::prompts::REACHES)
         .replace("{OPTED_IN}", super::prompts::SLACK_OPTED_IN)
 }
@@ -153,7 +172,25 @@ pub(crate) async fn recipients(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Vec<(Uuid, String, Uuid)>> {
-    Ok(sqlx::query_as(&recipients_sql())
+    people(pool, org, project, CHOSEN).await
+}
+
+/// The admins who may read the project: whom to tell that its incident channel stopped.
+async fn reading_admins(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Vec<(Uuid, String, Uuid)>> {
+    people(pool, org, project, ADMIN).await
+}
+
+async fn people(
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    reason: &str,
+) -> AppResult<Vec<(Uuid, String, Uuid)>> {
+    Ok(sqlx::query_as(&recipients_sql(reason))
         .bind(org)
         .bind(project)
         .bind(None::<Uuid>)
@@ -162,19 +199,27 @@ pub(crate) async fn recipients(
         .await?)
 }
 
-/// Re-checked just before a notice DM is posted.
-pub(crate) async fn may_dm(
+/// Re-checked just before a notice DM of this module is posted or edited. Other notices pass.
+pub(crate) async fn still_told(
     pool: &PgPool,
     install: Uuid,
     user: &str,
     project: Uuid,
+    detail: &Value,
 ) -> AppResult<bool> {
+    let reason = if detail.get("incidents").is_some() {
+        CHOSEN
+    } else if detail["channelStopped"] == true {
+        ADMIN
+    } else {
+        return Ok(true);
+    };
     let org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1")
         .bind(install)
         .fetch_optional(pool)
         .await?;
     let Some(org) = org else { return Ok(false) };
-    Ok(sqlx::query(&recipients_sql())
+    Ok(sqlx::query(&recipients_sql(reason))
         .bind(org)
         .bind(project)
         .bind(Some(install))
@@ -184,20 +229,34 @@ pub(crate) async fn may_dm(
         .is_some())
 }
 
-/// A `thread.updated` "started" event for an incident hand-off thread. The All profile's generic
-/// notice for it repeats the incident DM, so it is skipped.
-pub(crate) async fn is_handoff_start(pool: &PgPool, event: &Value) -> AppResult<bool> {
+/// A `thread.updated` "started" event for the hand-off thread of an incident this person already
+/// has a DM about. The All profile's generic notice for it repeats that DM, so it is skipped.
+pub(crate) async fn already_told(
+    pool: &PgPool,
+    install: Uuid,
+    user: &str,
+    event: &Value,
+) -> AppResult<bool> {
     let data = &event["data"];
     if event["name"] != "thread.updated" || data["change"] != "started" {
         return Ok(false);
     }
-    let Some(thread) = data["threadId"].as_str().and_then(|id| Uuid::parse_str(id).ok()) else {
+    let Some(thread) = data["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
         return Ok(false);
     };
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM signals_discovery_jobs WHERE kind='incident' AND thread_id=$1)",
+        "SELECT EXISTS(SELECT 1 FROM signals_discovery_jobs j JOIN chat_prompts p \
+           ON p.install_id=$2 AND p.external_user_id=$3 AND p.kind='notice' AND p.target_id=j.project_id \
+             AND p.detail->'incidents' ? j.incident_id::text \
+             AND (p.message_ts IS NOT NULL OR (p.state='open' AND NOT p.detail ? 'quiet')) \
+         WHERE j.kind='incident' AND j.thread_id=$1)",
     )
     .bind(thread)
+    .bind(install)
+    .bind(user)
     .fetch_one(pool)
     .await?)
 }
@@ -246,7 +305,10 @@ fn dm_detail(origin: &str, project: Uuid, facts: &Facts, incidents: &[String]) -
         )
     } else {
         (
-            format!("{count} production incidents opened. Latest: {}", facts.what),
+            format!(
+                "{count} production incidents opened. Latest: {}",
+                facts.what
+            ),
             links::signals_incidents(origin, project),
             "Open incidents",
         )
@@ -256,6 +318,7 @@ fn dm_detail(origin: &str, project: Uuid, facts: &Facts, incidents: &[String]) -
         "kind": "notice",
         "context": format!("New incident · {}", facts.project_name),
         "title": title,
+        "verbatim": true,
         "open": open,
         "footer": {
             "text": "You get this because of the incident alerts in",
@@ -270,7 +333,7 @@ fn dm_detail(origin: &str, project: Uuid, facts: &Facts, incidents: &[String]) -
         "notice": true,
         "incidents": incidents,
         "card": card,
-        "text": format!("New incident in {}: {title}", facts.project_name),
+        "text": format!("New incident in {}: {title}", code(&facts.project_name)),
         "link": link,
     })
 }
@@ -287,7 +350,10 @@ pub(crate) async fn notify(
     if !is_production(scope, environment) {
         return Ok(());
     }
-    let Some(incident_id) = incident["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()) else {
+    let Some(incident_id) = incident["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
         return Ok(());
     };
     let project_name: Option<String> = sqlx::query_scalar(
@@ -332,8 +398,8 @@ async fn dm(
     let id = facts.incident.to_string();
     let mut tx = pool.begin().await?;
     // One reader runs at a time, but lock the person's notices so a retry never races itself.
-    let recent: Vec<(Uuid, Value, bool, chrono::DateTime<chrono::Utc>)> = sqlx::query_as(
-        "SELECT id,detail,message_ts IS NOT NULL,created_at FROM chat_prompts \
+    let recent: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT id,detail FROM chat_prompts \
          WHERE install_id=$1 AND external_user_id=$2 AND kind='notice' AND target_id=$3 AND detail ? 'incidents' \
          ORDER BY created_at DESC LIMIT 20 FOR UPDATE",
     )
@@ -347,33 +413,41 @@ async fn dm(
             .as_array()
             .is_some_and(|ids| ids.iter().any(|known| known == &json!(id)))
     };
-    if recent.iter().any(|(_, detail, ..)| told(detail)) {
+    if recent.iter().any(|(_, detail)| told(detail)) {
         return Ok(false);
     }
-    let window = chrono::Utc::now() - chrono::TimeDelta::minutes(STORM_MINUTES);
-    let open: Option<(Uuid, Value, bool)> = sqlx::query_as(
-        "SELECT id,detail,message_ts IS NOT NULL FROM chat_prompts \
+    // A notice Slack has not taken yet holds every incident until it is posted.
+    let open: Option<(Uuid, Value)> = sqlx::query_as(
+        "SELECT id,detail FROM chat_prompts \
          WHERE install_id=$1 AND external_user_id=$2 AND kind='notice' AND target_id=$3 AND detail ? 'incidents' \
-           AND state='open' AND NOT detail ? 'quiet' AND created_at>$4 ORDER BY created_at DESC LIMIT 1",
+           AND state='open' AND NOT detail ? 'quiet' \
+           AND (message_ts IS NULL OR COALESCE((detail->>'postedAt')::timestamptz,created_at)>now()-make_interval(mins=>$4)) \
+         ORDER BY created_at DESC LIMIT 1",
     )
     .bind(install)
     .bind(user)
     .bind(project)
-    .bind(window)
+    .bind(STORM_MINUTES)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some((prompt, detail, posted)) = open {
+    if let Some((prompt, detail)) = open {
         let mut incidents: Vec<String> = detail["incidents"]
             .as_array()
-            .map(|ids| ids.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+            .map(|ids| {
+                ids.iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
             .unwrap_or_default();
         incidents.push(id);
         let mut next = dm_detail(origin, project, facts, &incidents);
-        if posted {
-            next["dirty"] = json!(true);
-        }
+        next["dirty"] = json!(true);
+        // Posted: edited at once. Not posted: keeps the delay of its next try.
         sqlx::query(
-            "UPDATE chat_prompts SET detail=(detail - 'card' - 'text' - 'link' - 'incidents') || $2,updated_at=now() WHERE id=$1",
+            "UPDATE chat_prompts SET detail=(detail - 'card' - 'text' - 'link' - 'incidents') || $2, \
+               attempts=CASE WHEN message_ts IS NULL THEN attempts ELSE 0 END, \
+               updated_at=CASE WHEN message_ts IS NULL THEN updated_at ELSE now() END \
+             WHERE id=$1",
         )
         .bind(prompt)
         .bind(&next)
@@ -393,10 +467,13 @@ async fn dm(
     Ok(true)
 }
 
-/// The channel card. `minimal` holds nothing about the incident beyond its link, for a channel
-
 /// One line for the setup guide naming exactly who is told. `settings` is a Markdown link.
-pub(crate) fn guide_line(names: &[String], channel: Option<&str>, settings: &str, signals: &str) -> String {
+pub(crate) fn guide_line(
+    names: &[String],
+    channel: Option<&str>,
+    settings: &str,
+    signals: &str,
+) -> String {
     let dm = match names {
         [] => None,
         [one] => Some(one.clone()),
