@@ -94,10 +94,10 @@ pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppRes
                 COALESCE((SELECT first.call_id FROM model_call_permits first \
                  WHERE COALESCE(first.provider_connection_id, first.connection_id)=f.connection \
                    AND first.completion->>'outcome'='failed' AND first.created_at<=f.created_at \
-                   AND NOT EXISTS (SELECT 1 FROM model_call_permits ok \
+                   AND first.created_at>COALESCE((SELECT ok.created_at FROM model_call_permits ok \
                      WHERE COALESCE(ok.provider_connection_id, ok.connection_id)=f.connection \
-                       AND ok.completion->>'outcome'='completed' \
-                       AND ok.created_at>first.created_at AND ok.created_at<=f.created_at) \
+                       AND ok.completion->>'outcome'='completed' AND ok.created_at<=f.created_at \
+                     ORDER BY ok.created_at DESC LIMIT 1), '-infinity') \
                  ORDER BY first.created_at LIMIT 1), f.call_id) AS first_call, \
                 EXISTS(SELECT 1 FROM provider_connections pc \
                        WHERE pc.id=f.connection AND pc.scope='personal') AS personal \
