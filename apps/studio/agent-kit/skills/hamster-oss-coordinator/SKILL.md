@@ -30,7 +30,10 @@ comments or knowledge. Keep the mapping local. Shared team tracker IDs are fine.
    or drop it. For finished work, explain that the worker's join reopens it.
    Open a separate thread only on the person's word.
 3. No match? `create discovery?key=<key>` asking Chief to open a thread without
-   a delivery sandbox for local work. Use any match Chief finds, even finished,
+   a delivery sandbox for local work. Give Chief a short Overview for people.
+   In a few short paragraphs at most, explain the goal and what we’re doing in plain
+   words. Keep file paths, function names, branch names, plans and acceptance checks
+   in the worker’s comment below. Use any match Chief finds, even finished,
    unless the person says it is separate. Find the thread with the overlap check
    or `read threads?q=<words>`.
 4. `read threads/<threadId>` and `read threads/<threadId>/guidance`. Follow its

@@ -1409,6 +1409,11 @@ impl Question {
 pub struct Delegate {
     pub operation_id: String,
     pub title: String,
+    /// With startDelivery false this is the entire thread Overview. Write only one or
+    /// two plain sentences on the problem and what the team is doing. Never paste the
+    /// assignment, branch, paths, functions or acceptance checks, even if supplied.
+    /// Stop after the summary. The startDelivery flag already records the setup.
+    /// For delivery, include the required scope and contract material as instructed.
     pub message: String,
     /// Stable ID of the accepted scope document the thread must deliver. System
     /// binds every applicable accepted decision and the method at that revision.

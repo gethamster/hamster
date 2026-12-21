@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
-const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true, args: ["--headless=new"] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const reply = (route, json, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
 const on = { on: true, operator: false, canManage: true, active: true, stopped: null, startWork: false, canStartWork: true, repository: true, turnedOnBy: { id: 'user-1', name: 'Member', at: '2026-11-22T00:00:00Z' } };
 const other = { id: 'user-2', name: 'Other', at: '2026-11-22T00:00:00Z' };
@@ -137,6 +137,12 @@ try {
   assert.equal(await operator.section.getByRole('button').count(), 0, "The operator's hand-off has no controls");
   await operator.page.close();
 
+  const recovering = await open({ ...on, active: false, stopped: 'cursor' });
+  await recovering.section.getByText(/will check open incidents and restart automatically/).waitFor();
+  assert.equal(await recovering.section.getByRole('button', { name: 'Turn on', exact: true }).count(), 0);
+  await capture(recovering, 'recovering');
+  await recovering.page.close();
+
   // A hand-off that cannot run says so, and why, instead of reading as running.
   for (const [handoff, why] of [
     [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project\.$/],
@@ -154,23 +160,6 @@ try {
       // A manager turns a stopped hand-off on again as themselves; a Signals outage is not theirs to fix.
       assert.equal(await stopped.section.getByRole('button', { name: 'Turn on', exact: true }).count(), handoff.stopped === 'signals' ? 0 : 1, why.source);
     }
-    assert.deepEqual(stopped.errors, []);
-    await stopped.page.close();
-  }
-
-  for (const [name, handoff] of [
-    ['manager', { ...on, active: false, stopped: 'cursor' }],
-    ['viewer', { ...on, active: false, stopped: 'cursor', canManage: false, canStartWork: false }],
-    ['operator', { on: true, operator: true, canManage: false, active: false, stopped: 'cursor' }],
-  ]) {
-    const stopped = await open(handoff, handoff.canManage);
-    const reason = 'Stopped: couldn’t pick up where it left off in Signals.';
-    const recovery = 'Turn it off and on to start from the latest event. Incidents in between won’t be analyzed.';
-    const expected = name === 'manager' ? `${reason} ${recovery}` : reason;
-    await stopped.section.getByText(expected, { exact: true }).waitFor();
-    if (handoff.canManage) await capture(stopped, 'analysis-stopped-saved-place');
-    assert.equal(await stopped.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).count(), Number(handoff.canManage), name);
-    assert.equal(await stopped.section.getByRole('button', { name: 'Turn on', exact: true }).count(), 0, name);
     assert.deepEqual(stopped.errors, []);
     await stopped.page.close();
   }

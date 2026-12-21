@@ -239,7 +239,7 @@ function AlertForm({ initial, contextual = false, data, busy, error, onSave, onO
     <Field label="Name"><Input required autoFocus maxLength={120} value={input.name} disabled={busy} onChange={event => update({ ...input, name: event.target.value })} /></Field>
     {contextual && !editingCondition && <div className="grid gap-2">
       <p>{data.projects.find(project => project.id === input.projectId)?.name} · {input.service} · {input.environment}</p>
-      <p>{input.kind === 'http_status_count' ? `HTTP ${input.statusCode} response count` : `Log message “${input.message}”`}</p>
+      <p>{input.kind === 'http_status_count' ? `HTTP ${input.statusCode} count` : `Log message “${input.message}”`}</p>
       <Button type="button" variant="link" className="justify-self-start p-0" onClick={() => setEditingCondition(true)}>Edit condition</Button>
     </div>}
     {editingCondition && <>
@@ -248,8 +248,11 @@ function AlertForm({ initial, contextual = false, data, busy, error, onSave, onO
       })} />
       <Field label="Environment"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={input.environment} disabled={busy} onChange={event => update({ ...input, environment: event.target.value })} /></Field>
       <Field label="Service"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={input.service} disabled={busy} onChange={event => update({ ...input, service: event.target.value })} /></Field>
-      <Choice label="Condition" value={input.kind} disabled={busy} items={[{ id: 'log_count', name: 'Log message count' }, { id: 'http_status_count', name: 'HTTP response count' }]}
-        onValueChange={kind => update({ ...input, kind: kind as AlertInput['kind'], message: kind === 'log_count' ? '' : undefined, statusCode: kind === 'http_status_count' ? 500 : undefined })} />
+      <div className="grid gap-1">
+        <Choice label="Condition" value={input.kind} disabled={busy} items={[{ id: 'log_count', name: 'Log message count' }, { id: 'http_status_count', name: 'HTTP status count' }]}
+          onValueChange={kind => update({ ...input, kind: kind as AlertInput['kind'], message: kind === 'log_count' ? '' : undefined, statusCode: kind === 'http_status_count' ? 500 : undefined })} />
+        {input.kind === 'http_status_count' && <p className="text-sm text-muted-foreground">Includes calls this service makes.</p>}
+      </div>
       {input.kind === 'log_count'
         ? <Field label="Exact message"><Input required maxLength={2048} value={input.message ?? ''} disabled={busy} onChange={event => update({ ...input, message: event.target.value })} /></Field>
         : <Field label="HTTP status"><Input required type="number" min={100} max={599} step={1} value={input.statusCode ?? ''} disabled={busy} onChange={event => update({ ...input, statusCode: event.target.valueAsNumber })} /></Field>}

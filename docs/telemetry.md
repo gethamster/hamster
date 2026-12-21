@@ -129,11 +129,11 @@ on every pass, so neither needs a restart. Settings shows **Stopped** if access
 or the connection is lost, or if its Signals check fails or takes over 3 seconds.
 It checks the latest project event until a place is saved, then checks from
 there. A failed check does not move the saved place or stop work already queued.
-If the card says the hand-off couldn’t pick up where it left off in Signals, a
-project access manager can turn a member-run hand-off off and on to start from
-the latest event. Incidents in between won’t be analyzed, and turning it off
-marks jobs still waiting for analysis or a thread as failed. The same check
-applies to operator-run hand-offs, which Settings cannot change.
+If Signals no longer has the saved event, Studio checks for incidents that opened
+while the hand-off was on and are still open. It queues them without duplicating
+existing jobs, then resumes from the current event. If the check fails, Studio
+keeps its saved place and tries again on a later pass. This also applies to
+operator-run hand-offs, which Settings cannot change.
 
 An incident joins its issue's thread (with Start work on, until that thread's
 change merges; see below). If the issue has no thread, Studio opens its first
