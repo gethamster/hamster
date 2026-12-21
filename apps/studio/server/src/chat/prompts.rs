@@ -6530,6 +6530,18 @@ fn same_click_event(detail: &Value, event_id: &str) -> bool {
             || detail["outcome"]["event"].as_str() == Some(event_id))
 }
 
+/// Whether a click that picked its own project says which. A teammate message card takes no
+/// project of its own: pressing `Got it` only marks it seen and posts nothing.
+fn announces_project(kind: &str) -> bool {
+    kind != "message"
+}
+
+/// Whether a repeat click on a card that is no longer open stays silent: `Got it` again changes
+/// nothing, so it posts no "already answered" note either.
+fn repeat_click_is_silent(kind: &str, option: &str) -> bool {
+    kind == "message" && option == "ack"
+}
+
 /// What a click on a card with no project of its own acts in.
 enum Untargeted {
     Project(Uuid),
@@ -6546,6 +6558,7 @@ async fn untargeted_project(
     message: &Message,
     active: &worker::ActiveLink,
     card_text: &str,
+    announce: bool,
 ) -> AppResult<Untargeted> {
     let readable =
         super::project_routing::readable_candidates(state, active.actor_id, active.org_id, None)
@@ -6573,12 +6586,14 @@ async fn untargeted_project(
                 best.id,
                 crate::system_mcp::links::ProjectSettingsPage::Build,
             );
-            worker::say(
-                install,
-                message,
-                &super::project_routing::click_project_notice(&best.name, &url),
-            )
-            .await?;
+            if announce {
+                worker::say(
+                    install,
+                    message,
+                    &super::project_routing::click_project_notice(&best.name, &url),
+                )
+                .await?;
+            }
             Ok(Untargeted::Project(best.id))
         }
     }
@@ -6615,7 +6630,7 @@ pub(crate) async fn click(
     let target_proj = target_project(&state.pool, prompt.target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active, &lead(&prompt.detail)).await? {
+        None => match untargeted_project(state, install, &message, &active, &lead(&prompt.detail), announces_project(&prompt.kind)).await? {
             Untargeted::Project(project) => project,
             Untargeted::NoAccess => {
                 if message.direct {
@@ -6649,7 +6664,9 @@ pub(crate) async fn click(
         if prompt.detail.get("shown").is_none() {
             let _ = show_prompt_outcome(state, install, prompt.id).await;
         }
-        if !same_click_event(&prompt.detail, event_id) {
+        if !same_click_event(&prompt.detail, event_id)
+            && !repeat_click_is_silent(&prompt.kind, &click.option)
+        {
             worker::tell_private(install, &message, &already(&prompt.detail)).await?;
         }
         return Ok(true);
@@ -7175,7 +7192,7 @@ pub(crate) async fn click_set(
     let target_proj = target_project(&state.pool, target).await?;
     let project = match target_proj {
         Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active, &lead(&rows[0].0.detail)).await? {
+        None => match untargeted_project(state, install, &message, &active, &lead(&rows[0].0.detail), true).await? {
             Untargeted::Project(project) => project,
             Untargeted::NoAccess => {
                 if message.direct {
@@ -7931,3 +7948,26 @@ pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod got_it_tests {
+    use super::*;
+
+    #[test]
+    fn got_it_on_a_teammate_message_posts_nothing_and_never_asks_a_project() {
+        // The card has no project of its own, so the click picks one silently.
+        assert!(!announces_project("message"));
+        assert!(announces_project("proposal"));
+        // A second `Got it` is silent too; other repeat clicks still say it was answered.
+        assert!(repeat_click_is_silent("message", "ack"));
+        assert!(!repeat_click_is_silent("message", "reply"));
+        assert!(!repeat_click_is_silent("proposal", "ack"));
+        // No project question text remains anywhere in the click path.
+        let source = include_str!("prompts.rs");
+        let click_path = &source[source.find("pub(crate) async fn click(").unwrap()
+            ..source.find("mod got_it_tests").unwrap()];
+        for needle in ["Which project is this for", "/hamster project <name>"] {
+            assert!(!click_path.contains(&format!("\"{needle}")), "{needle} still posted");
+        }
+    }
+}
