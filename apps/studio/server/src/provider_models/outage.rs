@@ -80,6 +80,8 @@ fn error_plain(reason: &str) -> &'static str {
 pub(crate) struct Outage {
     pub connection: Uuid,
     pub request: String,
+    /// The failed call ran on someone's personal provider: not the team's model.
+    pub personal: bool,
 }
 
 /// The outage `conversation`'s latest unfinished or failed model call belongs to: its
@@ -90,7 +92,9 @@ pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppRes
                 (SELECT ok.call_id FROM model_call_permits ok \
                  WHERE COALESCE(ok.provider_connection_id, ok.connection_id)=f.connection \
                    AND ok.completion->>'outcome'='completed' AND ok.created_at<f.created_at \
-                 ORDER BY ok.created_at DESC LIMIT 1) AS since_call \
+                 ORDER BY ok.created_at DESC LIMIT 1) AS since_call, \
+                EXISTS(SELECT 1 FROM provider_connections pc \
+                       WHERE pc.id=f.connection AND pc.scope='personal') AS personal \
          FROM (SELECT COALESCE(provider_connection_id, connection_id) AS connection, created_at \
                FROM model_call_permits \
                WHERE conversation_id=$1 \
@@ -109,12 +113,14 @@ pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppRes
                     "model-outage:{}",
                     since.map_or_else(|| "first".into(), |id| id.to_string())
                 ),
+                personal: row.get("personal"),
             }
         }
         // ponytail: no call recorded (the failure came before a permit); one outage per day.
         None => Outage {
             connection: Uuid::nil(),
             request: format!("model-outage:{}", chrono::Utc::now().format("%Y-%m-%d")),
+            personal: false,
         },
     })
 }
@@ -133,6 +139,10 @@ pub(crate) async fn notice_for(
     if !long_lasting_reason(reason) {
         return Ok(None);
     }
+    let outage = outage_of(&state.pool, conversation).await?;
+    if outage.personal {
+        return Ok(None);
+    }
     let admin = admin_only
         && crate::auth::identity::installation_administrator(&state.pool, viewer)
             .await
@@ -140,7 +150,6 @@ pub(crate) async fn notice_for(
     if admin {
         return Ok(Some(admin_line(slack, state.config.origin())));
     }
-    let outage = outage_of(&state.pool, conversation).await?;
     let told = told_names(&state.pool, &outage).await.unwrap_or_default();
     if !admin_only && !told.is_empty() && told_includes(&state.pool, viewer, &told).await {
         return Ok(Some(TOLD_YOU.into()));
@@ -253,6 +262,9 @@ async fn notify_admins(state: &AppState, conversation: Uuid, reason: &str) -> Ap
         return Ok(());
     };
     let outage = outage_of(&state.pool, conversation).await?;
+    if outage.personal {
+        return Ok(());
+    }
     let since = chrono::Utc::now()
         .format("%-d %b %Y, %H:%M UTC")
         .to_string();
@@ -408,6 +420,14 @@ mod tests {
                 .await?
                 .unwrap_or_default();
             assert_eq!(own, TOLD_YOU);
+
+            // A member's own provider failing is not the team's outage: no copy, no DM.
+            let owner = Uuid::new_v4();
+            fixture(&pool, "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,label,provider_name,profile_name) VALUES($1,'outage','anthropic','api-key','inference','personal',$2,'Mine','anthropic','p')", &[personal, owner]).await?;
+            let mine = Uuid::new_v4();
+            call(&pool, mine, personal, false).await?;
+            assert!(outage_of(&pool, mine).await?.personal);
+            assert_eq!(notice_for(&state, mine, owner, "team_model_key_invalid", true, false).await?, None);
 
             call(&pool, member, failed, true).await?;
             call(&pool, member, failed, false).await?;
