@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient, type Query } from "@tanstack/react-query";
 import { apiSession, request } from "./api";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
@@ -107,12 +107,16 @@ export function useWindowedSignalRead<T>(
 type Collection = "items" | "spans";
 type Page<T> = Partial<Record<Collection, T[]>> & { next_cursor?: string | null };
 
-export function useSignalPages<T>(url: string | null, collection: Collection = "items", hours?: number) {
+const automaticPageLimit = 3;
+
+export function useSignalPages<T>(
+  url: string | null, collection: Collection = "items", hours?: number, visible?: (item: T) => boolean,
+) {
   const active = useContext(SignalActivity);
   const [more, setMore] = useState<{
-    first: WindowedResult<Page<T>>; items: T[]; cursor: string | null; error: string; refused: boolean;
+    first: WindowedResult<Page<T>>; items: T[]; cursor: string | null; error: string; refused: boolean; automaticPages: number;
   } | null>(null);
-  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState<"automatic" | "manual" | null>(null);
   const pending = useRef<AbortController | null>(null);
   const first = useWindowedSignalRead<Page<T>>(url, hours, query => {
     return !more || more.first !== query.state.data || more.refused || (!more.items.length && !pending.current);
@@ -128,13 +132,18 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
     pending.current = null;
   }, [url, hours, snapshot, active]);
 
-  async function next() {
+  function next() { return loadPage(false); }
+
+  async function loadPage(automatic: boolean) {
     const pageUrl = snapshot?.url;
     if (!active || !snapshot || !pageUrl || !page || !cursor || pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
-    setLoadingMore(true);
-    const state = { first: snapshot, items: current?.items ?? [], cursor, error: "", refused: false };
+    setLoadingMore(automatic ? "automatic" : "manual");
+    const state = {
+      first: snapshot, items: current?.items ?? [], cursor, error: "", refused: false,
+      automaticPages: (current?.automaticPages ?? 0) + Number(automatic),
+    };
     setMore(state);
     try {
       const loaded = await request<Page<T>>(`${pageUrl}${pageUrl.includes("?") ? "&" : "?"}cursor=${encodeURIComponent(cursor)}`, { signal: controller.signal });
@@ -149,14 +158,23 @@ export function useSignalPages<T>(url: string | null, collection: Collection = "
     } finally {
       if (pending.current === controller) {
         pending.current = null;
-        setLoadingMore(false);
+        setLoadingMore(null);
       }
     }
   }
 
+  const pageInFlight = !!loadingMore && !!pending.current;
+  const shouldLoadAutomatically = !!(active && cursor && visible && !items.some(visible) && !current?.error
+    && (current?.automaticPages ?? 0) < automaticPageLimit);
+  const checkingMore = (pageInFlight && loadingMore === "automatic") || (!pageInFlight && shouldLoadAutomatically);
+  const loadAutomatically = useEffectEvent(() => { void loadPage(true); });
+  useEffect(() => {
+    if (shouldLoadAutomatically && !pending.current) loadAutomatically();
+  }, [shouldLoadAutomatically, cursor, pageInFlight, snapshot]);
+
   // A refused page drops the whole list; Retry reloads the first page.
-  if (current?.refused) return { ...first, data: null, error: current.error, items: [], next, hasMore: false, loadingMore: false, moreError: "" };
-  return { ...first, data: page, items, next, hasMore: !!cursor, loadingMore: loadingMore && !!pending.current, moreError: current?.error ?? "" };
+  if (current?.refused) return { ...first, data: null, error: current.error, items: [], next, checkingMore: false, hasMore: false, loadingMore: false, moreError: "" };
+  return { ...first, data: page, items, next, checkingMore, hasMore: !!cursor, loadingMore: pageInFlight, moreError: current?.error ?? "" };
 }
 
 export function useSignalSearch(value: string) {

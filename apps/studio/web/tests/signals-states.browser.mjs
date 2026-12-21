@@ -118,29 +118,61 @@ async function metricEvidence(width) {
   } finally { await page.close(); }
 }
 
-async function emptyPage(width, view) {
+async function emptyPage(width, view, lastPage, outcome = "empty") {
+  let failed = false;
+  const reads = [];
   const page = await fixture(width, {
-    list(route, path, params) {
-      const items = view === "errors" && !params.has("cursor") ? [entries.errors] : [];
-      return body(route, { items, next_cursor: params.has("cursor") ? null : "page-2" });
+    async list(route, path, params) {
+      const cursor = params.get("cursor");
+      reads.push({ cursor, start: params.get("start"), end: params.get("end") });
+      const pageNumber = Number(cursor ?? 1);
+      const items = view === "errors" && !cursor ? [entries.errors]
+        : cursor && outcome === "match" ? [entries[view]] : [];
+      if (cursor === "2") await page.clock.setFixedTime(now + minute);
+      if (cursor && outcome === "failure" && !failed) {
+        failed = true;
+        return body(route, { error: "More results could not load." }, 500);
+      }
+      return body(route, { items, next_cursor: pageNumber < lastPage ? String(pageNumber + 1) : null });
     },
   });
   try {
     await page.goto(`${origin}#signals&view=${view}`);
     if (view === "errors") {
-      await page.getByRole("textbox", { name: "Search errors" }).fill("no match");
-      await page.getByRole("table", { name: "Errors" }).waitFor({ state: "hidden" });
+      await page.getByRole("table", { name: "Errors", exact: true }).waitFor();
+      await page.getByRole("textbox", { name: "Search errors" }).fill(outcome === "match" ? "renew lease" : "no match");
     }
     const more = page.getByRole("button", { name: "Load more", exact: true });
-    await more.waitFor();
-    await capture(page, `empty-page-${view}`);
     const empty = page.getByText(`No matching ${view}.`, { exact: true });
-    const premature = await empty.count();
-    const status = await page.getByText("More results to check.", { exact: true }).count();
-    await more.click();
+    if (outcome === "failure") {
+      const retry = page.getByRole("button", { name: "Retry", exact: true });
+      await retry.waitFor();
+      assert.deepEqual(reads.filter(read => read.cursor).map(read => read.cursor), ["2"]);
+      await retry.click();
+    }
+    if (outcome === "match") {
+      await page.getByRole("table", { name: labels[view], exact: true }).waitFor();
+      assert.deepEqual(reads.filter(read => read.cursor).map(read => read.cursor), ["2"]);
+      await more.waitFor();
+      return;
+    }
+    if (lastPage > 4) {
+      await more.waitFor();
+      assert.equal(await empty.count(), 0, "A remaining page rules out a final empty state");
+      assert.equal(await page.locator('.signals-results [data-slot="empty-description"]').count(), 0);
+      const automatic = reads.filter(read => read.cursor).map(read => read.cursor);
+      assert.deepEqual(automatic, ["2", "3", "4"], "At most three pages load without a click");
+      await capture(page, `empty-page-${view}`);
+      await more.click();
+    }
     await empty.waitFor();
-    assert.equal(premature, 0, "A remaining page rules out a final empty state");
-    assert.equal(status, 1, "Explain why Load more is still available");
+    assert.equal(await more.count(), 0);
+    const first = reads.find(read => !read.cursor);
+    const continuations = reads.filter(read => read.cursor);
+    assert.deepEqual(continuations.map(read => read.cursor), outcome === "failure" ? ["2", "2"] : lastPage === 2 ? ["2"] : ["2", "3", "4", "5"]);
+    for (const { start, end } of continuations) {
+      assert.deepEqual({ start, end }, { start: first.start, end: first.end });
+    }
   } finally { await page.close(); }
 }
 
@@ -151,7 +183,7 @@ async function keepPagedErrorOpen(width) {
     list(route, path, params) {
       reads++;
       return params.has("cursor") ? body(route, { items: [entries.errors] })
-        : body(route, { items: [], next_cursor: "page-2" });
+        : body(route, { items: [{ ...entries.errors, event_id: "error-first", message: "First page error" }], next_cursor: "page-2" });
     },
   });
   try {
@@ -198,7 +230,7 @@ async function errorRetry(width) {
     retrying = true;
     await retry.click();
     assert.match(message, /Errors could not load/);
-    await detail.getByText("This error isn’t in the loaded results.", { exact: true }).waitFor();
+    await detail.getByText("Error not in these results.", { exact: true }).waitFor();
     assert.equal(reads, initialReads + 1, "Retry reloads the Error list even when the list pane is hidden");
     assert.equal(await retry.count(), 0, "A successful read without the row is not a read failure");
     await capture(page, "error-missing");
@@ -229,7 +261,12 @@ try {
     const scenarios = [
       ...Object.keys(labels).flatMap(view => [1, 24].map(range => [`${view} ${range}h`, () => movingWindow(width, view, range)])),
       ["absolute metric evidence", () => metricEvidence(width)],
-      ...Object.keys(labels).map(view => [`empty page ${view}`, () => emptyPage(width, view)]),
+      ...Object.keys(labels).flatMap(view => [
+        [`empty page ${view}: exhaustion`, () => emptyPage(width, view, 2)],
+        [`empty page ${view}: cap`, () => emptyPage(width, view, 5)],
+      ]),
+      ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
+      ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],
       ["keep paged error open", () => keepPagedErrorOpen(width)],
       ["member open incident", () => incidentClose(width, false, "open")],
