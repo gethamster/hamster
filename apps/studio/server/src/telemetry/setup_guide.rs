@@ -892,11 +892,90 @@ mod postgres_tests {
         )
     }
 
+    async fn sources(State(fixture): State<Fixture>) -> (StatusCode, Json<Value>) {
+        if fixture.down.load(Ordering::SeqCst) {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"down"})),
+            );
+        }
+        (StatusCode::OK, Json(json!({"items": []})))
+    }
+
+    /// Keys only one surface carries: Chief's topic wrapper, and the MCP receipt's source list.
+    const CHIEF_ONLY: [&str; 4] = ["topic", "availableTopics", "title", "studioUrl"];
+    const MCP_ONLY: [&str; 5] = ["configured", "sources", "types", "items", "scopes"];
+
+    fn urls(text: &str, open: &str, close: char) -> std::collections::BTreeSet<String> {
+        text.split(open)
+            .skip(1)
+            .filter_map(|rest| rest.split(close).next())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The Slack answer (Chief's `workspace_setup_help`) and the MCP `read signals` answer
+    /// for one asker carry the same facts and links; only one-surface keys may differ.
+    async fn assert_parity(
+        state: &AppState,
+        org: Uuid,
+        project: Uuid,
+        actor: Uuid,
+    ) -> anyhow::Result<Value> {
+        let chief = crate::intelligence::workspace::setup_help::telemetry_help(
+            state,
+            actor,
+            &[actor],
+            org,
+            project,
+        )
+        .await?;
+        let grant = crate::agent_access::Grant {
+            id: Uuid::new_v4(),
+            actor_id: actor,
+            org_id: org,
+            project_id: project,
+            client_id: "parity".into(),
+        };
+        let mcp = crate::system_mcp::signals::sources(state, &grant).await?;
+        let (Value::Object(a), Value::Object(b)) = (&chief, &mcp) else {
+            anyhow::bail!("both surfaces answer with an object");
+        };
+        let shared = a
+            .keys()
+            .chain(b.keys())
+            .filter(|key| !CHIEF_ONLY.contains(&key.as_str()) && !MCP_ONLY.contains(&key.as_str()));
+        for key in shared {
+            assert_eq!(
+                a.get(key),
+                b.get(key),
+                "{key} differs for state {}",
+                chief["state"]
+            );
+        }
+        let answer = chief["answer"].as_str().unwrap_or_default();
+        let slack = crate::chat::slack::markdown::gfm_to_slack_mrkdwn(answer);
+        let slack_urls: std::collections::BTreeSet<String> = urls(&slack, "<", '>')
+            .into_iter()
+            .filter_map(|link| link.split('|').next().map(str::to_owned))
+            .filter(|url| url.starts_with("http"))
+            .collect();
+        let mcp_urls = urls(mcp["answer"].as_str().unwrap_or_default(), "](", ')');
+        assert!(!mcp_urls.is_empty(), "{mcp}");
+        assert_eq!(
+            slack_urls, mcp_urls,
+            "links differ for state {}",
+            chief["state"]
+        );
+        Ok(chief)
+    }
+
     async fn start_signals(fixture: Fixture) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new()
             .route("/v1/telemetry/credentials", get(credentials))
+            .route("/v1/telemetry/sources", get(sources))
             .with_state(fixture);
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
@@ -1064,6 +1143,10 @@ mod postgres_tests {
         let not_connected_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(not_connected_member["state"], "not_connected");
         assert_eq!(not_connected_member["canAdd"], false);
+        let mut covered = Vec::new();
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         let fixture = Fixture::default();
         let url = start_signals(fixture.clone()).await;
@@ -1096,7 +1179,12 @@ mod postgres_tests {
         let shared = setup_guide(&state, admin, &[admin, member], org, project).await?;
         assert_eq!(shared["state"], "no_application");
         assert_eq!(shared["canAdd"], false);
-        assert!(shared["answer"].as_str().unwrap().contains("Maya Lee can do it here"));
+        assert!(
+            shared["answer"]
+                .as_str()
+                .unwrap()
+                .contains("Maya Lee can do it here")
+        );
 
         let mixed = setup_guide(&state, admin, &[admin, outsider], org, project).await?;
         assert!(mixed["state"].is_null());
@@ -1105,6 +1193,9 @@ mod postgres_tests {
         assert!(mixed["threadBrief"].is_null());
         assert!(!mixed.to_string().contains("Maya Lee"));
         assert_eq!(mixed["canAdd"], false);
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         *fixture.items.lock().unwrap() = vec![json!({
             "id": "cred-1",
@@ -1119,12 +1210,18 @@ mod postgres_tests {
         let waiting_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(waiting_member["state"], "waiting_first_batch");
         assert_eq!(waiting_member["canAdd"], false);
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         fixture.items.lock().unwrap()[0]["last_received_at"] = json!("2026-01-01T00:00:00Z");
         let sending_admin = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(sending_admin["state"], "sending");
         let sending_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(sending_member["state"], "sending");
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         fixture.down.store(true, Ordering::SeqCst);
         let unreachable = setup_guide(&state, admin, &[admin], org, project).await?;
@@ -1133,6 +1230,9 @@ mod postgres_tests {
         let unreachable_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(unreachable_member["state"], "unreachable");
         assert_eq!(unreachable_member["canAdd"], false);
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
         fixture.down.store(false, Ordering::SeqCst);
 
         configure_signals(org, project, &url, true);
@@ -1144,6 +1244,25 @@ mod postgres_tests {
         assert!(platform_admin["envLines"].is_null());
         let platform_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(platform_member["state"], "platform_source");
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
+        for expected in [
+            SetupState::NotConnected,
+            SetupState::PlatformSource,
+            SetupState::NoApplication,
+            SetupState::WaitingFirstBatch,
+            SetupState::Sending,
+            SetupState::Unreachable,
+        ] {
+            let count = covered.iter().filter(|s| **s == expected.as_str()).count();
+            assert_eq!(
+                count,
+                2,
+                "parity covers {} for admin and member",
+                expected.as_str()
+            );
+        }
 
         Ok(())
     }
