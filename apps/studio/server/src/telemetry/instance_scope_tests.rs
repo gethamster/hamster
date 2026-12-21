@@ -623,8 +623,13 @@ async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_otlp_http_accepts_four_mib_and_preserves_retry_after() -> anyhow::Result<()> {
-    use axum::{extract::DefaultBodyLimit, http::header, routing::post};
+async fn postgres_otlp_http_checks_exact_body_limit_and_retry_after() -> anyhow::Result<()> {
+    use axum::{
+        extract::DefaultBodyLimit,
+        http::{HeaderMap, header},
+        routing::post,
+    };
+    const MAX_BODY: usize = 4 * 1024 * 1024;
     use opentelemetry_proto::tonic::{
         collector::logs::v1::ExportLogsServiceRequest,
         common::v1::{AnyValue, any_value::Value as OtlpValue},
@@ -638,16 +643,23 @@ async fn postgres_otlp_http_accepts_four_mib_and_preserves_retry_after() -> anyh
         let fixture = Router::new()
             .route(
                 "/otlp/v1/logs",
-                post(|body: axum::body::Bytes| async move {
+                post(|headers: HeaderMap, body: axum::body::Bytes| async move {
+                    assert_eq!(body.len(), MAX_BODY);
                     let batch = ExportLogsServiceRequest::decode(body).unwrap();
                     assert_eq!(batch.resource_logs.len(), 1);
-                    (
-                        StatusCode::SERVICE_UNAVAILABLE,
-                        [(header::RETRY_AFTER, "5")],
-                    )
+                    match headers[header::AUTHORIZATION].to_str().unwrap() {
+                        "Bearer fixture-429" => {
+                            (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "3")])
+                        }
+                        "Bearer fixture-503" => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            [(header::RETRY_AFTER, "5")],
+                        ),
+                        other => panic!("unexpected fixture authorization {other}"),
+                    }
                 }),
             )
-            .layer(DefaultBodyLimit::max(4 * 1024 * 1024));
+            .layer(DefaultBodyLimit::max(MAX_BODY + 1));
         axum::serve(listener, fixture).await.unwrap();
     });
     let previous = std::env::var_os("STUDIO_SIGNALS_URL");
@@ -655,16 +667,32 @@ async fn postgres_otlp_http_accepts_four_mib_and_preserves_retry_after() -> anyh
     let result = studio_db::test_util::isolated("otlp_http_export", |pool| async move {
         let authz = crate::authz::Authorization::new(pool.clone()).await?;
         let app = crate::router(state(pool, url, authz));
-        for (size, status) in [
-            (2500 * 1024, StatusCode::SERVICE_UNAVAILABLE),
-            (4 * 1024 * 1024, StatusCode::PAYLOAD_TOO_LARGE),
+        for (size, status, token, retry_after) in [
+            (
+                MAX_BODY,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Bearer fixture-503",
+                Some("5"),
+            ),
+            (
+                MAX_BODY,
+                StatusCode::TOO_MANY_REQUESTS,
+                "Bearer fixture-429",
+                Some("3"),
+            ),
+            (
+                MAX_BODY + 1,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Bearer fixture-503",
+                None,
+            ),
         ] {
-            let batch = ExportLogsServiceRequest {
+            let make_batch = |text| ExportLogsServiceRequest {
                 resource_logs: vec![ResourceLogs {
                     scope_logs: vec![ScopeLogs {
                         log_records: vec![LogRecord {
                             body: Some(AnyValue {
-                                value: Some(OtlpValue::StringValue("x".repeat(size))),
+                                value: Some(OtlpValue::StringValue(text)),
                             }),
                             ..Default::default()
                         }],
@@ -673,19 +701,26 @@ async fn postgres_otlp_http_accepts_four_mib_and_preserves_retry_after() -> anyh
                     ..Default::default()
                 }],
             };
+            let overhead = make_batch("x".repeat(size)).encoded_len() - size;
+            let batch = make_batch("x".repeat(size - overhead)).encode_to_vec();
+            assert_eq!(batch.len(), size);
             let response = app
                 .clone()
                 .oneshot(
                     Request::post("/otlp/v1/logs")
-                        .header(header::AUTHORIZATION, "Bearer fixture-token")
+                        .header(header::AUTHORIZATION, token)
                         .header(header::CONTENT_TYPE, "application/x-protobuf")
-                        .body(Body::from(batch.encode_to_vec()))?,
+                        .body(Body::from(batch))?,
                 )
                 .await?;
             assert_eq!(response.status(), status);
-            if status == StatusCode::SERVICE_UNAVAILABLE {
-                assert_eq!(response.headers()[header::RETRY_AFTER], "5");
-            }
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .map(|value| value.to_str().unwrap()),
+                retry_after
+            );
         }
         Ok(())
     })
