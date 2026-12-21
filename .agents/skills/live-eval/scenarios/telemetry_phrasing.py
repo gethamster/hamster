@@ -8,7 +8,7 @@ followed), on a slot whose Chief runs on a real model (Bedrock with AWS_PROFILE)
 
 For each telemetry phrasing:
 1. Chief calls workspace_setup_help with topic `telemetry` (read from the slot's stored
-   transcript in its Postgres container, supabuild-dev-N-postgres).
+   transcript in its Postgres container, supabuild-dev-N-postgres, team schema).
 2. Its reply is the guide's `answer` word for word (MCP `read signals` gives the same
    guide for the same person), with no token value and no "SDK".
 Two negatives: a webhook request gets the Webhooks guide, and chatter starts no telemetry
@@ -61,10 +61,12 @@ def setup_help_calls(conversation):
     """Every workspace_setup_help call Chief made in this ask's conversation, with its input."""
     if not re.fullmatch(r"[0-9a-f-]{36}", conversation):
         return []
-    rows = sql(
-        "SELECT event FROM conversation_events WHERE conversation_id='%s' "
-        "AND event->>'type'='actions.requested' ORDER BY generation, harness_index" % conversation
-    )
+    # Studio's tables live in the stack's team schema, not public.
+    schemas = sql("SELECT table_schema FROM information_schema.tables WHERE table_name='conversation_events'")
+    rows = [row for schema in schemas for row in sql(
+        "SELECT event FROM %s.conversation_events WHERE conversation_id='%s' "
+        "AND event->>'type'='actions.requested' ORDER BY generation, harness_index" % (schema, conversation)
+    )]
     calls = []
     for row in rows:
         for action in json.loads(row).get("data", {}).get("actions", []):
@@ -84,8 +86,8 @@ expected = normalize(guide.get("answer"))
 print("Guide state:", guide.get("state"))
 
 asks = []
-for phrase, want in cases:
-    ask = ev.call("create", path=f"discovery?key={ev.key(phrase)}", body=phrase)
+for number, (phrase, want) in enumerate(cases):
+    ask = ev.call("create", path=f"discovery?key={ev.key(f'ask-{number}')}", body=phrase)
     ev.expect(not ask["isError"] and ask.get("invocationId"), f"ask accepted: {phrase}", ask)
     asks.append((phrase, want, ask.get("invocationId")))
 
