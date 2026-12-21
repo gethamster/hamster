@@ -181,6 +181,20 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         }
         *signals.lock().unwrap() = "up";
 
+        sqlx::query("INSERT INTO signals_discovery_jobs(org_id,project_id,source_key,kind,title,summary,reference,state,created_at)
+                     VALUES ($1,$2,'suggestion','trace','Investigate timeout','','{}','suggested', now() - interval '1 hour')")
+            .bind(org).bind(project).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_jobs(org_id,project_id,source_key,kind,title,summary,reference,state)
+                     SELECT $1,$2,'failed:' || item,'feedback','Failed analysis','','{}','failed'
+                     FROM generate_series(1, 100) AS item")
+            .bind(org).bind(project).execute(&state.pool).await?;
+        let results = super::suggestions_for(&state, owner, org, project).await?;
+        let items = results["items"].as_array().expect("suggestions list");
+        assert_eq!(items.len(), 100);
+        assert_eq!(items.iter().filter(|item| item["status"] == "suggested").count(), 1);
+        sqlx::query("DELETE FROM signals_discovery_jobs WHERE project_id=$1")
+            .bind(project).execute(&state.pool).await?;
+
         // Start work changes code, so it turns on only once a repository is selected in Source.
         assert_eq!(on["repository"], json!(false));
         match start_work(owner, true).await {
