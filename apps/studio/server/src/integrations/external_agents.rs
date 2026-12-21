@@ -897,11 +897,15 @@ async fn execute_observed(
 mod chief;
 pub(crate) use chief::activity_for as tool_activity;
 #[cfg(test)]
+pub(crate) use chief::followed;
+#[cfg(test)]
 pub(crate) use chief::{created_media as chief_created_media, observed_threads};
 pub(crate) mod decisions;
 pub(crate) mod features;
 #[cfg(test)]
 pub(crate) use chief::studio_ask;
+#[cfg(test)]
+pub(crate) use chief::{Continuing, ContinuingTimesForTest};
 pub(crate) use chief::{
     ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED, cancel_ask,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,

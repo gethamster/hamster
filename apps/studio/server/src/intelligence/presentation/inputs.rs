@@ -150,7 +150,7 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
     let messages=sqlx::query("SELECT o.actor_id,o.operation_id FROM backend_operations o WHERE o.org_id=$1 AND o.resource_id=$2 AND o.action='agent_message' AND (o.request->>'sourceKind'='human' OR (o.request->>'sourceKind'='external_agent' AND EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=o.resource_id AND c.org_id=o.org_id AND c.creator_id=o.actor_id AND c.creation_operation LIKE 'mcp-invocation-%'))) AND COALESCE(o.request->'provenance','null'::jsonb)='null'::jsonb AND o.state IN('dispatching','complete','unknown') ORDER BY o.updated_at DESC LIMIT 500").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
     for message in messages {
         let actor:Uuid=message.get("actor_id");
-        let delivery=eve_delivery(&principal,conversation.org,conversation.id,actor,&format!("{actor}:{}",message.get::<String,_>("operation_id")));
+        let delivery=eve_delivery(&principal,conversation.org,conversation.id,conversation.session_actor(actor),&format!("{actor}:{}",message.get::<String,_>("operation_id")));
         if ids.contains(&delivery.as_str()) {actors.insert(actor);}
     }
     let replies=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND reply_operation_id IS NOT NULL").bind(conversation.org).bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
@@ -1260,21 +1260,36 @@ pub(crate) async fn stored_channel_requests(
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
 
+/// For a participant's read, the state its starter's question records are checked in: the
+/// starter's own permissions, outside the participant's connection, which is scoped to the
+/// participant and may cover fewer projects than the conversation read. `None` otherwise.
+fn as_starter(state: &AppState, conversation: &conversations::Conversation) -> Option<AppState> {
+    conversation.reader.then(|| {
+        let mut starter = state.clone();
+        starter.authz = std::sync::Arc::new(state.authz.across_projects());
+        starter
+    })
+}
+
 pub(crate) async fn channel_requests(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
 ) -> AppResult<Vec<Value>> {
     let conversation = conversations::load(state, actor, id, "read").await?;
+    // Chief's questions are recorded under the conversation's own audience: a participant's
+    // read (`readers`, checked by the load above) records them as its starter would.
+    let starter = as_starter(state, &conversation);
+    let recorder = starter.as_ref().unwrap_or(state);
     let mut context = browser_context(
-        state,
-        actor,
+        recorder,
+        conversation.session_actor(actor),
         conversation.org,
         conversation.thread.or(Some(id)),
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs(state, &context, &conversation).await?;
+    capture_native_inputs(recorder, &context, &conversation).await?;
     Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
@@ -1291,15 +1306,19 @@ pub(crate) async fn channel_requests_from_history(
     let Some(session) = conversation.session.as_deref() else {
         return Ok(Vec::new());
     };
+    // Chief's questions are recorded under the conversation's own audience: a participant's
+    // read (`readers`, checked by the load above) records them as its starter would.
+    let starter = as_starter(state, &conversation);
+    let recorder = starter.as_ref().unwrap_or(state);
     let mut context = browser_context(
-        state,
-        actor,
+        recorder,
+        conversation.session_actor(actor),
         conversation.org,
         conversation.thread.or(Some(id)),
     )
     .await?;
     context.conversation_id = Some(id);
-    capture_native_inputs_from_history(state, &context, &conversation, history, false).await?;
+    capture_native_inputs_from_history(recorder, &context, &conversation, history, false).await?;
     Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(session).fetch_all(&state.pool).await?)
 }

@@ -1,4 +1,5 @@
 //! Network and build connections share provider identity without using OpenShell.
+mod broker;
 use super::*;
 use axum::{
     Json, Router,
@@ -29,6 +30,7 @@ pub fn router() -> Router<AppState> {
             get(execution),
         )
         .layer(axum::extract::DefaultBodyLimit::max(65_536))
+        .merge(broker::router())
 }
 fn library(kind: &str) -> AppResult<&'static str> {
     match kind {
@@ -732,7 +734,7 @@ async fn execution(
         &state, &tenant_id, &backend, &headers, true,
     )
     .await?;
-    let answer = execution_connections(&state, scope.project).await;
+    let answer = execution_connections(&state, scope.project, scope.preparation).await;
     // Releases sees only the status, and a 503 here stops every dependency preparation of
     // the project, so the reason is logged where an operator reads it.
     if let Err(error) = &answer {
@@ -746,13 +748,19 @@ async fn execution(
     }
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(answer?)))
 }
-async fn execution_connections(state: &AppState, project: Uuid) -> AppResult<Value> {
+async fn execution_connections(
+    state: &AppState,
+    project: Uuid,
+    preparation: bool,
+) -> AppResult<Value> {
     let ids = selected_ids(&state.pool, project).await?;
-    if ids.is_empty() {
-        return Ok(Value::Null);
-    }
+    let configured = !ids.is_empty();
     let mut connections = Vec::new();
-    let tenant_id = tenant()?;
+    let tenant_id = match tenant() {
+        Ok(id) => id,
+        Err(_) if !configured => return Ok(Value::Null),
+        Err(error) => return Err(error),
+    };
     for id in ids {
         let row = sqlx::query(
             "SELECT p.* FROM provider_connections p \
@@ -772,6 +780,14 @@ async fn execution_connections(state: &AppState, project: Uuid) -> AppResult<Val
         if let Some(candidate) = execution_candidate(state, &row).await? {
             connections.push(candidate);
         }
+    }
+    // Preserve the first configured connection for existing clients. New
+    // controllers can select a registered Mac from the ordered candidates.
+    if !preparation {
+        connections.extend(broker::candidates(&state.pool, &tenant_id, project).await?);
+    }
+    if !configured && connections.is_empty() {
+        return Ok(Value::Null);
     }
     let mut response = connections.first().cloned().unwrap_or_else(|| json!({}));
     response["connections"] = json!(connections);

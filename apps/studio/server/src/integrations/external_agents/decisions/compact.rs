@@ -88,7 +88,14 @@ pub(super) fn row(item: &Value, choice: Option<String>) -> Value {
             "id": item["id"], "kind": "question", "state": item["state"], "prompt": prompt,
             "waitingOn": names(&item["waitingOn"]),
         });
-        for key in ["threadId", "invocationId", "answerWith", "readWith"] {
+        for key in [
+            "threadId",
+            "invocationId",
+            "answerWith",
+            "readWith",
+            "projectId",
+            "project",
+        ] {
             if !item[key].is_null() {
                 row[key] = item[key].clone();
             }
@@ -100,6 +107,12 @@ pub(super) fn row(item: &Value, choice: Option<String>) -> Value {
         "standing": item["standing"], "choice": choice.unwrap_or_default(), "at": item["at"],
         "path": item["path"], "studioUrl": item["studioUrl"],
     });
+    if !item["projectId"].is_null() {
+        row["projectId"] = item["projectId"].clone();
+    }
+    if !item["project"].is_null() {
+        row["project"] = item["project"].clone();
+    }
     if item["standing"] == "proposed" {
         row["waitingOn"] = names(&item["waitingOn"]);
         row["canDecide"] = item["canDecide"].clone();

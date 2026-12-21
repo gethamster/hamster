@@ -18,7 +18,7 @@ const DESIGN_INDEX_HASH = /^#dev\/components(?:\?|$)/;
 export function resolveInitialRouteChunk(loc = typeof window !== "undefined" ? window.location : null) {
   if (!loc) return null;
   const pathname = String(loc.pathname || "/");
-  if (pathname === "/agent-consent" || pathname === "/git-device") return null;
+  if (pathname === "/agent-consent" || pathname === "/git-device" || pathname === "/build-runner") return null;
 
   const rawHash = String(loc.hash || "");
   if (rawHash === "#email") return "email-confirmations";

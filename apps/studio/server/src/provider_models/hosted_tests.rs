@@ -257,6 +257,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         provider,
         "personal Chief keeps the personal default ahead of the instance fallback"
     );
+    // A teammate's turn in the same Chief conversation runs on their own choice: here the
+    // instance's, never the starter's personal provider.
+    let mut teammate = context.clone();
+    teammate.actor_id = Uuid::new_v4();
+    assert_eq!(
+        selected(&scoped, &teammate).await?.unwrap().connection_id,
+        instance,
+        "a participant's turn never uses the starter's personal provider"
+    );
     let request = json!({"scope":scope,"hostedBroker":true,"callId":Uuid::new_v4(),
         "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
         "inputBytes":500,"requestedOutputTokens":100});

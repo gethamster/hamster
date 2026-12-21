@@ -22,8 +22,10 @@
 //! (30 minutes unless set; `settings::cooldown_minutes`). A burst inside it is recorded with
 //! outcome `cooldown` and never reaches the decision model.
 //!
-//! A message that is not English (`language`) is dropped before it is stored. The first message
-//! kept in a channel posts the one-time channel notice there (`notice`).
+//! A message that is not English (`language`) is dropped before it is stored. The one-time
+//! channel notice posts when the bot first joins a channel (`notice`), never as a reply to a
+//! mention and never when the channel already has an intro. A failed join post is tried again
+//! on the next kept event when no notice row exists.
 //!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
@@ -86,8 +88,7 @@ const STATE_MAX_CHARS: usize = 24_000;
 const REACTION: &str = "eyes";
 
 /// Ingress: keeps an unaddressed message unless its channel is off or it is muted. One
-/// statement, so the provider's acknowledgement does not wait; the channel notice is posted in
-/// the background.
+/// statement, so the provider's acknowledgement does not wait.
 pub(crate) async fn buffer(
     state: &AppState,
     provider: Provider,
@@ -112,9 +113,15 @@ pub(crate) async fn buffer(
     }
     let text: String = message.text.chars().take(40_000).collect();
     if keep(&state.pool, install, event_id, &message, &ts, &text).await? {
-        notice::spawn(state, install, &message.conversation);
+        // A failed join intro left no notice row; the next kept event tries again.
+        spawn_channel_notice(state, install, &message.conversation);
     }
     Ok(())
+}
+
+/// Posts the one-time general intro after the bot joins a channel.
+pub(crate) fn spawn_channel_notice(state: &AppState, install: Uuid, conversation: &str) {
+    notice::spawn(state, install, conversation);
 }
 
 #[cfg(test)]

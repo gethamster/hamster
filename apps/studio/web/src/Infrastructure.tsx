@@ -1,3 +1,4 @@
+import { RunnerHealth } from "./RunnerHealth";
 import { SettingsActions, SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useAuth } from './auth/AuthBoundary';
@@ -155,6 +156,7 @@ export function Infrastructure({ kind, heading, onOpenNetworks }: { kind: Kind; 
       </>} panel={removing === row.id ? <ConfirmInline label={`Disconnect ${row.name}`} message={`Disconnect ${row.name}?`} confirmLabel="Disconnect" busy={busy} onConfirm={() => void revoke(row)} onCancel={() => {setRemoving(undefined);setError('');}} /> : editing === row.id ? <ProviderCapacity key={row.revision} row={row} saved={async () => {setEditing(undefined); await reloadAfterChange();}} onCancel={() => setEditing(undefined)} /> : undefined} />;
       })}</DividedList>
       {!adding && !rows.length && !missingNetwork && <SettingsStatus label={`No ${kind === 'networks' ? 'networks' : 'build providers'} connected`} />}
+      {kind === "builds" && <RunnerHealth />}
     </>}
   </section>;
 }

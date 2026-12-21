@@ -5084,6 +5084,18 @@ fn set_off(rest: &str) -> bool {
     rest.starts_with([':', '—', '–']) || rest.starts_with("- ")
 }
 
+fn presence_check(text: &str) -> bool {
+    let words = text
+        .trim()
+        .trim_end_matches(['?', '!', '.'])
+        .to_ascii_lowercase();
+    let words = words.strip_prefix("are ").unwrap_or(&words);
+    matches!(
+        words,
+        "you back" | "you there" | "you still there" | "you online"
+    )
+}
+
 /// Whether typed `text` answers the open `prompt` it is under. Words that do not are a message
 /// to Chief, with the card as context (`settled::open_context`), never a canned hint.
 fn answers_typed(prompt: &Prompt, text: &str) -> bool {
@@ -5214,7 +5226,7 @@ async fn decide(
         action: if build.is_some() { "accept" } else { action }.to_owned(),
         rationale,
     };
-    decide_reviewed(state, grant, operation, input, build).await
+    Box::pin(decide_reviewed(state, grant, operation, input, build)).await
 }
 
 /// Why a proposal is not decided from a message that shows an older text of it.
@@ -5543,11 +5555,13 @@ async fn in_thread(
     install: Uuid,
     conversation: &str,
     thread: &str,
-) -> AppResult<Option<Prompt>> {
-    let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 ORDER BY state='open' DESC, created_at DESC LIMIT 1"))
+) -> AppResult<Option<(Prompt, Option<Uuid>)>> {
+    let row = sqlx::query(&format!("SELECT {PROMPT}, {CARD_PROJECT} AS card_project FROM chat_prompts p WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 ORDER BY state='open' DESC, created_at DESC LIMIT 1"))
         .bind(install).bind(conversation).bind(thread)
         .fetch_optional(pool).await?;
-    Ok(row.as_ref().map(prompt))
+    Ok(row
+        .as_ref()
+        .map(|row| (prompt(row), row.get("card_project"))))
 }
 
 /// Loads one prompt row by id for `install`.
@@ -5680,43 +5694,80 @@ async fn load_card_messages(
     Ok(on_card)
 }
 
-/// A linked member's reply in a thread. Returns the sentence to post when it was about a prompt,
-/// or `None` when the reply goes on as before.
-/// Resolves the project that owns `prompt.target` (a resource or Chief conversation), if any.
-async fn target_project(pool: &sqlx::PgPool, target: Uuid) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT COALESCE( \
-             (SELECT project_id FROM resources WHERE id = $1), \
-             (SELECT project_id FROM agent_conversations WHERE id = $1) \
-         )",
-    )
-    .bind(target)
-    .fetch_one(pool)
-    .await?)
+/// A delivery question or change targets a thread. A decision may be published
+/// without a resource. Its published revision identifies the project even if
+/// copies of the same document exist in multiple projects.
+/// Evaluate against the card being loaded, without a separate round trip.
+const CARD_PROJECT: &str = "CASE
+    WHEN p.kind='message' THEN (SELECT project_id FROM team_messages WHERE id=p.target_id)
+    WHEN p.kind='discovery_input' THEN (SELECT project_id FROM agent_conversations WHERE id=p.target_id)
+    WHEN p.kind IN ('proposal','review') THEN COALESCE(
+        (SELECT project_id FROM knowledge_file_publications
+         WHERE revision=CASE WHEN pg_input_is_valid(p.request_id, 'uuid') THEN p.request_id::uuid END),
+        (SELECT project_id FROM resources WHERE id=p.target_id))
+    ELSE (SELECT project_id FROM resources WHERE id=p.target_id)
+    END";
+
+async fn target_project(pool: &sqlx::PgPool, prompt: &Prompt) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT {CARD_PROJECT} FROM chat_prompts p WHERE p.id=$1"
+    ))
+    .bind(prompt.id)
+    .fetch_optional(pool)
+    .await?
+    .flatten())
 }
 
-pub(crate) async fn reply(
+#[cfg(test)]
+async fn reply(
     state: &AppState,
     install: &Install,
     message: &Message,
     grant: &Grant,
     event_id: &str,
 ) -> AppResult<Option<String>> {
+    route_reply(state, install, message, grant, event_id, &mut None).await
+}
+
+/// A clear answer settles the card. Otherwise pass the card's project on to Chief
+/// with the follow-up, including a mention under a teammate message.
+pub(super) async fn route_reply(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    event_id: &str,
+    card_project: &mut Option<Uuid>,
+) -> AppResult<Option<String>> {
     if !message.in_thread {
         return Ok(None);
     }
-    let prompt = in_thread(
+    let (prompt, owner) = in_thread(
         &state.pool,
         install.id,
         &message.conversation,
         &message.thread,
     )
-    .await?;
+    .await?
+    .unzip();
     if prompt
         .as_ref()
         .is_some_and(|prompt| prompt.kind == "comment_mention")
     {
         return Ok(None);
+    }
+    // A check-in from any participant is neither a selection nor a free-text
+    // answer. Keep the buttons live for the person who was asked.
+    if prompt.as_ref().is_some_and(|p| {
+        p.kind == "discovery_input"
+            && p.state == "open"
+            && p.detail["inThread"] == true
+            && !prompt_options(&p.detail).is_empty()
+            && presence_check(&message.text)
+    }) {
+        return Ok(Some(
+            "Yes, I'm here. The choices above are still open.".into(),
+        ));
     }
     let correlation = correlate(prompt.as_ref(), &message.user);
     let review = prompt.as_ref().filter(|prompt| prompt.kind == "review");
@@ -5747,6 +5798,12 @@ pub(crate) async fn reply(
     } else {
         None
     };
+    if prompt
+        .as_ref()
+        .is_some_and(|p| p.user == message.user && p.kind != "overflow")
+    {
+        *card_project = review_project.or(owner.flatten());
+    }
     let scoped_grant = match review_project {
         Some(project) if project != grant.project_id => {
             match worker::linked(state, install, message, project, None, false).await? {
@@ -5765,7 +5822,7 @@ pub(crate) async fn reply(
         Some(_) => grant.clone(),
         None => match &prompt {
             Some(p) if p.state == "open" && p.user == message.user => {
-                if let Some(prompt_project) = target_project(&state.pool, p.target).await?
+                if let Some(prompt_project) = *card_project
                     && prompt_project != grant.project_id
                 {
                     match worker::linked(state, install, message, prompt_project, None, false)
@@ -6039,7 +6096,7 @@ pub(crate) async fn message_context(
     if !message.in_thread {
         return Ok(None);
     }
-    let Some(prompt) = in_thread(
+    let Some((prompt, _)) = in_thread(
         &state.pool,
         install.id,
         &message.conversation,
@@ -6530,51 +6587,6 @@ fn same_click_event(detail: &Value, event_id: &str) -> bool {
             || detail["outcome"]["event"].as_str() == Some(event_id))
 }
 
-/// What a click on a card with no project of its own acts in.
-enum Untargeted {
-    Project(Uuid),
-    /// The member can read several projects and chose none: they were asked which one.
-    Asked,
-    NoAccess,
-}
-
-/// The project for a click on a card with no project of its own, by the rule a direct message
-/// uses: the member's own DM project while they can read it, else their only readable project,
-/// else ask which one (with the command and the button, since a click has no message to send
-/// again). Never the grant's project as a silent default.
-async fn untargeted_project(
-    state: &AppState,
-    install: &Install,
-    message: &Message,
-    active: &worker::ActiveLink,
-) -> AppResult<Untargeted> {
-    let readable =
-        super::project_routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
-    let chosen: Option<Uuid> =
-        sqlx::query_scalar("SELECT dm_project_id FROM chat_links WHERE id = $1")
-            .bind(active.link)
-            .fetch_optional(&state.pool)
-            .await?
-            .flatten();
-    if let Some(project) = chosen.filter(|id| readable.iter().any(|c| c.id == *id)) {
-        return Ok(Untargeted::Project(project));
-    }
-    match readable.as_slice() {
-        [] => Ok(Untargeted::NoAccess),
-        [only] => Ok(Untargeted::Project(only.id)),
-        several => {
-            let names: Vec<String> = several.iter().map(|c| c.name.clone()).collect();
-            worker::tell(
-                install,
-                message,
-                &super::project_routing::ask_project_for_click_text(&names),
-            )
-            .await?;
-            Ok(Untargeted::Asked)
-        }
-    }
-}
-
 /// Acts on a saved button click: answers the prompt as the member who clicked. Immediately
 /// updates the card with a transient progress state (removing buttons), records the answer, and
 /// shows the settled outcome directly without waiting for `show_next`.
@@ -6603,49 +6615,40 @@ pub(crate) async fn click(
     let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
         return Ok(true);
     };
-    let target_proj = target_project(&state.pool, prompt.target).await?;
-    let project = match target_proj {
-        Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active).await? {
-            Untargeted::Project(project) => project,
-            Untargeted::Asked => return Ok(true),
-            Untargeted::NoAccess => {
-                if message.direct {
-                    close_and_redact_dm_prompt(
-                        state,
-                        install,
-                        &prompt,
-                        PROJECT_ACCESS_REVOKED_NOTE,
-                    )
-                    .await?;
-                }
-                worker::tell(
-                    install,
-                    &message,
-                    "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
-                )
-                .await?;
-                return Ok(true);
-            }
-        },
+    let acknowledge = prompt.kind == "message" && click.option == "ack";
+    // A second physical click has a different event id. Acknowledge silently even
+    // when the original card was already settled while Slack still showed its button.
+    if prompt.state != "open" {
+        if prompt.detail.get("shown").is_none() {
+            let _ = show_prompt_outcome(state, install, prompt.id).await;
+        }
+        if !acknowledge && !same_click_event(&prompt.detail, event_id) {
+            worker::tell_private(install, &message, &already(&prompt.detail)).await?;
+        }
+        return Ok(true);
+    }
+    let grant = if prompt.kind == "overflow" {
+        // Show the same member-wide summary as render_summary.
+        worker::member_base_grant(state, &active).await?
+    } else if let Some(project) = target_project(&state.pool, &prompt).await? {
+        worker::grant_for_project(state, install, &message, &active, project).await?
+    } else {
+        // A deleted record is not an invitation to guess another project.
+        let note = "This item is no longer available.";
+        if message.direct {
+            close_and_redact_dm_prompt(state, install, &prompt, note).await?;
+        } else {
+            worker::tell(install, &message, note).await?;
+        }
+        return Ok(true);
     };
-    let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
-    else {
+    let Some(grant) = grant else {
         if message.direct && link_still_live(&state.pool, active.link).await? {
             close_and_redact_dm_prompt(state, install, &prompt, PROJECT_ACCESS_REVOKED_NOTE)
                 .await?;
         }
         return Ok(true);
     };
-    if prompt.state != "open" {
-        if prompt.detail.get("shown").is_none() {
-            let _ = show_prompt_outcome(state, install, prompt.id).await;
-        }
-        if !same_click_event(&prompt.detail, event_id) {
-            worker::tell_private(install, &message, &already(&prompt.detail)).await?;
-        }
-        return Ok(true);
-    }
     // A question that ended before it was answered carries the answer on as a follow-up.
     if ended::is_ended(state, &prompt).await? {
         let options = prompt.detail["options"]
@@ -6685,11 +6688,13 @@ pub(crate) async fn click(
         }
         return Ok(true);
     }
-    if prompt.kind == "message" && click.option == "ack" {
+    if acknowledge {
+        // messages.respond checks each message's own project and recipient under
+        // the row lock. A sender's card can contain messages from several projects.
         let mut last_id = None;
         for row in card_rows(state, install, &message).await? {
             if row.state == "open" {
-                let operation = format!("chat:{event_id}:{}", row.id);
+                let operation = format!("chat:seen:{}", row.id);
                 let _ = answer_inner(
                     state,
                     &grant,
@@ -7164,33 +7169,19 @@ pub(crate) async fn click_set(
     let Some(active) = worker::active_link(state, install, &message, None, false).await? else {
         return Ok(true);
     };
-    let target_proj = target_project(&state.pool, target).await?;
-    let project = match target_proj {
-        Some(project) => project,
-        None => match untargeted_project(state, install, &message, &active).await? {
-            Untargeted::Project(project) => project,
-            Untargeted::Asked => return Ok(true),
-            Untargeted::NoAccess => {
-                if message.direct {
-                    close_and_redact_dm_set(
-                        state,
-                        install,
-                        &rows,
-                        &set_click.conversation,
-                        &set_click.message_ts,
-                        PROJECT_ACCESS_REVOKED_NOTE,
-                    )
-                    .await?;
-                }
-                worker::tell(
-                    install,
-                    &message,
-                    "You do not have access to any active project in Hamster. Ask an admin of this instance for access.",
-                )
-                .await?;
-                return Ok(true);
-            }
-        },
+    let Some(project) = target_project(&state.pool, &rows[0].0).await? else {
+        if message.direct {
+            close_and_redact_dm_set(
+                state,
+                install,
+                &rows,
+                &set_click.conversation,
+                &set_click.message_ts,
+                PROJECT_ACCESS_REVOKED_NOTE,
+            )
+            .await?;
+        }
+        return Ok(true);
     };
     let Some(grant) = worker::grant_for_project(state, install, &message, &active, project).await?
     else {
@@ -7530,13 +7521,68 @@ pub(crate) enum Asked {
 
 /// The preface shown before an `input_required` question: what Chief wrote for the person
 /// before asking (`result["preface"]`). The question's own `context` is background for agents
-/// and is never shown to the person (`ask_question`'s definition).
+/// and is never shown to the person (`ask_question`'s definition). A preface that only
+/// restates the question is dropped, so Slack keeps the card and does not also post the
+/// same ask as a line of text.
 pub(crate) fn question_preface(result: &Value) -> Option<String> {
-    result["preface"]
+    let preface = result["preface"]
         .as_str()
         .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .map(str::to_owned)
+        .filter(|text| !text.is_empty())?;
+    if preface_restates_question(preface, result) {
+        return None;
+    }
+    Some(preface.to_owned())
+}
+
+/// Whether `preface` is only the question the card already asks.
+fn preface_restates_question(preface: &str, result: &Value) -> bool {
+    let flat_preface = flat(preface);
+    if let Some(requests) = result["inputRequests"].as_object() {
+        for request in requests.values() {
+            let asked = request["prompt"].as_str().unwrap_or_default();
+            if !asked.is_empty() && flat_preface.eq_ignore_ascii_case(&flat(asked)) {
+                return true;
+            }
+        }
+    }
+    // A lone question is the card's job. Extra facts before it stay as the preface.
+    let sentences: Vec<&str> = flat_preface
+        .split(['.', '!', '?'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect();
+    sentences.len() == 1 && flat_preface.ends_with('?')
+}
+
+/// Chief orders project buttons by fit. Keep its explanation, but replace an
+/// open-ended question above those buttons with the first recommendation.
+fn project_suggestion(asked: &str, options: &Value) -> Option<String> {
+    fn name(button: &Value) -> Option<&str> {
+        button["label"].as_str()?.strip_prefix("Start in ")
+    }
+    let buttons = options.as_array()?;
+    if buttons.len() < 2 || !buttons.iter().all(|button| name(button).is_some()) {
+        return None;
+    }
+    let first = name(buttons.first()?)?;
+    if asked.contains("looks most likely") && !asked.trim_end().ends_with('?') {
+        return Some(asked.to_owned());
+    }
+    let explanation = if asked.trim_end().ends_with('?') {
+        asked.rsplit_once(". ").map_or("", |(prefix, _)| prefix)
+    } else {
+        asked.trim_end_matches('.')
+    };
+    let explanation = explanation
+        .strip_prefix("This would start work")
+        .unwrap_or(explanation)
+        .trim_start_matches(['.', ' ']);
+    let mut text = format!("This would start work. {first} looks most likely.");
+    if !explanation.is_empty() {
+        text.push_str(&format!(" {explanation}."));
+    }
+    Some(text)
 }
 
 /// Asks the question of an ask that started in a chat thread there, and records it as a prompt
@@ -7564,6 +7610,8 @@ pub(crate) async fn ask_in_thread(
     let opts = options(&request["options"]);
     let has_options = opts.as_array().is_some_and(|o| !o.is_empty());
     let freeform = discovery_freeform_allowed(request, has_options);
+    let suggestion = project_suggestion(asked, &opts);
+    let asked = suggestion.as_deref().unwrap_or(asked);
     let (title, body) = headline(asked);
     let card = json!({
         "context": concat!(studio_core::product_name!(), " needs your input"),
@@ -7617,7 +7665,13 @@ pub(crate) async fn ask_in_thread(
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
     let fits = !super::slack::prompt_blocks("", prompt_id, opts_slice).is_empty();
     let use_card = actions && fits;
-    let preface = question_preface(result);
+    // The project choice is the entire turn. A model preface may repeat
+    // the unedited question, leaving a second, open-ended request in Slack.
+    let preface = if suggestion.is_some() {
+        None
+    } else {
+        question_preface(result)
+    };
     if let Some(ref preface_text) = preface
         && (use_card || preface_text.chars().count() > PREFACE_INLINE_MAX)
         && !preface_posted

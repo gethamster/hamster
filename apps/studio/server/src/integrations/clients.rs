@@ -44,6 +44,11 @@ struct Assertion {
     organization_id: String,
     conversation_id: String,
     actor_id: String,
+    /// Who sent this turn when it is not the conversation's starter (`actor_id`): a
+    /// participant of a shared conversation. The session stays the starter's; the turn's
+    /// tool calls act as the speaker, with their own permissions (agent-harness level 8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    speaker_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     external_grant_id: Option<Uuid>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -253,10 +258,14 @@ impl Clients {
             ));
         }
         let now = chrono::Utc::now().timestamp().max(0) as u64;
+        // A participant of someone else's Chief conversation (`readers`) speaks in the
+        // starter's session; the agent acts on their turn as them.
+        let session_actor = conversation.session_actor(actor);
         let claim = Assertion {
             organization_id: conversation.org.to_string(),
             conversation_id: conversation.id.to_string(),
-            actor_id: actor.to_string(),
+            actor_id: session_actor.to_string(),
+            speaker_id: (session_actor != actor).then(|| actor.to_string()),
             external_grant_id: conversation.native_external_grant.or(external_grant_id),
             native_external_session: conversation
                 .native_external_grant

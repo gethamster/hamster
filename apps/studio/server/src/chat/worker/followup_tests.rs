@@ -67,7 +67,7 @@ async fn exercise(reject_blocks: bool) -> anyhow::Result<()> {
         assert!(initial.contains("First ask"), "{initial}");
         // Slack accepted the working status. The separate working-reply tests cover its
         // fallback when the status is refused, including the additional public post.
-        super::continue_ask(&state,&install,&message,&grant,link,invocation,"followup","second",true).await.context("follow-up ask")?;
+        super::continue_ask(&state,&install,&message,&grant,link,invocation,"followup","second",true,false).await.context("follow-up ask")?;
         harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
         assert!(super::next_answer(&state).await.context("post answer")?);
         let answer = posted.lock().unwrap().last().cloned().unwrap();
@@ -86,7 +86,7 @@ async fn exercise(reject_blocks: bool) -> anyhow::Result<()> {
         // A question on the follow-up binds its exact delivery receipt to this Slack member.
         // Eve's browser-prefixed transport IDs are also used by Slack-originated messages.
         harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
-        super::continue_ask(&state,&install,&message,&grant,link,invocation,"question","third",true).await.context("question follow-up")?;
+        super::continue_ask(&state,&install,&message,&grant,link,invocation,"question","third",true,false).await.context("question follow-up")?;
         let delivery = harness.events(&session).last().unwrap()["meta"]["deliveryIds"].clone();
         harness.emit(&session, json!({"type":"input.requested","meta":{"id":"slack-followup-question","deliveryIds":delivery},"data":{"requests":[{"requestId":"confirm-note","kind":"question","prompt":"Should I add the note?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":"confirm-note","input":{}}}]}}));
         sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE install_id=$1").bind(install_id).execute(&pool).await?;

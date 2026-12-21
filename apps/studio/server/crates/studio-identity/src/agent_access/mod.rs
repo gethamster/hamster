@@ -515,7 +515,11 @@ pub async fn active_grant(state: &AppState, id: Uuid, project: Uuid) -> AppResul
 }
 
 /// Whether `grant` is an active, verified chat-link connection for `conversation` and `actor`
-/// in `org`. Read-only: never mutates `agent_connection_projects`.
+/// in `org`: the live link that started an ask of `conversation`, or, for an ask from a
+/// channel thread (a recorded origin it has not left), a teammate's own live link in the same
+/// chat workspace (whether they may steer it is `conversations::readers`). A direct message
+/// records no origin, so it stays its starter's. Read-only: never mutates
+/// `agent_connection_projects`.
 pub async fn is_verified_chat_link<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     conversation: Uuid,
@@ -526,13 +530,18 @@ pub async fn is_verified_chat_link<'e>(
     Ok(sqlx::query_scalar(
         "SELECT EXISTS( \
             SELECT 1 FROM chat_asks a \
-            JOIN chat_links l ON l.id = a.link_id \
+            JOIN chat_links started ON started.id = a.link_id \
+            JOIN chat_links l ON l.install_id = started.install_id \
             JOIN chat_installs i ON i.id = l.install_id \
             JOIN agent_connections c ON c.id = l.connection_id \
             WHERE a.invocation_id = $1 AND l.connection_id = $2 AND l.actor_id = $3 \
               AND i.org_id = $4 AND c.org_id = $4 AND c.actor_id = $3 \
               AND l.revoked_at IS NULL AND i.revoked_at IS NULL \
               AND c.revoked_at IS NULL AND c.expires_at > now() \
+              AND (l.id = started.id OR EXISTS( \
+                SELECT 1 FROM chat_ask_origins o \
+                WHERE o.agent_conversation_id = a.invocation_id \
+                  AND o.install_id = l.install_id AND o.continued_elsewhere_at IS NULL)) \
         )",
     )
     .bind(conversation)

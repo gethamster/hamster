@@ -209,7 +209,15 @@ export function pendingMessage(events:any[],text:string):PendingMessage {
 export function receivedPendingMessage(events:any[],pending:PendingMessage):boolean {
   if(pending.deliveryId)return events.some(event=>event.type==="message.received"&&!event.data?.kind&&event.meta?.deliveryIds?.includes(pending.deliveryId));
   const seen=new Set(pending.seen);
-  return events.some(event=>event.type==="message.received"&&!event.data?.kind&&event.data?.message===pending.text&&!seen.has(eventKey(event)));
+  return events.some(event=>event.type==="message.received"&&!event.data?.kind&&sentAs(event.data?.message,pending.text)&&!seen.has(eventKey(event)));
+}
+/** Whether Chief received `text` as `message`: as typed, or as a teammate's `Name: words` in a
+ * shared conversation, which Studio sends with the sender's name on one line before it. */
+function sentAs(message:unknown,text:string):boolean {
+  if(typeof message!=="string")return false;
+  if(message===text)return true;
+  const name=message.slice(0,-(text.length+2));
+  return message.endsWith(`: ${text}`)&&name.length>0&&name.length<=200&&!name.includes("\n");
 }
 /** The runtime records its provider/model reference, including the outer router. */
 function modelReference(value:unknown):AgentModel|undefined {
