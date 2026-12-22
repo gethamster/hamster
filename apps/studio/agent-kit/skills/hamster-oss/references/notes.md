@@ -1,5 +1,10 @@
 # Notes a local session publishes
 
+First check whether there is anything to publish. Applying an existing rule
+to a single case is implementation work, even if someone asks you to record it.
+Put it on the change or in a code comment. If you cannot, reply with the wording
+and leave shared knowledge untouched.
+
 Before creating a record, search for the question it answers across decisions, scopes, methods, lessons and notes. Read likely matches. Revise the existing record when the audience and scope agree. For a known passage, go straight to its current version. If several records cover the same ground, preserve the clearest identity, useful evidence and release-specific exceptions. Retire redundant records under the applicable permissions once the survivor is effective. Create a new record only for a distinct question or when no existing record is a suitable home.
 
 A genuinely new record is one `create knowledge/<path>?key=<key>` with the OKF Markdown as body. When the
@@ -92,9 +97,9 @@ or a code comment. If neither is available, give the wording in your reply.
 
 Use up to three short Markdown paragraphs without extra sections or lists, even on
 revision. Write for someone who has never seen the thread. Explain unfamiliar terms.
-Keep risks distinct from observed facts. Never turn “may” into “often”. Ask about
-gaps that affect the choice. Keep the reasoning in the body even when the rationale
-summarizes it.
+Keep risks distinct from observed facts in both body and rationale. Preserve “may”
+when the source gives no frequency. Ask about gaps that affect the choice. Keep
+the reasoning in the body. Omit details unrelated to the options.
 
 - **Path:** `decisions/<short-slug>.md`; key `decision-<short-slug>`.
 

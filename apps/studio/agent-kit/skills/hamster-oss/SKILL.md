@@ -35,6 +35,14 @@ them. Say "I'm checking the team's current work", not the call you make. Call th
 product Hamster OSS, or "your Hamster instance". Follow the instance MCP's own rules
 (`read /` returns them) wherever they differ from this file.
 
+**Before recording a decision, ask what teammates still have to choose.** Could
+they reasonably pick either option under the existing rules? If a rule already
+settles it, do not publish or revise shared knowledge for that fix. For example,
+changing the rollback policy is a team choice. Updating a failing test to list
+one migration under that policy belongs in the change description or a code
+comment. Even when asked to record it, if you cannot edit either, give suggested
+wording in your reply and stop there.
+
 **Scale.** Step 0 runs every session. Steps 1–4 are for a larger feature: new
 behavior, more than one component, or more than about a day of work. For a small,
 bounded fix, write `scale: small` in the work file (below) and skip them.
@@ -386,9 +394,7 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   when the developer may approve. Anything that changes the meaning is a revision and waits
   for a decision. Give each change its own reason, never appended to the rationale
   ([notes](references/notes.md#revising-a-document)).
-- **Propose a decision only when teammates have a real choice.** Keep one-off details
-  such as a test exception for one migration in the change description or a code comment.
-  If neither is available, offer wording in your reply instead of publishing a note.
+- **Propose a decision only when teammates have a real choice.**
   Publish the [proposal](references/notes.md#decision) with the thread. Use at most three
   short Markdown paragraphs for a teammate who missed the thread, even on revisions.
   Start with one or two sentences about the problem. Name the feature or migration and
