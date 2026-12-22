@@ -129,7 +129,14 @@ pub async fn execute(
             }
             None => false,
         };
-        let asker = telemetry_setup::asker(state, context, project).await?;
+        let asker = telemetry_setup::asker(
+            state,
+            context.conversation_id,
+            context.actor_id,
+            context.organization_id,
+            project,
+        )
+        .await?;
         return telemetry_help(
             state,
             context.actor_id,
@@ -204,17 +211,23 @@ pub(crate) async fn telemetry_help(
     Ok(guide)
 }
 
+const GUESSED_PROJECT_NOTE: &str = "The project was guessed. This guide and every link in it are for that one project only: never change the project name in it or present it as another project's guide. If the member meant another project, say this guide is not for that project.";
+
 /// An application can be added here: a Slack reply offers Set it up under the answer. Studio
 /// decides who may press it when it posts; this only names the project. A guessed project gets
-/// no offer, and the answer says how to correct it.
+/// no offer of any kind, so a reply with a name is never a yes to one. The answer says how to
+/// correct it, and `note` stops the model from putting another project's name over this
+/// project's links.
 fn offer_set_up(guide: &mut Value, project: Uuid, guess: bool) {
     if guess {
+        crate::telemetry::drop_thread_offer(guide);
         if let Some(answer) = guide["answer"].as_str() {
             guide["answer"] = json!(format!(
                 "{answer}\n\n{}",
                 crate::chat::project_routing::WRONG_PROJECT
             ));
         }
+        guide["note"] = json!(GUESSED_PROJECT_NOTE);
     } else if guide["envLines"].is_array() {
         guide["setUp"] = json!({ "projectId": project });
     }
@@ -717,7 +730,11 @@ mod tests {
     fn a_guessed_project_is_correctable_and_never_offered() {
         let project = Uuid::new_v4();
         let guide = |guess| {
-            let mut guide = json!({"answer": "Signals is on for Atlas.", "envLines": []});
+            let mut guide = json!({
+                "answer": "Signals is on for Atlas.\n1. Add it.\n\nWant me to open a thread?",
+                "summary": "Signals is on for Atlas.",
+                "steps": ["Add it.", "Want me to open a thread?"],
+                "offerThread": true, "threadBrief": "Add it", "envLines": []});
             offer_set_up(&mut guide, project, guess);
             guide
         };
@@ -725,11 +742,21 @@ mod tests {
         assert!(guessed["setUp"].is_null());
         assert_eq!(
             guessed["answer"],
-            "Signals is on for Atlas.\n\nWrong project? Reply with the right one."
+            "Signals is on for Atlas.\n1. Add it.\n\nWrong project? Reply with the right one."
         );
+        assert_eq!(guessed["offerThread"], false);
+        assert!(guessed["threadBrief"].is_null());
+        let note = guessed["note"].as_str().unwrap();
+        for part in [
+            "every link in it are for that one project only",
+            "never change the project name",
+        ] {
+            assert!(note.contains(part), "{note}");
+        }
         let named = guide(false);
         assert_eq!(named["setUp"]["projectId"], json!(project));
-        assert_eq!(named["answer"], "Signals is on for Atlas.");
+        assert_eq!(named["offerThread"], true);
+        assert!(named["note"].is_null());
     }
 
     #[test]

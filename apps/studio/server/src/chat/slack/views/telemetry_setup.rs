@@ -87,7 +87,9 @@ async fn is_project_admin(state: &AppState, actor: Uuid, org: Uuid, project: Uui
 /// its latest message, not the conversation, says where the answer is read.
 pub(crate) async fn asker(
     state: &AppState,
-    context: &crate::intelligence::ExecutionContext,
+    conversation: Option<Uuid>,
+    actor: Uuid,
+    org: Uuid,
     project: Uuid,
 ) -> AppResult<Option<Asker>> {
     let place: Option<String> = sqlx::query_scalar(
@@ -97,8 +99,8 @@ pub(crate) async fn asker(
          WHERE EXISTS(SELECT 1 FROM chat_asks a JOIN chat_installs i ON i.id=a.install_id \
            WHERE a.invocation_id=$1 AND i.revoked_at IS NULL AND i.app_version>=$3)",
     )
-    .bind(context.conversation_id)
-    .bind(context.organization_id)
+    .bind(conversation)
+    .bind(org)
     .bind(crate::chat::slack::MANIFEST_VERSION_ACTIONS)
     .fetch_optional(&state.pool)
     .await?
@@ -110,7 +112,7 @@ pub(crate) async fn asker(
     };
     Ok(Some(Asker {
         direct,
-        is_admin: is_project_admin(state, context.actor_id, context.organization_id, project).await,
+        is_admin: is_project_admin(state, actor, org, project).await,
         keeps_tokens: crate::variables::sealed::available(),
     }))
 }

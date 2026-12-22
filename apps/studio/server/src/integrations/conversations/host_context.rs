@@ -342,12 +342,40 @@ pub(crate) fn message(
         }
     }
     if let Some(name) = chat.and_then(|c| c["redoProject"].as_str()) {
-        entries.push(redo_project_entry(name));
+        let question = chat.and_then(|c| c[crate::chat::telemetry_guess::QUESTION].as_str());
+        entries.push(match question {
+            Some(question) => format!(
+                "{PREFIX} The member's reply only names the project they wanted, {}. Answer this earlier question again for that project with the telemetry setup guide, and start no work.\n{}",
+                neutralize(name),
+                fence_as_data("earlier question", question)
+            ),
+            None => redo_project_entry(name),
+        });
     }
     if let Some(unknown) = chat.and_then(|c| unknown_project_entry(&c["unknownProject"])) {
         entries.push(unknown);
     }
     entries
+}
+
+/// Whether this conversation's latest message only repeats an earlier question for the project
+/// the person named (`chat::telemetry_guess`), so nothing may start work in its turn.
+pub(crate) async fn repeats_question(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    conversation_id: Uuid,
+) -> crate::error::AppResult<bool> {
+    let repeats: Option<bool> = sqlx::query_scalar(
+        "SELECT COALESCE(request->'chat' ? $3, false) FROM backend_operations \
+         WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' \
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .bind(crate::chat::telemetry_guess::QUESTION)
+    .fetch_optional(pool)
+    .await?;
+    Ok(repeats.unwrap_or(false))
 }
 
 /// The line for a reply that named the right project after a wrong pick: run the member's

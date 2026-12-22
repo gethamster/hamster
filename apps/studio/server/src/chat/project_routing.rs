@@ -486,20 +486,52 @@ fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandid
     })
 }
 
+/// Openings of a clause that only says which project this is: "It is the knowledge project."
+const THIS_IS: [&str; 10] = [
+    "it is",
+    "it's",
+    "its",
+    "this is",
+    "that is",
+    "that's",
+    "my app is",
+    "the app is",
+    "i mean",
+    "i meant",
+];
+
 /// The one project a message names mid-sentence, as "the/our/my NAME project" or "project NAME"
 /// at the start of a clause or after "for", "so", "in", "on" or "to", when [`names_only`] holds.
+/// After [`THIS_IS`] the clause must also end at "NAME project", with the line or a mark other
+/// than "?": "it is the knowledge project's bug" chooses nothing.
 /// Used only where routing would otherwise guess, so it never overrides a channel mapped to one
 /// project, or a thread: there, "does the control project do this too?" is not a move.
 fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
     let normal = normalized(text);
+    let lines: Vec<_> = text.lines().map(normalized).collect();
+    let starts_clause =
+        |before: &str| before.is_empty() || before.ends_with(['.', '!', '?', ':', ',', ';']);
     let opens_clause = |start: usize| {
         let before = normal[..start].trim_end();
-        before.is_empty()
-            || before.ends_with(['.', '!', '?', ':', ',', ';'])
+        starts_clause(before)
             || matches!(
                 before.rsplit(' ').next(),
                 Some("for" | "so" | "in" | "on" | "to")
             )
+    };
+    let is_whole_clause = |line: &str, clause: &str| {
+        whole_word_spans(line, clause).iter().any(|at| {
+            let after = line[at.end..].trim_start();
+            starts_clause(line[..at.start].trim_end())
+                && (after.is_empty() || after.starts_with(['.', ',', '!', ';', ':']))
+        })
+    };
+    let says_this_is = |phrase: &str| {
+        phrase.ends_with(" project")
+            && THIS_IS.iter().any(|this_is| {
+                let clause = format!("{this_is} {phrase}");
+                lines.iter().any(|line| is_whole_clause(line, &clause))
+            })
     };
     let mut named = candidates.iter().enumerate().filter(|(_, candidate)| {
         project_names(candidate).any(|name| {
@@ -508,9 +540,10 @@ fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<us
                 .flat_map(|lead| [format!("{lead}{name} project"), format!("{lead}project {name}")])
                 .chain([format!("project {name}")])
                 .any(|phrase| {
-                    whole_word_spans(&normal, &phrase)
-                        .iter()
-                        .any(|at| opens_clause(at.start))
+                    says_this_is(&phrase)
+                        || whole_word_spans(&normal, &phrase)
+                            .iter()
+                            .any(|at| opens_clause(at.start))
                 })
         }) && names_only(text, candidate, candidates)
     });
@@ -855,6 +888,12 @@ pub(crate) async fn resolve_for_message(
 /// "control, not Atlas" and "no, control" count too: each other part must be "no" or "not NAME".
 /// This is how a person corrects a wrong pick without a prompt.
 pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    // "Platform please" is the name too.
+    let polite = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let text = polite
+        .strip_suffix("please")
+        .filter(|rest| rest.ends_with([' ', ',']))
+        .map_or(text, |rest| rest.trim_end_matches([' ', ',']));
     if let Some(idx) = bare_project_name(text, candidates) {
         return Some(idx);
     }
@@ -1705,6 +1744,65 @@ mod tests {
         let reply = "does the control project do this too?";
         assert_eq!(explicit_project_override(reply, &all), None);
         assert_eq!(bare_project_reply(reply, &all), None);
+    }
+
+    #[test]
+    fn a_second_sentence_that_says_which_project_it_is_names_the_home_project() {
+        let all = [
+            candidate("Atlas", "atlas", None, &[]),
+            candidate("Control desk", "control", None, &[]),
+            candidate("knowledge", "knowledge", None, &[]),
+        ];
+        let (atlas, knowledge) = (all[0].id, all[2].id);
+        let question = "What environment variables does my app need to send its errors to Hamster";
+        let home = |text: &str, mapped: &[Uuid]| {
+            let route =
+                resolve_home_project(text, mapped.is_empty(), false, mapped, None, None, &all);
+            let guess = is_guess(text, &route, mapped, &all);
+            (route, guess)
+        };
+        for second in [
+            "? It is the knowledge project.",
+            "? It’s the knowledge project, on Node",
+            "? This is our knowledge project.",
+            "? My app is the knowledge project",
+            "\nIt is the knowledge project\nThanks",
+        ] {
+            let text = format!("{question}{second}");
+            assert_eq!(
+                home(&text, &[]),
+                (routed(knowledge, RouteReason::ExplicitOverride), false),
+                "{text}"
+            );
+            // A channel linked to one project keeps it.
+            assert_eq!(
+                home(&text, &[atlas]),
+                (routed(atlas, RouteReason::ChannelDirect), false),
+                "{text}"
+            );
+        }
+        // Two projects, a ruled-out one, a question, a mention, or no project name: a guess.
+        for second in [
+            "? It is the knowledge project. It is the control project.",
+            "? It is the knowledge project or Atlas.",
+            "? It is not the knowledge project.",
+            "? Is it the knowledge project?",
+            "? It is the project knowledge I need.",
+            "? It is knowledge I need.",
+            "? It is the knowledge projects need.",
+            "? This is the knowledge project's bug.",
+            "? This is the knowledge project’s bug, what do you think?",
+            "? It is the knowledge project that keeps breaking.",
+            "? It is the knowledge project?",
+            "\nThe knowledge project broke yesterday",
+        ] {
+            let text = format!("{question}{second}");
+            assert_eq!(
+                home(&text, &[]),
+                (routed(atlas, RouteReason::Fallback), true),
+                "{text}"
+            );
+        }
     }
 
     #[test]
