@@ -176,6 +176,22 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
   } finally { await page.close(); }
 }
 
+async function emptyErrorsLinks(width) {
+  const page = await fixture(width, { list: route => body(route, { items: [] }) });
+  try {
+    await page.goto(`${origin}#signals&view=errors`);
+    const empty = page.locator('.signals-results [data-slot="empty-description"]');
+    const sentence = page.getByText("No matching errors. For app failures, check Traces or Incidents.", { exact: true });
+    for (const name of ["Traces", "Incidents"]) {
+      await sentence.waitFor();
+      await empty.getByRole("link", { name, exact: true }).click();
+      await page.getByRole("tab", { name, exact: true, selected: true }).waitFor();
+      await page.goBack();
+      await page.getByRole("tab", { name: "Errors", exact: true, selected: true }).waitFor();
+    }
+  } finally { await page.close(); }
+}
+
 async function keepPagedErrorOpen(width) {
   let reads = 0;
   const page = await fixture(width, {
@@ -401,6 +417,7 @@ try {
         [`empty page ${view}: exhaustion`, () => emptyPage(width, view, 2)],
         [`empty page ${view}: cap`, () => emptyPage(width, view, 5)],
       ]),
+      ["empty page errors: links", () => emptyErrorsLinks(width)],
       ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
       ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],
