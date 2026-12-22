@@ -554,7 +554,11 @@ pub(crate) async fn incident_error_mute(
         .await
     {
         Ok(result) => result,
-        Err(AppError::NotFound | AppError::Unavailable(_)) => return Ok(Value::Null),
+        Err(AppError::NotFound) => return Ok(Value::Null),
+        Err(error @ AppError::Unavailable(_)) => {
+            tracing::warn!(%error, %project, "Incident error mute unavailable");
+            return Ok(Value::Null);
+        }
         Err(error) => return Err(error),
     };
     Ok(result["items"]
@@ -647,7 +651,7 @@ async fn change_error_mute(
             })),
         )
         .await?;
-    error_mute_names(&state, org, &mut result).await?;
+    error_mute_names(state, org, &mut result).await?;
     result["supported"] = json!(true);
     result["canManage"] = json!(true);
     Ok(private(result))

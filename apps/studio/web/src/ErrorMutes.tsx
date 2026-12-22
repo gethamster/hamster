@@ -44,11 +44,11 @@ function useErrorMutes(base: string) {
     }
   }
 
-  return { data, pending, error, change };
+  return { data, pending, error, clearError: () => setError(""), change };
 }
 
 export function IncidentErrorMute({ base, incident }: { base: string; incident: SignalRecord }) {
-  const { data, pending, error, change } = useErrorMutes(base);
+  const { data, pending, error, clearError, change } = useErrorMutes(base);
   const [choosing, setChoosing] = useState(false);
   const [days, setDays] = useState(7);
   const [reason, setReason] = useState("");
@@ -76,7 +76,7 @@ export function IncidentErrorMute({ base, incident }: { base: string; incident: 
       </div>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={pending || !reason.trim()}>Mute</Button>
-        <Button type="button" variant="ghost" disabled={pending} onClick={() => setChoosing(false)}>Cancel</Button>
+        <Button type="button" variant="ghost" disabled={pending} onClick={() => { setChoosing(false); clearError(); }}>Cancel</Button>
       </div>
     </form> : <Button variant="outline" onClick={() => { setDays(7); setReason(""); setChoosing(true); }}>Mute this error</Button>}
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
