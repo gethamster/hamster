@@ -10680,6 +10680,7 @@ pub(in crate::chat) mod tests {
                     ("Set up error telemetry", None, system, true, None),
                     ("not the System project, zephyr", Some("1700.5"), zephyr, false, Some("Zephyr")),
                     ("How do I connect OpenTelemetry so the System project sends its errors?", None, system, false, None),
+                    ("What environment variables does my app need to send its errors to Hamster? It is the Zephyr project.", None, zephyr, false, None),
                 ].into_iter().enumerate() {
                     let (id, ts) = (format!("guess-{n}"), format!("1700.{n}"));
                     let event = dm_event(&id, "U_MEMBER", "D_TEST", &ts, thread, text);
@@ -10716,6 +10717,7 @@ pub(in crate::chat) mod tests {
                     .await?;
                     let answer = help["answer"].as_str().unwrap();
                     assert_eq!(answer.ends_with("Wrong project? Reply with the right one."), guess, "{text}: {answer}");
+                    assert_eq!(help["note"].is_string(), guess, "{text}: {help}");
                 }
                 assert_eq!(conversations[0], conversations[3], "confirming keeps the conversation");
                 Ok(())

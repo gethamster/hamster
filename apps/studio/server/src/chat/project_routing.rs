@@ -486,18 +486,38 @@ fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandid
     })
 }
 
+/// A clause that only says which project this is: "It is the knowledge project."
+const THIS_IS: [&str; 10] = [
+    "it is",
+    "it's",
+    "its",
+    "this is",
+    "that is",
+    "that's",
+    "my app is",
+    "the app is",
+    "i mean",
+    "i meant",
+];
+
 /// The one project a message names mid-sentence, as "the/our/my NAME project" or "project NAME"
 /// at the start of a clause or after "for", "so", "in", "on" or "to", when [`names_only`] holds.
+/// After [`THIS_IS`] only "NAME project" counts: "it is the project knowledge I need" is no name.
 /// Used only where routing would otherwise guess, so it never overrides a channel mapped to one
 /// project, or a thread: there, "does the control project do this too?" is not a move.
 fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
-    let normal = normalized(text);
-    let opens_clause = |start: usize| {
-        let before = normal[..start].trim_end();
-        before.is_empty()
-            || before.ends_with(['.', '!', '?', ':', ',', ';'])
+    // A new line starts a clause, with or without punctuation before it.
+    let normal = normalized(&text.replace('\n', " . "));
+    let names_home = |start: usize, phrase: &str| {
+        let clause = normal[..start]
+            .rsplit(['.', '!', '?', ':', ',', ';'])
+            .next()
+            .unwrap_or_default()
+            .trim();
+        clause.is_empty()
+            || (THIS_IS.contains(&clause) && phrase.ends_with(" project"))
             || matches!(
-                before.rsplit(' ').next(),
+                clause.rsplit(' ').next(),
                 Some("for" | "so" | "in" | "on" | "to")
             )
     };
@@ -510,7 +530,7 @@ fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<us
                 .any(|phrase| {
                     whole_word_spans(&normal, &phrase)
                         .iter()
-                        .any(|at| opens_clause(at.start))
+                        .any(|at| names_home(at.start, &phrase))
                 })
         }) && names_only(text, candidate, candidates)
     });
@@ -1705,6 +1725,59 @@ mod tests {
         let reply = "does the control project do this too?";
         assert_eq!(explicit_project_override(reply, &all), None);
         assert_eq!(bare_project_reply(reply, &all), None);
+    }
+
+    #[test]
+    fn a_second_sentence_that_says_which_project_it_is_names_the_home_project() {
+        let all = [
+            candidate("Atlas", "atlas", None, &[]),
+            candidate("Control desk", "control", None, &[]),
+            candidate("knowledge", "knowledge", None, &[]),
+        ];
+        let (atlas, knowledge) = (all[0].id, all[2].id);
+        let question = "What environment variables does my app need to send its errors to Hamster";
+        let home = |text: &str, mapped: &[Uuid]| {
+            let route = resolve_home_project(text, mapped.is_empty(), false, mapped, None, None, &all);
+            let guess = is_guess(text, &route, mapped, &all);
+            (route, guess)
+        };
+        for second in [
+            "? It is the knowledge project.",
+            "? It’s the knowledge project, on Node",
+            "? This is our knowledge project.",
+            "? My app is the knowledge project",
+            "\nIt is the knowledge project",
+        ] {
+            let text = format!("{question}{second}");
+            assert_eq!(
+                home(&text, &[]),
+                (routed(knowledge, RouteReason::ExplicitOverride), false),
+                "{text}"
+            );
+            // A channel linked to one project keeps it.
+            assert_eq!(
+                home(&text, &[atlas]),
+                (routed(atlas, RouteReason::ChannelDirect), false),
+                "{text}"
+            );
+        }
+        // Two projects, a ruled-out one, a question, or a word that is no project name: a guess.
+        for second in [
+            "? It is the knowledge project. It is the control project.",
+            "? It is the knowledge project or Atlas.",
+            "? It is not the knowledge project.",
+            "? Is it the knowledge project?",
+            "? It is the project knowledge I need.",
+            "? It is knowledge I need.",
+            "? It is the knowledge projects need.",
+        ] {
+            let text = format!("{question}{second}");
+            assert_eq!(
+                home(&text, &[]),
+                (routed(atlas, RouteReason::Fallback), true),
+                "{text}"
+            );
+        }
     }
 
     #[test]

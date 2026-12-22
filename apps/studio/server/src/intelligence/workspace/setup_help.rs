@@ -201,9 +201,12 @@ pub(crate) async fn telemetry_help(
     Ok(guide)
 }
 
+const GUESSED_PROJECT_NOTE: &str = "The project was guessed. This guide and every link in it are for that one project only: never change the project name in it or present it as another project's guide. If the member meant another project, say this guide is not for that project. Always keep the last line, \"Wrong project? Reply with the right one.\", so they can reply with its name.";
+
 /// An application can be added here: a Slack reply offers Set it up under the answer. Studio
 /// decides who may press it when it posts; this only names the project. A guessed project gets
-/// no offer, and the answer says how to correct it.
+/// no offer, the answer says how to correct it, and `note` stops the model from putting another
+/// project's name over this project's links.
 fn offer_set_up(guide: &mut Value, project: Uuid, guess: bool) {
     if guess {
         if let Some(answer) = guide["answer"].as_str() {
@@ -212,6 +215,7 @@ fn offer_set_up(guide: &mut Value, project: Uuid, guess: bool) {
                 crate::chat::project_routing::WRONG_PROJECT
             ));
         }
+        guide["note"] = json!(GUESSED_PROJECT_NOTE);
     } else if guide["envLines"].is_array() {
         guide["setUp"] = json!({ "projectId": project });
     }
@@ -716,9 +720,18 @@ mod tests {
             guessed["answer"],
             "Signals is on for Atlas.\n\nWrong project? Reply with the right one."
         );
+        let note = guessed["note"].as_str().unwrap();
+        for part in [
+            "every link in it are for that one project only",
+            "never change the project name",
+            crate::chat::project_routing::WRONG_PROJECT,
+        ] {
+            assert!(note.contains(part), "{note}");
+        }
         let named = guide(false);
         assert_eq!(named["setUp"]["projectId"], json!(project));
         assert_eq!(named["answer"], "Signals is on for Atlas.");
+        assert!(named["note"].is_null());
     }
 
     #[test]
