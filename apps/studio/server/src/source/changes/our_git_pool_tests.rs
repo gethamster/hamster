@@ -471,7 +471,7 @@ impl Fixture {
             .bind(grant).bind(self.actor).bind(self.org).bind(self.project).execute(&self.pool).await?;
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,scope_binding) VALUES($1,$2,$3,$4,$5,$6,'refresh-start',repeat('a',64),'completed',$7)")
             .bind(thread).bind(self.org).bind(self.project).bind(conversation).bind(self.actor).bind(grant)
-            .bind(json!({"scope":{"contentSha256":pin},"revision":"original","verdictContract":{}})).execute(&self.pool).await?;
+            .bind(json!({"scope":{"contentSha256":pin,"fileId":Uuid::new_v4()},"revision":"original","verdictContract":{}})).execute(&self.pool).await?;
         sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'refresh')")
             .bind(thread).bind(thread.to_string()).execute(&self.pool).await?;
         Ok(())
@@ -499,7 +499,7 @@ impl Fixture {
         sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,started_at,finished_at) VALUES($1,'verdict',1,$2,$3,$4,$5,$6,now(),now())")
             .bind(thread).bind(self.actor).bind(json!(["/sandbox/.system-agent/bin/oss-verdict","run","--contract","contract.json"])).bind(exit)
             .bind(json!({"/sandbox/repos/repo":{"commit":commit,"dirty":false}}))
-            .bind(json!({"workingDirectory":"/sandbox/repos/repo","verdictMode":"enforce","verdictTrusted":true,"verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[{"decision":decision}]}}))
+            .bind(json!({"workingDirectory":"/sandbox/repos/repo","verdictMode":"enforce","verdictTrusted":true,"verdictScope":pin,"verdictRevision":"original","verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[{"decision":decision}]}}))
             .execute(&self.pool).await?;
         Ok(())
     }
@@ -600,6 +600,18 @@ async fn enforced(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "a clean Verdict counts only for its own head"
         );
     }
+    // The merge worker reads as the approver. One who has since lost access changes what the
+    // read links to, not its answer, so the read never fails for them.
+    let removed = verdict_blocks_merge(
+        &fixture.state,
+        stranger,
+        fixture.org,
+        fixture.project,
+        id,
+        &head,
+    )
+    .await;
+    assert!(matches!(removed, Ok(false)), "{removed:?}");
     fixture
         .approve(id, &head)
         .await
@@ -614,6 +626,21 @@ async fn enforced(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert!(cleared, "the approval and its unpushed merge are gone");
+    let told: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT data FROM thread_activity WHERE thread_id=$1 AND subject_id=$2 AND actor_id IS NULL",
+    )
+    .bind(thread)
+    .bind(format!("submission:{id}"))
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        told.len(),
+        1,
+        "the thread says the change returned: {told:?}"
+    );
+    assert_eq!(told[0]["state"], "updated");
+    assert_eq!(told[0]["returned"], true);
+    assert_eq!(told[0]["headSha"], head);
     assert_eq!(git(&fixture.repo, &["rev-parse", "main"])?, main);
     refused("returned for approval").await?;
 

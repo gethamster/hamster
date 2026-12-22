@@ -144,6 +144,9 @@ fn change_summary(entry: &Value) -> String {
         Some("updated") if entry["data"]["rewritten"] == true => format!(
             "The change{title} was updated to a new head, with its branch's history rewritten: awaiting review"
         ),
+        Some("updated") if entry["data"]["returned"] == true => format!(
+            "The change{title} returned for approval: its merge waits for the contract to pass"
+        ),
         Some("updated") => {
             format!("The change{title} was updated to a new head: awaiting review")
         }
@@ -750,6 +753,24 @@ mod tests {
             "The change “s:a” was updated to a new head, with its branch's history rewritten: awaiting review"
         );
         assert_eq!(line[0]["entryIds"], json!(["a1", "a2"]));
+    }
+
+    #[test]
+    fn a_change_whose_merge_was_refused_says_it_returned_for_approval() {
+        let mut returned = change("a2", "2026-12-01T02:05:49Z", "updated", "s:a");
+        returned["data"]["returned"] = json!(true);
+        let line = quieter(
+            vec![
+                change("a1", "2026-12-01T02:05:48Z", "raised", "s:a"),
+                returned,
+            ],
+            &HashMap::new(),
+        );
+        assert_eq!(line.len(), 1);
+        assert_eq!(
+            line[0]["summary"],
+            "The change “s:a” returned for approval: its merge waits for the contract to pass"
+        );
     }
 
     #[test]

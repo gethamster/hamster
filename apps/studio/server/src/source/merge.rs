@@ -287,6 +287,16 @@ pub(super) async fn apply(
             .bind(id)
             .execute(&mut *tx)
             .await?;
+            // One entry per refused merge: a change can return more than once at one head.
+            crate::thread_conversation::record_change_keyed(
+                &mut tx,
+                id,
+                "updated",
+                None,
+                serde_json::json!({"returned": true}),
+                inputs.merge.as_deref(),
+            )
+            .await?;
         }
         Write::Landed => {
             super::changes::our_git::landed::record(&mut tx, id).await?;

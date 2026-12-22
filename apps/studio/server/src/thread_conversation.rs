@@ -1634,6 +1634,10 @@ fn summary_with_media_kinds(
                     "The change{title} was updated to a new head; its branch's history was rewritten"
                 )
             }
+            // Studio refused to merge it, and its approval was dropped.
+            Some("updated") if data["returned"] == true => format!(
+                "The change{title} returned for approval: its merge waits for the contract to pass"
+            ),
             Some("updated") => format!("The change{title} was updated to a new head"),
             Some("deployed") => match data["environment"].as_str().filter(|e| !e.is_empty()) {
                 Some(environment) => format!("The change{title} is live in {environment}"),
