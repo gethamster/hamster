@@ -453,6 +453,22 @@ mod tests {
         assert!(!failure.sentence().contains("people who run"));
     }
 
+    #[test]
+    fn a_team_model_credit_failure_says_the_account_is_out_of_credit() {
+        let failure = TurnFailure::from_event(&turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"The team's model did not answer.",
+            "details":{"personFacingReason":"team_model_out_of_credit","retryable":false}
+        })))
+        .unwrap();
+        assert_eq!(
+            failure.reason,
+            "I can't run this right now: the team's model account is out of credit."
+        );
+        assert!(!failure.reason.contains("OpenRouter"));
+        assert!(!failure.retryable);
+    }
+
     /// A reader with the turn's events names the model the turn asked, as a reply shows it;
     /// a model id that is not plain, or another turn's step, leaves "the selected model".
     #[test]

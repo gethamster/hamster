@@ -1048,6 +1048,9 @@ async fn claim_after_slow_export(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let claims = Claims::new(pool.clone()).await?;
     claims.export(true);
     let first = claims.reserve().await?;
+    // The agent names a failure of this call as the person's own, not the team's.
+    assert_eq!(first["personalConnection"], true);
+    assert_eq!(first["personalModel"], true);
     assert_eq!(
         claims.claim(&first).await.0,
         StatusCode::SERVICE_UNAVAILABLE,

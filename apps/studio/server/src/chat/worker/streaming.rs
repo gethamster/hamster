@@ -2361,7 +2361,7 @@ mod tests {
                     install,
                     "working",
                     "failed",
-                    &failed_ask(&json!({"message":"The connection ended."}), true),
+                    &failed_ask(&json!({"message":"The connection ended."}), true, false),
                 )
                 .await?;
             }

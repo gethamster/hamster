@@ -443,18 +443,28 @@ not rebuild it from history, and the thread's stored failure text (below) is wha
 stays. Studio's tests check that the map holds exactly Studio's table, and the
 Agent's tests that its codes (`ADMISSION_REASONS` and `AGENT_REASONS`) are exactly the map's.
 
-Two codes in the table are the Agent's own and Studio never answers with them. When a
+Several codes in the table are the Agent's own and Studio never answers with them. When a
 hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
 up to 120 seconds, following the provider's `Retry-After` or `X-RateLimit-Reset`, which the
 model broker passes on as `retryAfterMs`), the failed turn carries
-`model_provider_rate_limited` (the provider limited it) or `team_model_calls_full` (the
-team's share of the broker was full). Both are retryable for the reader, who may send the
-message again later. The harness neither retries nor reissues them, because each round would
-wait out the limit again. Before `agent-harness` level 7 such a
-call failed as `model_call_not_started`, which every reader showed as "Hamster could not
-start the model call … ask the people who run this installation"; a Studio at level 6
-reads the new codes as `model_access_refused` ("Hamster did not permit the model call. Check
-the model access and its allowance, then send a message to continue.").
+`team_model_busy` (the provider limited it) or `team_model_calls_full` (the
+team's share of the broker was full). A long-lasting provider class (`credit`, `key`,
+`model_not_found`) fails at once as `team_model_out_of_credit`, `team_model_key_invalid` or
+`team_model_not_offered`. On a person's own provider connection the same classes fail as
+`personal_model_out_of_credit`, `personal_model_key_invalid` or `personal_model_not_offered`,
+and a model the person's own default chose on a team connection also fails as
+`personal_model_not_offered`; Studio's reservation says which (`personalConnection`,
+`personalModel`). A personal failure never sends an admin a message. A brief class is
+retried, then fails as `team_model_provider_problems` or `team_model_unreachable`. The
+broker's own billing 402 fails as `installation_model_billing`. An old broker sends no
+class, so the Agent keeps today's retry and the reader shows the generic sentence. The
+harness neither retries nor reissues a typed refusal. Before `agent-harness` level 7 a call
+still rate limited after the wait failed as `model_call_not_started`, which every reader
+showed as "Hamster could not start the model call … ask the people who run this
+installation". The `team_model_*` and `personal_model_*` codes other than
+`team_model_calls_full` need level 9. A Studio that does not know a code reads it as
+`model_access_refused` ("Hamster did not permit the model call. Check the model access and
+its allowance, then send a message to continue.").
 
 A reader that has the turn's events names the model in the rate-limit sentence: the
 `modelId` of the turn's last `step.started`. It shows the display name Settings shows for that
@@ -473,8 +483,18 @@ share names no Settings step, because another model shares the same limit.
 
 | Code | State that produces it | Who can act |
 |---|---|---|
-| `model_provider_rate_limited` | The model provider still rate limits the call after the Agent waited | Nobody: a later message works, or the person chooses another model |
+| `model_provider_rate_limited` | An earlier Agent still sent this after a provider rate limit | Nobody: a later message works, or the person chooses another model |
 | `team_model_calls_full` | The team's share of the model broker is still full after the Agent waited | Nobody: a later message works |
+| `team_model_busy` | The model is still rate limited after the Agent waited | Nobody: a later message works |
+| `team_model_out_of_credit` | The team's model account is out of credit | An instance admin: restore credit on the team's model |
+| `team_model_key_invalid` | The team's model key no longer works | An instance admin: replace the key |
+| `team_model_provider_problems` | The model provider is having problems after retries | Nobody: a later message works |
+| `team_model_not_offered` | The team's chosen model is no longer offered | An instance admin: choose another model |
+| `team_model_unreachable` | The Agent cannot reach the model after retries | Nobody: a later message works |
+| `installation_model_billing` | This installation's model billing refused the call | An instance admin: check installation billing |
+| `personal_model_out_of_credit` | The person's own provider is out of credit | That person: restore credit, or change their provider in their Inference settings |
+| `personal_model_key_invalid` | The key of the person's own provider no longer works | That person: replace it in their Inference settings |
+| `personal_model_not_offered` | The model the person's own settings chose is no longer offered | That person: choose another in their Inference settings |
 
 Nothing else reaches the person as written:
 

@@ -114,6 +114,32 @@ pub(crate) async fn follow_hamster_turn(
     Ok(())
 }
 
+/// Try again was clicked in this thread: it posts the resend's answer, as for a message sent
+/// there. A direct message needs this, because it records no origin for `follow_hamster_turn`.
+/// Only the failed ask the button belongs to reopens, never a newer question in the thread or
+/// a turn that is already followed.
+async fn follow_retry(
+    state: &AppState,
+    message: &Message,
+    install: Uuid,
+    invocation: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    let followed = sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',last_event_id=$5,next_check_at=now(),started_at=now(),slack_stream_ts=NULL,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND invocation_id=$4 AND state='failed' AND last_event_id<>$5")
+        .bind(install)
+        .bind(&message.conversation)
+        .bind(&message.thread)
+        .bind(invocation)
+        .bind(format!("hamster:{operation}"))
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+    if followed > 0 {
+        wake_answers();
+    }
+    Ok(())
+}
+
 pub(super) fn wake_prompts() {
     PROMPTS_WAKE.notify_one();
     ALIGNMENT_WAKE.notify_one();
@@ -1477,6 +1503,7 @@ fn interactive_action_target(envelope: &Value) -> Option<InteractiveActionTarget
             | super::decision_view::OpenDecisionClick::KIND
             | super::decision_view::DecisionViewActionClick::KIND
             | super::unfurl::FlexpaneDecisionClick::KIND
+            | "model_fallback_click"
     ) {
         let user = non_empty(&envelope["user"])?;
         let channel = non_empty(&envelope["conversation"]).map(|conv| {
@@ -1592,6 +1619,11 @@ async fn act(
     // on a native Slack Block Kit card attached to a Chief reply.
     if let Some(click) = ChiefCardActionClick::of(envelope) {
         return chief_card_action_click(state, &install, click, event_id)
+            .await
+            .map(EventOutcome::from_acted);
+    }
+    if envelope["kind"] == "model_fallback_click" {
+        return model_fallback_click(state, &install, envelope)
             .await
             .map(EventOutcome::from_acted);
     }
@@ -4285,7 +4317,8 @@ pub(super) async fn run(
 /// A failed ask as the Slack thread reads it: what failed and what to do, from the ask's typed
 /// failure (`TurnFailure`), the step (a reply when one can help), and the error id an operator
 /// can find.
-fn failed_ask(error: &Value, streamed: bool) -> String {
+/// `offered` says the recovery copy follows, so the text does not also say what will not help.
+fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
     let failure = &error["failure"];
     let sentence = |field: &str| failure[field].as_str().filter(|text| !text.is_empty());
     let Some(reason) = sentence("reason") else {
@@ -4304,6 +4337,7 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         }
         _ if failure["retryable"] == true => "Reply in this thread to continue it.",
         Some(next) => next,
+        None if offered => "",
         None => "Replying again will not help until that is fixed.",
     };
     let reason = settings_link(reason, &failure["settings"]);
@@ -4316,6 +4350,100 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         text.push_str(&format!(" Error `{id}`."));
     }
     text
+}
+
+/// The failed-ask reply with the recovery copy once. The ask's message can carry the asker's
+/// own copy (with an admin's Settings link); it is dropped for the copy this conversation
+/// may show.
+fn failed_reply(
+    error: &Value,
+    attached: Option<&str>,
+    streamed: bool,
+    offer: Option<&crate::provider_models::fallback::Offer>,
+) -> String {
+    let mut error = error.clone();
+    if let (Some(attached), Some(message)) = (attached, error["message"].as_str()) {
+        let message = message
+            .strip_suffix(attached)
+            .unwrap_or(message)
+            .trim_end()
+            .to_owned();
+        error["message"] = json!(message);
+    }
+    let text = failed_ask(&error, streamed, offer.is_some());
+    match offer {
+        Some(offer) => format!(
+            "{text}\n{}",
+            crate::provider_models::fallback::slack_text(&offer.text)
+        ),
+        None => text,
+    }
+}
+
+/// The Try again post under a failed ask: the button and a short label. The recovery copy is
+/// already in the failed-ask reply above it.
+fn fallback_buttons(conversation: Uuid) -> (&'static str, Vec<Value>) {
+    let blocks = vec![json!({
+        "type": "actions",
+        "elements": [{
+            "type": "button",
+            "action_id": super::slack::MODEL_FALLBACK_RETRY_ACTION_ID,
+            "text": {"type": "plain_text", "text": crate::provider_models::fallback::TRY_AGAIN},
+            "value": conversation.to_string(),
+        }],
+    })];
+    (crate::provider_models::fallback::TRY_AGAIN, blocks)
+}
+
+async fn model_fallback_click(
+    state: &AppState,
+    install: &Install,
+    envelope: &Value,
+) -> AppResult<bool> {
+    let user = envelope["user"].as_str().unwrap_or_default();
+    let conversation = envelope["conversation"].as_str().unwrap_or_default();
+    let thread = envelope["threadTs"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .or_else(|| envelope["messageTs"].as_str())
+        .unwrap_or_default();
+    let action = envelope["actionId"].as_str().unwrap_or_default();
+    let value = envelope["value"].as_str().unwrap_or_default();
+    let message = Message {
+        user: user.to_owned(),
+        conversation: conversation.to_owned(),
+        thread: thread.to_owned(),
+        in_thread: true,
+        text: String::new(),
+        direct: install.provider.private_conversation(conversation),
+        mention: false,
+        mentions_other: false,
+        files: Vec::new(),
+    };
+    let Some(link) = active_link(state, install, &message, None, false).await? else {
+        return Ok(true);
+    };
+    if action != super::slack::MODEL_FALLBACK_RETRY_ACTION_ID {
+        return Ok(true);
+    }
+    let Some(conversation_id) = Uuid::parse_str(value).ok() else {
+        return Ok(true);
+    };
+    match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id).await {
+        Ok((operation, _)) => {
+            // The message is already sent: failing to follow its answer is not a failed retry.
+            if let Err(error) =
+                follow_retry(state, &message, install.id, conversation_id, &operation).await
+            {
+                tracing::warn!(%error, %conversation_id, %operation, "the answer to a retry will not post in its Slack thread");
+            }
+            tell(install, &message, "Trying this request again.").await?;
+        }
+        Err(error) => {
+            tell(install, &message, &failed_action_message(&error)).await?;
+        }
+    }
+    Ok(true)
 }
 
 /// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
@@ -4637,19 +4765,56 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 turn_prompt.as_deref(),
             )
             .await;
-            let text = failed_ask(&result["error"], streamed);
-            ask.post_once_with(
+            let reason = result["error"]["failure"]["code"]
+                .as_str()
+                .unwrap_or_default();
+            // The admin's Settings link goes only to a 1:1 DM; a channel reads the member copy.
+            let offer = crate::provider_models::fallback::offer(
                 state,
-                &install,
-                ask.state,
-                "failed",
-                &text,
-                Some(&media),
-                None,
-                project_cue.label.as_deref(),
-                None,
+                invocation,
+                grant.actor_id,
+                reason,
+                true,
+                install.provider.private_conversation(&ask.conversation),
             )
-            .await?;
+            .await
+            .ok()
+            .flatten();
+            let text = failed_reply(
+                &result["error"],
+                result["modelFallback"]["text"].as_str(),
+                streamed,
+                offer.as_ref(),
+            );
+            let posted = ask
+                .post_once_with(
+                    state,
+                    &install,
+                    ask.state,
+                    "failed",
+                    &text,
+                    Some(&media),
+                    None,
+                    project_cue.label.as_deref(),
+                    None,
+                )
+                .await?;
+            if let (Some(thread), Some(_)) = (posted, offer)
+                && buttons(&install)
+            {
+                let (label, blocks) = fallback_buttons(invocation);
+                if let Err(error) = super::slack::api::post_in_thread(
+                    &install.token,
+                    &ask.conversation,
+                    &thread,
+                    label,
+                    blocks,
+                )
+                .await
+                {
+                    tracing::warn!(%error, install = %install.id, "slack try-again button not posted");
+                }
+            }
         }
         // The asker stopped it in Studio or over MCP: said once, as an ended ask.
         Some("cancelled") if matches!(ask.state, "working" | "waiting") => {
@@ -7223,7 +7388,8 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
+        let text =
+            super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
@@ -7242,7 +7408,7 @@ pub(in crate::chat) mod tests {
             "next":"","retryable":true,"errorId":"e1",
             "settings":{"label":"choose another model in Settings",
                 "url":"https://studio.example/#settings/personal-inference?tab=models"}}});
-        let text = super::failed_ask(&error, false);
+        let text = super::failed_ask(&error, false, false);
         println!("Slack rate limit reply: {text}");
         assert_eq!(
             text,
@@ -7250,11 +7416,11 @@ pub(in crate::chat) mod tests {
         );
         let mut odd = error.clone();
         odd["failure"]["settings"]["url"] = serde_json::json!("javascript:x");
-        assert!(!super::failed_ask(&odd, false).contains("<"));
+        assert!(!super::failed_ask(&odd, false, false).contains("<"));
         let team = serde_json::json!({"failure":{"code":"team_model_calls_full",
             "reason":"The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
             "next":"","retryable":true}});
-        assert!(!super::failed_ask(&team, false).contains("<"));
+        assert!(!super::failed_ask(&team, false, false).contains("<"));
     }
 
     #[test]
@@ -7267,7 +7433,8 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
+        let text =
+            super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
@@ -7285,21 +7452,51 @@ pub(in crate::chat) mod tests {
             "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
-            super::failed_ask(&not_started, false),
+            super::failed_ask(&not_started, false, false),
             "Hamster could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
             "retryable":true,"errorId":null}});
         assert_eq!(
-            super::failed_ask(&empty, false),
+            super::failed_ask(&empty, false, false),
             "Hamster could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
         );
         let liveness = serde_json::json!({"message":"Chief stopped responding."});
         assert_eq!(
-            super::failed_ask(&liveness, false),
+            super::failed_ask(&liveness, false, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
+    }
+
+    /// In a channel, an admin's failed ask carries the member copy once and never the
+    /// Settings link the ask's own message held; the Try again post repeats nothing.
+    #[test]
+    fn a_failed_ask_in_a_channel_shows_the_member_copy_once() {
+        let attached = "[Choose another provider](https://studio.example/#settings/instance-inference?tab=models)";
+        let error = serde_json::json!({"message": format!("The team's model failed. {attached}")});
+        let member = crate::provider_models::fallback::Offer {
+            text: "Only an admin can switch the team to another provider. I've told them: Ada.".into(),
+            admin: false,
+        };
+        let text = super::failed_reply(&error, Some(attached), false, Some(&member));
+        assert!(!text.contains("#settings"), "{text}");
+        assert!(!text.contains("Choose another provider"), "{text}");
+        assert_eq!(text.matches(&member.text).count(), 1, "{text}");
+        let down = serde_json::json!({"failure":{"code":"team_model_key_invalid",
+            "reason":"I can't run this right now: the team's model key no longer works.",
+            "next":"","retryable":false}});
+        assert_eq!(
+            super::failed_reply(&down, None, false, Some(&member)),
+            format!(
+                "Hamster could not finish this ask. I can't run this right now: the team's model key no longer works.\n{}",
+                member.text
+            )
+        );
+        assert!(super::failed_reply(&down, None, false, None).contains("will not help"));
+        let (label, blocks) = super::fallback_buttons(uuid::Uuid::new_v4());
+        assert_eq!(label, "Try again");
+        assert_eq!(blocks[0]["elements"][0]["text"]["text"], "Try again");
     }
 
     /// The 2 Dec Foundry ask: a 68-byte Slack thread reply, composed with Studio's own quotes

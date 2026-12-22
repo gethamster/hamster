@@ -3,7 +3,7 @@ import { request, consumeNdjson, apiSession } from "./api";
 import { tabCache } from "./tab-cache.mjs";
 import { agentMessages, mergeAgentHistory, eventKey, agentStreamStart, STOPPED_TURN, CONVERSATION_SLOT, type AgentMessage } from "./agent-events";
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
-import { agentFailureReason } from "./agent-delivery.mjs";
+import { agentFailureReason, failureSentence, latestTurnFailure } from "./agent-delivery.mjs";
 import { startAgentConversation } from "./agent-conversation-poll.mjs";
 
 /** The thread's agent conversation. `failedTurn` is the sentence of a turn that failed on the live
@@ -15,6 +15,7 @@ export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
  const [loaded,setLoaded]=useState(false);
  const [failedTurn,setFailedTurn]=useState("");
+ const [failedReason,setFailedReason]=useState("");
  const [refusal,setRefusal]=useState("");
  // Cursor of the older stored page, when Studio's history holds more than one page.
  const [before,setBefore]=useState("");
@@ -24,7 +25,7 @@ export function useAgentConversation(id?:string){
   // The conversation this tab last showed appears at once on reload; the first read replaces it.
   const userId=apiSession()?.user.id;const tab=userId?tabCache(userId):null;
   const cached=id&&tab?tab.read<AgentMessage[]>(CONVERSATION_SLOT,id)??[]:[];
-  setMessages(cached);setLoaded(cached.length>0);setFailedTurn("");setRefusal("");setBefore("");if(!id)return;
+  setMessages(cached);setLoaded(cached.length>0);setFailedTurn("");setFailedReason("");setRefusal("");setBefore("");if(!id)return;
   const session=startAgentConversation({
    id,
    request,
@@ -34,18 +35,20 @@ export function useAgentConversation(id?:string){
    eventKey,
    agentStreamStart,
    agentFailureReason,
+   latestTurnFailure,
+   failureSentence,
    stoppedTurn:STOPPED_TURN,
    isAccessRefusal,
    userMessage,
    onMessages:(next:AgentMessage[],keep:boolean)=>{setMessages(next);if(keep)tab?.write(CONVERSATION_SLOT,id,next);},
    onLoaded:setLoaded,
    onBefore:setBefore,
-   onFailedTurn:setFailedTurn,
+   onFailedTurn:(sentence:string,code="")=>{setFailedTurn(sentence);setFailedReason(code);},
    onRefusal:setRefusal,
    onForgetCache:()=>tab?.forget(CONVERSATION_SLOT,id),
   });
   loadOlder.current=()=>session.loadOlder(cursor.current);
   return session.stop;
  },[id]);
- return {messages,loaded,failedTurn,refusal,hasOlder:before!=="",loadOlder:()=>loadOlder.current()};
+ return {messages,loaded,failedTurn,failedReason,refusal,hasOlder:before!=="",loadOlder:()=>loadOlder.current()};
 }

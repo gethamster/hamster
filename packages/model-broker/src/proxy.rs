@@ -108,9 +108,20 @@ async fn execute(
 ) -> Response {
     match admit(broker, route, headers, bytes, model).await {
         Ok(response) => response,
-        Err(Denied::Status(status)) => (
-            status,
-            axum::Json(serde_json::json!({"error":{"message":"Model request denied or unavailable.","type":"model_broker_error"}})),
+        Err(Denied::Status(status)) => {
+            let mut error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
+            if status == StatusCode::PAYMENT_REQUIRED {
+                error["class"] = crate::contract::CLASS_BILLING.into();
+            }
+            (status, axum::Json(serde_json::json!({"error": error}))).into_response()
+        }
+        Err(Denied::Provider(class)) => (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(serde_json::json!({"error":{
+                "message":"Model request denied or unavailable.",
+                "type":"model_broker_error",
+                "class": class,
+            }})),
         )
             .into_response(),
         Err(Denied::OutcomeUnknown) => (
@@ -130,6 +141,7 @@ fn rate_limited(wait: Option<std::time::Duration>) -> Response {
     let mut error = serde_json::json!({
         "message": "The model provider is rate limiting calls.",
         "type": crate::contract::PROVIDER_RATE_LIMITED,
+        "class": crate::contract::CLASS_BUSY,
     });
     if let Some(millis) = millis {
         error["retryAfterMs"] = millis.into();
@@ -159,6 +171,9 @@ enum Denied {
     /// The provider rate limited the call (a 429, or a 503 with `Retry-After`), with the
     /// wait it asked for. It did not run the call, which settles failed.
     RateLimited(Option<std::time::Duration>),
+    /// A provider error that is not a rate limit. The status stays 502 so an old client
+    /// retries as today; `class` is the new field a new client reads.
+    Provider(&'static str),
 }
 impl From<StatusCode> for Denied {
     fn from(status: StatusCode) -> Self {
@@ -494,7 +509,13 @@ async fn admit(
             timing.stage("model.upstream_headers", upstream_started);
             timing.status(response.status().as_u16());
             timing.response_id(crate::upstream::generation_id(response.headers()));
-            if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() {
+            // A key someone entered has no newer version to try: the refusal is the answer.
+            // Hamster's own OpenRouter key is not theirs to fix, so it stays a provider problem.
+            let entered_key = matches!(
+                &*source,
+                config::CredentialSource::Selected(_) | config::CredentialSource::Endpoint { .. }
+            );
+            if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() || entered_key {
                 return Ok::<_, anyhow::Error>(response);
             }
             let Some(credential) = credential else {
@@ -536,7 +557,7 @@ async fn admit(
             timing.error_code(),
         )
         .await;
-        return Err(StatusCode::BAD_GATEWAY.into());
+        return Err(Denied::Provider(crate::contract::CLASS_PROVIDER));
     };
     let response = if matches!(&*source, config::CredentialSource::Bedrock(_)) {
         crate::bedrock::response(response)
@@ -560,16 +581,17 @@ async fn admit(
         let sent_retry_after = crate::upstream::retry_after(response.headers(), now).is_some();
         let wait = crate::upstream::provider_wait(response.headers(), now);
         let limit_headers = crate::upstream::RateLimitHeaders::read(response.headers());
-        let (provider_code, upstream) = if answered_success {
+        let upstream = if answered_success {
             drop(response);
-            (None, crate::upstream::ErrorBody::default())
+            crate::upstream::ErrorBody::default()
         } else {
             let mut body = crate::upstream::error_body(response).await;
             timing.response_id(body.id.take());
-            (body.code.take(), body)
+            body
         };
-        let rate_limited =
-            crate::upstream::rate_limited(status, sent_retry_after, provider_code.as_deref());
+        let provider_code = upstream.code.as_deref();
+        let rate_limited = !crate::upstream::out_of_credit(&lease.provider, status, &upstream)
+            && crate::upstream::rate_limited(status, sent_retry_after, provider_code);
         if answered_success {
             timing.failure("unknown", "invalid_stream");
             stream::complete(
@@ -613,7 +635,7 @@ async fn admit(
             call_id = %lease.call_id,
             provider = %lease.provider,
             status,
-            provider_code = provider_code.as_deref().unwrap_or(""),
+            provider_code = provider_code.unwrap_or(""),
             provider_name = upstream.provider_name.as_deref().unwrap_or(""),
             // Not `message`: that name is the event's own text in `tracing`.
             upstream_message,
@@ -637,7 +659,11 @@ async fn admit(
         if rate_limited {
             return Err(Denied::RateLimited(wait));
         }
-        return Err(StatusCode::BAD_GATEWAY.into());
+        return Err(Denied::Provider(crate::upstream::provider_error_class(
+            &lease.provider,
+            status,
+            &upstream,
+        )));
     }
     cancel_guard.disarm();
     let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity, timing);

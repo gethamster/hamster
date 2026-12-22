@@ -419,6 +419,12 @@ struct Receipt {
     output_tokens: u64,
     output_bytes: u64,
     policy: Policy,
+    /// The call runs on a person's own provider connection. An earlier Studio says neither.
+    #[serde(default)]
+    personal_connection: bool,
+    /// The person's own settings chose the model.
+    #[serde(default)]
+    personal_model: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -572,6 +578,13 @@ enum Attempt {
         error: ModelError,
     },
     Failed(ModelError),
+    /// A brief provider class (5xx, timeout, other). Retried here, then shown as its
+    /// plain reason. An old broker sends no class, so this path is unused and the
+    /// harness retries the 502 as today.
+    Brief {
+        error: ModelError,
+        reason: &'static str,
+    },
 }
 
 /// Studio being down is worth waiting out. Any other answer fails the call as the person
@@ -671,9 +684,75 @@ fn broker_error(error: ModelError, connected: bool) -> Attempt {
     } else if outcome_unknown {
         tracing::warn!(%error, "hosted model call outcome unknown");
         Attempt::Failed(outcome_unknown_error())
+    } else if let Some(attempt) = classified_attempt(&error) {
+        attempt
     } else {
         Attempt::Failed(error)
     }
+}
+
+fn person_refusal(reason: &str, message: &str) -> ModelError {
+    ModelError::AdmissionRefused {
+        reason: reason.to_owned(),
+        message: message.to_owned(),
+        retryable: false,
+    }
+}
+
+/// Says a long-lasting failure is a person's own choice, never the team's.
+fn owned_failure(attempt: Attempt, personal_connection: bool, personal_model: bool) -> Attempt {
+    let Attempt::Failed(ModelError::AdmissionRefused {
+        reason, message, ..
+    }) = &attempt
+    else {
+        return attempt;
+    };
+    let own = match reason.as_str() {
+        "team_model_out_of_credit" if personal_connection => "personal_model_out_of_credit",
+        "team_model_key_invalid" if personal_connection => "personal_model_key_invalid",
+        "team_model_not_offered" if personal_connection || personal_model => {
+            "personal_model_not_offered"
+        }
+        _ => return attempt,
+    };
+    Attempt::Failed(person_refusal(own, message))
+}
+
+/// Read the broker's class. Missing class: old broker, today's handling.
+fn classified_attempt(error: &ModelError) -> Option<Attempt> {
+    let ModelError::ApiCall { status, data, .. } = error else {
+        return None;
+    };
+    let class = data.as_ref()?.get("error")?.get("class")?.as_str()?;
+    if *status == 402 && class == system_model_federation::CLASS_BILLING {
+        return Some(Attempt::Failed(person_refusal(
+            "installation_model_billing",
+            "This installation's model billing refused the call.",
+        )));
+    }
+    if system_model_federation::long_lasting_class(class) {
+        let reason = match class {
+            system_model_federation::CLASS_CREDIT => "team_model_out_of_credit",
+            system_model_federation::CLASS_KEY => "team_model_key_invalid",
+            system_model_federation::CLASS_MODEL_NOT_FOUND => "team_model_not_offered",
+            _ => return None,
+        };
+        tracing::warn!(%error, class, "hosted model call failed with a long-lasting class");
+        return Some(Attempt::Failed(person_refusal(
+            reason,
+            "The model did not answer.",
+        )));
+    }
+    let reason = match class {
+        system_model_federation::CLASS_PROVIDER => "team_model_provider_problems",
+        system_model_federation::CLASS_OTHER => "team_model_unreachable",
+        system_model_federation::CLASS_BUSY => "team_model_busy",
+        _ => return None,
+    };
+    Some(Attempt::Brief {
+        error: ModelError::other("brief provider error"),
+        reason,
+    })
 }
 
 /// A 429 from the broker: its own (typed `model_broker_error`, the team's share is full) or
@@ -765,10 +844,21 @@ where
 {
     let mut backoff = Backoff::start(UNAVAILABLE);
     let mut limited = crate::model_rate_limit::RateLimitWait::default();
+    let mut brief_tries = 0u32;
     loop {
         let delay = match attempt().await {
             Ok(value) => return Ok(value),
             Err(Attempt::Failed(error)) => return Err(error),
+            Err(Attempt::Brief { error, reason }) => {
+                brief_tries += 1;
+                if brief_tries >= 6 {
+                    tracing::warn!(%error, reason, "hosted model call still failing after retries");
+                    return Err(person_refusal(reason, "The model did not answer."));
+                }
+                let delay = Duration::from_secs(1 << brief_tries);
+                tracing::warn!(%error, reason, retry_in_ms = delay.as_millis() as u64, "hosted model call retrying a brief provider error");
+                delay
+            }
             Err(Attempt::Unavailable(error)) => {
                 let Some(delay) = backoff.next_delay() else {
                     return Err(error);
@@ -931,7 +1021,9 @@ pub(crate) async fn coding_stream(
     .await
     .map_err(|attempt| match attempt {
         // A rate limit, like an outage, ran nothing: the session waits and sends again.
-        Attempt::Unavailable(_) | Attempt::RateLimited { .. } => CodingFailure::Unavailable,
+        Attempt::Unavailable(_) | Attempt::RateLimited { .. } | Attempt::Brief { .. } => {
+            CodingFailure::Unavailable
+        }
         Attempt::Failed(error) => CodingFailure::Failed(error),
     })
 }
@@ -1078,7 +1170,11 @@ async fn reserve_and_send_with(
         _ => unreachable!("provider validated before reservation"),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
-    let stream = send(remote, request, &abort, deadline).await?;
+    let (personal_connection, personal_model) =
+        (receipt.personal_connection, receipt.personal_model);
+    let stream = send(remote, request, &abort, deadline)
+        .await
+        .map_err(|attempt| owned_failure(attempt, personal_connection, personal_model))?;
     observation.headers();
     Ok(observation.stream(stream))
 }
@@ -1140,6 +1236,80 @@ async fn send(
 mod tests {
     use super::*;
     use crate::budgets::RESERVATION_FAILED;
+
+    #[test]
+    fn a_long_lasting_failure_names_a_personal_provider_or_model() {
+        for (class, connection, model, expected) in [
+            ("credit", false, false, "team_model_out_of_credit"),
+            ("credit", false, true, "team_model_out_of_credit"),
+            ("credit", true, false, "personal_model_out_of_credit"),
+            ("key", false, true, "team_model_key_invalid"),
+            ("key", true, true, "personal_model_key_invalid"),
+            ("model_not_found", false, false, "team_model_not_offered"),
+            ("model_not_found", false, true, "personal_model_not_offered"),
+            ("model_not_found", true, false, "personal_model_not_offered"),
+        ] {
+            let error = ModelError::ApiCall {
+                provider: "openrouter.chat".into(),
+                status: 502,
+                message: "denied".into(),
+                body: String::new(),
+                data: Some(json!({"error":{"type":"model_broker_error","class":class}})),
+                retryable: None,
+            };
+            let Attempt::Failed(ModelError::AdmissionRefused { reason, .. }) =
+                owned_failure(broker_error(error, true), connection, model)
+            else {
+                panic!("{class} should fail at once");
+            };
+            assert_eq!(reason, expected, "{class} {connection} {model}");
+        }
+    }
+
+    #[test]
+    fn a_long_lasting_class_is_not_retried_and_an_old_broker_502_stays_retryable() {
+        use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
+        let credit = ModelError::ApiCall {
+            provider: "openai.responses".into(),
+            status: 502,
+            message: "denied".into(),
+            body: String::new(),
+            data: Some(json!({"error":{"type":"model_broker_error","class":"credit"}})),
+            retryable: None,
+        };
+        let Attempt::Failed(error) = broker_error(credit, true) else {
+            panic!("credit should fail at once");
+        };
+        let harness = HarnessError::from(error);
+        assert_ne!(
+            classify_model_call_error(&harness),
+            ModelCallErrorClass::Retry
+        );
+        let old = ModelError::ApiCall {
+            provider: "openai.responses".into(),
+            status: 502,
+            message: "denied".into(),
+            body: String::new(),
+            data: Some(json!({"error":{"type":"model_broker_error"}})),
+            retryable: None,
+        };
+        let Attempt::Failed(error) = broker_error(old, true) else {
+            panic!("an old 502 stays a provider error");
+        };
+        assert_eq!(
+            classify_model_call_error(&HarnessError::from(error)),
+            ModelCallErrorClass::Retry
+        );
+        let brief = ModelError::ApiCall {
+            provider: "openai.responses".into(),
+            status: 502,
+            message: "denied".into(),
+            body: String::new(),
+            data: Some(json!({"error":{"type":"model_broker_error","class":"provider"}})),
+            retryable: None,
+        };
+        assert!(matches!(broker_error(brief, true), Attempt::Brief { .. }));
+    }
 
     /// A call that did not start states that nothing reached the provider and that the
     /// same call does not succeed now, so Adam's harness neither retries nor reissues it.
@@ -2553,7 +2723,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
             6,
             "4+8+16+32+45 s of waits, then the sixth fails"
         );
-        assert!(error.to_string().contains("rate limiting"), "{error}");
+        assert!(error.to_string().contains("busy right now"), "{error}");
         let error = HarnessError::from(error);
         assert_ne!(
             classify_model_call_error(&error),
@@ -2569,10 +2739,7 @@ xWi6JbJ11yn/Wm/NCWw7n1t5R6K2rpiEtozVXsudKSMmTih5vMiJkDseJBK635pN
         assert_ne!(failure.code.as_str(), "model_call_not_started");
         assert!(!failure.retryable);
         let details = adam_harness::model_call_error::extract_model_call_error_details(&error);
-        assert_eq!(
-            details["personFacingReason"],
-            crate::model_rate_limit::PROVIDER_RATE_LIMITED_REASON
-        );
+        assert_eq!(details["personFacingReason"], "team_model_busy");
 
         // A wait longer than the budget is not waited: the call fails at once and says so.
         let broker = MockServer::start().await;
@@ -3273,6 +3440,9 @@ mod tls_tests {
             Err(Attempt::RateLimited { error, .. }) => {
                 panic!("unexpected rate limit: {error}");
             }
+            Err(Attempt::Brief { error, .. }) => {
+                panic!("unexpected brief provider error: {error}");
+            }
             Ok(_) => panic!("expected post-connect drop to fail"),
         }
         server.await.unwrap();
@@ -3528,7 +3698,8 @@ pub(crate) mod stream_fixture {
                 .map_err(
                     |(Attempt::Failed(error)
                      | Attempt::Unavailable(error)
-                     | Attempt::RateLimited { error, .. })| error,
+                     | Attempt::RateLimited { error, .. }
+                     | Attempt::Brief { error, .. })| error,
                 )
             })
         }

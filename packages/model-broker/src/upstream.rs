@@ -126,6 +126,60 @@ impl RateLimitHeaders {
 /// balance: a wait helps, unlike a 402 for credit used up.
 const IN_FLIGHT_BUDGET: &str = "openrouter_in_flight_budget";
 
+/// How Anthropic's 400 for used-up credit begins; it sends no code for it.
+const ANTHROPIC_NO_CREDIT: &str = "Your credit balance is too low";
+
+/// Whether a direct provider says the account is out of credit without a 402: OpenAI's
+/// `insufficient_quota` (a 429 no wait clears) and Anthropic's 400, told only by its message.
+pub(crate) fn out_of_credit(provider: &str, status: u16, body: &ErrorBody) -> bool {
+    if provider.starts_with("openai.") {
+        return body.code.as_deref() == Some("insufficient_quota");
+    }
+    provider == "anthropic.messages"
+        && status == 400
+        && body
+            .message
+            .as_deref()
+            .is_some_and(|message| message.starts_with(ANTHROPIC_NO_CREDIT))
+}
+
+/// Sort a provider's error into a class the client can show. Rate limits are
+/// [`crate::contract::CLASS_BUSY`] even when the status is 402 or 503. A 402 for credit
+/// used up is [`crate::contract::CLASS_CREDIT`]. OpenRouter's 403 refuses one request (a
+/// moderated prompt), so it says nothing about the key. The broker's own billing 402 is not
+/// classified here.
+pub(crate) fn provider_error_class(provider: &str, status: u16, body: &ErrorBody) -> &'static str {
+    let code = body.code.as_deref();
+    if out_of_credit(provider, status, body) {
+        return crate::contract::CLASS_CREDIT;
+    }
+    if rate_limited(status, false, code) {
+        return crate::contract::CLASS_BUSY;
+    }
+    match status {
+        402 => crate::contract::CLASS_CREDIT,
+        403 if provider == "openrouter.chat" => crate::contract::CLASS_OTHER,
+        401 | 403 => crate::contract::CLASS_KEY,
+        404 => crate::contract::CLASS_MODEL_NOT_FOUND,
+        500..=599 => crate::contract::CLASS_PROVIDER,
+        _ if model_not_found(code) => crate::contract::CLASS_MODEL_NOT_FOUND,
+        _ => crate::contract::CLASS_OTHER,
+    }
+}
+
+fn model_not_found(code: Option<&str>) -> bool {
+    matches!(
+        code,
+        Some(
+            "model_not_found"
+                | "not_found"
+                | "not_found_error"
+                | "invalid_model"
+                | "model_not_available"
+        )
+    )
+}
+
 /// Whether a provider's error status is a rate limit the client should wait out: a 429; a
 /// 503 that sent `Retry-After` (OpenRouter's answer when no provider meets the routing
 /// requirements and providers gave a retry hint); or a 402 that sent `Retry-After` or is
@@ -329,6 +383,43 @@ mod tests {
             retry_after(&headers(&[("retry-after", "1"), ("retry-after", "2")]), now),
             None
         );
+    }
+
+    #[test]
+    fn each_provider_error_has_one_class() {
+        use crate::contract::*;
+        let openai_quota = r#"{"error":{"message":"You exceeded your current quota, please check your plan and billing details.","type":"insufficient_quota","param":null,"code":"insufficient_quota"}}"#;
+        let openai_limit = r#"{"error":{"message":"Rate limit reached","type":"requests","code":"rate_limit_exceeded"}}"#;
+        let anthropic_credit = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}"#;
+        let anthropic_quote = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.0: Your credit balance is too low"}}"#;
+        let moderated = r#"{"error":{"code":403,"message":"Your chosen model requires moderation and your input was flagged"}}"#;
+        let in_flight =
+            r#"{"error":{"metadata":{"provider_code":"openrouter_in_flight_budget"}}}"#;
+        let no_model = r#"{"error":{"code":"model_not_found"}}"#;
+        for (provider, status, body, class) in [
+            ("openai.responses", 429, openai_quota, CLASS_CREDIT),
+            ("openai.responses", 429, openai_limit, CLASS_BUSY),
+            ("openai.responses", 401, "", CLASS_KEY),
+            ("openai.responses", 400, no_model, CLASS_MODEL_NOT_FOUND),
+            ("anthropic.messages", 400, anthropic_credit, CLASS_CREDIT),
+            ("anthropic.messages", 400, anthropic_quote, CLASS_OTHER),
+            ("anthropic.messages", 403, "", CLASS_KEY),
+            ("openrouter.chat", 400, anthropic_credit, CLASS_OTHER),
+            ("openrouter.chat", 402, "", CLASS_CREDIT),
+            ("openrouter.chat", 402, in_flight, CLASS_BUSY),
+            ("openrouter.chat", 401, "", CLASS_KEY),
+            ("openrouter.chat", 403, moderated, CLASS_OTHER),
+            ("openrouter.chat", 429, "", CLASS_BUSY),
+            ("openrouter.chat", 503, "", CLASS_PROVIDER),
+            ("openrouter.chat", 404, "", CLASS_MODEL_NOT_FOUND),
+            ("openrouter.chat", 400, "", CLASS_OTHER),
+        ] {
+            assert_eq!(
+                provider_error_class(provider, status, &parse_error_body(body.as_bytes())),
+                class,
+                "{provider} {status} {body}"
+            );
+        }
     }
 
     /// OpenRouter's own 429 (https://openrouter.ai/docs/api-reference/limits) has no
