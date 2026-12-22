@@ -1,4 +1,4 @@
-use super::{Authorization, lock_org, name};
+use super::{Authorization, lock_org, name, unused_project_name};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -180,6 +180,7 @@ pub async fn create_project_in_tx(
             return Err(AppError::NotFound);
         }
     }
+    unused_project_name(conn, org, label, None).await?;
     let (tenant, backend_project) = input.connection(org)?;
     sqlx::query("INSERT INTO projects(id,org_id,unit_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,$3,$4,$5,$6,$7)").bind(id).bind(org).bind(input.unit_id).bind(label).bind(slug).bind(&tenant).bind(&backend_project).execute(&mut *conn).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$3,'project',$4)").bind(id).bind(org).bind(input.unit_id.unwrap_or(org)).bind(actor).execute(&mut *conn).await?;

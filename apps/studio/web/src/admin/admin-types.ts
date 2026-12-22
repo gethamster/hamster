@@ -11,7 +11,7 @@ export type MemberAccess = {
 };
 export type Member = Named & { email?: string | null; active: boolean; kind: string; access?: MemberAccess };
 export type Unit = Named & { parent_id?: string | null };
-export type Project = Named & { unit_id?: string | null; repositoryName?: string | null; executionConfigured?: boolean };
+export type Project = Named & { version?: number; unit_id?: string | null; repositoryName?: string | null; executionConfigured?: boolean };
 export type Group = Named & { members?: Member[] };
 export type Role = Named & { actions: string[]; builtin: boolean };
 export type AccessRole = Role & { canGrant: boolean };

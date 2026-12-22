@@ -61,6 +61,55 @@ try {
     assert.equal(await page.getByRole('alert').count(), 1, 'The rejection is shown only at its form');
   }
 
+  // Renaming a project: a refusal stays at the form, the next try uses the current version, and the new name shows without a reload.
+  const project = { id: 'project-1', name: 'Foundry', version: 3 };
+  const renames = [];
+  overview = route => reply(route, { ...admin, projects: [{ ...project }] });
+  await page.route('**/api/v1/admin/organizations/org-1/projects/project-1', route => {
+    const sent = route.request().postDataJSON();
+    renames.push([route.request().method(), sent]);
+    if (sent.expectedVersion !== project.version) return reply(route, { error: 'This changed since you opened it. Check its current name, then try again.' }, 409);
+    Object.assign(project, { name: sent.name, version: project.version + 1 });
+    return reply(route, project);
+  });
+  await open('projects');
+  const renameButton = name => page.getByRole('button', { name: `Rename ${name}`, exact: true });
+  await renameButton('Foundry').focus();
+  await page.keyboard.press('Enter');
+  const renameForm = page.getByRole('form', { name: 'Rename Foundry', exact: true });
+  const nameField = renameForm.getByLabel('Name', { exact: true });
+  assert.equal(await nameField.evaluate(field => field === document.activeElement), true, 'Rename opens in the name field');
+  assert.equal(await nameField.inputValue(), 'Foundry');
+  await renameForm.getByText('Links to this project stay the same.').waitFor();
+  for (const viewport of [{ width: 1280, height: 920 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const dark of [false, true]) {
+      await page.locator('html').evaluate((element, dark) => element.classList.toggle('dark', dark), dark);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (process.env.RENAME_SCREENSHOTS) {
+        await mkdir(process.env.RENAME_SCREENSHOTS, { recursive: true });
+        await page.screenshot({ path: `${process.env.RENAME_SCREENSHOTS}/rename-${viewport.width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });
+      }
+    }
+  }
+  await page.locator('html').evaluate(element => element.classList.remove('dark'));
+  await page.setViewportSize({ width: 900, height: 1000 });
+  Object.assign(project, { name: 'Elsewhere', version: 4 });
+  await nameField.fill(' Platform ');
+  await page.keyboard.press('Enter');
+  await page.getByRole('alert').filter({ hasText: 'This changed since you opened it.' }).waitFor();
+  const retry = page.getByRole('form', { name: 'Rename Elsewhere', exact: true });
+  assert.equal(await retry.getByLabel('Name', { exact: true }).inputValue(), ' Platform ', 'A refusal keeps what was typed');
+  await retry.getByRole('button', { name: 'Save name', exact: true }).click();
+  await renameButton('Platform').waitFor();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Rename Platform');
+  assert.equal(await page.getByRole('form').count(), 0);
+  assert.deepEqual(renames, [3, 4].map(expectedVersion => ['PUT', { name: 'Platform', expectedVersion }]));
+  overview = route => reply(route, forbidden, 403);
+  await open('projects');
+  await page.getByRole('alert').getByText(forbidden.error).waitFor();
+  assert.equal(await page.getByRole('button', { name: /^Rename/ }).count(), 0, 'Someone who may not rename sees no control');
+
   await open('access');
   assert.equal(await page.getByRole('combobox', { name: 'Resource' }).count(), 0, 'Access is managed on the current project only');
   await page.getByRole('alert').getByText(forbidden.error).waitFor();

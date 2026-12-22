@@ -103,6 +103,29 @@ fn name(input: &str) -> AppResult<&str> {
     }
     Ok(n)
 }
+/// Refuses a name another active project of the organization has, ignoring case and spaces at
+/// the ends. The caller holds `lock_org`, so two projects can't take one name at once.
+async fn unused_project_name(
+    conn: &mut PgConnection,
+    org: Uuid,
+    label: &str,
+    renamed: Option<Uuid>,
+) -> AppResult<()> {
+    let taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND lower(btrim(name))=lower($2) AND archived_at IS NULL AND id IS DISTINCT FROM $3)",
+    )
+    .bind(org)
+    .bind(label)
+    .bind(renamed)
+    .fetch_one(conn)
+    .await?;
+    if taken {
+        return Err(AppError::Conflict(
+            "Another project already has this name. Choose a different name.".into(),
+        ));
+    }
+    Ok(())
+}
 async fn create_unit(
     State(s): State<AppState>,
     u: CurrentUser,

@@ -1,5 +1,5 @@
 //! Transaction-bound organization structure operations shared by UI and agents.
-use super::{Authorization, lock_org, name};
+use super::{Authorization, lock_org, name, unused_project_name};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -67,7 +67,7 @@ pub struct RenameInput {
     pub expected_version: i64,
 }
 
-/// Renaming preserves the resource identity, parent, repository and permissions.
+/// Renaming preserves the resource identity, slug, parent, repository and permissions.
 pub async fn rename_in_tx(
     state: &AppState,
     conn: &mut PgConnection,
@@ -95,8 +95,11 @@ pub async fn rename_in_tx(
     }
     if input.expected_version != row.get::<i64, _>("version") {
         return Err(AppError::Conflict(
-            "The resource changed. Read its current version first.".into(),
+            "This changed since you opened it. Check its current name, then try again.".into(),
         ));
+    }
+    if kind == "project" {
+        unused_project_name(conn, org, label, Some(resource)).await?;
     }
     let query = if kind == "project" {
         "UPDATE projects SET name=$3 WHERE org_id=$1 AND id=$2"

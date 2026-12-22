@@ -334,6 +334,27 @@ const UNIT_WRITES: &[Write] = &[Write {
     extra: Extra::NONE,
 }];
 
+/// Rename beside each project, as the Projects page shows it. The version keeps it from
+/// replacing a name someone else just gave.
+const PROJECT_WRITES: &[Write] = &[Write {
+    name: "rename",
+    router: crate::authz::router,
+    method: Method::PUT,
+    path: "/api/v1/admin/organizations/{org}/projects/{resource}",
+    send: Send::Form {
+        form: r#"{"resource":"the id of a project in projects","name":"its new name, at most 200 characters and not another project's; its links stay the same","expectedVersion":"that project's version as the read shows it"}"#,
+        fixed: None,
+        fits: |read, fields| {
+            fields
+                .get("resource")
+                .is_some_and(|project| ids_in(read, "projects").contains(project))
+        },
+        whole: true,
+    },
+    offered: |read| !ids_in(read, "projects").is_empty(),
+    extra: Extra::NONE,
+}];
+
 /// Add group, as the Groups page shows it, and Add person and Remove beside each person in a
 /// group.
 const GROUP_WRITES: &[Write] = &[
@@ -1875,6 +1896,8 @@ pub(super) const PAGES: &[Page] = &[
             "project repositories",
             "repository connections",
             "connect repository",
+            "rename project",
+            "project name",
         ],
         who: Who::OrganizationAction("manage_org"),
         router: crate::authz::router,
@@ -1886,7 +1909,7 @@ pub(super) const PAGES: &[Page] = &[
             "repositoriesUnavailable",
         ],
         also: &[],
-        writes: &[],
+        writes: PROJECT_WRITES,
         withhold: &[],
         hidden: None,
         reach: Reach::WholeOrganization,
