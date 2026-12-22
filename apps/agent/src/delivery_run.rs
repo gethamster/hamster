@@ -1794,7 +1794,7 @@ async fn unusable<E: Effects>(
         )),
         None => Step::Done(failed(
             format!("{stopped} stopped again without finishing: {why}"),
-            "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Studio Settings, and end the turn. Do not take over the session's work.",
+            "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Settings → Personal → Inference, and end the turn. Do not take over the session's work.",
         )),
     }
 }

@@ -184,7 +184,7 @@ async fn run(arguments: Arguments, events: events::Events) -> i32 {
                 Some(&arguments.session),
                 "The built-in coding session could not reach this thread's model (the Discovery \
                  model). Connect a coding subscription in Settings → Personal → Inference, or ask an \
-                 organization admin to check the Discovery model in Studio Settings.",
+                 organization admin to check the Discovery model in Settings → Instance → Inference → Models.",
             );
             return 1;
         }

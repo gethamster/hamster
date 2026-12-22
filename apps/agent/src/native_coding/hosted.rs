@@ -121,8 +121,8 @@ pub(crate) fn classify(error: ModelError) -> Failure {
 }
 
 const REFUSED: &str = "The model refused the built-in coding session's request, so the \
-    session stopped. Start a new round of delivery, or connect a coding subscription in Studio \
-    Settings";
+    session stopped. Start a new round of delivery, or connect a coding subscription in \
+    Settings → Personal → Inference";
 
 /// How the relay sends a coding session's calls to a provider's hosted model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

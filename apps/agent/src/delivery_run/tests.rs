@@ -1322,7 +1322,7 @@ async fn a_session_whose_process_stops_is_continued_once_then_reported() {
         result["next"]
             .as_str()
             .unwrap()
-            .contains("connected again in Studio Settings"),
+            .contains("connected again in Settings → Personal → Inference"),
         "{result}"
     );
     assert_eq!(twice.count("steer:"), 1);
