@@ -279,34 +279,65 @@ pub(crate) fn classify_credentials(items: &[Value]) -> SetupState {
     }
 }
 
+/// A connected repository: `full_name` addresses it, `label` is what people read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Repository {
+    pub full_name: String,
+    pub label: String,
+}
+
+impl Repository {
+    /// Our Git names repositories `<internal owner>/<name>`; people only know the name.
+    /// GitHub keeps `owner/name`.
+    pub(crate) fn new(full_name: String, our_git: bool) -> Self {
+        let label = match full_name.rsplit_once('/') {
+            Some((_, name)) if our_git && !name.is_empty() => name.to_owned(),
+            _ => full_name.clone(),
+        };
+        Self { full_name, label }
+    }
+}
+
+/// Every repository connected to the project, Our Git first: the Set it up dialog's choices.
+pub(crate) async fn connected_repositories(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<Vec<Repository>> {
+    let rows: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT full_name, our_git FROM (
+           SELECT full_name, true AS our_git FROM our_git_repositories WHERE project_id=$1 AND selected
+           UNION
+           SELECT r.full_name, false FROM project_repositories r
+           JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
+           WHERE r.project_id=$1 AND r.org_id=$2) repos
+         ORDER BY our_git DESC, full_name LIMIT 100",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(full_name, our_git)| Repository::new(full_name, our_git))
+        .collect())
+}
+
+/// The readable name of the first connected repository, Our Git first.
 async fn connected_repository(
     pool: &sqlx::PgPool,
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Option<String>> {
-    let our_git: Option<String> = sqlx::query_scalar(
-        "SELECT full_name FROM our_git_repositories WHERE project_id=$1 AND selected ORDER BY full_name LIMIT 1",
-    )
-    .bind(project)
-    .fetch_optional(pool)
-    .await?;
-    if our_git.is_some() {
-        return Ok(our_git);
-    }
-    let github: Option<String> = sqlx::query_scalar(
-        "SELECT r.full_name FROM project_repositories r
-         JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
-         WHERE r.project_id=$1 AND r.org_id=$2 ORDER BY r.full_name LIMIT 1",
-    )
-    .bind(project)
-    .bind(org)
-    .fetch_optional(pool)
-    .await?;
-    Ok(github)
+    Ok(connected_repositories(pool, org, project)
+        .await?
+        .into_iter()
+        .next()
+        .map(|repo| repo.label))
 }
 
 /// Named project admins only. A failed query is logged; the copy then says "A project admin".
-async fn admin_names(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> Vec<String> {
+pub(crate) async fn admin_names(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT btrim(u.name) FROM users u
          JOIN memberships m ON m.user_id=u.id
@@ -513,10 +544,20 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     }
 }
 
+/// The line every telemetry thread's pull request carries, so reviewers know the merge order.
+pub(crate) const MERGE_ORDER: &str =
+    "Safe to merge before the key is set; telemetry starts once the OTEL_* variables are set.";
+
+/// What a telemetry thread's brief asks for its pull request description.
+pub(crate) fn merge_order_ask() -> String {
+    format!("Put this line in the pull request description: \"{MERGE_ORDER}\"")
+}
+
 fn thread_brief(facts: &GuideFacts) -> String {
     let repo = facts.repository.as_deref().unwrap_or("this repository");
     format!(
-        "Add OpenTelemetry to {repo}. Read the endpoint and token from environment variables. Never put a token in code, logs or the thread."
+        "Add OpenTelemetry to {repo}. Read the endpoint and token from environment variables. Never put a token in code, logs or the thread. {}",
+        merge_order_ask()
     )
 }
 
@@ -666,6 +707,12 @@ mod tests {
                         .unwrap()
                         .contains("gethamster/foundry")
                 );
+                assert!(
+                    guide["threadBrief"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("\"{}\"", super::MERGE_ORDER))
+                );
                 let mut no_offer = facts(state, can_add, true);
                 no_offer.offer_thread = false;
                 let guide = receipt(&no_offer);
@@ -781,6 +828,20 @@ mod tests {
             classify_credentials(&[json!({"id":"one","last_received_at":"2026-01-01T00:00:00Z"})]),
             SetupState::Sending
         );
+    }
+    #[test]
+    fn people_read_the_repository_name_not_the_internal_our_git_owner() {
+        let our_git = super::Repository::new(
+            "system-3e1c36fab2d44af7bef1ea51b3d21cf5/card-check".into(),
+            true,
+        );
+        assert_eq!(our_git.label, "card-check");
+        assert_eq!(
+            our_git.full_name,
+            "system-3e1c36fab2d44af7bef1ea51b3d21cf5/card-check"
+        );
+        let github = super::Repository::new("acme/card-check".into(), false);
+        assert_eq!(github.label, "acme/card-check");
     }
 }
 

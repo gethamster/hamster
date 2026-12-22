@@ -19,6 +19,7 @@ import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
 import { GitHubIntake } from './GitHubIntake';
 import { SignalsHandoff } from './SignalsHandoff';
+import { TelemetryKeys } from './TelemetryKeys';
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string; envLines?: string[] };
@@ -120,6 +121,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
     {loading && <LoadingPulse label="Loading telemetry credentials…" />}
+    {configured && canManageAccess && <TelemetryKeys base={base} />}
     {setupEndpoints &&
       <EvidenceDisclosure key={`${selection}:${data ? setupState : 'issued'}`} label="Endpoint and protocol" defaultOpen={setupState !== 'listed'}>
         <div className={formClass}>

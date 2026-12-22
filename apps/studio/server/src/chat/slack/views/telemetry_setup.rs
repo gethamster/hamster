@@ -1,0 +1,728 @@
+//! Set it up: error telemetry from a Slack answer. Chief's telemetry guide names the project;
+//! Studio posts a card under the answer, opens a dialog for an admin, and on submit adds the
+//! application as that admin, opens a thread that adds OpenTelemetry, and says where the key
+//! goes. The key itself stays sealed in Hamster (`telemetry::setups`), never in Slack.
+mod watch;
+
+use super::*;
+use crate::telemetry::{
+    self,
+    host::{self, Host},
+    setups::{self, NewSetup, Reading, Setup},
+};
+use studio_core::PRODUCT_NAME;
+
+pub(crate) use watch::run as watch;
+
+pub(crate) const SET_UP: &str = "hamster_telemetry_set_up";
+pub(crate) const NOT_NOW: &str = "hamster_telemetry_not_now";
+/// What a member who is not a project admin sees, only them, when they press Not now.
+pub(crate) const NOT_NOW_REFUSED: &str =
+    "Only a project admin can dismiss this offer. It stays for them.";
+pub(crate) const CHECK: &str = "hamster_telemetry_check";
+pub(crate) const REVOKE: &str = "hamster_telemetry_revoke";
+const NAME_MAX: usize = 128;
+
+pub(super) fn handles(key: &str) -> bool {
+    matches!(key, SET_UP | NOT_NOW | CHECK | REVOKE)
+}
+
+/// Buttons that act at once instead of opening the dialog.
+pub(super) fn acts_inline(action: &str) -> bool {
+    matches!(action, NOT_NOW | CHECK | REVOKE)
+}
+
+/// "Maya Lee", "Maya Lee or Sam Ortiz", "Ann, Maya Lee or Sam Ortiz"; none: "A project admin".
+fn names(admins: &[String]) -> String {
+    match admins.split_last() {
+        None => "A project admin".into(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+/// What the card under a telemetry answer needs.
+pub(crate) struct CardFacts {
+    pub project: Uuid,
+    pub project_name: String,
+    pub repository: Option<String>,
+    pub admins: Vec<String>,
+    /// The asker may add an application.
+    pub asker_is_admin: bool,
+    /// Only the asker reads this conversation.
+    pub direct: bool,
+}
+
+/// The card's text and blocks. Set it up is never shown to the one reader who cannot use it:
+/// a direct message to a member who is not an admin gets the admins' names only.
+pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
+    let offer = match &facts.repository {
+        Some(repo) => format!(
+            "Signals is on for {}. I can add an application, open a thread that adds OpenTelemetry to `{repo}`, and tell you here when the first errors arrive.",
+            facts.project_name
+        ),
+        None => format!(
+            "Signals is on for {}. I can add an application and tell you here when its first telemetry arrives.",
+            facts.project_name
+        ),
+    };
+    let only_admins = format!(
+        "Only a project admin can set this up: {}.",
+        names(&facts.admins)
+    );
+    let mut blocks =
+        vec![json!({"type":"section","text":{"type":"mrkdwn","text":cut(&offer, 2900)}})];
+    if facts.direct && !facts.asker_is_admin {
+        blocks
+            .push(json!({"type":"context","elements":[{"type":"plain_text","text":only_admins}]}));
+        return (format!("{offer} {only_admins}"), blocks);
+    }
+    let value = facts.project.to_string();
+    let mut set_up = button("Set it up", SET_UP, &value);
+    set_up["style"] = json!("primary");
+    blocks.push(
+        json!({"type":"actions","block_id":"telemetry_setup","elements":[
+        set_up, button("Not now", NOT_NOW, &value)]}),
+    );
+    if !(facts.direct && facts.asker_is_admin) {
+        blocks
+            .push(json!({"type":"context","elements":[{"type":"plain_text","text":only_admins}]}));
+    }
+    (offer, blocks)
+}
+
+/// The card for a completed Chief answer whose telemetry guide offered Set it up, built from
+/// what Studio reads now. `None` when the project no longer takes an application.
+pub(crate) async fn reply_card(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    result: &Value,
+) -> Option<(String, Vec<Value>)> {
+    let project = id(&result["telemetrySetup"]["projectId"])?;
+    if project != grant.project_id {
+        return None;
+    }
+    let org = grant.org_id;
+    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+        .bind(project)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()??;
+    let asker_is_admin = state
+        .authz
+        .permissions(grant.actor_id, org, project, &["manage_access"])
+        .await
+        .is_ok_and(|perms| perms.allows("manage_access"));
+    let repository = telemetry::connected_repositories(&state.pool, org, project)
+        .await
+        .ok()?
+        .into_iter()
+        .next()
+        .map(|repo| repo.label);
+    Some(card(&CardFacts {
+        project,
+        project_name: name,
+        repository,
+        admins: telemetry::admin_names(&state.pool, org, project).await,
+        asker_is_admin,
+        direct: install.provider.private_conversation(conversation),
+    }))
+}
+
+/// The dialog. Every check runs again on submit.
+pub(super) async fn form(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    person: &Member,
+    raw: &Value,
+) -> AppResult<Value> {
+    let project = id(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
+    let grant = grant(state, install.id, user, project, person.connection).await?;
+    let org = grant.org_id;
+    if let Some(refusal) = admin_refusal(state, &grant, project).await? {
+        return Ok(notice(&refusal));
+    }
+    if !crate::variables::sealed::available() {
+        return Ok(link_notice(&format!(
+            "{PRODUCT_NAME} cannot keep a new key safely on this installation yet. Add the application in <{}|Settings → Telemetry>.",
+            telemetry::telemetry_link(state, project)
+        )));
+    }
+    let repositories = telemetry::connected_repositories(&state.pool, org, project).await?;
+    let suggested = repositories
+        .first()
+        .map(|repo| {
+            repo.label
+                .rsplit('/')
+                .next()
+                .unwrap_or(&repo.label)
+                .to_owned()
+        })
+        .unwrap_or_default();
+    let mut name = json!({"type":"plain_text_input","action_id":"name","max_length":NAME_MAX,
+        "placeholder":plain("card-check")});
+    if !suggested.is_empty() {
+        name["initial_value"] = json!(cut(&suggested, NAME_MAX));
+    }
+    let environments = telemetry::application::ENVIRONMENTS
+        .iter()
+        .map(|env| option(env, env))
+        .collect();
+    let mut blocks = vec![
+        input("Application", name, false),
+        input(
+            "Environment",
+            select("environment", environments, Some("production")),
+            false,
+        ),
+    ];
+    if !repositories.is_empty() {
+        let choices = repositories
+            .iter()
+            .map(|repo| option(&repo.label, &repo.full_name))
+            .collect();
+        blocks.push(input(
+            "Repository",
+            select(
+                "repository",
+                choices,
+                repositories.first().map(|repo| repo.full_name.as_str()),
+            ),
+            false,
+        ));
+    }
+    blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":format!(
+        "{PRODUCT_NAME} creates a sending key for this application. You see it in {PRODUCT_NAME}, never in Slack.")}]}));
+    modal(
+        Form {
+            user: user.to_owned(),
+            connection: grant.id,
+            request: Request::TelemetrySetUp {
+                project,
+                source: clicked_thread(raw),
+            },
+        },
+        "Set up error telemetry",
+        "Set it up",
+        blocks,
+    )
+}
+
+/// Why this member may not add an application here, naming who can; `None` for an admin.
+pub(crate) async fn admin_refusal(
+    state: &AppState,
+    grant: &Grant,
+    project: Uuid,
+) -> AppResult<Option<String>> {
+    let allowed = grant.project_id == project
+        && state
+            .authz
+            .permissions(grant.actor_id, grant.org_id, project, &["manage_access"])
+            .await?
+            .allows("manage_access");
+    if allowed {
+        return Ok(None);
+    }
+    let admins = telemetry::admin_names(&state.pool, grant.org_id, project).await;
+    Ok(Some(format!(
+        "Only a project admin can set this up. {} can.",
+        names(&admins)
+    )))
+}
+
+fn link_notice(markdown: &str) -> Value {
+    json!({"type":"modal","title":plain("Hamster"),"close":plain("Close"),
+        "blocks":[{"type":"section","text":{"type":"mrkdwn","text":cut(markdown, 2900)}}]})
+}
+
+pub(super) fn fields(values: &Value) -> Fields {
+    let name = word(&values["name"]["name"]["value"]).unwrap_or_default();
+    if name.is_empty() {
+        return Err(("name", "Enter the application's name."));
+    }
+    if name.chars().count() > NAME_MAX || name.chars().any(char::is_control) {
+        return Err(("name", "Use up to 128 characters on one line."));
+    }
+    let environment = selection(values, "environment").unwrap_or_default();
+    if !telemetry::application::ENVIRONMENTS.contains(&environment) {
+        return Err(("environment", "Choose an environment."));
+    }
+    Ok(json!({
+        "name": name,
+        "environment": environment,
+        "repository": selection(values, "repository"),
+    }))
+}
+
+/// Adds the application as the linked member, after proving their Slack membership and their
+/// `manage_access` again. Replies in the Slack thread the card was in.
+pub(super) async fn submit(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    grant: &Grant,
+    source: Option<(String, String)>,
+    fields: &Value,
+) -> AppResult<bool> {
+    let (org, project, actor) = (grant.org_id, grant.project_id, grant.actor_id);
+    let (channel, thread_ts) = match source {
+        Some(place) => place,
+        None => return Ok(false),
+    };
+    let reply = |message: String| {
+        let (channel, thread_ts) = (channel.clone(), thread_ts.clone());
+        async move {
+            save_receipt(state, install, event_id, &message, &channel, &thread_ts).await?;
+            api::post(&install.token, &channel, Some(&thread_ts), &message).await?;
+            Ok::<bool, AppError>(true)
+        }
+    };
+    // Rights can change while the dialog is open: check them again as the linked member.
+    if let Some(refusal) = admin_refusal(state, grant, project).await? {
+        return reply(refusal).await;
+    }
+    if !worker::slack_member_proven(state, install, grant).await? {
+        return reply(format!(
+            "Slack couldn't verify your workspace membership. Add the application in [Settings → Telemetry]({}).",
+            telemetry::telemetry_link(state, project)
+        ))
+        .await;
+    }
+    let name = word(&fields["name"]).ok_or(AppError::Forbidden)?.to_owned();
+    let environment = word(&fields["environment"])
+        .ok_or(AppError::Forbidden)?
+        .to_owned();
+    let repositories = telemetry::connected_repositories(&state.pool, org, project).await?;
+    let chosen = match word(&fields["repository"]) {
+        Some(repo) => match repositories.into_iter().find(|r| r.full_name == repo) {
+            Some(found) => Some(found),
+            None => return reply(
+                "That repository is no longer connected to this project. Press Set it up again."
+                    .into(),
+            )
+            .await,
+        },
+        None => None,
+    };
+    let repository = chosen.as_ref().map(|repo| repo.full_name.clone());
+    let label = chosen.map(|repo| repo.label);
+    let host = match &repository {
+        Some(repo) => detect_host(state, org, project, repo).await,
+        None => None,
+    };
+    let github = is_github(state, org, project, repository.as_deref()).await;
+    let host_page = host
+        .as_ref()
+        .zip(repository.as_deref())
+        .and_then(|(host, repo)| host.page(repo, github));
+    let added = setups::add(
+        state,
+        NewSetup {
+            operation: format!("slack-telemetry:{}:{event_id}", install.id),
+            org,
+            project,
+            actor,
+            name,
+            environment,
+            repository: repository.clone(),
+            host: host.clone(),
+            host_page,
+            install: install.id,
+            channel: channel.clone(),
+            thread_ts: thread_ts.clone(),
+        },
+    )
+    .await;
+    let setup = match added {
+        Ok(setup) => setup,
+        Err(AppError::Conflict(message) | AppError::Unavailable(message)) => {
+            tracing::warn!(%project, %message, "Slack telemetry setup not added");
+            return reply(format!(
+                "{PRODUCT_NAME} could not add the application: {message} Press Set it up again, or add it in [Settings → Telemetry]({}).",
+                telemetry::telemetry_link(state, project)
+            ))
+            .await;
+        }
+        Err(error) => return Err(error),
+    };
+    let thread = match (&repository, setup.thread) {
+        (Some(_), None) => {
+            let readable = label.as_deref().unwrap_or("this repository");
+            Some(open_thread(state, grant, &setup, readable, event_id).await)
+        }
+        (_, Some(thread)) => Some(ThreadOutcome::Started(thread)),
+        (None, None) => None,
+    };
+    let origin = state.config.origin();
+    let message = setup_reply(&ReplyFacts {
+        name: &setup.name,
+        environment: &setup.environment,
+        repository: repository.as_deref(),
+        github,
+        host: host.as_ref(),
+        thread: thread
+            .as_ref()
+            .map(|outcome| outcome.markdown(origin, &setup.name)),
+        key_link: &telemetry::telemetry_link(state, project),
+        endpoint: &telemetry_endpoint(state),
+    });
+    reply(message).await
+}
+
+/// Saves the reply on the queued event before it is sent, so a retry repeats the reply and
+/// never adds a second application or thread.
+async fn save_receipt(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: &str,
+    channel: &str,
+    thread_ts: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE chat_events SET envelope=envelope||jsonb_build_object('receipt',$3::text,\
+         'receiptTarget',jsonb_build_object('channel',$4::text,'threadTs',$5::text)) \
+         WHERE install_id=$1 AND event_id=$2",
+    )
+    .bind(install.id)
+    .bind(event_id)
+    .bind(message)
+    .bind(channel)
+    .bind(thread_ts)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+fn telemetry_endpoint(state: &AppState) -> String {
+    telemetry::endpoints(state)
+        .ok()
+        .and_then(|e| e["endpoint"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| format!("{}/otlp", state.config.origin().trim_end_matches('/')))
+}
+
+async fn is_github(state: &AppState, org: Uuid, project: Uuid, repo: Option<&str>) -> bool {
+    let Some(repo) = repo else { return false };
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND full_name=$3)",
+    )
+    .bind(org)
+    .bind(project)
+    .bind(repo)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false)
+}
+
+async fn detect_host(state: &AppState, org: Uuid, project: Uuid, repo: &str) -> Option<Host> {
+    match crate::vocabulary::inventory::repository_files(state, org, project, repo).await {
+        Ok(Some(tree)) => host::detect(&tree.files),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!(%project, %repo, %error, "telemetry setup could not read the repository");
+            None
+        }
+    }
+}
+
+enum ThreadOutcome {
+    Started(Uuid),
+    /// The thread exists but its work did not start; the Markdown says why.
+    NotStarted(Uuid, String),
+    Failed,
+}
+
+impl ThreadOutcome {
+    fn markdown(&self, origin: &str, name: &str) -> String {
+        let link = |thread: &Uuid| {
+            format!(
+                "[Send {name} errors to {PRODUCT_NAME}]({})",
+                crate::chat::thread_list::thread_url_for_origin(origin, *thread)
+            )
+        };
+        match self {
+            Self::Started(thread) => format!("Opened thread: {}.", link(thread)),
+            Self::NotStarted(thread, why) => {
+                format!(
+                    "Opened thread: {}. Its work did not start: {why}",
+                    link(thread)
+                )
+            }
+            Self::Failed => format!(
+                "{PRODUCT_NAME} could not open the thread that adds OpenTelemetry. Ask me again to open it."
+            ),
+        }
+    }
+}
+
+/// Opens "Send <name> errors to Hamster" and starts its delivery, as a decision's cloud build
+/// does, under the member's own rights.
+async fn open_thread(
+    state: &AppState,
+    grant: &Grant,
+    setup: &Setup,
+    repo: &str,
+    event_id: &str,
+) -> ThreadOutcome {
+    let (org, project) = (grant.org_id, grant.project_id);
+    let title = format!("Send {} errors to {PRODUCT_NAME}", setup.name);
+    let created = crate::workspace::create_thread_as(
+        state,
+        grant.actor_id,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: title.clone(),
+            operation_id: format!("telemetry-setup-thread:{}", setup.id),
+            attachment_ids: vec![],
+        },
+    )
+    .await;
+    let Some(thread) = created
+        .ok()
+        .and_then(|t| t["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()))
+    else {
+        return ThreadOutcome::Failed;
+    };
+    if let Err(error) = setups::set_thread(state, setup.id, thread).await {
+        tracing::warn!(%error, "telemetry setup thread not recorded");
+    }
+    let origin = state.config.origin();
+    match prototype_handoff::delivery_blocker(state, grant, org, project).await {
+        Ok(Some(block)) => {
+            return ThreadOutcome::NotStarted(thread, block.markdown(origin, project));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, %thread, "telemetry setup delivery check failed");
+            return ThreadOutcome::NotStarted(
+                thread,
+                "Hamster could not check delivery. Start it from the thread.".into(),
+            );
+        }
+    }
+    let scoped = AppState {
+        authz: std::sync::Arc::new(state.authz.within_project(org, project, grant.id)),
+        ..state.clone()
+    };
+    let brief = thread_brief(&setup.name, repo);
+    match crate::team_work::start_in_thread(
+        &scoped,
+        grant,
+        thread,
+        &format!("telemetry-setup:{event_id}"),
+        &title,
+        &brief,
+        None,
+    )
+    .await
+    {
+        Ok(
+            crate::team_work::ThreadStart::Started | crate::team_work::ThreadStart::AlreadyHasWork,
+        ) => ThreadOutcome::Started(thread),
+        Ok(crate::team_work::ThreadStart::MemberLacks(right)) => ThreadOutcome::NotStarted(
+            thread,
+            format!("starting work needs the {right} right in this project."),
+        ),
+        Err(error) => {
+            tracing::warn!(%error, %thread, "telemetry setup delivery not started");
+            ThreadOutcome::NotStarted(
+                thread,
+                "Hamster could not start it. Start it from the thread.".into(),
+            )
+        }
+    }
+}
+
+/// The delivery's brief. It names the variables, never a key.
+pub(crate) fn thread_brief(name: &str, repo: &str) -> String {
+    format!(
+        "Add OpenTelemetry to `{repo}` so the application `{name}` sends its errors, traces and logs to {PRODUCT_NAME}. \
+         Use the standard OpenTelemetry SDK for the project's language and configure it only from the environment: \
+         OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_EXPORTER_OTLP_PROTOCOL, OTEL_EXPORTER_OTLP_HEADERS and OTEL_SERVICE_NAME. \
+         Never put a key or token in code, configuration files, tests, logs or this thread. \
+         Document the four variables where the project documents its configuration. {}",
+        crate::telemetry::merge_order_ask()
+    )
+}
+
+pub(crate) struct ReplyFacts<'a> {
+    pub name: &'a str,
+    pub environment: &'a str,
+    pub repository: Option<&'a str>,
+    pub github: bool,
+    pub host: Option<&'a Host>,
+    pub thread: Option<String>,
+    pub key_link: &'a str,
+    pub endpoint: &'a str,
+}
+
+/// The reply after Set it up: what was added, the thread, and one step on the host's own page.
+/// It holds the placeholder `<key>`, never the key.
+pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
+    let mut lines = vec![format!(
+        "Added *{}* ({}).{}",
+        facts.name,
+        facts.environment,
+        facts
+            .thread
+            .as_ref()
+            .map(|t| format!(" {t}"))
+            .unwrap_or_default()
+    )];
+    let copy = format!(
+        "[Copy your sending key]({}) in {PRODUCT_NAME}. Only you can see it, for 24 hours.",
+        facts.key_link
+    );
+    let header = "`OTEL_EXPORTER_OTLP_HEADERS` = `Authorization=Bearer%20<key>`";
+    let page = facts
+        .host
+        .zip(facts.repository)
+        .and_then(|(host, repo)| Some((host, host.page(repo, facts.github)?)));
+    match page {
+        Some((host, (label, url))) => {
+            lines.push(format!(
+                "{} deploys on {}. One step left:",
+                facts.name,
+                host.name()
+            ));
+            lines.push(format!("1. {copy}"));
+            lines.push(format!(
+                "2. Paste it in [{label}]({url}) as {header}, with `OTEL_EXPORTER_OTLP_ENDPOINT` = `{}` and `OTEL_SERVICE_NAME` = `{}`.",
+                facts.endpoint, facts.name
+            ));
+        }
+        None => {
+            lines.push("Two steps left:".into());
+            lines.push(format!("1. {copy}"));
+            let env = telemetry::env_lines(facts.endpoint)
+                .into_iter()
+                .map(|line| {
+                    format!(
+                        "`{}`",
+                        line.replace("<your token>", "<key>")
+                            .replace("<your app>", facts.name)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            lines.push(format!("2. Set these where your app runs:\n{env}"));
+        }
+    }
+    lines.push("I'll reply here when the first batch arrives.".into());
+    lines.join("\n")
+}
+
+/// Not now, Check again and Revoke key. Each runs as the clicker's linked member.
+pub(super) async fn act(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    action: &str,
+    raw: &Value,
+) -> AppResult<()> {
+    let Some((channel, thread_ts)) = clicked_thread(raw) else {
+        return Ok(());
+    };
+    let message_ts = word(&raw["message"]["ts"]).unwrap_or(&thread_ts).to_owned();
+    let tell = |text: String| {
+        let (channel, thread_ts) = (channel.clone(), thread_ts.clone());
+        async move { api::post(&install.token, &channel, Some(&thread_ts), &text).await }
+    };
+    let person = match member(state, install.id, user, team_id(raw).unwrap_or_default()).await {
+        Ok(person) => person,
+        Err(AppError::Unauthorized) => return tell(LINK.into()).await,
+        Err(error) => return Err(error),
+    };
+    if action == NOT_NOW {
+        let project = id(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
+        let Ok(grant) = grant(state, install.id, user, project, person.connection).await else {
+            return Ok(());
+        };
+        // The card is the admins' offer: anyone else is told privately and it stays.
+        if admin_refusal(state, &grant, project).await?.is_some() {
+            return api::post_private(
+                &install.token,
+                &channel,
+                user,
+                Some(&thread_ts),
+                NOT_NOW_REFUSED,
+            )
+            .await;
+        }
+        let text = "Not now. Ask me again any time to set up error telemetry.";
+        let blocks = vec![json!({"type":"context","elements":[{"type":"plain_text","text":text}]})];
+        api::update_blocks(&install.token, &channel, &message_ts, text, blocks).await?;
+        return Ok(());
+    }
+    let setup_id = id(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
+    let Some(setup) = setups::by_id(state, setup_id).await? else {
+        return Ok(());
+    };
+    let Ok(grant) = grant(state, install.id, user, setup.project, person.connection).await else {
+        return tell(
+            "You can't act on this project's telemetry. Check your access in Hamster.".into(),
+        )
+        .await;
+    };
+    if grant.org_id != setup.org {
+        return Ok(());
+    }
+    if let Some(refusal) = admin_refusal(state, &grant, setup.project).await? {
+        return tell(refusal).await;
+    }
+    if !worker::slack_member_proven(state, install, &grant).await? {
+        return tell(format!(
+            "Slack couldn't verify your workspace membership. Use [Settings → Telemetry]({}) instead.",
+            telemetry::telemetry_link(state, setup.project)
+        ))
+        .await;
+    }
+    match action {
+        // Slack mrkdwn, so Last received shows in the reader's own time zone.
+        CHECK => watch::check(state, &install.token, &setup, &channel, &thread_ts).await,
+        REVOKE => {
+            let operation = Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("telemetry-setup-revoke:{}", setup.id).as_bytes(),
+            );
+            let link = telemetry::telemetry_link(state, setup.project);
+            let text = match telemetry::revoke_credential(
+                state,
+                grant.actor_id,
+                setup.org,
+                setup.project,
+                setup.credential,
+                operation,
+            )
+            .await
+            {
+                Ok(_) => {
+                    setups::mark_revoked(state, setup.id).await?;
+                    format!(
+                        "Revoked the key for *{}*. It no longer sends telemetry. [Settings → Telemetry]({link}) shows its applications.",
+                        setup.name
+                    )
+                }
+                Err(error) => {
+                    tracing::warn!(%error, setup = %setup.id, "telemetry setup key not revoked");
+                    // The buttons stay: the operation is fixed, so pressing again is safe.
+                    return tell(format!(
+                        "{PRODUCT_NAME} could not finish revoking the key. Press Revoke key again, or revoke it in [Settings → Telemetry]({link})."
+                    ))
+                    .await;
+                }
+            };
+            api::update_blocks(&install.token, &channel, &message_ts, &text, vec![]).await?;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;
