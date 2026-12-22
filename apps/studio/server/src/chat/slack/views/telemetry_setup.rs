@@ -56,17 +56,17 @@ pub(crate) struct CardFacts {
     pub other_projects: bool,
 }
 
-/// The card's text and blocks. Set it up is never shown to the one reader who cannot use it:
+/// The card's text and blocks. The button names the project, so pressing it confirms the project.
+/// It is never shown to the one reader who cannot use it:
 /// a direct message to a member who is not an admin gets the admins' names only.
 pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
+    let project_name = crate::chat::slack::escaped(&facts.project_name);
     let offer = match &facts.repository {
         Some(repo) => format!(
-            "Signals is on for {}. I can add an application, open a thread that adds OpenTelemetry to `{repo}`, and tell you here when the first errors arrive.",
-            facts.project_name
+            "Signals is on for {project_name}. I can add an application, open a thread that adds OpenTelemetry to `{repo}`, and tell you here when the first errors arrive.",
         ),
         None => format!(
-            "Signals is on for {}. I can add an application and tell you here when its first telemetry arrives.",
-            facts.project_name
+            "Signals is on for {project_name}. I can add an application and tell you here when its first telemetry arrives.",
         ),
     };
     let only_admins = format!(
@@ -82,7 +82,9 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         return (format!("{offer} {only_admins}"), blocks);
     }
     let value = facts.project.to_string();
-    let mut set_up = button("Set it up", SET_UP, &value);
+    // Plain text, which Slack never reads as a mention or link. A button takes 75 characters.
+    let label = cut(&format!("Set up in {}", facts.project_name), 75);
+    let mut set_up = button(&label, SET_UP, &value);
     set_up["style"] = json!("primary");
     blocks.push(
         json!({"type":"actions","block_id":"telemetry_setup","elements":[
@@ -325,7 +327,7 @@ pub(super) async fn submit(
         Some(repo) => match repositories.into_iter().find(|r| r.full_name == repo) {
             Some(found) => Some(found),
             None => return reply(
-                "That repository is no longer connected to this project. Press Set it up again."
+                "That repository is no longer connected to this project. Press the button again."
                     .into(),
             )
             .await,
@@ -366,7 +368,7 @@ pub(super) async fn submit(
         Err(AppError::Conflict(message) | AppError::Unavailable(message)) => {
             tracing::warn!(%project, %message, "Slack telemetry setup not added");
             return reply(format!(
-                "{PRODUCT_NAME} could not add the application: {message} Press Set it up again, or add it in [Settings → Telemetry]({}).",
+                "{PRODUCT_NAME} could not add the application: {message} Press the button again, or add it in [Settings → Telemetry]({}).",
                 telemetry::telemetry_link(state, project)
             ))
             .await;
@@ -594,7 +596,7 @@ pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
         "Added *{}* ({}) to {}.{}",
         facts.name,
         facts.environment,
-        facts.project,
+        crate::chat::media::escape(facts.project),
         facts
             .thread
             .as_ref()

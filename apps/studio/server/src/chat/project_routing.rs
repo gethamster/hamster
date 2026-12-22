@@ -488,8 +488,8 @@ fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandid
 
 /// The one project a message names mid-sentence, as "the/our/my NAME project" or "project NAME"
 /// at the start of a clause or after "for", "so", "in", "on" or "to", when [`names_only`] holds.
-/// Only a message with no project yet uses this: in a thread, "does the control project do this
-/// too?" is not a move.
+/// Used only where routing would otherwise guess, so it never overrides a channel mapped to one
+/// project, or a thread: there, "does the control project do this too?" is not a move.
 fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
     let normal = normalized(text);
     let opens_clause = |start: usize| {
@@ -685,13 +685,14 @@ pub(crate) fn decide_from_answers(
 ///    by name).
 /// 1. Explicit project named in `message_text` (matched only against `all_readable`).
 /// 2. In an internal channel (`!direct`): mapped projects in `all_readable` (one -> that one;
-///    several -> first by name; none -> fall through, since an internal channel mapping is a
-///    default rather than a fence).
-/// 3. `conversation_project_id`, the project of the ongoing direct-message conversation, if
+///    several -> the one named mid-sentence, else first by name; none -> fall through, since an
+///    internal channel mapping is a default rather than a fence).
+/// 3. The project named mid-sentence ([`project_in_sentence`]): every later step is a guess.
+/// 4. `conversation_project_id`, the project of the ongoing direct-message conversation, if
 ///    readable.
-/// 4. In a direct message, `dm_default_project_id` (the speaker's own `/hamster project` choice)
+/// 5. In a direct message, `dm_default_project_id` (the speaker's own `/hamster project` choice)
 ///    if readable.
-/// 5. First readable active project by name; none -> [`RouteOutcome::NoReadableProject`].
+/// 6. First readable active project by name; none -> [`RouteOutcome::NoReadableProject`].
 pub(crate) fn resolve_home_project(
     message_text: &str,
     direct: bool,
@@ -720,37 +721,38 @@ pub(crate) fn resolve_home_project(
             return RouteOutcome::ChannelAccessDenied;
         }
         let owned: Vec<ProjectCandidate> = mapped_readable.iter().map(|c| (*c).clone()).collect();
-        if let Some(idx) = explicit_project_override(message_text, &owned)
-            .or_else(|| project_in_sentence(message_text, &owned))
-        {
+        if let Some(idx) = explicit_project_override(message_text, &owned) {
             return routed(owned[idx].id, RouteReason::ExplicitOverride);
         }
-        return one_or_first(&mapped_readable, RouteReason::ChannelDirect);
+        return mapped_home(message_text, &mapped_readable);
     }
 
     // 1. Explicit project name in the message.
-    if let Some(idx) = explicit_project_override(message_text, all_readable)
-        .or_else(|| project_in_sentence(message_text, all_readable))
-    {
+    if let Some(idx) = explicit_project_override(message_text, all_readable) {
         return routed(all_readable[idx].id, RouteReason::ExplicitOverride);
     }
 
     // 2. Channel-mapped readable projects (internal non-DM channels).
     if !mapped_readable.is_empty() {
-        return one_or_first(&mapped_readable, RouteReason::ChannelDirect);
+        return mapped_home(message_text, &mapped_readable);
     }
 
-    // 3. The ongoing direct-message conversation's project.
+    // 3. A project named mid-sentence, before the guesses below.
+    if let Some(idx) = project_in_sentence(message_text, all_readable) {
+        return routed(all_readable[idx].id, RouteReason::ExplicitOverride);
+    }
+
+    // 4. The ongoing direct-message conversation's project.
     if let Some(project_id) = readable(conversation_project_id) {
         return routed(project_id, RouteReason::Conversation);
     }
 
-    // 4. The speaker's own direct-message default.
+    // 5. The speaker's own direct-message default.
     if direct && let Some(project_id) = readable(dm_default_project_id) {
         return routed(project_id, RouteReason::DmDefault);
     }
 
-    // 5. First readable active project by name. Candidates are loaded `ORDER BY name, id`.
+    // 6. First readable active project by name. Candidates are loaded `ORDER BY name, id`.
     let reason = if all_readable.len() == 1 {
         RouteReason::SingleProject
     } else {
@@ -763,12 +765,18 @@ fn routed(project_id: Uuid, reason: RouteReason) -> RouteOutcome {
     RouteOutcome::Routed { project_id, reason }
 }
 
-/// The one candidate, or the first by name when several mapped projects are readable.
-fn one_or_first(candidates: &[&ProjectCandidate], reason: RouteReason) -> RouteOutcome {
-    match candidates {
+/// The one mapped project. Of several, the one named mid-sentence, else the first by name.
+fn mapped_home(text: &str, mapped: &[&ProjectCandidate]) -> RouteOutcome {
+    match mapped {
         [] => RouteOutcome::NoReadableProject,
-        [only] => routed(only.id, reason),
-        [first, ..] => routed(first.id, reason),
+        [only] => routed(only.id, RouteReason::ChannelDirect),
+        [first, ..] => {
+            let owned: Vec<ProjectCandidate> = mapped.iter().map(|c| (*c).clone()).collect();
+            match project_in_sentence(text, &owned) {
+                Some(idx) => routed(owned[idx].id, RouteReason::ExplicitOverride),
+                None => routed(first.id, RouteReason::ChannelDirect),
+            }
+        }
     }
 }
 
@@ -1697,6 +1705,39 @@ mod tests {
         let reply = "does the control project do this too?";
         assert_eq!(explicit_project_override(reply, &all), None);
         assert_eq!(bare_project_reply(reply, &all), None);
+    }
+
+    #[test]
+    fn a_name_mid_sentence_never_overrides_a_channel_mapped_to_one_project() {
+        let all = [
+            candidate("Atlas", "atlas", None, &[]),
+            candidate("control", "control", None, &[]),
+        ];
+        let (atlas, control) = (all[0].id, all[1].id);
+        let original = "How do I connect OpenTelemetry so the control project sends its errors?";
+        for external in [false, true] {
+            let home = |text: &str, mapped: &[Uuid]| {
+                resolve_home_project(text, false, external, mapped, None, None, &all)
+            };
+            for text in [
+                "We already did this for the control project, now set up telemetry here",
+                "We have telemetry in the control project already. Set it up here too",
+                original,
+            ] {
+                let route = home(text, &[atlas]);
+                assert_eq!(route, routed(atlas, RouteReason::ChannelDirect), "{text}");
+            }
+            // Several mapped projects would be a guess, so a clear name settles it.
+            assert_eq!(
+                home(original, &[atlas, control]),
+                routed(control, RouteReason::ExplicitOverride)
+            );
+        }
+        // A direct message with no channel, conversation or default.
+        assert_eq!(
+            resolve_home_project(original, true, false, &[], None, None, &all),
+            routed(control, RouteReason::ExplicitOverride)
+        );
     }
 
     #[test]

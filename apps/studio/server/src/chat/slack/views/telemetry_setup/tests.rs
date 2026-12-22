@@ -71,6 +71,27 @@ fn the_card_says_how_to_correct_the_project_only_when_there_is_another() {
     assert!(!line(false));
 }
 
+#[test]
+fn the_button_names_the_project_and_fits_slack() {
+    let label = |name: &str| {
+        let (offer, blocks) = card(&CardFacts {
+            project_name: name.into(),
+            ..facts(true, true)
+        });
+        let button = blocks.iter().find(|b| b["type"] == "actions").unwrap()["elements"][0].clone();
+        assert_eq!(button["action_id"], SET_UP);
+        assert_eq!(button["text"]["type"], "plain_text");
+        (offer, button["text"]["text"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(label("Payments").1, "Set up in Payments");
+    let long = label(&"é".repeat(90)).1;
+    assert_eq!(long.chars().count(), 75);
+    assert!(long.starts_with("Set up in é") && long.ends_with('…'), "{long}");
+    // The sentence is mrkdwn, so a name there cannot mention anyone.
+    let (offer, _) = label("<!channel>");
+    assert!(offer.contains("&lt;!channel&gt;"), "{offer}");
+}
+
 fn reply(host: Option<&Host>, github: bool) -> String {
     setup_reply(&ReplyFacts {
         project: "Payments",
