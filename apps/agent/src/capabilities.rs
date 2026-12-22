@@ -1000,7 +1000,7 @@ fn native_tool_definitions(
             "workspace_setup_help",
             "workspace.setup_help",
             Orientation,
-            "Return clickable Hamster Settings links and step-by-step instructions for workspace setup topics: slack, agent_kit (or claude_code, codex, cursor, antigravity), invite (or members, access), models, webhooks (agent event delivery), source, or telemetry (also alerts when the member's own app errors). Omit topic for an overview of all setup links. Use this whenever a member asks how to connect Slack or a local coding agent, invite teammates, grant access, configure models or webhooks, set up telemetry or alerts, ask whether Signals is connected, or find Settings. For telemetry, reply with the returned `answer` word for word and nothing else: it is OpenTelemetry, never an SDK, and it never includes a token."
+            "Return clickable Hamster Settings links and step-by-step instructions for workspace setup topics: slack, agent_kit (or claude_code, codex, cursor, antigravity, capy, omp), invite (or members, access), models, webhooks (agent event delivery), source, or telemetry (also alerts when the member's own app errors). Omit topic for an overview of all setup links. Use this whenever a member asks how to connect Slack or a local coding agent, invite teammates, grant access, configure models or webhooks, set up telemetry or alerts, ask whether Signals is connected, or find Settings. For telemetry, reply with the returned `answer` word for word and nothing else: it is OpenTelemetry, never an SDK, and it never includes a token."
         );
     }
     tool!(

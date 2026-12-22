@@ -32,7 +32,7 @@ SOURCE = {"provider": "our_git", "repositories": [
      "cloneUrl": OUR_GIT}]}
 CLEARED = ("HAMSTER_OSS_LOCAL_DEV", "SUPABUILD_LOCAL_DEV", "HAMSTER_OSS_MCP_URL",
            "SUPABUILD_MCP_URL", "HAMSTER_OSS_HOME", "IS_SANDBOX", "SYSTEM_AGENT_ROLE",
-           "CLAUDE_CONFIG_DIR", "HAMSTER_OSS_GIT_NO_BROWSER")
+           "CLAUDE_CONFIG_DIR", "HAMSTER_OSS_GIT_NO_BROWSER", "PI_CODING_AGENT_DIR")
 
 
 def sh(cwd, *args):
@@ -1909,6 +1909,43 @@ class KitTest(Base):
         self.assertEqual(git_credential.configured("https://foundry.tryhamster.com"), [])
         self.assertIsNone(hooks.find_instance("capy", self.repo, self.home, URL))
 
+    def test_omp_install_update_doctor_and_uninstall(self):
+        version, kit_dir = self.build()
+        for agent in (self.home / ".omp" / "agent", self.home / ".omp/profiles/work/agent"):
+            with self.subTest(agent=agent):
+                if "profiles" in agent.parts:
+                    os.environ["PI_CODING_AGENT_DIR"] = str(agent)
+                skill = agent / "skills" / "hamster-oss" / "SKILL.md"
+                extension = agent / "extensions" / "hamster-oss.ts"
+                extension.parent.mkdir(parents=True)
+                other = extension.parent / "mine.ts"
+                other.write_text("export default () => {};\n")
+                servers = agent / "mcp.json"
+                servers.write_text(json.dumps({"mcpServers": {"hamster-mine": {"url": URL}}}))
+                before = (other.read_bytes(), servers.read_bytes())
+
+                installed = self.kit_command(kit_dir, "install", "--client", "omp")
+                self.assertEqual((installed["client"], installed["version"]), ("omp", version))
+                self.assertTrue(skill.is_file())
+                self.assertEqual(extension.read_bytes(),
+                                 (kit_dir / "omp" / "hooks.ts").read_bytes())
+                files = {p: p.read_bytes() for p in agent.rglob("*") if p.is_file()}
+                self.kit_command(kit_dir, "install", "--client", "omp")
+                self.assertEqual(
+                    {p: p.read_bytes() for p in agent.rglob("*") if p.is_file()}, files)
+                self.assertEqual(hooks.find_instance("omp", self.repo, self.home, URL),
+                                 ("hamster-mine", URL))
+
+                report = self.kit_command(kit_dir, "doctor", "--client", "omp")
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(report["client_setup"], {"skill": True, "hooks": True})
+
+                removed = self.kit_command(kit_dir, "uninstall", "--client", "omp")
+                self.assertTrue(removed["uninstalled"], removed)
+                self.assertFalse(skill.parent.exists())
+                self.assertFalse(extension.exists())
+                self.assertEqual((other.read_bytes(), servers.read_bytes()), before)
+
     def test_capy_uninstall_removes_symlinked_plugin_dir(self):
         _, kit_dir = self.build()
         target = self.home / "external-capy-plugin"
@@ -2797,7 +2834,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         """The check's state for the named client, without its rows and next step."""
         res = hooks.main(argv, home=self.home)
         self.assertEqual([r["client"] for r in res["clients"]],
-                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+                         ["claude-code", "codex", "cursor", "antigravity", "capy", "omp"])
         return {k: res[k] for k in ("ok", "version", "installedVersion", "reason")}
 
     def test_check_has_a_row_per_shipped_client_and_refuses_an_unknown_one(self):
@@ -2818,7 +2855,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         unknown = hooks.main(["check", "--client", "windsurf"], home=self.home)
         self.assertEqual((unknown["ok"], unknown["reason"]), (False, "unsupported"))
         self.assertEqual(unknown["supported"],
-                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+                         ["claude-code", "codex", "cursor", "antigravity", "capy", "omp"])
         # A hook named with an unknown client stays quiet instead of failing.
         self.assertIsNone(hooks.main(["start", "--client", "windsurf"], stdin=io.StringIO("{}"),
                                      home=self.home))

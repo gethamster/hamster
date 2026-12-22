@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Session hooks for the hamster-oss skill (Claude Code, Codex, Cursor, Antigravity and Capy).
+"""Session hooks for the hamster-oss skill (Claude Code, Codex, Cursor, Antigravity, Capy and OMP).
 
 `hooks.py start --client claude|codex` runs at session start and adds context that
 tells the agent to read the team's Hamster instance first and to check for overlapping
@@ -17,7 +17,7 @@ branch for design-choice signals (design.py: a new dependency, migration, agent-
 MCP route or ontology section, top-level area, or many removed files) and asks once per new
 set for a decision proposal on the thread; a published proposal, or a revision of a document,
 is recorded as `proposed:`.
-`hooks.py pre --client claude|codex|cursor|antigravity|capy` runs before a file edit (decision
+`hooks.py pre --client claude|codex|cursor|antigravity|capy|omp` runs before a file edit (decision
 144ffc24, rule 6) and refuses an edit to any file outside the work folder until the work
 file says `joined: yes` or `scale: small`, with a reason that says how to get there: run the
 overlap check and join the idea's thread, or mark the work small.
@@ -354,12 +354,17 @@ def _toml_servers(text):
 
 
 def json_servers(*configs):
-    """HTTP MCP servers in `mcpServers` of JSON configs (Cursor, Antigravity)."""
+    """HTTP MCP servers in `mcpServers` of JSON configs (Cursor, Antigravity, OMP)."""
     found = []
     for config in configs:
         if config.is_file():
             found += _servers_in(_load_json(config).get("mcpServers"))
     return found
+
+
+def omp_home(home):
+    """OMP's agent folder. OMP sets the variable itself in a named profile's session."""
+    return Path(os.environ.get("PI_CODING_AGENT_DIR") or Path(home) / ".omp" / "agent")
 
 
 def client_servers(client, root, home):
@@ -379,6 +384,9 @@ def client_servers(client, root, home):
                       if "capy" in (entry.get("clients") or [])]
         return json_servers(root / ".capy" / "mcp.json",
                             Path(home) / ".capy" / "plugins" / SKILL / "mcp.json") + registered
+    if client == "omp":
+        return json_servers(root / ".omp" / "mcp.json", omp_home(home) / "mcp.json",
+                            root / ".mcp.json", root / ".cursor" / "mcp.json")
     return claude_servers(root, home)
 
 
@@ -1943,7 +1951,7 @@ def client_label(client):
 
 
 CLIENT_LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
-                 "antigravity": "Antigravity", "capy": "Capy"}
+                 "antigravity": "Antigravity", "capy": "Capy", "omp": "OMP"}
 
 
 # --------------------------------------------------------------------- pre-edit gate
@@ -2474,7 +2482,7 @@ def main(argv=None, stdin=None, home=None, now=None, fetch=fetch_manifest):
     # Not argparse choices: install, check and doctor answer an unknown client with the
     # supported list, and a hook with an unknown client stays quiet.
     parser.add_argument("--client", default=None,
-                        help="claude-code (or claude), codex, cursor, antigravity or capy")
+                        help="claude-code (or claude), codex, cursor, antigravity, capy or omp")
     parser.add_argument("--url", help="the instance's MCP address, for install, signed-in, "
                                       "repos, check and doctor")
     parser.add_argument("--version", help="Expected kit version, for check")
@@ -2679,7 +2687,7 @@ def workspace_hook(event, folder, payload, home, now, fetch):
     return {"context": "\n\n".join(lessons)} if lessons else None
 
 
-HOOK_CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")
+HOOK_CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy", "omp")
 GIT_COMMANDS = ("git-credential", "git-logout")
 
 

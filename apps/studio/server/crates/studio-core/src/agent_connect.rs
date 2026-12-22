@@ -1,5 +1,5 @@
 //! Server-generated MCP connect commands, config entries, and public `/connect.md` guide for
-//! supported coding clients (Claude Code, Codex, Cursor, Antigravity, Capy) and web chat clients.
+//! supported coding clients (Claude Code, Codex, Cursor, Antigravity, Capy, OMP) and web chat clients.
 //!
 //! Shared between the agent-kit instructions (`agent_kit/steps.rs`), `GET /connect.md`, and
 //! `GET /api/v1/agent-connections` so every client uses the same `hamster-<instance>` server name
@@ -36,7 +36,7 @@ pub fn codex_command(server: &str, mcp_url: &str) -> String {
     format!("codex mcp add {server} --url {mcp_url}")
 }
 
-/// Antigravity / Cursor `mcpServers` JSON entry.
+/// Antigravity / Cursor / OMP `mcpServers` JSON entry.
 pub fn antigravity_config_entry(server: &str, mcp_url: &str) -> String {
     serde_json::json!({ server: { "url": mcp_url } }).to_string()
 }
@@ -55,7 +55,14 @@ pub const CAPY_PLUGIN_REPOSITORY: &str = "https://github.com/gethamster/hamster-
 
 /// The coding clients the agent kit supports, as `read agent-kit?client=` and `/connect.md?client=`
 /// name them, in the kit's order.
-pub const CODING_CLIENTS: [&str; 5] = ["claude-code", "codex", "cursor", "antigravity", "capy"];
+pub const CODING_CLIENTS: [&str; 6] = [
+    "claude-code",
+    "codex",
+    "cursor",
+    "antigravity",
+    "capy",
+    "omp",
+];
 
 /// Chat clients that connect over MCP alone: they have no shell for the kit.
 pub const CHAT_CLIENTS: [&str; 4] = ["claude", "chatgpt", "grok", "grok-bot"];
@@ -67,6 +74,7 @@ pub fn client_label(client: &str) -> &'static str {
         "cursor" => "Cursor",
         "antigravity" => "Antigravity",
         "capy" => "Capy",
+        "omp" => "OMP",
         "claude-code" => "Claude Code",
         "claude" => "Claude",
         "chatgpt" => "ChatGPT",
@@ -91,6 +99,8 @@ pub fn client_from_name(name: &str) -> Option<&'static str> {
         Some("claude-code")
     } else if has("capy") {
         Some("capy")
+    } else if has("omp") {
+        Some("omp")
     } else if has("codex") {
         Some("codex")
     } else if has("cursor") {
@@ -262,6 +272,7 @@ fn version_line(ctx: &Ctx<'_>, client: &str) -> Option<String> {
             k.min_antigravity
         ),
         "capy" => format!("Capy: `capy dock version`, `{}` or newer", k.min_capy?),
+        "omp" => return None,
         _ => format!(
             "Claude Code: `claude --version`, `{}` or newer",
             k.min_claude_code
@@ -300,6 +311,9 @@ fn client_section(ctx: &Ctx<'_>, client: &str) -> String {
         ),
         "capy" => format!(
             "### Capy\nAdd the MCP server: in Capy Settings, MCP & plugins, add a Streamable HTTP server named `{server}` with the URL `{mcp_url}` (or paste `{config_entry}` under Advanced), then click Connect and sign in.\n```bash\n{install}\n```\nAdd the plugin: in any Capy thread, add the Hamster OSS plugin from its repository `{CAPY_PLUGIN_REPOSITORY}`, then approve its hooks for this device in Settings, Devices, Plugin hooks. The plugin holds no instance: the install above tells it which one to use. Restart: start a new Capy thread.\n"
+        ),
+        "omp" => format!(
+            "### OMP\nMerge this entry into the `mcpServers` object in `~/.omp/agent/mcp.json` (keep the other servers; do not overwrite the file):\n```json\n{config_entry}\n```\n```bash\n{install}\n```\nRestart: start a new OMP session and run `/mcp reauth {server}` there to sign in. The MCP tools, the `hamster-oss` skill and the hooks load together.\n"
         ),
         _ => format!(
             "### Claude Code\n```bash\n{}\n{install}\n```\nRestart: start a new Claude Code session and sign in to `{server}` from `/mcp` there. The MCP tools and the `hamster-oss` plugin load together.\n",
@@ -591,6 +605,19 @@ mod tests {
         assert!(!md.contains("capy dock version"), "{md}");
         assert!(
             md.contains(
+                "scripts/hooks.py install --client omp --url https://acme.tryhamster.dev/mcp"
+            ),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                "start a new OMP session and run `/mcp reauth hamster-acme` there to sign in"
+            ),
+            "{md}"
+        );
+        assert!(!md.contains("omp --version"), "{md}");
+        assert!(
+            md.contains(
                 "Run the version command listed for your client. If none is listed, skip this step."
             ),
             "{md}"
@@ -615,7 +642,7 @@ mod tests {
         );
         assert_eq!(
             md.matches("Restart:").count(),
-            5,
+            6,
             "one restart per client: {md}"
         );
         assert!(
@@ -714,6 +741,8 @@ mod tests {
             ("Claude Code", Some("claude-code")),
             ("capy", Some("capy")),
             ("Capy Captain", Some("capy")),
+            ("omp-coding-agent", Some("omp")),
+            ("omp", Some("omp")),
             ("codex-mcp-client", Some("codex")),
             ("cursor-vscode", Some("cursor")),
             ("antigravity", Some("antigravity")),

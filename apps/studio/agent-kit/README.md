@@ -27,6 +27,7 @@ that adds the repository's own rules) and runs these hooks from its own
 | `cursor/hooks.json` | The Cursor hooks (session start, the pre-edit gate on `Write`, stop), merged into `~/.cursor/hooks.json` at install. |
 | `antigravity/hooks.json` | The five Antigravity hooks (session start, before each invocation, the pre-edit gate on its file-editing tools, after each tool, stop), added to `~/.gemini/config/hooks.json` at install. |
 | `capy/` | The Capy plugin (`plugin.json` and native TypeScript `hooks.ts` using `@capy/plugin-sdk`), with the skill. It names no instance and no machine path: its hooks run the kit installed at `~/.hamster-oss/agent-kit/current`. Published as the public repository `gethamster/hamster-oss-capy-plugin` (see "Publish the Capy plugin"), and written to `~/.capy/plugins/hamster-oss` at install for `plugin_save`. |
+| `omp/hooks.ts` | The OMP extension. OMP has no command hooks, so it calls the kit's `hooks.py` from OMP's own events (session start, prompt, before and after each tool, stop). Written to `~/.omp/agent/extensions/hamster-oss.ts` at install, with the skill in `~/.omp/agent/skills`; a named profile uses its own agent folder (`PI_CODING_AGENT_DIR`). |
 
 ## When the hooks speak
 
@@ -60,8 +61,8 @@ checkout you worked in. Single checkouts keep their existing hook behavior.
 ## Join before code
 
 `hooks.py pre` runs before each file edit (decision 144ffc24, rule 6): Claude Code's `Edit`,
-`Write`, `MultiEdit` and `NotebookEdit`, Codex's `apply_patch`, Cursor's `Write` and
-Antigravity's `write_file`, `edit_file`, `write_to_file`, `replace_file_content` and `multi_replace_file_content`. In a
+`Write`, `MultiEdit` and `NotebookEdit`, Codex's `apply_patch`, Cursor's `Write`, OMP's `edit`
+and `write`, and Antigravity's `write_file`, `edit_file`, `write_to_file`, `replace_file_content` and `multi_replace_file_content`. In a
 switched-on repository it refuses an edit to any file outside `.hamster-oss/` until the work
 file says `joined: yes` or `scale: small`, and its reason says what to do: run the overlap
 check (`search threads/overlaps`), join the idea's thread, or mark the work small. Each client
@@ -208,7 +209,7 @@ v=$(python3 apps/studio/agent-kit/scripts/build_kit.py \
       --out ~/.hamster-oss/agent-kit/pending | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
 mv ~/.hamster-oss/agent-kit/pending ~/.hamster-oss/agent-kit/$v
 python3 ~/.hamster-oss/agent-kit/$v/scripts/hooks.py install --client claude \
-      --url https://<instance>.tryhamster.dev/mcp   # or codex, cursor, antigravity, capy
+      --url https://<instance>.tryhamster.dev/mcp   # or codex, cursor, antigravity, capy, omp
 python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py doctor --client claude
 ```
 

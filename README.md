@@ -159,7 +159,7 @@ Hamster is built on PostgreSQL, [RustFS](https://rustfs.com), [Zitadel](https://
   <img src="docs/media/chips/grok-bot.svg" alt="Grok Bot">
 </p>
 
-You keep the agents you already use. Work from Slack, Grok Bot, Claude Code, Codex, Cursor or Antigravity, and it all lands on the same threads, with the same knowledge, as your teammates and Chief. Each person's agent works with that person's permissions.
+You keep the agents you already use. Work from Slack, Grok Bot, Claude Code, Codex, Cursor, Antigravity, Capy or OMP, and it all lands on the same threads, with the same knowledge, as your teammates and Chief. Each person's agent works with that person's permissions.
 
 ```sh
 # Claude Code: then run /mcp, pick the server and choose Authenticate
@@ -169,7 +169,7 @@ claude mcp add --transport http --scope user hamster https://<your-instance>/mcp
 codex mcp add hamster --url https://<your-instance>/mcp && codex mcp login hamster
 ```
 
-Studio also offers an agent kit for Claude Code, Codex, Cursor and Antigravity. Your agent finds the thread someone is already on, follows the team's decisions and terms, messages teammates on the thread and raises its finished branch for review. It asks before its first write of each kind in a session.
+Studio also offers an agent kit for Claude Code, Codex, Cursor, Antigravity, Capy and OMP. Your agent finds the thread someone is already on, follows the team's decisions and terms, messages teammates on the thread and raises its finished branch for review. It asks before its first write of each kind in a session.
 
 ## Any model and provider
 

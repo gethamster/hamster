@@ -2511,7 +2511,7 @@ fn is_web_only_host(host: Option<agent_access::Host>, client_id: &str) -> bool {
 
 /// Whether this connection belongs to a known web-only client without a local shell
 /// (`claude.ai`, `chatgpt`, `grok.com`). Claude Code registers via a loopback callback
-/// (`kind == "claude"`, `pinned == false`), Codex is `"codex"`, and Cursor / Antigravity /
+/// (`kind == "claude"`, `pinned == false`), Codex is `"codex"`, and Cursor / Antigravity / OMP /
 /// manual `"other"` connections are not web-only.
 async fn is_web_only_client(state: &AppState, grant: &Grant) -> bool {
     match agent_access::host(state, &grant.client_id).await {

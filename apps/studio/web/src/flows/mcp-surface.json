@@ -4020,7 +4020,7 @@
             "kind": "system",
             "actor": "bot",
             "surface": "bot",
-            "text": "The kit's pre-edit hook refuses a code edit until the session joined a thread or marked the work small, in Claude Code, Codex, Cursor and Antigravity.",
+            "text": "The kit's pre-edit hook refuses a code edit until the session joined a thread or marked the work small, in Claude Code, Codex, Cursor, Antigravity, Capy and OMP.",
             "id": "move-1",
             "references": [
               {
