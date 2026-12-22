@@ -589,8 +589,8 @@ fn manifest(app: &AppAddress) -> Value {
         "slash_commands": [{
             "command": "/hamster",
             "url": command_url,
-            "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
-            "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on · pending",
+            "description": "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates",
+            "usage_hint": "[pending | mute | dm off | help]",
             "should_escape": false
         }]
     });
@@ -4526,6 +4526,14 @@ mod tests {
         assert_eq!(
             m["features"]["slash_commands"][0]["url"],
             "https://team.example.dev/api/v1/chat/slack/commands/x"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["usage_hint"],
+            "[pending | mute | dm off | help]"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["description"],
+            "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates"
         );
         assert!(
             m["oauth_config"]["scopes"]["bot"]
