@@ -54,12 +54,21 @@ pub(super) struct Page {
 /// fails the entry.
 struct Also {
     name: &'static str,
-    /// The read signs in as the installation's own service, so a 401 means that sign-in isn't
-    /// set up here, and this part of the page stays empty.
-    service_sign_in: bool,
+    loads: Loads,
     router: fn() -> Router<AppState>,
     read: &'static str,
     fields: &'static [&'static str],
+}
+
+enum Loads {
+    WithPage,
+    /// The read signs in as the installation's own service for the project's repository. A 401
+    /// means that sign-in isn't set up here and a 400 that the project has no repository, so
+    /// this part of the page stays empty.
+    AsService,
+    /// A panel the page loads once what it already shows calls for it. When it fails, for any
+    /// reason, the rest of the page and its changes stay.
+    Once(fn(&Value) -> bool),
 }
 
 /// A change the page makes through its own write route, as the page's control sends it.
@@ -76,9 +85,8 @@ struct Write {
 
 /// What a few changes check or pass on beyond the page's own rules; most need none of it.
 struct Extra {
-    /// Why a choice, form or confirmed button would change the access of the connection's own
-    /// person or of the connection itself, from the page as it reads now and the fields sent. Such a change stays
-    /// with the person.
+    /// Why a choice, form or confirmed button stays with the person, such as one that changes
+    /// their own access or the connection's, from the page as it reads now and the fields sent.
     own: Option<fn(&Value, &serde_json::Map<String, Value>, &Grant) -> Option<&'static str>>,
     /// Whether the change can alter access on any project, so only a connection covering every
     /// project in the organization may make it, though the page itself reads more narrowly.
@@ -92,6 +100,9 @@ struct Extra {
     /// The page of the thing the change was made to, from Studio's origin and the route's own
     /// answer, passed on as `url`.
     link: Option<fn(&str, &Value) -> Option<String>>,
+    /// Whether the route's own answer says something changed, for a route that can succeed and
+    /// change nothing.
+    changed: fn(&Value) -> bool,
 }
 
 impl Extra {
@@ -101,6 +112,7 @@ impl Extra {
         organization_action: None,
         receipt: &[],
         link: None,
+        changed: |_| true,
     };
 }
 
@@ -352,7 +364,6 @@ fn unconnected_projects(read: &Value) -> Vec<Value> {
 
 /// Rename beside each project, as the Projects page shows it, and Connect a repository beside
 /// each one without. The version keeps a rename from replacing a name someone else just gave.
-/// Sending the same repository again changes nothing.
 const PROJECT_WRITES: &[Write] = &[
     Write {
         name: "rename",
@@ -1823,8 +1834,8 @@ fn only(part: Option<&mut Value>, fields: &[&str]) {
 }
 
 /// Who is told about an incident shows once an application in production can open one.
-fn telemetry_shown(read: &mut Value) {
-    let production = read["credentials"]["items"]
+fn production_application(read: &Value) -> bool {
+    read["credentials"]["items"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1833,10 +1844,7 @@ fn telemetry_shown(read: &mut Value) {
                 && application["environment"].as_str().is_some_and(|name| {
                     matches!(name.trim().to_lowercase().as_str(), "production" | "prod")
                 })
-        });
-    if !production && let Some(page) = read.as_object_mut() {
-        page.remove("incidentDestinations");
-    }
+        })
 }
 
 /// Save shows to a manager while Slack is connected.
@@ -1852,6 +1860,16 @@ fn incident_channel_fits(read: &Value, fields: &serde_json::Map<String, Value>) 
     channel.is_null()
         || told["channel"]["id"] == *channel
         || ids_in(told, "channels").contains(channel)
+}
+
+/// Text an outsider wrote can reach an agent, so an agent can't silence every incident.
+fn nobody_told(
+    _: &Value,
+    fields: &serde_json::Map<String, Value>,
+    _: &Grant,
+) -> Option<&'static str> {
+    (fields["notifyAdmins"] != true && fields["notifyAdders"] != true && fields["channel"].is_null())
+        .then_some("This would leave nobody told when a production incident opens. The person can choose that on the Telemetry page, at the url its read gives.")
 }
 
 /// Repositories whose export `shown` picks, while the page lists exports: the project's source
@@ -1875,18 +1893,24 @@ fn exports(read: &Value, shown: fn(&Value) -> bool) -> Vec<Value> {
         .collect()
 }
 
-/// Sync mode and Disconnect show beside each connected export.
+/// Disconnect shows beside each connected export.
 fn connected_exports(read: &Value) -> Vec<Value> {
     exports(read, |_| true)
 }
 
+/// Saving the mode an export already has is disabled on the page.
+fn two_way_exports(read: &Value) -> Vec<Value> {
+    exports(read, |export| export["syncMode"] == "two_way")
+}
+
 /// Import commits shows beside an export the other host moved ahead of, unless a conflict has
-/// to be resolved first or the two share no history.
+/// to be resolved first or the two share no history. After the other host's branch was
+/// rewritten it also brings back commits removed there, so that one stays with the person.
 fn importable_exports(read: &Value) -> Vec<Value> {
     exports(read, |export| {
         export["state"] == "diverged"
-            && export["reason"] != "conflict"
-            && export["reason"] != "unrelated"
+            && !["conflict", "unrelated", "remote_rewritten"]
+                .contains(&export["reason"].as_str().unwrap_or_default())
     })
 }
 
@@ -1952,7 +1976,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["members", "memberCount", "tiers", "projects"],
         also: &[Also {
             name: "identity",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::auth::identity_admin::router,
             read: IDENTITY,
             fields: &[
@@ -2142,21 +2166,21 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "threadList",
-                service_sign_in: false,
+                loads: Loads::WithPage,
                 router: crate::chat::thread_list::router,
                 read: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
                 fields: &[],
             },
             Also {
                 name: "alignmentChannel",
-                service_sign_in: false,
+                loads: Loads::WithPage,
                 router: crate::chat::alignment::router,
                 read: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
                 fields: &[],
             },
             Also {
                 name: "externalSharing",
-                service_sign_in: false,
+                loads: Loads::WithPage,
                 router: crate::media::router,
                 read: "/api/v1/admin/organizations/{org}/media/external-sharing",
                 fields: &["enabled", "canManage"],
@@ -2418,14 +2442,15 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "github",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::github::router,
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
         }],
         // GitHub repositories are chosen through `update source/repositories`. Connecting or
-        // replacing an export carries the other host's token, and force sync overwrites commits
-        // on another host, so those stay with the person.
+        // replacing an export carries the other host's token, force sync overwrites commits on
+        // another host, and two-way sync brings in commits nobody reviewed here, so those stay
+        // with the person.
         writes: &[
             Write {
                 name: "our-git",
@@ -2446,17 +2471,13 @@ pub(super) const PAGES: &[Page] = &[
                 router: crate::source::router,
                 method: Method::PATCH,
                 path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
-                send: Send::Form {
-                    form: r#"{"repository":"the repositoryId of an export in exports","syncMode":"mirror_only, or two_way to also bring in the commits people merge on the other host. Those merges skip review here: confirm two_way with the person"}"#,
-                    fixed: None,
-                    fits: |read, fields| {
-                        fields
-                            .get("repository")
-                            .is_some_and(|id| connected_exports(read).contains(id))
-                    },
-                    whole: true,
+                send: Send::Choice {
+                    form: r#"{"repository":"the repositoryId of a two_way export in exports; this makes it mirror_only, so commits merged on the other host no longer come in by themselves"}"#,
+                    name: "repository",
+                    ids: two_way_exports,
+                    request: Some(r#"{"syncMode":"mirror_only"}"#),
                 },
-                offered: |read| !connected_exports(read).is_empty(),
+                offered: |read| !two_way_exports(read).is_empty(),
                 extra: Extra::NONE,
             },
             Write {
@@ -2479,7 +2500,7 @@ pub(super) const PAGES: &[Page] = &[
                 method: Method::POST,
                 path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/import",
                 send: Send::Choice {
-                    form: r#"{"repository":"the repositoryId of a diverged export in exports; this brings the other host's commits into Our Git and overwrites nothing. When its reason is remote_rewritten, confirm with the person first: it also brings back commits removed there"}"#,
+                    form: r#"{"repository":"the repositoryId of a diverged export in exports; this brings the other host's commits into Our Git, or into a branch there when they conflict, and overwrites nothing"}"#,
                     name: "repository",
                     ids: importable_exports,
                     request: None,
@@ -2487,6 +2508,10 @@ pub(super) const PAGES: &[Page] = &[
                 offered: |read| !importable_exports(read).is_empty(),
                 extra: Extra {
                     receipt: &["import"],
+                    changed: |answer| {
+                        ["fast_forwarded", "merged"]
+                            .contains(&answer["import"]["outcome"].as_str().unwrap_or_default())
+                    },
                     ..Extra::NONE
                 },
             },
@@ -2526,21 +2551,21 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "credentials",
-                service_sign_in: true,
+                loads: Loads::AsService,
                 router: crate::telemetry::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry?view=credentials",
                 fields: &[],
             },
             Also {
                 name: "handoff",
-                service_sign_in: false,
+                loads: Loads::WithPage,
                 router: crate::signal_discovery::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
                 fields: &[],
             },
             Also {
                 name: "incidentDestinations",
-                service_sign_in: false,
+                loads: Loads::Once(production_application),
                 router: crate::telemetry::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
                 fields: &[],
@@ -2590,17 +2615,20 @@ pub(super) const PAGES: &[Page] = &[
                 method: Method::PUT,
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
                 send: Send::Form {
-                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none. With both false and no channel, nobody is told: confirm that with the person"}"#,
+                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none. Leave at least one of the three on"}"#,
                     fixed: None,
                     fits: incident_channel_fits,
                     whole: true,
                 },
                 offered: incident_destinations_offered,
-                extra: Extra::NONE,
+                extra: Extra {
+                    own: Some(nobody_told),
+                    ..Extra::NONE
+                },
             },
         ],
         withhold: &[],
-        hidden: Some(telemetry_shown),
+        hidden: None,
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Telemetry),
     },
@@ -2697,7 +2725,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "access",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::authz::router,
             read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
             fields: &[],
@@ -2725,7 +2753,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["connections", "canManageInstance"],
         also: &[Also {
             name: "library",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::providers::router,
             read: "/api/v1/provider-library",
             fields: &["providers"],
@@ -2777,7 +2805,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["connections", "canManageInstance"],
         also: &[Also {
             name: "library",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::providers::router,
             read: "/api/v1/provider-library",
             fields: &["providers"],
@@ -2807,7 +2835,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "providers",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::providers::router,
             read: "/api/v1/providers",
             fields: &["connections"],
@@ -2838,7 +2866,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "gitConnections",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::agent_access::router,
             read: "/api/v1/git-connections",
             fields: &[],
@@ -2909,7 +2937,7 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "updates",
-                service_sign_in: false,
+                loads: Loads::WithPage,
                 router: crate::system_mcp::events::updates::router,
                 read: "/api/v1/organizations/{org}/updates",
                 fields: &[
@@ -2922,7 +2950,7 @@ pub(super) const PAGES: &[Page] = &[
             },
             Also {
                 name: "slackDirectMessages",
-                service_sign_in: false,
+                loads: Loads::WithPage,
                 router: crate::chat::mine::router,
                 read: "/api/v1/organizations/{org}/chat/slack/direct-messages",
                 fields: &[
@@ -2990,7 +3018,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "networks",
-            service_sign_in: false,
+            loads: Loads::WithPage,
             router: crate::providers::infrastructure::router,
             read: "/api/v1/infrastructure/networks",
             fields: &["connections"],
@@ -3084,6 +3112,14 @@ pub(super) const SIGN_IN: &str = "This needs a recent sign-in. Open the page in 
 const OWN_SESSION: &str = "This page shows the person's own sign-in methods and opens only in their own signed-in Studio.";
 const NOT_SET_UP: &str = "This part of the page isn't set up on this installation.";
 
+/// The page `setting` is on or changes, by its own label.
+pub(super) fn label(scope: &str, setting: &str) -> Option<&'static str> {
+    PAGES
+        .iter()
+        .find(|page| page.scope.as_str() == scope && super::names(page.key, setting))
+        .map(|page| page.label)
+}
+
 pub(super) fn find(caller: Caller<'_>, key: &str) -> Option<&'static Page> {
     PAGES
         .iter()
@@ -3141,17 +3177,28 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     }
     keep(&mut value, page.fields, page.key)?;
     for also in page.also {
+        if let Loads::Once(shown) = also.loads
+            && !shown(&value)
+        {
+            continue;
+        }
         let (status, mut more) =
             call(state, caller, also.router, Method::GET, also.read, None).await?;
         if !status.is_success() {
             match refusal(status, &more) {
-                // A part that needs a repository first refuses as invalid; the page shows the rest.
                 AppError::Forbidden
                 | AppError::NotFound
-                | AppError::Invalid(_)
                 | AppError::Unavailable(_)
                 | AppError::NotConfigured(_) => more = Value::Null,
-                AppError::Unauthorized if also.service_sign_in => more = Value::Null,
+                AppError::Unauthorized | AppError::Invalid(_)
+                    if matches!(also.loads, Loads::AsService) =>
+                {
+                    more = Value::Null;
+                }
+                error if matches!(also.loads, Loads::Once(_)) => {
+                    tracing::warn!(%error, page = page.key, part = also.name, "Settings page part did not load");
+                    more = Value::Null;
+                }
                 AppError::ReauthenticationRequired | AppError::Unauthorized => {
                     needs_person(&mut entry, SIGN_IN);
                     return Ok(entry);
@@ -3217,11 +3264,14 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             entry["forms"] = Value::Object(forms);
         }
     }
-    if let Some(stays) = stays_with_person(page, &value) {
+    if let Some(stays) = stays_with_person(state.config.origin(), page, &value) {
         entry["withPerson"] = stays.into();
     } else if offered.is_empty() && !page.writes.is_empty() {
-        entry["withPerson"] =
-            "This page offers the person no change now. Give them its url to see why.".into();
+        let url = entry["url"].as_str().unwrap_or_default();
+        entry["withPerson"] = format!(
+            "This page offers this connection no change now. Give the person {url} to see why."
+        )
+        .into();
     }
     entry["value"] = value;
     Ok(entry)
@@ -3229,12 +3279,16 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
 
 /// What the person does on the page itself, or through another path here, and why, so a control
 /// `changes` lacks doesn't read as missing.
-fn stays_with_person(page: &Page, value: &Value) -> Option<&'static str> {
-    Some(match (page.scope, page.key) {
+fn stays_with_person(origin: &str, page: &Page, value: &Value) -> Option<String> {
+    let stays = match (page.scope, page.key) {
         (Scope::Personal | Scope::Organization, "source")
             if value["configured"] == false && value["unusable"].is_null() =>
         {
-            "This installation has no GitHub App, so a GitHub account listed here isn't in use. An installation administrator sets one up on the Instance source page. Git tokens are created and revoked on the My source page."
+            return Some(format!(
+                "This installation has no GitHub App, so a GitHub account listed here isn't in use. An installation administrator sets one up at {}. Git tokens are created and revoked at {}.",
+                SettingsPage::InstanceSource.url(origin),
+                SettingsPage::PersonalSource.url(origin),
+            ));
         }
         (Scope::Personal | Scope::Instance, "inference/connections") => {
             "Adding a provider or replacing its key is done on the page, because it carries a secret."
@@ -3277,13 +3331,14 @@ fn stays_with_person(page: &Page, value: &Value) -> Option<&'static str> {
             "This is the current month; the page shows earlier ones. When billed is false this instance shows no costs, and decisions is only what the chat bot spent deciding whether to answer, not all AI use."
         }
         (Scope::Project, "source") => {
-            "Choose GitHub repositories with update source/repositories. The older source/export paths act on the first repository by name; use the changes here to name one. Done on the page: adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
+            "Choose GitHub repositories with update source/repositories. The older source/export paths refuse when the project has more than one repository; the changes here name one. Done on the page: turning on two-way sync, importing after the other host's branch was rewritten, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
         }
         (Scope::Project, "telemetry") => {
             "handoff-off stops Chief analyzing new incidents; start-work only stops it starting a sandbox for them. Done on the page: turning on the hand-off, Start work or GitHub intake, changing its routes, adding an application, and storing a new application's token, which is shown once. Revoke an application with update signals/credentials/<credentialId>/revocation."
         }
         _ => return None,
-    })
+    };
+    Some(stays.to_owned())
 }
 
 /// `None` when `key` names no change of a page in the caller's scope. A page change saves
@@ -3473,14 +3528,15 @@ async fn send(
             error => error,
         });
     }
-    // The change has happened: a failed audit must not turn it into a reported failure.
+    let happened = (write.extra.changed)(&answered);
+    // The route has run: a failed audit must not turn it into a reported failure.
     if let Err(error) = studio_identity::agent_access::audit_operation_on(
         state,
         grant,
         super::UPDATE,
         &Value::Null,
         super::audit_subject(page.scope.as_str(), key),
-        true,
+        happened,
     )
     .await
     {
@@ -3495,7 +3551,7 @@ async fn send(
             Value::Null
         }
     };
-    let mut changed = json!({"key": key, "changed": true, "answer": answer});
+    let mut changed = json!({"key": key, "changed": happened, "answer": answer});
     if !write.extra.receipt.is_empty() {
         changed["receipt"] = write
             .extra
@@ -3620,7 +3676,7 @@ fn chosen_id(
     }
 }
 
-/// Refuses a change to the access of the person the connection acts for.
+/// Refuses a change that stays with the person the connection acts for.
 fn not_own(
     grant: &Grant,
     write: &Write,
@@ -3973,6 +4029,7 @@ fn secret(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::Path;
 
     /// A route that answers every request with 401, as an identity route does when the
     /// person's recent sign-in is missing.
@@ -4038,7 +4095,7 @@ mod tests {
             );
             const PART: &[Also] = &[Also {
                 name: "part",
-                service_sign_in: false,
+                loads: Loads::WithPage,
                 router: refusing_router,
                 read: "/api/v1/fixture/sign-in",
                 fields: &[],
@@ -4087,6 +4144,74 @@ mod tests {
                 crate::settings::needs_sign_in(&changed),
                 "a page whose read needs the sign-in asks for it: {changed}"
             );
+            Ok(())
+        })
+        .await
+    }
+
+    /// An import that brings nothing in is neither answered nor recorded as a change.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated schema"]
+    async fn postgres_an_import_is_a_change_only_when_commits_came_in() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("settings_import_outcome", |pool| async move {
+            use crate::system_mcp::events::tests::{member, state_for};
+            fn importing() -> Router<AppState> {
+                Router::new()
+                    .route("/page", axum::routing::get(|| async { axum::Json(json!({})) }))
+                    .route(
+                        "/import/{outcome}",
+                        axum::routing::post(|Path(outcome): Path<String>| async move {
+                            axum::Json(json!({"import": {"outcome": outcome}}))
+                        }),
+                    )
+            }
+            let state = state_for(pool.clone()).await?;
+            let grant = member(&state, "Import fixture").await?;
+            let caller = Caller {
+                authority: Authority::Agent(&grant),
+                target: Target::Project(grant.project_id),
+            };
+            let source = find(caller, "source").expect("the Source page");
+            let import = source.writes.iter().find(|write| write.name == "export-import");
+            let page = Page {
+                key: "source",
+                scope: Scope::Project,
+                label: "Project source",
+                search_words: &[],
+                who: Who::Anyone,
+                router: importing,
+                read: "/page",
+                fields: &[],
+                also: &[],
+                writes: &[],
+                withhold: &[],
+                hidden: None,
+                reach: Reach::Grant,
+                link: Link::Project(ProjectSettingsPage::Source),
+            };
+            for (path, changed) in [
+                ("/import/up_to_date", false),
+                ("/import/conflict", false),
+                ("/import/fast_forwarded", true),
+                ("/import/merged", true),
+            ] {
+                let write = Write {
+                    name: "export-import",
+                    router: importing,
+                    method: Method::POST,
+                    path,
+                    send: Send::Fixed(None),
+                    offered: always,
+                    extra: Extra {
+                        changed: import.expect("its import").extra.changed,
+                        ..Extra::NONE
+                    },
+                };
+                let answer = send(&state, caller, "source/export-import", &page, &write, None).await?;
+                let recorded: Value = sqlx::query_scalar("SELECT data->'succeeded' FROM audit_events WHERE action='agent.operation' ORDER BY id DESC LIMIT 1")
+                    .fetch_one(&pool).await?;
+                assert_eq!((&answer["changed"], &recorded), (&json!(changed), &json!(changed)), "{path}");
+            }
             Ok(())
         })
         .await

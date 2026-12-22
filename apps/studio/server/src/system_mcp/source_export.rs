@@ -105,7 +105,7 @@ pub(super) async fn execute(
             let mut result =
                 agent::export_mode(state, grant.actor_id, grant.org_id, grant.project_id, mode)
                     .await?;
-            result["guidance"] = json!(mode_guidance(&result));
+            result["guidance"] = json!(MIRROR_ONLY);
             result["readAfter"] = json!({
                 "tool": "read",
                 "path": "source",
@@ -126,22 +126,17 @@ pub(super) async fn execute(
     }
 }
 
-const SAVED: &str = "The export is connected in mirror_only mode and its first push has started. Change the sync mode later with update source/export/mode?mode=two_way. Do not repeat the access token in any message. Call read with readAfter.path: it waits up to 45 seconds and ends with the export's state.";
+const SAVED: &str = "The export is connected in mirror_only mode and its first push has started. Two-way sync is turned on by the person, in the Source settings. Do not repeat the access token in any message. Call read with readAfter.path: it waits up to 45 seconds and ends with the export's state.";
 
 /// What the agent tells the person, and what it does next.
 fn connect_guidance(result: &Value) -> String {
     let host = result["host"].as_str().unwrap_or_default();
     format!(
-        "Nothing is connected yet. The repository on {host} must be empty: no README and no files. New exports start in mirror_only mode; change it later with update source/export/mode?mode=two_way. Send the person connectUrl first: they check that the host shown is {host}, paste an access token that can write repository contents and pull requests, and save. Then call read with readAfter.path: it waits up to 45 seconds and ends with the export's state. Say once that they can paste the token in this chat instead, and that it then stays in this chat's history, so a token for this one repository with a short expiry is best. Only if they paste it, call this path again with the token as body. Never put the token in a path or an address, and never repeat it."
+        "Nothing is connected yet. The repository on {host} must be empty: no README and no files. New exports start in mirror_only mode; the person can turn on two-way sync later in the Source settings. Send the person connectUrl first: they check that the host shown is {host}, paste an access token that can write repository contents and pull requests, and save. Then call read with readAfter.path: it waits up to 45 seconds and ends with the export's state. Say once that they can paste the token in this chat instead, and that it then stays in this chat's history, so a token for this one repository with a short expiry is best. Only if they paste it, call this path again with the token as body. Never put the token in a path or an address, and never repeat it."
     )
 }
 
-fn mode_guidance(result: &Value) -> String {
-    match result["syncMode"].as_str() {
-        Some("two_way") => "Sync mode is now two_way. Commits made on the other Git host will be brought into Our Git automatically without force, then pushed back. A merge on the other host skips review in Hamster.".into(),
-        _ => "Sync mode is now mirror_only. Our Git owns the base branch; commits made on the other Git host pause the export until imported or force-synced.".into(),
-    }
-}
+const MIRROR_ONLY: &str = "Sync mode is now mirror_only. Our Git owns the base branch; commits made on the other Git host pause the export until imported or force-synced.";
 
 fn import_guidance(result: &Value) -> String {
     let outcome = result["import"]["outcome"].as_str().unwrap_or_default();
@@ -465,8 +460,8 @@ mod tests {
         .await
     }
 
-    /// The removal takes away the selected repository's export and its token, as the Source
-    /// settings page does for that repository. Another repository's export and token stay.
+    /// The removal is refused while the project has two repositories. With one selected it takes
+    /// away that repository's export and token, and another repository's stay.
     #[tokio::test]
     #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
     async fn the_removal_takes_only_the_selected_repository_export() -> anyhow::Result<()> {
@@ -510,24 +505,28 @@ mod tests {
             let no_args = json!({});
             let remove = || execute(&state, &admin, EXPORT_REMOVE, &no_args);
 
-            let removed = remove().await?;
-            assert_eq!(removed["removed"], true, "{removed}");
-            assert!(!exported(*first).await?, "the selected repository's export is removed");
-            assert!(secret_store::read(project, first_token).await.is_err(), "its token is revoked");
-            assert!(exported(*second).await?, "another repository's export stays");
-            assert_eq!(secret_store::read(project, second_token).await?, "token for acme/second");
-
-            let again = remove().await?;
-            assert_eq!(again["removed"], false, "{again}");
-            assert!(exported(*second).await?, "a call with nothing to remove leaves the other export");
-            assert_eq!(secret_store::read(project, second_token).await?, "token for acme/second");
+            let two_way = json!({"mode": "two_way"});
+            for (operation, args) in [(EXPORT_REMOVE, &no_args), (EXPORT_MODE, &json!({"mode": "mirror_only"})), (EXPORT_IMPORT, &no_args)] {
+                let Err(AppError::ConflictWithRecovery { recovery: refused, .. }) = execute(&state, &admin, operation, args).await else {
+                    panic!("{operation} must not pick one of two repositories");
+                };
+                assert!(refused.contains("settings/project/source") && refused.contains(&format!("#settings/projects/{project}/source")), "{refused}");
+            }
+            assert!(exported(*first).await? && exported(*second).await?);
 
             sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1")
                 .bind(first).execute(&pool).await?;
+            assert!(matches!(execute(&state, &admin, EXPORT_MODE, &two_way).await, Err(AppError::Invalid(_))));
+            sqlx::query("UPDATE source_export_targets SET state='diverged',reason='remote_rewritten' WHERE repository_id=$1")
+                .bind(second).execute(&pool).await?;
+            assert!(matches!(execute(&state, &admin, EXPORT_IMPORT, &no_args).await, Err(AppError::Conflict(message)) if message.contains("rewritten")));
             let only = remove().await?;
             assert_eq!(only["removed"], true, "{only}");
             assert!(!exported(*second).await?, "a project's one export is removed");
-            assert!(secret_store::read(project, second_token).await.is_err());
+            assert!(secret_store::read(project, second_token).await.is_err(), "its token is revoked");
+            assert!(exported(*first).await?, "another repository's export stays");
+            assert_eq!(secret_store::read(project, first_token).await?, "token for acme/first");
+            assert_eq!(remove().await?["removed"], false);
             Ok(())
         })
         .await

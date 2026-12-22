@@ -611,8 +611,18 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         assert_eq!(entry["changes"], json!(["projects/rename"]), "every live project is connected: {entry}");
         let activity = settings::read(&state, organization, "activity").await?;
         let row = activity["value"]["audit"].as_array().unwrap().iter().find(|row| row["action"] == "agent.operation").expect("the agent's change");
-        assert_eq!((&row["operation"], &row["setting"], &row["succeeded"]), (&json!("settings.update"), &json!("projects/connect"), &json!(true)), "{row}");
+        assert_eq!((&row["operation"], &row["setting"], &row["succeeded"]), (&json!("settings.update"), &json!("Projects"), &json!(true)), "{row}");
         assert_eq!(row["targetName"], Value::Null, "an organization setting isn't the home project's: {row}");
+        // Activity shows a page's own label, never the path an agent sent.
+        for path in ["source/pasted-credential", "pasted-credential"] {
+            studio_identity::agent_access::audit_operation_on(&state, &grant, settings::UPDATE, &Value::Null, settings::audit_subject("project", path), false).await?;
+        }
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT org_id,actor_id,gen_random_uuid(),action,data FROM audit_events WHERE data->>'setting'='source/pasted-credential'").execute(&pool).await?;
+        let activity = settings::read(&state, organization, "activity").await?;
+        let named: Vec<_> = activity["value"]["audit"].as_array().unwrap().iter().take(3).map(|row| (&row["setting"], &row["targetName"])).collect();
+        assert_eq!(named[0], (&Value::Null, &json!("Removed resource")), "a resource the reader can't open keeps its setting out");
+        assert_eq!((named[1].0, named[2].0), (&Value::Null, &json!("Project source")));
+        assert!(!activity.to_string().contains("pasted-credential"), "{activity}");
 
         let mut repositories = Vec::new();
         for name in ["fixture/alpha", "fixture/beta"] {
@@ -629,7 +639,7 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         }
         let (alpha, beta) = (repositories[0], repositories[1]);
         let entry = settings::read(&state, project, "source").await?;
-        assert_eq!(entry["changes"], json!(["source/our-git", "source/export-mode", "source/export-remove"]), "nothing to import yet: {entry}");
+        assert_eq!(entry["changes"], json!(["source/our-git", "source/export-remove"]), "no two-way export and nothing to import yet: {entry}");
         let change = |key: &'static str, form: Value| {
             let state = &state;
             async move { settings::update(state, project, key, Some(&form.to_string()), None).await }
@@ -638,15 +648,32 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
             anyhow::Ok(sqlx::query_as::<_, (Uuid, String)>("SELECT t.repository_id,t.sync_mode FROM source_export_targets t JOIN our_git_repositories r ON r.id=t.repository_id ORDER BY r.full_name")
                 .fetch_all(&pool).await?)
         };
-        assert!(change("source/export-mode", json!({"repository": Uuid::new_v4(), "syncMode": "two_way"})).await.is_err());
-        assert!(change("source/export-mode", json!({"repository": beta, "syncMode": "sometimes"})).await.is_err());
-        assert_eq!(change("source/export-mode", json!({"repository": beta, "syncMode": "two_way"})).await?["changed"], true);
-        assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned()), (beta, "two_way".to_owned())]);
+        // A same-mode save would set a diverged two-way export going again.
+        sqlx::query("UPDATE source_export_targets SET state='diverged',reason='remote_ahead',sync_mode=CASE WHEN repository_id=$1 THEN 'mirror_only' ELSE 'two_way' END").bind(alpha).execute(&pool).await?;
+        let rows = || async {
+            anyhow::Ok(sqlx::query_scalar::<_, Value>("SELECT jsonb_agg(to_jsonb(t) ORDER BY t.repository_id) FROM source_export_targets t").fetch_one(&pool).await?)
+        };
+        let before = rows().await?;
+        for form in [
+            json!({"repository": beta, "syncMode": "two_way"}),
+            json!({"repository": alpha, "syncMode": "two_way"}),
+            json!({"repository": alpha}),
+            json!({"repository": Uuid::new_v4()}),
+        ] {
+            assert!(change("source/export-mode", form.clone()).await.is_err(), "{form}");
+        }
+        assert_eq!(rows().await?, before, "a refused mode writes nothing");
+        assert_eq!(change("source/export-mode", json!({"repository": beta})).await?["changed"], true);
+        assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned()), (beta, "mirror_only".to_owned())]);
 
-        sqlx::query("UPDATE source_export_targets SET state='diverged',reason=CASE WHEN repository_id=$1 THEN 'unrelated' ELSE 'remote_ahead' END").bind(alpha).execute(&pool).await?;
         let entry = settings::read(&state, project, "source").await?;
         assert!(entry["changes"].to_string().contains("source/export-import"), "{entry}");
-        assert!(change("source/export-import", json!({"repository": alpha})).await.is_err(), "the two share no history");
+        sqlx::query("UPDATE source_export_targets SET state='diverged',reason=CASE WHEN repository_id=$1 THEN 'unrelated' ELSE 'remote_rewritten' END").bind(alpha).execute(&pool).await?;
+        let entry = settings::read(&state, project, "source").await?;
+        assert!(!entry["changes"].to_string().contains("source/export-import"), "{entry}");
+        for repository in [alpha, beta] {
+            assert!(change("source/export-import", json!({"repository": repository})).await.is_err(), "{repository}");
+        }
 
         assert_eq!(change("source/export-remove", json!({"repository": beta})).await?["changed"], true);
         assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned())], "the first repository's export stays");
@@ -732,6 +759,19 @@ async fn postgres_an_agent_chooses_who_is_told_about_an_incident() -> anyhow::Re
         let stored: (bool, bool, Uuid) = sqlx::query_as("SELECT notify_admins,notify_adders,updated_by FROM telemetry_incident_destinations WHERE project_id=$1")
             .bind(project).fetch_one(&pool).await?;
         assert_eq!(stored, (false, true, grant.actor_id));
+        let nobody = save(json!({"notifyAdmins": false, "notifyAdders": false, "channel": null})).await;
+        assert!(matches!(&nobody, Err(crate::error::AppError::Invalid(message)) if message.contains("nobody")), "{nobody:?}");
+
+        // Slack's token can't be read, so the panel fails and the rest of the page stays.
+        sqlx::query("UPDATE chat_installs SET token_reference='unreadable:'||token_reference").execute(&pool).await?;
+        let entry = settings::read(&state, caller, "telemetry").await?;
+        assert_eq!((&entry["state"], entry["value"].get("incidentDestinations")), (&json!("readable"), Some(&Value::Null)), "{entry}");
+        assert_eq!(entry["value"]["credentials"]["items"][0]["id"], "app", "{entry}");
+        assert!(entry["value"]["repositories"].is_array() && entry["value"]["handoff"].is_object(), "{entry}");
+        *environment.lock().unwrap() = "staging";
+        let entry = settings::read(&state, caller, "telemetry").await?;
+        assert!(entry["value"].get("incidentDestinations").is_none(), "a staging-only project never loads it: {entry}");
+        *environment.lock().unwrap() = "Production";
 
         sqlx::query("UPDATE chat_installs SET revoked_at=now()").execute(&pool).await?;
         let entry = settings::read(&state, caller, "telemetry").await?;

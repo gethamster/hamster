@@ -389,7 +389,7 @@ async fn change(state: &AppState, caller: Caller<'_>, change: Change) -> AppResu
             crate::settings::UPDATE,
             &Value::Null,
             crate::settings::audit_subject(caller.target.scope().as_str(), PROVIDER.key),
-            true,
+            old.provider != provider,
         )
         .await?;
         if old.provider == provider {

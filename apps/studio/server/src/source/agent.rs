@@ -100,22 +100,34 @@ pub(crate) async fn create_repository(
     }))
 }
 
-/// The project's selected, active Our Git repository.
+/// The project's selected, active Our Git repository. The calls here name none, so they are
+/// refused while the project has more than one.
 async fn selected_repository(
     state: &AppState,
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Option<Uuid>> {
-    Ok(sqlx::query_scalar(
+    let selected: Vec<Uuid> = sqlx::query_scalar(
         "SELECT r.id FROM our_git_repositories r JOIN provider_connections c ON c.id=r.id
          JOIN projects p ON p.id=r.project_id
          WHERE r.project_id=$1 AND p.org_id=$2 AND p.archived_at IS NULL AND r.selected
-           AND c.library_id='our-git' AND c.state='active' ORDER BY r.full_name,r.id LIMIT 1",
+           AND c.library_id='our-git' AND c.state='active' LIMIT 2",
     )
     .bind(project)
     .bind(org)
-    .fetch_optional(&state.pool)
-    .await?)
+    .fetch_all(&state.pool)
+    .await?;
+    if selected.len() > 1 {
+        return Err(AppError::ConflictWithRecovery {
+            message: "This project has more than one repository, and this path can't say which."
+                .into(),
+            recovery: format!(
+                "Read settings/project/source and use the changes it lists, or send the person to {}.",
+                readiness::settings_url(state.config.origin(), project)
+            ),
+        });
+    }
+    Ok(selected.first().copied())
 }
 
 /// `{origin}/#settings/projects/<id>/source?export=<kind>&remote=<address>`: the Source
@@ -219,7 +231,8 @@ pub(crate) async fn export_save(
     Ok(saved)
 }
 
-/// Set the selected repository's export sync mode (`mirror_only` or `two_way`).
+/// Set the selected repository's export sync mode to `mirror_only`. `two_way` brings in commits
+/// nobody reviewed here, so the person turns it on.
 pub(crate) async fn export_mode(
     state: &AppState,
     actor: Uuid,
@@ -229,7 +242,13 @@ pub(crate) async fn export_mode(
 ) -> AppResult<Value> {
     require_admin(state, actor, org).await?;
     let mode = export::SyncMode::parse(mode)
-        .ok_or_else(|| AppError::Invalid("Use one of: mirror_only, two_way.".into()))?;
+        .ok_or_else(|| AppError::Invalid("Use mirror_only.".into()))?;
+    if mode == export::SyncMode::TwoWay {
+        return Err(AppError::Invalid(format!(
+            "Merges on the other host skip review here with two_way, so the person turns it on at {}.",
+            readiness::settings_url(state.config.origin(), project)
+        )));
+    }
     let Some(repository) = selected_repository(state, org, project).await? else {
         return Err(AppError::NotConfigured(
             "This project has no Our Git repository. Create one first, then connect the export."
@@ -251,6 +270,19 @@ pub(crate) async fn export_import(
             "This project has no Our Git repository.".into(),
         ));
     };
+    state.authz.check(actor, org, project, "git_merge").await?;
+    let rewritten: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM source_export_targets WHERE repository_id=$1 AND reason='remote_rewritten')",
+    )
+    .bind(repository)
+    .fetch_one(&state.pool)
+    .await?;
+    if rewritten {
+        return Err(AppError::Conflict(format!(
+            "The other host's branch was rewritten, so importing also brings back commits removed there. The person can import them at {}.",
+            readiness::settings_url(state.config.origin(), project)
+        )));
+    }
     super::export_import::import_in(state, user(actor), org, project, repository).await
 }
 

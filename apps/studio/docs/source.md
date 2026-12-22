@@ -507,7 +507,11 @@ as body runs the request above for the selected repository. The agent says first
 that the token then stays in the chat's history. A token for the address already
 connected replaces the stored one; another address is refused until the export
 is removed, so one call cannot move the team's export.
-`update source/export/removal` removes the connection as `DELETE` does. After an
+`update source/export/removal` removes the connection as `DELETE` does. These paths name
+no repository, so they refuse while the project has more than one; the changes on
+`settings/project/source` name one. An agent can set `mirror_only` and import commits, but
+turning on `two_way`, or importing after the other host's branch was rewritten, is done by
+the person in Settings. After an
 agent submits a change in an Our Git repository with no copy, the result carries
 an `exportOffer`; a change submitted before the copy is connected gets its pull
 request once the copy exists.
