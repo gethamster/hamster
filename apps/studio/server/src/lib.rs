@@ -390,7 +390,7 @@ async fn web_cache_control(
 
 /// The web app. The identity provider's hosted login sends people to
 /// `{origin}/login?authRequest=`, and OAuth consent lands on `/agent-consent`,
-/// so those paths answer as the app with 200; other unknown paths still serve
+/// so those paths answer as the app with 200, as do typed `/settings` addresses; other unknown paths still serve
 /// the app shell with 404.
 fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Router<S> {
     let index = ServeFile::new(web_dir.join("index.html"));
@@ -437,6 +437,13 @@ fn web_routes<S: Clone + Send + Sync + 'static>(web_dir: &std::path::Path) -> Ro
         )
         .route_service("/login", index.clone())
         .route_service("/agent-consent", index.clone())
+        // Typed Settings addresses: the app moves them to `/#settings/...` and handles unknown pages.
+        .route_service("/settings", index.clone())
+        .route_service("/settings/", index.clone())
+        .route_service("/settings/{page}", index.clone())
+        .route_service("/settings/{page}/", index.clone())
+        .route_service("/settings/projects/{project}/{page}", index.clone())
+        .route_service("/settings/projects/{project}/{page}/", index.clone())
         // A chunk another release built is not here: answer a plain 404, never the app shell,
         // so the browser reports a failed module fetch and the web app can recover.
         .nest_service("/assets", ServeDir::new(web_dir.join("assets")))
@@ -540,6 +547,13 @@ mod web_routes_tests {
         for (uri, status) in [
             ("/login?authRequest=V2_1", StatusCode::OK),
             ("/agent-consent?request=abc", StatusCode::OK),
+            ("/settings", StatusCode::OK),
+            ("/settings/", StatusCode::OK),
+            ("/settings/instance-inference?tab=models", StatusCode::OK),
+            ("/settings/agents/", StatusCode::OK),
+            ("/settings/projects/p-1/source", StatusCode::OK),
+            ("/settings/projects/p-1/source/", StatusCode::OK),
+            ("/settings/a/b", StatusCode::NOT_FOUND),
             ("/assets/missing.js", StatusCode::NOT_FOUND),
             ("/api/v1/does-not-exist", StatusCode::NOT_FOUND),
             ("/api/unknown", StatusCode::NOT_FOUND),
