@@ -46,6 +46,82 @@ fn overall_kind(check: &Value) -> &'static str {
     }
 }
 
+/// This observation describes one mandatory rule in the cited model. It
+/// neither supplies a verdict nor establishes that the application implements it.
+pub(super) fn model_evidence(check: &Value) -> Option<&Value> {
+    let mut items = check["evidence"]
+        .as_array()?
+        .iter()
+        .filter(|item| item["observation"].get("model_proof").is_some());
+    let item = items.next()?;
+    let obs = &item["observation"];
+    let proof = &obs["model_proof"];
+    let decision = &proof["decision"];
+    let id = decision["id"].as_str()?;
+    let revision = decision["revision"].as_str()?;
+    let digest = proof["model_digest"].as_str()?.strip_prefix("sha256:")?;
+    let cited = match check["decisionRef"].as_str() {
+        Some(reference) => reference == format!("{id}@{revision}"),
+        None => check["modelProofEvidenceId"] == item["id"],
+    };
+    if !cited
+        || items.next().is_some()
+        || item["id"].as_u64()? == 0
+        || !check["evidenceIds"].as_array()?.contains(&item["id"])
+        || item["collection_status"] != "complete"
+        || !(item["artifact_match"] == true || item["artifact_match"] == 1)
+        || check["reportOnly"] != true
+        || check["mandatory"] != true
+        || check["verdictId"].as_u64()? == 0
+        || check["contractHash"].as_str()?.trim().is_empty()
+        || proof["scope"] != "model"
+        || proof["method"] != "decision-table-v1"
+        || proof["rule"] != check["name"]
+        || !obs["reason_code"].is_null()
+        || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+        || !(1..=9_007_199_254_740_991).contains(&proof["cases"].as_u64()?)
+        || [
+            id,
+            revision,
+            proof["rule"].as_str()?,
+            proof["assumptions"].as_str()?,
+            proof["limits"].as_str()?,
+        ]
+        .iter()
+        .any(|s| s.trim().is_empty() || s.chars().any(char::is_control))
+    {
+        return None;
+    }
+    let example = &proof["counterexample"];
+    match (
+        kind(check),
+        check["obligationState"].as_str()?,
+        check["decision"].as_str()?,
+    ) {
+        ("passed", "supported", "accept" | "reject")
+            if proof["result"] == "verified"
+                && obs["result"] == "pass"
+                && obs["exit_code"] == 0
+                && example.is_null() =>
+        {
+            Some(item)
+        }
+        ("failed" | "fixing", "contradicted", "reject")
+            if proof["result"] == "counterexample"
+                && obs["result"] == "fail"
+                && obs["exit_code"] == 1
+                && example["input"].is_object()
+                && example["expected"].is_object()
+                && example["actual"].is_object()
+                && example["expected"] != example["actual"] =>
+        {
+            Some(item)
+        }
+        _ => None,
+    }
+}
+
 fn value(check: &Value, status: &str) -> Value {
     let observations = || {
         check["evidence"]
@@ -198,6 +274,12 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
     let historical = first["previousObligations"]
         .as_array()
         .filter(|rows| !rows.is_empty());
+    let current = historical.is_none()
+        && change["latestChangeId"].is_null()
+        && change["headSha"].as_str().is_some_and(|v| !v.is_empty())
+        && first["previousHead"].is_null()
+        && first["checkedAt"].is_string()
+        && matches!(verdict, "passed" | "failed" | "merged_with_failures");
     let rows_to_show: Vec<&Value> = historical
         .map(|rows| rows.iter().collect())
         .unwrap_or_else(|| checks.clone());
@@ -247,8 +329,41 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
             "needs_evidence" => Some("gather_evidence"),
             _ => None,
         };
-        rows.push(json!({"id":id,"name":name,"status":state,"result":result,"claim":check["explanation"],"value":value(check,state),
-            "source":check["source"],"evidence_url":check["evidenceUrl"],"mandatory":check["mandatory"],"resultKind":check["resultKind"]}));
+        let mut row = json!({"id":id,"name":name,"status":state,"result":result,"claim":check["explanation"],"value":value(check,state),
+            "falsifier":check["falsifier"].as_str(),"limitations":check["limitations"].as_str().filter(|v| !v.is_empty()),
+            "source":check["source"],"evidence_url":check["evidenceUrl"],"mandatory":check["mandatory"],"resultKind":check["resultKind"]});
+        if current
+            && check["previousHead"].is_null()
+            && check["checkedAt"].is_string()
+            // The decision is for the whole contract. A failed sibling can
+            // coexist with a valid, supported rule in the same judgment.
+            && (state != "passed" || check["decision"] != "reject"
+                || checks.iter().any(|other| other["contractHash"] == check["contractHash"]
+                    && other["verdictId"] == check["verdictId"] && other["decision"] == "reject"
+                    && other["mandatory"] == true && other["obligationState"] == "contradicted"
+                    && matches!(kind(other), "failed" | "fixing")))
+            && let Some(item) = model_evidence(check)
+        {
+            let proof = &item["observation"]["model_proof"];
+            let decision = &proof["decision"];
+            row["model_proof_evidence_id"] = item["id"].clone();
+            row["model_proof"] = json!({
+                "scope": proof["scope"], "method": proof["method"], "result": proof["result"],
+                "decision": {"id":decision["id"],"revision":decision["revision"]},
+                "rule": proof["rule"], "cases": proof["cases"], "model_digest": proof["model_digest"],
+                "assumptions": proof["assumptions"], "limits": proof["limits"]
+            });
+            row["value"] = if proof["result"] == "verified" {
+                json!("Model verified")
+            } else {
+                let example = &proof["counterexample"];
+                row["model_proof"]["counterexample"] = json!({
+                    "input":example["input"],"expected":example["expected"],"actual":example["actual"]
+                });
+                json!("Counterexample")
+            };
+        }
+        rows.push(row);
     }
     if editable && locked {
         actions.push("revise_contract".into());
@@ -256,8 +371,6 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
     let fixing = counts["fixing"].as_u64().unwrap_or(0);
     let next = if fixing > 0 && verdict == "failed" {
         Some("chief_sent_back")
-    } else if verdict == "failed" {
-        Some("needs_you")
     } else {
         None
     };
@@ -316,20 +429,46 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
                 }
             })
     };
-    Some(
-        json!({"scope":scope,"verdict":verdict,"summary":message,"next":next,"counts":counts,"running":running,
+    let mut status = json!({"scope":scope,"verdict":verdict,"summary":message,"next":next,"counts":counts,"running":running,
         "coverageReason":first["coverageReason"],
         "contract":{"written_by":chief.then_some("chief"),"locked":locked,"historical":historical.is_some()},
         "obligations":rows,"previous_result":first["previousDecision"],"screenshots":change["screenshots"].as_array().cloned().unwrap_or_default(),
         "run":{"commit":commit,"current_commit":change["headSha"],"ran_at":first["checkedAt"],"out_of_date":verdict=="out_of_date"},
         "mode":{"setting":if enforce{"enforce"}else{"report_only"},"settings_url":change["verdictSettingsUrl"]},
-        "merge":merge,"actions":actions}),
-    )
+        "merge":merge,"actions":actions});
+    if historical.is_none()
+        && matches!(
+            verdict,
+            "passed" | "failed" | "fixing" | "merged_with_failures" | "needs_evidence"
+        )
+        && let (Some(base), Some(head)) = (change["baseSha"].as_str(), change["headSha"].as_str())
+    {
+        let mut comparisons = Vec::new();
+        for row in &checks {
+            if let Some(c) = super::comparison(&row["behavior"], base, head)
+                && !comparisons.contains(&c)
+            {
+                comparisons.push(c);
+            }
+        }
+        if !comparisons.is_empty() {
+            status["behavior"] = Value::Array(comparisons);
+        }
+    }
+    Some(status)
 }
 
 /// Compact text fallback for clients without cards.
 pub fn text(status: &Value) -> String {
     let mut lines = vec![status["summary"].as_str().unwrap_or_default().to_owned()];
+    for report in status["behavior"].as_array().into_iter().flatten() {
+        lines.push(format!(
+            "Behavior: {} changed, {} unchanged, {} unresolved.",
+            report["changed"],
+            report["unchanged"],
+            report["unresolved"].as_array().map_or(0, Vec::len)
+        ));
+    }
     for (key, label) in [
         ("fixing", "FIXING"),
         ("failed", "FAILED"),
@@ -343,20 +482,49 @@ pub fn text(status: &Value) -> String {
             continue;
         }
         lines.push(format!("\n{label} ({count})"));
-        if key == "passed" {
-            continue;
-        }
         for row in status["obligations"]
             .as_array()
             .into_iter()
             .flatten()
             .filter(|row| row["status"] == key)
         {
+            let proof = &row["model_proof"];
+            if key == "passed" && proof.is_null() {
+                continue;
+            }
             let name = row["name"].as_str().unwrap_or_default();
             lines.push(match row["value"].as_str() {
                 Some(value) => format!("  {name}    {value}"),
                 None => format!("  {name}"),
             });
+            if proof.is_object() {
+                let decision = &proof["decision"];
+                let cases = &proof["cases"];
+                lines.push(format!(
+                    "    Model · {} · {cases} {} · {}@{} · {}",
+                    proof["method"].as_str().unwrap_or_default(),
+                    if cases == 1 { "case" } else { "cases" },
+                    decision["id"].as_str().unwrap_or_default(),
+                    decision["revision"].as_str().unwrap_or_default(),
+                    proof["rule"].as_str().unwrap_or_default()
+                ));
+                for (label, field) in [
+                    ("Assumptions", "assumptions"),
+                    ("Limits", "limits"),
+                    ("Model digest", "model_digest"),
+                ] {
+                    lines.push(format!(
+                        "    {label} · {}",
+                        proof[field].as_str().unwrap_or_default()
+                    ));
+                }
+                if let Some(example) = proof.get("counterexample") {
+                    lines.push(format!(
+                        "    Input {} · Expected {} · Actual {}",
+                        example["input"], example["expected"], example["actual"]
+                    ));
+                }
+            }
         }
     }
     lines.join("\n")
@@ -365,6 +533,152 @@ pub fn text(status: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn model_change(verified: bool) -> Value {
+        let mut proof = json!({
+            "scope":"model", "method":"decision-table-v1", "rule":"empty-account",
+            "decision":{"id":"account-selection","revision":"r1"},
+            "model_digest":format!("sha256:{}", "f".repeat(64)), "cases":2,
+            "assumptions":"Two account types", "limits":"Only the modeled inputs",
+            "result":if verified {"verified"} else {"counterexample"}
+        });
+        if !verified {
+            proof["counterexample"] = json!({
+                "input":{"name":""}, "expected":{"account":"none"}, "actual":{"account":"team"}
+            });
+        }
+        let report = json!({
+            "contract":{"digest":"sha256:contract","obligations":[{
+                "id":"empty-account","mandatory":true,"decision_ref":"account-selection@r1"
+            }]},
+            "verdict":{"id":8,"decision":if verified {"accept"} else {"reject"},"obligations":[{
+                "obligation_id":"empty-account","state":if verified {"supported"} else {"contradicted"},
+                "evidence_ids":[3]
+            }]},
+            "evidence":[{"id":3,"collection_status":"complete","artifact_match":1,"observation":{
+                "result":if verified {"pass"} else {"fail"},"exit_code":if verified {0} else {1},
+                "model_proof":proof, "output_tail":"private"
+            }}]
+        });
+        let mut checks = crate::verdict::checks(&[report]);
+        checks[0]["checkedAt"] = json!("2026-01-01T00:00:00Z");
+        checks[0]["verdictMode"] = json!("enforce");
+        json!({"checks":checks,"headSha":"a".repeat(40),"state":"pending"})
+    }
+
+    #[test]
+    fn cited_model_results_survive_reference_redaction_without_changing_the_decision() {
+        for verified in [true, false] {
+            let mut change = model_change(verified);
+            let check = &mut change["checks"][0];
+            assert_eq!(check["modelProofEvidenceId"], 3);
+            check.as_object_mut().unwrap().remove("decisionRef");
+            let proof = check["evidence"][0]["observation"]["model_proof"].clone();
+            let view = status(&change, "release").unwrap();
+            let row = &view["obligations"][0];
+            assert_eq!(row["model_proof"], proof);
+            assert_eq!(row["model_proof_evidence_id"], 3);
+            assert_eq!(view["merge"]["allowed"], verified);
+            assert!(row["source"].is_null());
+            assert!(!view.to_string().contains("private"));
+            let summary = text(&view);
+            for detail in [
+                "account-selection@r1",
+                "decision-table-v1",
+                "Two account types",
+                "Only the modeled inputs",
+                "2 cases",
+            ] {
+                assert!(summary.contains(detail));
+            }
+            if verified {
+                assert!(summary.contains("Model verified"));
+            } else {
+                assert!(summary.contains("Counterexample"));
+                assert!(
+                    summary.contains(r#"Expected {"account":"none"} · Actual {"account":"team"}"#)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_sibling_does_not_invalidate_a_supported_rule() {
+        let mut change = model_change(true);
+        change["checks"][0]["decision"] = json!("reject");
+        let mut sibling = model_change(false)["checks"][0].clone();
+        sibling["name"] = json!("other");
+        change["checks"].as_array_mut().unwrap().push(sibling);
+        let view = status(&change, "release").unwrap();
+        assert_eq!(view["verdict"], "failed");
+        assert!(
+            view["obligations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["model_proof"]["result"] == "verified")
+        );
+    }
+
+    #[test]
+    fn incomplete_mismatched_or_old_models_never_supply_a_result() {
+        for (path, invalid) in [
+            ("/decisionRef", json!("account-selection@r2")),
+            ("/evidenceIds", json!([9])),
+            ("/mandatory", json!(false)),
+            ("/decision", json!("reject")),
+            ("/checkedAt", Value::Null),
+            ("/evidence/0/artifact_match", json!(false)),
+            ("/evidence/0/collection_status", json!("partial")),
+            ("/evidence/0/observation/exit_code", json!(1)),
+            ("/evidence/0/observation/model_proof/rule", json!("other")),
+            ("/evidence/0/observation/model_proof/limits", json!("")),
+            ("/evidence/0/observation/model_proof/cases", json!(0)),
+            (
+                "/evidence/0/observation/model_proof/scope",
+                json!("production"),
+            ),
+            (
+                "/evidence/0/observation/model_proof/model_digest",
+                json!("bad"),
+            ),
+        ] {
+            let mut change = model_change(true);
+            *change["checks"][0].pointer_mut(path).unwrap() = invalid;
+            let view = status(&change, "release").unwrap();
+            assert!(
+                view["obligations"][0].get("model_proof").is_none(),
+                "{path}"
+            );
+            assert!(!text(&view).contains("Model verified"), "{path}");
+        }
+        let mut change = model_change(false);
+        let example =
+            &mut change["checks"][0]["evidence"][0]["observation"]["model_proof"]["counterexample"];
+        example["actual"] = example["expected"].clone();
+        assert!(!text(&status(&change, "release").unwrap()).contains("Counterexample"));
+        let mut old = model_change(true);
+        old["latestChangeId"] = json!("thread:new-head");
+        let superseded = status(&old, "release").unwrap();
+        assert!(superseded["obligations"][0].get("model_proof").is_none());
+        assert!(!text(&superseded).contains("Model verified"));
+        let stale = json!({"headSha":"b".repeat(40),"checks":[{
+            "reportOnly":true,"verdictStatus":"stale_head","previousObligations":old["checks"]
+        }]});
+        let view = status(&stale, "release").unwrap();
+        assert!(view["obligations"][0].get("model_proof").is_none());
+    }
+
+    #[test]
+    fn grouping_observations_does_not_assign_review_work() {
+        let summary = text(&json!({"summary":"All checks passed.", "behavior":[{
+            "changed":2, "unchanged":0, "unresolved":[],
+            "review_groups":[{"example_indices":[0,1]}]
+        }]}));
+        assert!(summary.contains("2 changed, 0 unchanged, 0 unresolved"));
+        assert!(!summary.contains("to review"));
+    }
+
     #[test]
     fn orders_checks_without_conflating_failure_with_active_repair() {
         let mut change = json!({"threadId":"t","checks":[{"name":"build","state":"passed","contractHash":"abc","reportOnly":true,"output":"private"},{"name":"one","state":"failed","reportOnly":true,"explanation":"first"},{"name":"two","state":"pending","reportOnly":true,"explanation":"second","obligationState":"undecided"},{"name":"ci","state":"failed"}]});
@@ -374,7 +688,7 @@ mod tests {
             initial["summary"],
             "1 of 3 obligations failed. 1 needs evidence."
         );
-        assert_eq!(initial["next"], "needs_you");
+        assert!(initial["next"].is_null());
         assert_eq!(initial["obligations"][0]["name"], "one");
         assert!(!initial.to_string().contains("private"));
         assert!(!initial["contract"]["written_by"].is_string());

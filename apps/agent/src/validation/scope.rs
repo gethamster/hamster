@@ -10,7 +10,7 @@ pub(crate) fn required(status: &Value) -> bool {
     verdict_enabled(status) && status["scopeBinding"]["verdictContract"].is_object()
 }
 
-fn pin(status: &Value) -> anyhow::Result<&str> {
+pub(crate) fn pin(status: &Value) -> anyhow::Result<&str> {
     status["scopeBinding"]["scope"]["contentSha256"]
         .as_str()
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -93,19 +93,108 @@ pub(crate) fn receipt(status: &Value) -> anyhow::Result<&Value> {
         .context("Run delivery_run to freeze the accepted contract before coding")
 }
 
+fn store_name(status: &Value) -> anyhow::Result<String> {
+    Ok(format!("scope-{}.db", pin(status)?))
+}
+
+fn recovery(status: &Value, reason: &str) -> anyhow::Error {
+    if status["codingAttempts"]
+        .as_array()
+        .is_none_or(Vec::is_empty)
+    {
+        return anyhow::anyhow!("{reason} Start a new thread to try again.");
+    }
+    let thread = status["threadId"]
+        .as_str()
+        .and_then(|id| uuid::Uuid::parse_str(id).ok())
+        .map_or_else(
+            || "this thread".into(),
+            |id| format!("[this thread](/threads/{id})"),
+        );
+    anyhow::anyhow!(
+        "{reason} If there’s a change in Artifacts on {thread}, reject it. Start a new thread to try again."
+    )
+}
+
+fn store_read_failure(error: &anyhow::Error, environment: &Value) -> anyhow::Error {
+    let missing = error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let carry_limit = crate::code_checkpoint::MAX_SCOPE_STORE_BYTES as u64;
+    let oversized = environment["verdictStoreBytes"]
+        .as_u64()
+        .is_some_and(|bytes| bytes > carry_limit);
+    let reason = match (missing, oversized) {
+        (true, true) => "The saved checks were too large to carry to this sandbox.",
+        (true, false) => "The saved scope checks are missing.",
+        (false, _) => "The saved scope checks can’t be used.",
+    };
+    anyhow::anyhow!("{reason}")
+}
+
 pub(super) fn snapshot(
     root: &Path,
     status: &Value,
     environment: &Value,
 ) -> anyhow::Result<Vec<u8>> {
-    let scope = pin(status)?;
-    let bytes = std::fs::read(root.join(format!("scope-{scope}.db")))
-        .context("The pre-coding freeze is missing")?;
+    let name = store_name(status)?;
+    let bytes =
+        crate::code_checkpoint::read_scope_store(root, &name, crate::code_checkpoint::MAX_BYTES)
+            .map_err(|error| {
+                tracing::warn!(%name, %error, "Could not read the saved scope store");
+                store_read_failure(&error, environment)
+            })?;
     ensure!(
         environment["verdictStoreSha256"] == format!("{:x}", Sha256::digest(&bytes)),
-        "The pre-coding freeze has changed"
+        "The saved scope checks don’t match the original freeze."
     );
     Ok(bytes)
+}
+
+pub(super) fn reuse_freeze_result(root: &Path, status: &Value, saved: &Value) -> Value {
+    match reuse_freeze_with(root, status, saved, crate::code_checkpoint::repair_scope) {
+        Ok(()) => json!({"passed":true,"operationId":saved["operationId"]}),
+        Err(error) => {
+            // This diagnostic comes from the worker, never a check's output.
+            let guidance = recovery(status, &error.to_string()).to_string();
+            json!({"passed":false,"outputTail":guidance,"scopeRecovery":guidance})
+        }
+    }
+}
+
+fn reuse_freeze_with(
+    root: &Path,
+    status: &Value,
+    saved: &Value,
+    repair: impl FnOnce(&Path, &str, &str) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let name = store_name(status)?;
+    let environment = &saved["environment"];
+    let digest = environment["verdictStoreSha256"]
+        .as_str()
+        .context("Missing freeze receipt digest")?;
+    if let Err(refused) = snapshot(root, status, environment) {
+        if let Err(error) = repair(root, &name, digest) {
+            tracing::warn!(%name, %error, "Could not recover the saved scope store");
+            bail!("{refused} Couldn’t restore the saved checks.");
+        }
+        snapshot(root, status, environment)?;
+    }
+    remember_freeze(root, status, saved);
+    Ok(())
+}
+
+pub(super) fn remember_freeze(root: &Path, status: &Value, saved: &Value) {
+    let retained = || -> anyhow::Result<()> {
+        let name = store_name(status)?;
+        let digest = saved["environment"]["verdictStoreSha256"]
+            .as_str()
+            .context("Missing freeze receipt digest")?;
+        crate::code_checkpoint::remember_scope(root, &name, digest)
+    };
+    if let Err(error) = retained() {
+        tracing::warn!(%error, "Could not mark the scope store for the next checkpoint");
+    }
 }
 
 pub(super) fn observed(workspace: &Path, directory: &Path) -> BTreeMap<String, Revision> {
@@ -118,6 +207,15 @@ pub(super) fn observed(workspace: &Path, directory: &Path) -> BTreeMap<String, R
         .is_none_or(|s| !s.trim().is_empty());
     }
     all
+}
+
+pub(crate) fn current(workspace: &Path, record: &Value) -> bool {
+    let Some(directory) = record["environment"]["workingDirectory"].as_str() else {
+        return false;
+    };
+    let revisions = observed(workspace, Path::new(directory));
+    revisions.get(directory).is_some_and(|v| !v.dirty)
+        && serde_json::to_value(revisions).is_ok_and(|now| now == record["revisions"])
 }
 
 pub(super) async fn execute(
@@ -218,6 +316,193 @@ fn confirm_evidence(verdict: &Value, reports: &Value) -> anyhow::Result<()> {
     Ok(())
 }
 
+// A retried operation may return a record saved by a previous worker. Preserve
+// the original record, but recheck its evidence before sending it to review.
+pub(super) fn verify_replay(record: &Record) -> anyhow::Result<()> {
+    if record.environment["verdictTrusted"] == false {
+        return Ok(());
+    }
+    ensure!(
+        record.environment["verdictTrusted"] == true && record.missing_toolchain.is_none(),
+        "The saved check has no trusted result."
+    );
+    let payload = record
+        .verdict_payload
+        .as_ref()
+        .context("Missing task evidence")?;
+    let expected = match record.exit_code {
+        Some(0) => "accept",
+        Some(1) => "reject",
+        Some(2) => "gather_evidence",
+        _ => bail!("The saved check did not finish."),
+    };
+    ensure!(
+        payload["reports"].as_array().is_some_and(|r| r.len() == 1)
+            && payload["verdicts"].as_array().is_some_and(|v| v.len() == 1)
+            && payload["verdicts"][0]["decision"] == expected
+            && checked_results(&payload["verdicts"][0], &payload["reports"][0]).is_some(),
+        "The saved result does not match the cited evidence."
+    );
+    Ok(())
+}
+
+pub(super) fn verify_freeze(record: &Record, receipt: &Value) -> anyhow::Result<()> {
+    let frozen = &receipt["environment"];
+    ensure!(
+        record.environment["verdictTrusted"] == false
+            || (record.environment["verdictStoreSha256"] == frozen["verdictStoreSha256"]
+                && record.environment["workingDirectory"] == frozen["workingDirectory"]),
+        "The saved result belongs to a different frozen contract."
+    );
+    Ok(())
+}
+
+pub(crate) enum CheckedResult<'a> {
+    Supported,
+    Contradicted(&'a Value),
+    Missing,
+}
+
+// The command and the saved report must describe the same run. Check at
+// collection and again on replay, including before quoting a passing claim.
+pub(crate) fn checked_results<'a>(
+    judgment: &Value,
+    report: &'a Value,
+) -> Option<BTreeMap<&'a str, CheckedResult<'a>>> {
+    let verdict = &report["verdict"];
+    for key in [
+        "id",
+        "tenant_id",
+        "contract_id",
+        "contract_version",
+        "environment_id",
+        "runner_id",
+        "decision",
+        "artifact_digest",
+    ] {
+        if judgment[key].is_null() || judgment[key] != verdict[key] {
+            return None;
+        }
+    }
+    // The CLI embeds its attempt in runner_id. The database also stores it
+    // separately. Row numbers alone can repeat across disposable stores.
+    let attempt = judgment["runner_id"]
+        .as_str()?
+        .strip_prefix("oss-verdict-cli ")?;
+    if !attempt.starts_with("att-") || verdict["attempt_id"] != attempt {
+        return None;
+    }
+    let mut observations = BTreeMap::new();
+    for e in report["evidence"].as_array()? {
+        let id = e["id"].as_u64()?;
+        if id == 0 || observations.insert(id, e).is_some() {
+            return None;
+        }
+    }
+    // Match by requirement ID. Storage is free to reorder the rows.
+    let index = |value: &'a Value| -> Option<BTreeMap<&'a str, &'a Value>> {
+        let mut rows = BTreeMap::new();
+        for row in value["obligations"].as_array()? {
+            if rows.insert(row["obligation_id"].as_str()?, row).is_some() {
+                return None;
+            }
+        }
+        Some(rows)
+    };
+    let mut rows = index(verdict)?;
+    let reported = judgment["obligations"].as_array()?;
+    if reported.len() != rows.len() {
+        return None;
+    }
+    let mut matched = BTreeMap::new();
+    for item in reported {
+        let (id, row) = rows.remove_entry(item["obligation_id"].as_str()?)?;
+        if row["state"] != item["state"] || row["evidence_ids"] != item["evidence_ids"] {
+            return None;
+        }
+        matched.insert(id, row);
+    }
+    let mut results = BTreeMap::new();
+    let mut required = false;
+    let mut expected = "accept";
+    for obligation in report["contract"]["obligations"].as_array()? {
+        let id = obligation["id"].as_str()?;
+        let row = matched.remove(id)?;
+        let state = row["state"].as_str()?;
+        let checked = match state {
+            "supported" | "contradicted" => {
+                cited_result(verdict, obligation, row, &mut observations)?
+            }
+            "unknown" | "inconclusive" => CheckedResult::Missing,
+            _ => return None,
+        };
+        if obligation["mandatory"].as_bool()? {
+            required = true;
+            match checked {
+                CheckedResult::Contradicted(_) => expected = "reject",
+                CheckedResult::Missing if expected == "accept" => expected = "gather_evidence",
+                _ => {}
+            }
+        }
+        results.insert(id, checked);
+    }
+    (required && matched.is_empty() && verdict["decision"] == expected).then_some(results)
+}
+
+// A failure can be decisive even with partial collection. A pass needs at
+// least one citation, and all of its observations must be complete passes.
+fn cited_result<'a>(
+    verdict: &Value,
+    obligation: &Value,
+    row: &Value,
+    observations: &mut BTreeMap<u64, &'a Value>,
+) -> Option<CheckedResult<'a>> {
+    let supported = row["state"] == "supported";
+    let ids = row["evidence_ids"].as_array()?;
+    if ids.is_empty() {
+        return None;
+    }
+    let producer = obligation["evidence_requirement"]["producer"].as_str()?;
+    let mut failure = None;
+    for id in ids {
+        let e = observations.remove(&id.as_u64()?)?;
+        if producer.is_empty()
+            || (e["procedure_id"] != producer && e["producer_identity"] != producer)
+            || e["obligation_id"] != obligation["id"]
+            || e["artifact_digest"] != verdict["artifact_digest"]
+            || !(e["artifact_match"] == 1 || e["artifact_match"] == true)
+            || e["environment_id"] != verdict["environment_id"].as_str()?
+            || e["contract_id"] != verdict["contract_id"].as_u64()?
+            || e["tenant_id"] != verdict["tenant_id"].as_str()?
+            || e["attempt_id"] != verdict["attempt_id"].as_str()?
+            || !matches!(
+                e["collection_status"].as_str(),
+                Some("complete" | "partial")
+            )
+        {
+            return None;
+        }
+        let observed = &e["observation"];
+        if supported
+            && (e["collection_status"] != "complete"
+                || observed["result"] != "pass"
+                || observed["exit_code"].as_i64() != Some(0))
+        {
+            return None;
+        }
+        if observed["result"] == "fail"
+            && (failure.is_none() || e["collection_status"] == "complete")
+        {
+            failure = Some(e);
+        }
+    }
+    if supported {
+        Some(CheckedResult::Supported)
+    } else {
+        failure.map(CheckedResult::Contradicted)
+    }
+}
+
 fn scope_output(
     record: &mut Record,
     output: Option<Captured>,
@@ -247,7 +532,7 @@ fn scope_output(
     if !verdict_hash_matches(&record.output_tail, Some(scope)) {
         let source = stderr
             .lines()
-            .find(|l| l.starts_with("oss-verdict: contract source: "))
+            .find(|l| verdict_contract_source(l).is_some())
             .context("Missing scope hash")?;
         record.output_tail = diagnostic_tail(&format!("{}\n{source}", record.output_tail));
     }
@@ -301,7 +586,8 @@ async fn judge(
             previous["workingDirectory"] == record.environment["workingDirectory"],
             "The task targets a different checkout"
         );
-        let bytes = snapshot(root, status, previous)?;
+        let bytes = snapshot(root, status, previous)
+            .map_err(|error| recovery(status, &error.to_string()))?;
         record.environment["verdictStoreSha256"] = previous["verdictStoreSha256"].clone();
         std::fs::write(&database, bytes)?;
     }
@@ -333,6 +619,7 @@ async fn judge(
     if !freeze {
         cmd.args(["--format", "json", "--no-reuse"]);
     }
+    let comparison = (!freeze).then(|| behavior::prepare(&mut cmd)).flatten();
     let output = capture(&mut cmd, TIMEOUT, Purpose::Verdict).await?;
     let stdout = scope_output(record, output, scope)?;
     if freeze {
@@ -347,6 +634,7 @@ async fn judge(
         );
         let bytes = std::fs::read(&database)?;
         record.environment["verdictStoreSha256"] = json!(format!("{:x}", Sha256::digest(&bytes)));
+        record.environment["verdictStoreBytes"] = json!(bytes.len());
         std::fs::create_dir_all(root)?;
         let mut staged = tempfile::NamedTempFile::new_in(root)?;
         std::io::Write::write_all(&mut staged, &bytes)?;
@@ -358,7 +646,12 @@ async fn judge(
             .await
             .context("Missing task evidence")?;
         confirm_evidence(&verdict, &reports)?;
-        let payload = json!({"verdicts":[verdict],"reports":reports});
+        ensure!(
+            checked_results(&verdict, &reports[0]).is_some(),
+            "The check results do not match the cited evidence."
+        );
+        let mut payload = json!({"verdicts":[verdict],"reports":reports});
+        behavior::attach(comparison, &mut payload);
         ensure!(
             payload.to_string().len() <= 900_000,
             "Task evidence exceeds the recording limit"
@@ -390,6 +683,187 @@ async fn checkpoint(database: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PIN: &str = "dcd1d82cc95bb6108c2a3db4f64b79575511e4cdbbdc292e3f72d3e507de4b45";
+
+    fn sandbox_with_store(root: &Path, store: &[u8]) {
+        let app = root.join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        for args in [vec!["init", "-q", "-b", "main"], vec!["add", "-A"]] {
+            crate::code_checkpoint::git(&app, &args).unwrap();
+        }
+        std::fs::write(app.join("a.txt"), "a").unwrap();
+        crate::code_checkpoint::git(&app, &["add", "-A"]).unwrap();
+        crate::code_checkpoint::git(
+            &app,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-qm",
+                "a",
+            ],
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join(".coding")).unwrap();
+        std::fs::write(root.join(format!(".coding/scope-{PIN}.db")), store).unwrap();
+    }
+
+    fn placed(archive: &crate::code_checkpoint::Archive, dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("part-0000"), &archive.bytes).unwrap();
+        std::fs::write(
+            dir.join("checkpoint.json"),
+            json!({"id":"c1","digest":archive.digest,"parts":1}).to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn scope_store_recovery() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (first, second) = (temp.path().join("one"), temp.path().join("two"));
+        let name = format!("scope-{PIN}.db");
+        let body = b"frozen verdict store";
+        let digest = format!("{:x}", Sha256::digest(body));
+        sandbox_with_store(&first, body);
+        crate::code_checkpoint::remember_scope(&first.join(".coding"), &name, &digest)?;
+
+        let archive = crate::code_checkpoint::capture(&first)?.context("No checkpoint")?;
+        let boot = temp.path().join("placed");
+        placed(&archive, &boot);
+        std::fs::create_dir_all(&second)?;
+        let report = crate::code_checkpoint::restore(&boot, &second);
+        assert_eq!(report["scopeStores"][0], name);
+        let status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
+        let saved = json!({"environment":{"verdictStoreSha256":digest}});
+        let root = second.join(".coding");
+        assert_eq!(snapshot(&root, &status, &saved["environment"])?, body);
+        let next =
+            crate::code_checkpoint::capture(&second)?.context("No checkpoint after restore")?;
+        let next_boot = temp.path().join("next-boot");
+        placed(&next, &next_boot);
+        let third = temp.path().join("three");
+        std::fs::create_dir(&third)?;
+        let report = crate::code_checkpoint::restore(&next_boot, &third);
+        assert_eq!(report["scopeStores"][0], name);
+
+        std::fs::write(root.join(&name), "changed")?;
+        let report = crate::code_checkpoint::restore(&boot, &second);
+        assert_eq!(report["status"], "partial");
+        assert_eq!(report["scopeStore"]["name"], name);
+        assert_eq!(std::fs::read(root.join(&name))?, b"changed");
+        assert!(snapshot(&root, &status, &saved["environment"]).is_err());
+        reuse_freeze_with(&root, &status, &saved, |root, name, digest| {
+            crate::code_checkpoint::repair_scope_from(&boot, root, name, digest)
+        })?;
+        assert_eq!(snapshot(&root, &status, &saved["environment"])?, body);
+        Ok(())
+    }
+
+    #[test]
+    fn scope_store_receipt_mismatch() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let (first, second) = (temp.path().join("one"), temp.path().join("two"));
+        let name = format!("scope-{PIN}.db");
+        let changed = b"other verdict store";
+        sandbox_with_store(&first, changed);
+        crate::code_checkpoint::remember_scope(
+            &first.join(".coding"),
+            &name,
+            &format!("{:x}", Sha256::digest(changed)),
+        )?;
+
+        let archive = crate::code_checkpoint::capture(&first)?.context("No checkpoint")?;
+        let boot = temp.path().join("placed");
+        placed(&archive, &boot);
+        std::fs::create_dir_all(&second)?;
+        let report = crate::code_checkpoint::restore(&boot, &second);
+        assert_eq!(report["scopeStores"][0], name);
+        let status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
+        let original = format!("{:x}", Sha256::digest(b"original"));
+        let saved = json!({"environment":{"verdictStoreSha256":original}});
+        let root = second.join(".coding");
+        assert!(snapshot(&root, &status, &saved["environment"]).is_err());
+        assert!(
+            reuse_freeze_with(&root, &status, &saved, |root, name, digest| {
+                crate::code_checkpoint::repair_scope_from(&boot, root, name, digest)
+            })
+            .is_err()
+        );
+        assert_eq!(std::fs::read(root.join(name))?, changed);
+        Ok(())
+    }
+
+    #[test]
+    fn large_scope_store_validates_in_place() -> anyhow::Result<()> {
+        let sandbox = tempfile::tempdir()?;
+        let replacement = tempfile::tempdir()?;
+        let boot = tempfile::tempdir()?;
+        let body = vec![42; crate::code_checkpoint::MAX_SCOPE_STORE_BYTES + 1];
+        let name = format!("scope-{PIN}.db");
+        let digest = format!("{:x}", Sha256::digest(&body));
+        let status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
+        let saved =
+            json!({"environment":{"verdictStoreSha256":digest,"verdictStoreBytes":body.len()}});
+        sandbox_with_store(sandbox.path(), &body);
+        let root = sandbox.path().join(".coding");
+        reuse_freeze_with(&root, &status, &saved, |_, _, _| {
+            panic!("live store should validate")
+        })?;
+        assert_eq!(snapshot(&root, &status, &saved["environment"])?, body);
+
+        let archive = crate::code_checkpoint::capture(sandbox.path())?.context("No checkpoint")?;
+        placed(&archive, boot.path());
+        let report = crate::code_checkpoint::restore(boot.path(), replacement.path());
+        assert_eq!(report["status"], "restored");
+        assert!(report["scopeStore"].is_null());
+        let root = replacement.path().join(".coding");
+        assert!(!root.join(name).exists());
+        let error = snapshot(&root, &status, &saved["environment"]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("too large to carry to this sandbox")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn scope_store_refusal_names_the_cause_and_next_step() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut status = json!({"scopeBinding":{"scope":{"contentSha256":PIN}}});
+        let digest = format!("{:x}", Sha256::digest(b"frozen verdict store"));
+        let saved = json!({"environment":{"verdictStoreSha256":digest}});
+        let missing = reuse_freeze_with(temp.path(), &status, &saved, |_, _, _| {
+            bail!("No saved copy")
+        })
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            missing,
+            "The saved scope checks are missing. Couldn’t restore the saved checks."
+        );
+        assert_eq!(
+            recovery(&status, &missing).to_string(),
+            format!("{missing} Start a new thread to try again.")
+        );
+
+        status["codingAttempts"] = json!([{}]);
+        std::fs::write(temp.path().join(format!("scope-{PIN}.db")), "other")?;
+        let changed = snapshot(temp.path(), &status, &saved["environment"]).unwrap_err();
+        assert_eq!(
+            recovery(&status, &changed.to_string()).to_string(),
+            concat!(
+                "The saved scope checks don’t match the original freeze. ",
+                "If there’s a change in Artifacts on this thread, reject it. ",
+                "Start a new thread to try again."
+            )
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn checkpoint_preserves_committed_wal_pages_in_the_snapshot() -> anyhow::Result<()> {
@@ -583,6 +1057,9 @@ check = "total"
         let scope = format!("{:x}", Sha256::digest(body.as_bytes()));
         let mut status = bound();
         status["scopeBinding"]["scope"]["contentSha256"] = json!(scope);
+        status["scopeBinding"]["verdictContract"]["obligations"] = json!([{
+            "id":"sum","claim":"The sum is 20.","falsifier":"The sum differs or the command fails."
+        }]);
         let commit = |value: &str| {
             use std::os::unix::fs::PermissionsExt;
             let cart = dir.join("cart");
@@ -665,6 +1142,7 @@ check="fail"
                 .await
                 .is_err()
         );
+        let mut records = Vec::new();
         for (total, accepted) in [("0", false), ("20", true)] {
             if accepted {
                 commit(total);
@@ -677,6 +1155,21 @@ check="fail"
                 result.environment["verdictStoreSha256"],
                 frozen.environment["verdictStoreSha256"]
             );
+            verify_replay(&result)?;
+            verify_freeze(&result, &status["validationRuns"][0])?;
+            let mut wrong_freeze = status["validationRuns"][0].clone();
+            wrong_freeze["environment"]["verdictStoreSha256"] = json!("0".repeat(64));
+            assert!(verify_freeze(&result, &wrong_freeze).is_err());
+            let mut record = serde_json::to_value(&result)?;
+            assert!(current(&dir, &record));
+            let extra = dir.join("untracked");
+            std::fs::write(&extra, "changed")?;
+            assert!(!current(&dir, &record));
+            std::fs::remove_file(extra)?;
+            assert!(current(&dir, &record));
+            record["passed"] = json!(result.passed());
+            record["operationId"] = json!(format!("verify:scope:{}", records.len() + 1));
+            records.push(record);
             let payload = result.verdict_payload.unwrap();
             assert_eq!(payload["verdicts"].as_array().unwrap().len(), 1);
             assert_eq!(payload["reports"].as_array().unwrap().len(), 1);
@@ -685,6 +1178,7 @@ check="fail"
                 if accepted { "accept" } else { "reject" }
             );
         }
+        crate::delivery_run::tests::replay_task_repair(status.clone(), records).await?;
         std::fs::write(&file, format!("{body}\nEdited."))?;
         assert!(
             judge(root, &dir, root, &[], &status, &mut make("run"))

@@ -72,12 +72,38 @@ pub(super) fn platform_response(
         ["v1", "telemetry", "traces", _] => "spans",
         _ => return Err(AppError::Forbidden),
     };
+    let continuation_present = data["next_cursor"]
+        .as_str()
+        .is_some_and(|cursor| !cursor.is_empty());
     if let Some(rows) = data[key].as_array_mut() {
         let rows_returned = rows.len();
-        rows.retain(named);
+        let mut rows_missing_attribution = 0;
+        let mut rows_wrong_attribution = 0;
+        let mut rows_bad_scope = 0;
+        rows.retain(|row| {
+            if named(row) {
+                return true;
+            }
+            match row["attributed_project_id"].as_str() {
+                None | Some("") => rows_missing_attribution += 1,
+                Some(project) if project != studio => rows_wrong_attribution += 1,
+                Some(_) => rows_bad_scope += 1,
+            }
+            false
+        });
         let rows_kept = rows.len();
+        if rows_returned != rows_kept {
+            tracing::warn!(
+                rows_returned,
+                rows_kept,
+                rows_missing_attribution,
+                rows_wrong_attribution,
+                rows_bad_scope,
+                continuation_present,
+                "Studio filtered out platform trace rows"
+            );
+        }
         if rows_returned > 0 && rows_kept == 0 {
-            tracing::warn!(rows_returned, rows_kept, "Signals returned only out-of-scope rows");
             if let Some(page) = data.as_object_mut() {
                 page.remove("next_cursor");
             }
@@ -191,7 +217,10 @@ pub(super) fn response(
                 .as_array()
                 .is_some_and(|items| items.iter().any(|event| !owned(event, tenant, project)))
             {
-                return Err(AppError::NotFound);
+                // Only a missing saved event may trigger hand-off recovery.
+                return Err(AppError::Unavailable(
+                    "Signals returned events outside the requested project.".into(),
+                ));
             }
         }
         ["v1", "telemetry", "traces" | "errors" | "metrics"] => keep(&mut data, "items", telemetry),
@@ -336,6 +365,65 @@ mod tests {
             ));
         }
         assert!(query(&[("scope", "")], true).is_err());
+    }
+
+    #[test]
+    fn platform_trace_warning_counts_each_drop_once() {
+        use std::io::{self, Write};
+        use std::sync::{Arc, Mutex};
+
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&output);
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_writer(move || Log(Arc::clone(&captured)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let segments = &["v1", "telemetry", "traces"];
+            for (row, counts) in [
+                (json!({"scope":"unexpected"}), [1, 0, 0]),
+                (
+                    json!({"scope":"system","attributed_project_id":""}),
+                    [1, 0, 0],
+                ),
+                (
+                    json!({"scope":"unexpected","attributed_project_id":"other"}),
+                    [0, 1, 0],
+                ),
+                (
+                    json!({"scope":"unexpected","attributed_project_id":"p"}),
+                    [0, 0, 1],
+                ),
+            ] {
+                output.lock().unwrap().clear();
+                let page = json!({"items":[row],"next_cursor":"private-marker"});
+                let shown = platform_response(page, segments, "p").unwrap();
+                assert_eq!(shown, json!({"items":[]}));
+                let log = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+                let [missing, wrong, scope] = counts;
+                let fields = format!(
+                    "rows_returned=1 rows_kept=0 rows_missing_attribution={missing} rows_wrong_attribution={wrong} rows_bad_scope={scope} continuation_present=true"
+                );
+                assert!(
+                    log.contains(&format!("Studio filtered out platform trace rows {fields}")),
+                    "{log}"
+                );
+                assert!(!log.contains("private-marker"));
+                eprint!("{log}");
+            }
+        });
     }
 
     #[test]

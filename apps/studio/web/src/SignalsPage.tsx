@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { useAuth } from "./auth/AuthBoundary";
 import { ListPanel } from "./components/ListPanel";
@@ -116,6 +116,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const suggesting = useRef(false);
   const suggestButton = useRef<HTMLButtonElement>(null);
   const focusSuggestions = useRef(false);
+  const continuedError = useRef<{ id: string; button: HTMLElement } | null>(null);
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
   const canOpenSuggestions = configured || maintenance;
   const sourceList = useSignalRead<SignalSources>(configured ? `${base}/sources` : null);
@@ -126,16 +127,24 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const hours = Number(range);
   const selectedWindow: SignalWindow = { ...detailTimes, scope, environment };
   const listQuery = { scope, environment, service: serviceQuery.trim(), q: query.trim() };
-  const showAll = () => true;
+  const hasRows = (items: unknown[]) => items.length > 0;
   const traces = useSignalPages<TraceSummary>(configured && view === "traces" && !filtering
-    ? signalQuery(`${base}/traces`, { ...listQuery, status: statuses.traces, min_duration_ms: duration }) : null, "items", hours, showAll);
+    ? signalQuery(`${base}/traces`, { ...listQuery, status: statuses.traces, min_duration_ms: duration }) : null, "items", hours, hasRows);
   const metrics = useSignalPages<MetricDescriptor>(configured && view === "metrics" && !filtering
-    ? signalQuery(`${base}/metrics`, listQuery) : null, "items", hours, showAll);
+    ? signalQuery(`${base}/metrics`, listQuery) : null, "items", hours, hasRows);
   const errorSearch = query.trim().toLocaleLowerCase();
   const matchesError = (item: SignalError) => !errorSearch || [item.message, item.component, item.error_code, item.operation]
     .join(" ").toLocaleLowerCase().includes(errorSearch);
-  const errors = useSignalPages<SignalError>(configured && view === "errors" && !filtering
-    ? signalQuery(`${base}/errors`, { scope, environment, service: serviceQuery.trim() }) : null, "items", hours, matchesError);
+
+  const errorId = view === "errors" && !suggestions ? route.signal : "";
+  const isSelectedError = (item: SignalError) => item.event_id === errorId;
+  const resolvingErrorIn = (items: SignalError[]) => !!errorId && !items.some(isSelectedError);
+  const errorUrl = configured && view === "errors" && !filtering
+    ? signalQuery(`${base}/errors`, { scope, environment, service: serviceQuery.trim() }) : null;
+  const errors = useSignalPages<SignalError>(
+    errorUrl, "items", hours,
+    items => !resolvingErrorIn(items) && items.some(matchesError), resolvingErrorIn,
+  );
   const visibleErrors = errors.items.filter(matchesError);
   const incidents = useSignalRead<{ items: SignalRecord[] }>(configured && view === "incidents" ? `${base}?view=incidents` : null, 10000);
   const incidentItems = incidents.data?.items ?? [];
@@ -155,6 +164,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   useEffect(() => {
     setSuggestions(false);
     setInvestigationUncertain("");
+    continuedError.current = null;
   }, [route.view, route.signal]);
 
   const navigate = (nextView: SignalView, signal = "", context = {}) => {
@@ -207,7 +217,27 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
     : null;
   const windowForDetail: SignalWindow = route.start && route.end
     ? { start: route.start, end: route.end, scope: route.scope, environment: route.environment } : selectedWindow;
-  const selectedError = view === "errors" ? errors.items.find(item => item.event_id === route.signal) : undefined;
+  const selectedError = errorId ? errors.items.find(isSelectedError) : undefined;
+  const resolvingError = !!errorId && !selectedError;
+  const continuingError = continuedError.current?.id === errorId;
+  const showErrorPager = !filtering && !errors.error && (!errors.checkingMore || continuingError);
+
+  function focusAfterContinuation(element: HTMLElement | null) {
+    const pending = continuedError.current;
+    if (!element || !pending || pending.id !== errorId) return;
+    continuedError.current = null;
+    if (document.activeElement === pending.button || document.activeElement === document.body) {
+      element.focus({ preventScroll: true });
+    }
+  }
+
+  function continueError() {
+    const button = document.activeElement;
+    if (button instanceof HTMLElement && button.closest(".signal-more")) {
+      continuedError.current = { id: errorId, button };
+    }
+    return errors.next();
+  }
   const selectedIncident = route.view === "incidents" ? incidentItems.find(item => signalKey(item) === route.signal) : undefined;
   const detailKey = [route.view, route.signal, windowForDetail.start, windowForDetail.end, windowForDetail.scope, windowForDetail.environment].join(":");
   const record = route.signal && (route.view === "issues" || route.view === "incidents" || route.view === "inference");
@@ -217,7 +247,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const empty = unconfigured || (view === "traces" && traces.data && !traceItems.length ? "No matching traces."
     : view === "metrics" && metrics.data && !metrics.items.length ? "No matching metrics."
       : view === "incidents" && incidents.data && !visibleIncidents.length ? "No matching incidents."
-        : view === "errors" && errors.data && !visibleErrors.length ? "No matching errors." : undefined);
+        : view === "errors" && errors.data && !visibleErrors.length ? "No matching platform errors. For app failures, check Traces or Incidents." : undefined);
   const moreWithoutRows = (view === "traces" && traces.hasMore && !traceItems.length)
     || (view === "metrics" && metrics.hasMore && !metrics.items.length)
     || (view === "errors" && errors.hasMore && !visibleErrors.length);
@@ -262,7 +292,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
             {view === "incidents" && visibleIncidents.length > 0 && <SignalList items={visibleIncidents} view="incidents" selected={route.signal} onOpen={id => navigate("incidents", id)} />}
             {view === "traces" && !checkingMore && <SignalMore {...traces} />}
             {view === "metrics" && !checkingMore && <SignalMore {...metrics} />}
-            {view === "errors" && !checkingMore && <SignalMore {...errors} />}
+            {view === "errors" && !resolvingError && !checkingMore && <SignalMore {...errors} />}
           </SignalResults>}
       </ListPanel>
     </Panel>
@@ -281,11 +311,17 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
               durationSeconds: 0, enabled: true });
             navigate("alerts");
           }} />
-          : configured && selectedError ? <SignalErrorDetail item={selectedError} project={project} onClose={close}
+          : configured && selectedError ? <SignalErrorDetail item={selectedError} project={project} onClose={close} detailRef={focusAfterContinuation}
             onCreateAlert={input => { setAlertDraft(input); navigate("alerts"); }} />
-          : configured && view === "errors" && route.signal ? <UnavailableDetail close={close}
-            loading={errors.loading || errors.checkingMore || filtering} message={errors.error || undefined} retry={errors.refresh}
-            empty={errors.data ? "Error not in these results." : undefined} showList={stacked} />
+          : configured && resolvingError ? <UnavailableDetail close={close}
+            loading={errors.loading || (errors.checkingMore && !continuingError) || filtering}
+            message={errors.error} retry={errors.refresh}
+            empty={errors.data && !errors.hasMore ? "Error not in these results." : undefined}
+            showList={stacked} closeRef={!errors.hasMore && !errors.loading ? focusAfterContinuation : undefined}>
+            {showErrorPager &&
+              <SignalMore {...errors} loadingMore={errors.loadingMore || errors.checkingMore}
+                next={continueError} inlineError />}
+          </UnavailableDetail>
           : configured && metric ? <SignalMetricDetail key={detailKey} base={base} metric={metric} window={windowForDetail} hours={fixedWindow ? undefined : hours}
             service={route.service ?? serviceQuery.trim()} initialFilters={route} onClose={close} onInvestigate={input => void investigate(input)} />
             : configured && record ? <RecordDetail key={`${route.view}:${route.signal}`} base={base} project={project} route={route} item={selectedIncident} close={close}
@@ -295,13 +331,13 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   </ReorderablePanels>;
 }
 
-function UnavailableDetail({ message, close, loading = false, retry = () => {}, empty, showList }: {
-  message?: string; close: () => void; loading?: boolean; retry?: () => void; empty?: string; showList?: boolean;
+function UnavailableDetail({ message, close, loading = false, retry = () => {}, empty, showList, children, closeRef }: {
+  message?: string; close: () => void; loading?: boolean; retry?: () => void; empty?: string; showList?: boolean; children?: ReactNode; closeRef?: (element: HTMLButtonElement | null) => void;
 }) {
   return <>
-    <div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close signal" onClick={close}><X size={16} /></Button></div>
+    <div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close signal" onClick={close} ref={closeRef}><X size={16} /></Button></div>
     <SignalResults loading={loading} error={message ?? ""} refresh={retry} empty={empty}
-      emptyAction={showList ? { label: "Show list", onClick: close } : undefined} />
+      emptyAction={showList ? { label: "Show list", onClick: close } : undefined}>{children}</SignalResults>
   </>;
 }
 

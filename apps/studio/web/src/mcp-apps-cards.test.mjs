@@ -486,6 +486,22 @@ test("Verdict keeps the thread’s order and selects a readable source and expli
   assert.equal(status.verdict.label, "In progress");
   assert.deepEqual(status.verdict.rows.map(r => r.label), ["Fixing", "Needs evidence", "Passed"]);
   assert.equal(status.verdict.summary, "1 fix still running.");
+  const initial = structuredClone(sourceChange);
+  const base = 'a'.repeat(40), head = 'b'.repeat(40);
+  Object.assign(sourceChange, {baseSha:base, headSha:head});
+  Object.assign(sourceChange.verdict, {run:{commit:head,current_commit:head,out_of_date:false},
+    behavior:[{subjects:[base,head],compared:2,changed:1,unchanged:1,
+      differences:[{input:"image",before:{label:"Passed"},after:{label:"Current"}}],unresolved:[]}]});
+  assert.match(card().verdict.summary, /1 of 2 examples changed/);
+  Object.assign(sourceChange.verdict.behavior[0], {
+    compared:257, changed:256, differences:Array.from({length:256},(_,i)=>({
+      input:{code:i},before:{value:"accepted"},after:{value:"invalid"}
+    }))
+  });
+  assert.match(card().verdict.summary, /256 of 257 examples changed/);
+  sourceChange.baseSha = "c".repeat(40);
+  assert.equal(card().verdict.summary, status.verdict.summary);
+  data.sourceChange = Object.assign(sourceChange, initial);
   assert.equal(status.verdict.evidence, root);
   assert.equal(changeAct(status), "", "a Verdict action never grants a Git approval");
   const check = card({ obligationId: "offline-export" }).verdict.row;
@@ -525,7 +541,7 @@ test("Verdict uses the selected repository without granting its review step, and
   assert.equal(stale.change, null);
   assert.equal(changeAct(stale), "");
   const blocked = view({ verdict: "failed", next: "needs_you", mode: { setting: "enforce" }, merge: { allowed: false } });
-  assert.equal(blocked.verdict.label, "Needs you");
+  assert.equal(blocked.verdict.label, "Failed");
   assert.match(blocked.verdict.summary, /Merge waits/);
   assert.equal(blocked.verdict.mode, "Verdict is set to enforce.");
   assert.equal(blocked.verdict.retryUrl, "");

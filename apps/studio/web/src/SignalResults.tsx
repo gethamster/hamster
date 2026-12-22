@@ -21,18 +21,23 @@ export function SignalResults({ loading, error, refresh, empty, emptyAction, chi
   </div>;
 }
 
-export function SignalMore({ hasMore, loadingMore, moreError, next }: {
+export function SignalMore({ hasMore, loadingMore, moreError, next, inlineError }: {
   hasMore: boolean;
   loadingMore: boolean;
   moreError: string;
   next: () => Promise<void>;
+  inlineError?: boolean;
 }) {
   if (!hasMore) return null;
-  return <div className="signal-more">
-    <Button size="sm" variant="outline" disabled={loadingMore} onClick={() => void next()}>
-      <BusyLabel busy={loadingMore} busyLabel="Loading…">{moreError ? "Retry" : "Load more"}</BusyLabel>
-    </Button>
-  </div>;
+  return <>
+    {inlineError && moreError && <EmptyList role="alert" message={moreError} />}
+    <div className="signal-more">
+      <Button size="sm" variant="outline" disabled={loadingMore} focusableWhenDisabled={inlineError}
+        onClick={() => void next()}>
+        <BusyLabel busy={loadingMore} busyLabel="Loading…">{moreError ? "Retry" : "Load more"}</BusyLabel>
+      </Button>
+    </div>
+  </>;
 }
 
 export function SignalRowTitle({ title, displayTitle = title, detail, selected, onOpen, mobile }: {

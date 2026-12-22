@@ -90,7 +90,9 @@ fn verdict_trusted(command: &Value, output: &str, pinned: Option<&str>) -> Optio
     let hashes: Vec<&str> = output
         .lines()
         .filter_map(|line| {
-            let line = line.strip_prefix("oss-verdict: contract source: ")?;
+            let line = line
+                .strip_prefix("verdict: contract source: ")
+                .or_else(|| line.strip_prefix("oss-verdict: contract source: "))?;
             let (_, hash) = line.rsplit_once(" sha256:")?;
             Some(hash)
         })
@@ -494,6 +496,20 @@ mod tests {
         let pin = "a".repeat(64);
         let output = format!("oss-verdict: contract source: /tmp/scope.md sha256:{pin}\n");
         assert_eq!(verdict_trusted(&cmd, &output, Some(&pin)), Some(true));
+        let public = format!("verdict: contract source: /tmp/scope.md sha256:{pin}\n");
+        assert_eq!(verdict_trusted(&cmd, &public, Some(&pin)), Some(true));
+        assert_eq!(
+            verdict_trusted(&cmd, &public, Some(&"b".repeat(64))),
+            Some(false)
+        );
+        assert_eq!(
+            verdict_trusted(&cmd, &format!("{output}{public}"), Some(&pin)),
+            Some(false)
+        );
+        assert_eq!(
+            verdict_trusted(&json!(["/tmp/verdict", "run"]), &public, Some(&pin)),
+            None
+        );
         let freeze = json!([
             "/sandbox/.system-agent/bin/oss-verdict",
             "freeze",

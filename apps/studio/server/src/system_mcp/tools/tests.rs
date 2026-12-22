@@ -353,7 +353,7 @@ fn verdict_reads_keep_structured_json_first_and_describe_each_change_once() {
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["text"], result["structuredContent"].to_string());
         let text = blocks[1]["text"].as_str().unwrap();
-        assert!(text.contains("Cart\nNeeds you") && text.contains("Build    Exit 1"));
+        assert!(text.contains("Cart\nFailed") && text.contains("Build    Exit 1"));
         assert!(text.contains("PASSED (1)") && text.contains("report-only"));
     }
 }
@@ -4425,7 +4425,15 @@ fn the_agent_kit_names_only_paths_the_ontology_serves() {
             // A shortened mention (`create threads/<threadId>/participants`) names the path
             // without its query values; a wrong path, verb or query name is still refused.
             let routed = [None, Some("x")].into_iter().any(|body| {
-                match route(*verb, &args(&sample, body)) {
+                let arguments = args(&sample, body);
+                // The server handles the project list before routing within a project.
+                let arguments = match project_scope(*verb, &arguments) {
+                    Ok(Scope::Projects) => return true,
+                    Ok(Scope::Home) => arguments,
+                    Ok(Scope::Project { arguments, .. }) => arguments,
+                    Err(_) => return false,
+                };
+                match route(*verb, &arguments) {
                     Ok(_) => true,
                     Err(refused) => refused["structuredContent"]["error"]["message"]
                         .as_str()

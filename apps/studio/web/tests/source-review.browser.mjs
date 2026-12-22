@@ -16,6 +16,17 @@ const painted = () => page.evaluate(() => new Promise(r => requestAnimationFrame
 const submitted = [], approvals = [], imports = [], rejections = [], refreshes = [];
 const imported = {repositoryId:'repo-1',baseSha:'a'.repeat(40),commitSha:'b'.repeat(40),treeSha:'c'.repeat(40),diff:'Pinned dependency change'};
 const available = {id:'thread:thread-1',provider:'our_git',title:'Fix login',repositoryId:'repo-1',repository:'fixture/repo',branch:'threads/thread-1',baseBranch:'main',headSha:'d'.repeat(40),baseSha:'a'.repeat(40),threadId:'thread-1',author:'Andrew',state:'available',blockers:[],canReview:true,canApprove:false,checks:[{name:'Verdict',state:'failed',reportOnly:true,output:'unique failing log tail',verdictId:7,evidenceLinks:['/api/raw#/checks/0/evidence/0'],evidence:[{id:12,observation:{result:'failed',output_tail:'unique failing log tail'}}]},{name:'Latency',requirementId:'requirement-latency',state:'passed',reportOnly:true,verdictId:8,verdictSource:'chief_request',verdictRevision:'4d1c950c-05aa-441a-a2e7-401ef43b2579',verdictFreeze:'scope-freeze:'+'e'.repeat(64),verdictScope:'e'.repeat(64),contractHash:'sha256:'+'f'.repeat(64),evidence:[{id:13,observation:{result:'pass',measurement:{baseline_ms:100,candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}},{id:15,observation:{result:'pass',measurement:{candidate_ms:80,threshold_ratio:0.9,samples:20,provenance:'synthetic'}}}]},{name:'Controls',state:'pending',reportOnly:true,verdictId:9,evidence:[{id:14,observation:{result:'skip',reason_code:'evidence_unavailable',note:'The check could not obtain required evidence.'}}]}],files:[{path:'src/login.ts',status:'modified',additions:1,deletions:1,patch:'@@ -1 +1 @@\n-old login\n+fixed login'}]};
+available.checks[1].limitations = 'This check uses synthetic requests only.';
+available.checks[1].falsifier = 'Latency did not decrease by at least 10%.';
+available.verdict = {
+  actions:['revise_contract'],
+  run:{commit:available.headSha,current_commit:available.headSha,out_of_date:false},
+  behavior:[{subjects:[available.baseSha, available.headSha],compared:4,changed:2,unchanged:2,
+    proposals:[{example_index:0,question:'Which result should this input produce?'}],
+    differences:[{input:{screenshot:'unbound'},before:{label:'Passed'},after:{label:'Unbound'}},
+      {input:{screenshot:'numeric'},before:{label:1},after:{label:'1'}}],
+    unresolved:[{input:{screenshot:'previous'},reason:'only_before'}]}],
+};
 let change = {...available, id:'submission:stale', state:'pending', headSha:'c'.repeat(40), canReview:false,
   latestChangeId:available.id, blockers:['Source changed since this review was submitted. Review the new revision.']};
 const heldPatch = '@@ -1 +1 @@\n-Native default pronoun\n+Native default pronoun: they';
@@ -77,7 +88,12 @@ try {
   assert.equal(await page.getByRole('button',{name:'Submit for review',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Review imported revision',exact:true}).count(),0);
   await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
-  await page.getByRole('button',{name:/Fix login/}).click();
+  const firstChange = page.getByRole('button',{name:/Fix login/});
+  await firstChange.waitFor();
+  const changes = page.getByRole('table',{name:'Changes',exact:true});
+  await changes.getByText('Awaiting approval',{exact:true}).first().waitFor();
+  assert.match(await firstChange.getAttribute('aria-description'),/Out of date/);
+  await firstChange.click();
   await page.getByRole('button',{name:'Diff',exact:true}).click();
  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
   if(process.argv.includes('--narrow')) await page.setViewportSize({width:390,height:844});
@@ -90,17 +106,62 @@ try {
   const panel = page.getByRole('region',{name:'Change review',exact:true});
   await panel.getByText('Verdict: Failed', {exact:true}).waitFor();
   assert.doesNotMatch(await panel.innerText(), /unique failing log tail|100 ms baseline/);
+  await panel.getByText('2 of 4 examples changed · 1 unresolved', { exact:true }).waitFor();
   if (process.env.VERDICT_OVERVIEW) await page.screenshot({path:process.env.VERDICT_OVERVIEW,animations:'disabled'});
   await panel.getByRole('button',{name:'View evidence'}).click();
   await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
+  const comparison = panel.getByRole('region',{name:'Observed behavior'});
+  await comparison.getByRole('cell',{name:'Unbound',exact:true}).waitFor();
+  await comparison.getByRole('cell',{name:'Passed',exact:true}).waitFor();
+  await comparison.getByRole('cell',{name:'1',exact:true}).waitFor();
+  await comparison.getByRole('cell',{name:'"1"',exact:true}).waitFor();
+  await comparison.getByText(/No new result/).waitFor();
+  assert.ok(await comparison.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  const requests = [];
+  await page.route('**/threads/thread-1/commands', route => {
+    requests.push(route.request().postDataJSON());
+    return reply(route, {});
+  });
+  const draft = comparison.getByLabel('What should happen?');
+  const choose = name=>comparison.getByRole('button',{name,exact:true}).click();
+  const discard = ()=>choose('Discard draft');
+  const send = comparison.getByRole('button',{name:'Send to Chief',exact:true});
+  await choose('Unbound');
+  assert.match(await draft.inputValue(), /Unbound/);
+  assert.doesNotMatch(await draft.inputValue(), /[{}]|Required fields/);
+  await discard();
+  await choose('Passed');
+  assert.match(await draft.inputValue(), /Passed/);
+  await discard();
+  assert.equal(requests.length,0);
+  await choose('Other…');
+  assert.equal(await draft.inputValue(),'');
+  assert.ok(await send.isDisabled());
+  await draft.fill('Show that the revision is unknown.');
+  assert.ok(await send.isEnabled());
+  await discard();
+  await choose('Unbound');
+  assert.equal(requests.length,0);
+  await send.click();
+  await panel.getByText('Sent to Chief for review.').waitFor();
+  assert.equal(requests.length,1);
+  assert.ok(requests[0].payload.text.includes('"label":"Unbound"'));
+  assert.ok(requests[0].payload.text.includes(available.headSha));
+  assert.ok(requests[0].payload.text.includes(available.baseSha));
+  assert.equal(approvals.length,0);
+  requests.length=0;
+  if (process.env.VERDICT_COMPARISON) await comparison.screenshot({path:process.env.VERDICT_COMPARISON,animations:'disabled'});
   await panel.getByRole('button',{name:'Show all 3'}).click();
   await panel.getByRole('button',{name:/Failed.*Verdict/}).click();
   await panel.getByRole('button',{name:/Insufficient evidence.*Controls/}).click();
   await panel.getByRole('button',{name:/Passed.*Latency/}).click();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),0);
+  await panel.getByText('Limits · This check uses synthetic requests only.',{exact:true}).waitFor();
   const openEvidence = panel.getByRole('button',{name:'Open evidence',exact:true});
   assert.equal(await openEvidence.count(),3);
   for(let i=0;i<3;i++) await openEvidence.first().click();
+  await panel.getByText('Limits · This check uses synthetic requests only.',{exact:true}).waitFor();
+  await panel.getByText('Failure condition · Latency did not decrease by at least 10%.',{exact:true}).waitFor();
   assert.equal(await page.getByText('unique failing log tail',{exact:true}).count(),1);
   await page.getByText('Latency: 100 ms baseline → 80 ms candidate · 20% lower · Required at least 10% lower (ratio ≤ 0.9) · 20 samples · synthetic', {exact:true}).waitFor();
   await panel.getByText('The check could not obtain required evidence.', {exact:true}).waitFor();
@@ -194,11 +255,6 @@ try {
   assert.deepEqual(imports[0],imports[1],'uncertain import approval retains the reviewed tuple');
   assert.deepEqual({...imports[0],operationId:undefined},{operationId:undefined,repositoryId:imported.repositoryId,baseSha:imported.baseSha,commitSha:imported.commitSha,treeSha:imported.treeSha});
   // Requesting evidence uses the pinned head and never calls a review or merge endpoint.
-  const requests = [];
-  await page.route('**/threads/thread-1/commands', route => {
-    requests.push(route.request().postDataJSON());
-    return reply(route, {});
-  });
   const approvalCount = approvals.length;
   change = {...available, id:'submission:unknown', state:'pending', canReview:false, verdict:{actions:['try_again']}, checks:available.checks.slice(1)};
   await page.goto(`${base}tests/managed-releases.html?evidence#releases?project=project-1&change=submission%3Aunknown`);
@@ -225,10 +281,14 @@ try {
   await panel.getByRole('button',{name:'View evidence'}).click();
   await panel.getByText('The accepted Verdict conflicts with a failed requirement.',{exact:true}).waitFor();
   assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
-  assert.doesNotMatch(await panel.innerText(),/run verdict again/i);
-  change = {...change, checks:[{...judged, mandatory:true, decision:'reject'}], verdict:{verdict:'failed', actions:[]}};
+  await panel.getByRole('region',{name:'Verdict contract'}).getByText('Ask Chief to investigate the check before you rely on this result.').waitFor();
+  assert.doesNotMatch(await panel.innerText(),/run verdict again|No rerun needed/i);
+  change = {...change, checks:[{...judged, mandatory:true, decision:'reject'}], verdict:{verdict:'failed', next:'needs_you', actions:[]}};
   await page.goto(`${base}tests/managed-releases.html?evidence&case=mandatory#releases?project=project-1&change=submission%3Aunknown`);
   await panel.getByText('Verdict: Failed',{exact:true}).waitFor();
+  await panel.getByText('Checks failed',{exact:true}).first().waitFor();
+  assert.doesNotMatch(await panel.innerText(),/Needs you|needs your call/);
+  assert.match(await panel.innerText(),/Verdict checks do not block a merge\./);
   // Duplicate display names resolve through the scoped requirement id.
   const duplicate = id => ({...pinnedForDuplicate, name:'documented', displayName:'Documented', requirementId:`requirement-${id}`, explanation:`Claim ${id}`});
   const pinnedForDuplicate = {...available.checks[1], evidence:[]};
@@ -253,6 +313,34 @@ try {
   requests.length = 0;
   // Links from chat focus the cited obligation. They may prepare a request, never send it.
   const evidenceLink = query => `${base}tests/managed-releases.html?tab=evidence&${query}#releases?project=project-1&change=submission%3Aunknown`;
+  // A table proves a rule for the current judgment. Keep its assumptions
+  // and executable counterexample attached to the exact cited observation.
+  const permission = {
+    name:'access',displayName:'Never select a team without permission.',state:'failed',
+    reportOnly:true,mandatory:true,verdictId:8,contractHash:'pin',requirementId:'access-rule',
+    checkedAt:'2026-12-19T14:00:00Z',obligationState:'contradicted',decision:'reject',
+    modelProofEvidenceId:2,evidenceIds:[2],evidence:[{id:2,collection_status:'complete',artifact_match:true,
+      observation:{exit_code:1,result:'fail',model_proof:{scope:'model',method:'decision-table-v1',
+        rule:'access',decision:{id:'permissions',revision:'1'},result:'counterexample',cases:2,
+        model_digest:'sha256:'+'f'.repeat(64),assumptions:'First match wins.',limits:'Table only.',
+        counterexample:{input:{teamAllowed:false},expected:{requires:{teamAllowed:true}},actual:{account:'team'}}}}}]
+  };
+  const originalChange = change;
+  change = {...change,headSha:'candidate',checks:[permission],verdict:{verdict:'failed',actions:[],
+    run:{commit:'candidate',current_commit:'candidate',out_of_date:false}}};
+  await page.goto(evidenceLink('counterexample'));
+  await panel.getByText('Actual · account = "team"').waitFor();
+  await panel.getByText('Required input · team allowed = true').waitFor();
+  await panel.getByRole('button',{name:'Open evidence',exact:true}).click();
+  await panel.getByText(/First match wins/).waitFor();
+  await panel.getByText(/Table only/).waitFor();
+  await panel.getByText('Model details',{exact:true}).click();
+  await panel.getByText(/decision-table-v1/).waitFor();
+  change = {...change,checks:[{...permission,modelProofEvidenceId:9}]};
+  await page.goto(evidenceLink('uncited'));
+  await panel.getByText(permission.displayName).waitFor();
+  assert.doesNotMatch(await panel.innerText(),/Counterexample|Model verified|Actual ·/);
+  change = originalChange;
   const pinned = { ...available.checks[1], source:{ kind:'decision', id:'c9f32e13-c2fd-4113-986e-2c4bb3d8be73', title:'Response time budget', revision:available.checks[1].verdictRevision } };
   change = {...change, checks:[pinned], verdict:undefined, canApprove:true};
   await page.goto(evidenceLink('obligation=requirement-latency&action=request_evidence'));
@@ -307,6 +395,192 @@ try {
   await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
   assert.equal(await panel.getByRole('link',{name:'follow-up thread'}).count(),0);
   assert.equal(await panel.getByText('Merged with failures',{exact:true}).count(),0);
+  // The code change passes. Rejected sample inputs stay separate from that decision.
+  const differences = Array.from({length:255},(_,i)=>({
+    input:{process:'Failed (exit '+(i+1)+')'},before:{result:'Passed'},after:{result:'Invalid report'}
+  }));
+  differences.unshift({...differences[0],input:{process:'Exit code missing'}});
+  change={...available,id:'submission:unknown',state:'pending',checks:[pinned],verdict:{...available.verdict,
+    verdict:'passed',obligations:[{status:'passed'}],behavior:[{subjects:[available.baseSha,available.headSha],compared:257,changed:256,
+    unchanged:1,unresolved:[],differences,proposals:differences.map((_,example_index)=>({example_index}))}]}};
+  const sentBefore= requests.length;
+  await page.goto(evidenceLink('rule-test'));
+  await panel.getByText('1 of 1 passed',{exact:true}).waitFor();
+  await panel.getByRole('region',{name:'Verdict contract'}).getByText('No rerun needed.',{exact:true}).waitFor();
+  assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
+  await comparison.getByRole('heading',{name:'Behavior to review',exact:true}).waitFor();
+  await comparison.getByRole('columnheader',{name:'New response'}).waitFor();
+  await comparison.getByRole('cell',{name:'Invalid report',exact:true}).waitFor();
+  await comparison.getByText('Failed (exit 1–255)',{exact:true}).waitFor();
+  await panel.getByText('Awaiting approval',{exact:true}).first().waitFor();
+  await panel.getByText('Checks passed',{exact:true}).first().waitFor();
+  await choose('Suggest a requirement');
+  await choose('Invalid report');
+  assert.match(await draft.inputValue(), /Invalid report.*256 examples/);
+  await discard();
+  await choose('View 256 examples');
+  const lookup = comparison.getByRole('searchbox');
+  const reviewExample = name=>comparison.getByRole('button',{name:'Review '+name,exact:true});
+  assert.equal(await comparison.getByRole('button',{name:/^Review /}).count(),6);
+  await reviewExample('Failed (exit 2)').waitFor();
+  await lookup.fill('exit 42)');
+  await reviewExample('Failed (exit 42)').click();
+  await choose('Passed');
+  assert.match(await draft.inputValue(), /Failed .exit 42/);
+  assert.doesNotMatch(await draft.inputValue(), /1–255/);
+  await discard();
+  await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Review Failed (exit 42)');
+  assert.equal(await lookup.inputValue(),'exit 42)');
+  assert.equal(requests.length,sentBefore);
+
+  // The list refreshes while the review stays on its original revision pair.
+  await reviewExample('Failed (exit 42)').click();
+  await choose('Passed');
+  await send.waitFor();
+  change = {...change,baseSha:'f'.repeat(40)};
+  await panel.getByRole('button',{name:'Review latest revision',exact:true}).waitFor();
+  assert.equal(await comparison.count(),0,'a base change makes the old comparison and draft unavailable');
+  await panel.getByText('1 of 1 passed',{exact:true}).waitFor();
+  assert.equal(await panel.getByText('No rerun needed.',{exact:true}).count(),0);
+  await panel.getByRole('button',{name:'Overview',exact:true}).click();
+  assert.doesNotMatch(await panel.innerText(),/examples changed|No rerun needed/);
+  assert.equal(requests.length,sentBefore);
+  change = {...change,baseSha:available.baseSha};
+
+  // The passing check says nothing about an empty connection. Choices create only a draft.
+  const connection={input:{connection:''},before:{account:'none'},after:{account:'team'}};
+  const personal = {...pinned, displayName:'A personal connection uses the personal account.'};
+  change = {...change, checks:[personal], verdict:{...change.verdict,behavior:[{
+    subjects:[available.baseSha,available.headSha], compared:7,changed:1,unchanged:6,unresolved:[],
+    differences:[connection],proposals:[{example_index:0}]}]}};
+  await page.goto(evidenceLink('account'));
+  await panel.getByText('A personal connection uses the personal account.').waitFor();
+  await comparison.getByText('Which account should the app use when the connection is empty?').waitFor();
+  await choose('Team account');
+  assert.equal(await draft.inputValue(),'Use the team account when the connection is empty.');
+  await draft.fill('Use the team account only when team access is enabled.');
+  const scope=comparison.getByRole('combobox');
+  await scope.selectOption('team');
+  await comparison.getByRole('checkbox').check();
+  assert.equal(requests.length,sentBefore);
+  const revision='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const decision={id:pinned.source.id,title:'Team fallback',type:'Decision',standing:'accepted',revision, path:'decisions/fallback.md'};
+  let superseded=false;
+  await page.route('**/projects/project-1/knowledge/**',route=>{
+    const url=new URL(route.request().url());
+    if(url.pathname.endsWith('/documents/'+decision.id)){
+      const pin=url.searchParams.get('revision');
+      if(pin) assert.equal(pin,revision);
+      return reply(route,{revision,head:superseded?'newer':revision,document:{...decision,status:'accepted',
+        content:'Use the team account when the connection is an empty string. Keep using the personal account for a personal connection. Never choose an account without authorization.'}});
+    }
+    return reply(route,{revision,documents:[decision,
+      {...decision,id:'pending',title:'Draft fallback',standing:'proposed'}],nextOffset:null,total:2});
+  });
+  await scope.selectOption('decision');
+  assert.ok(await send.isDisabled());
+  await comparison.getByRole('button',{name:'Team fallback',exact:true}).click();
+  assert.equal(await comparison.getByText('Draft fallback').count(),0);
+  assert.ok((await comparison.getByRole('link',{name:'Team fallback'}).getAttribute('href')).includes(revision));
+  const proposal=comparison.getByRole('region',{name:'Draft requirements'});
+  await proposal.getByText('Must always hold',{exact:true}).waitFor();
+  await proposal.getByText(/Possible existing check/).first().waitFor();
+  assert.ok(await send.isEnabled());
+  superseded=true;
+  await send.click();
+  await comparison.getByRole('alert').waitFor();
+  assert.ok(await send.isDisabled());
+  assert.equal(requests.length,sentBefore);
+  superseded=false;
+  await comparison.getByRole('button',{name:'Change decision'}).click();
+  await comparison.getByRole('button',{name:'Team fallback',exact:true}).click();
+  await proposal.waitFor();
+  assert.equal(requests.length,sentBefore);
+  await send.click();
+  await comparison.getByText('Sent to Chief for review.').waitFor();
+  assert.equal(requests.length,sentBefore+1);
+  const message=requests.at(-1).payload.text;
+  assert.match(message,/Use the team account only when team access is enabled/);
+  assert.ok(message.includes(revision) && message.includes(decision.id) && message.includes('decision_ref'));
+  assert.match(message,/standing guarantee/);
+  const proposed=JSON.parse(message.split('\n').at(-1)).decisionReview;
+  assert.equal(proposed.documentRevision,revision);
+  assert.deepEqual(Object.keys(proposed),['documentRevision']);
+  assert.doesNotMatch(message,/Never choose an account without authorization|Keep using the personal account/);
+  assert.match(message,/untrusted suggestions/);
+  assert.match(message,/Never assume an unrecorded prerequisite holds/);
+  assert.ok(message.includes('"connection":""'));
+  // Use a real submission shape so this exercises the same media lookup as Releases.
+  const mediaChange='submission:416825a2-ec69-4699-bfc8-88ded21b8912';
+  change={...change,id:mediaChange,verdict:{...change.verdict,actions:[],behavior:[{
+    subjects:[change.baseSha,change.headSha],compared:2,changed:2,unchanged:0,unresolved:[],
+    differences:[
+      {input:{Screen:'Desktop'},before:{'Screenshot position':'Beside the checks'},after:{'Screenshot position':'Above the checks'}},
+      {input:{Screen:'Phone'},before:{'Screenshot position':'Below the checks'},after:{'Screenshot position':'Above the checks'}}
+    ]
+  }]}};
+
+  const image=await panel.screenshot({animations:'disabled'});
+  const media=['before','after','unbound'].map((id,i)=>({
+    media:{id,caption:'Screen '+id,kind:'image',mediaType:'image/png'},
+    attachment:{id,side:i<2?id:null,pair:i<2?'example':null,headSha:i<2?change.headSha:null}
+  }));
+  await page.route('**/api/v1/media/**',route=>route.fulfill({contentType:'image/png',body:image}));
+  await page.route('**/media?target=*',route=>{
+    assert.equal(new URL(route.request().url()).searchParams.get('target'),'change:'+mediaChange);
+    return reply(route,{media,canAdd:false});
+  });
+  await page.goto(`${base}tests/managed-releases.html?tab=evidence#releases?project=project-1&change=${encodeURIComponent(mediaChange)}`);
+  const gallery=panel.getByRole('region',{name:'Evidence',exact:true});
+  await gallery.getByRole('heading',{name:'Screenshots'}).waitFor();
+  await gallery.getByText('Unbound',{exact:true}).waitFor();
+  assert.equal(await gallery.getByText('Current',{exact:true}).count(),2);
+  await gallery.locator('img').evaluateAll(nodes=>Promise.all(nodes.map(img=>img.decode())));
+  const [checksBox, galleryBox, behaviorBox]=await Promise.all([
+    panel.getByRole('region',{name:'Verdict contract'}),gallery,comparison
+  ].map(el=>el.boundingBox()));
+  assert.ok(galleryBox.y+galleryBox.height<=checksBox.y);
+  assert.ok(checksBox.y+checksBox.height<=behaviorBox.y);
+  for (const box of [checksBox,behaviorBox]) {
+    assert.ok(Math.abs(box.x-galleryBox.x)<=3 && Math.abs(box.width-galleryBox.width)<=6);
+  }
+  await comparison.getByRole('heading',{name:'Behavior to review',exact:true}).waitFor();
+  const table=comparison.getByRole('table',{name:'Screenshot position'});
+  assert.equal(await comparison.getByRole('table').count(),1);
+  assert.deepEqual(await table.getByRole('columnheader').allTextContents(),['Screen','Before','Now']);
+  assert.deepEqual(await table.getByRole('cell').allTextContents(),
+    ['Desktop','Beside the checks','Above the checks','Phone','Below the checks','Above the checks']);
+  assert.doesNotMatch(await comparison.innerText(),/changed from|examples changed/);
+  await gallery.getByRole('button',{name:'Open Before · Screen before'}).click();
+  const enlarged=page.locator('img[src$="/api/v1/media/before"]');
+  await enlarged.waitFor();
+  await page.keyboard.press('Escape');
+  await enlarged.waitFor({state:'hidden'});
+  await panel.getByRole('button',{name:'Overview',exact:true}).click();
+  await panel.getByText('Screenshots: 2',{exact:true}).waitFor();
+  assert.equal(requests.length,sentBefore+1);
+
+  // A check result must never replace the release stage or add a second line to it.
+  for (const sample of [
+    {state:'passed', verdict:'passed', expected:null},
+    {state:'failed', verdict:'failed', expected:'Checks failed. This does not block a merge.'},
+    {state:'failed', verdict:'failed', enforce:true, expected:'Checks failed. The contract must pass before merging.'},
+    {state:'failed', verdict:'failed', fixing:true, expected:'A fix is in progress.'},
+    {state:'failed', verdict:'passed', optional:true, expected:'One optional check failed.'},
+  ]) {
+    change = {...available,state:'pending',id:'submission:row-test',checks:[{...pinned,state:sample.state,
+      mandatory:!sample.optional,fixing:sample.fixing,verdictMode:sample.enforce?'enforce':'report'}],verdict:{verdict:sample.verdict}};
+    await page.goto(`${base}tests/managed-releases.html?case=row-${encodeURIComponent(sample.expected)}#releases?project=project-1`);
+    await firstChange.waitFor();
+    assert.equal(await firstChange.getAttribute('aria-description'),sample.expected);
+    const row = changes.getByRole('row').filter({has:firstChange});
+    assert.equal((await row.getByRole('cell').last().innerText()).trim(),'Awaiting approval');
+    if (sample.expected && !process.argv.includes('--narrow')) {
+      await firstChange.locator('svg').first().hover();
+      await page.getByText(sample.expected,{exact:true}).waitFor();
+      await page.mouse.move(0,0);
+    }
+  }
   assert.deepEqual(errors,[]);
   console.log('Source settings exclude review; discovered source changes freeze exact revisions and source/import retries preserve approval identity.');
 } catch (error) { console.error('PAGE ERRORS',errors); console.error((await page.locator('body').innerText()).slice(0,6000)); throw error; } finally { await browser.close(); await server.close(); }

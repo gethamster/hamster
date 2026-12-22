@@ -137,6 +137,12 @@ try {
   assert.equal(await operator.section.getByRole('button').count(), 0, "The operator's hand-off has no controls");
   await operator.page.close();
 
+  const recovering = await open({ ...on, active: false, stopped: 'cursor' });
+  await recovering.section.getByText(/will check open incidents and restart automatically/).waitFor();
+  assert.equal(await recovering.section.getByRole('button', { name: 'Turn on', exact: true }).count(), 0);
+  await capture(recovering, 'recovering');
+  await recovering.page.close();
+
   // A hand-off that cannot run says so, and why, instead of reading as running.
   for (const [handoff, why] of [
     [{ ...on, active: false, stopped: 'signals' }, /^Stopped: Signals cannot be read for this project\.$/],

@@ -22,7 +22,7 @@ import { ReleaseBuilds } from './ReleaseBuilds';
 import { ReleaseDiff } from './ReleaseDiff';
 import { EvidenceSection } from './EvidenceSection';
 import { EvidenceCheckNotice } from './EvidenceCheckNotice';
-import { VerdictEvidence, VerdictMode } from './VerdictEvidence';
+import { VerdictEvidence } from './VerdictEvidence';
 import { changeTarget } from './evidence.mjs';
 import { SystemReleaseTracks } from './SystemReleaseTracks';
 import { PRODUCT_NAME } from './product-name.mjs';
@@ -304,7 +304,12 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const updated = detail && changes.find(item => item.id === detail.id);
   const ordinaryChecks = detail?.checks.filter(c => !c.reportOnly) ?? [];
   const verdict = detail?.checks.find(c => c.reportOnly);
-  const newerRevision = updated && (updated.headSha !== detail?.headSha || updated.baseSha !== detail?.baseSha);
+  const mediaTarget = detail && changeTarget(detail.id);
+  const media = detail && mediaTarget && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId}
+    target={mediaTarget} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)}
+    onScreenshots={verdict ? setScreenshots : undefined} />;
+  const baseChanged = !!updated && updated.baseSha !== detail?.baseSha;
+  const newerRevision = updated && (updated.headSha !== detail?.headSha || baseChanged);
   const stale = !!(detail?.latestChangeId || (updated && updated.headSha !== detail?.headSha));
   // A held change moves on without its reader (Studio merges the base, or its thread resolves a conflict), so the
   // review follows it instead of waiting for a click.
@@ -338,7 +343,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
         <EvidenceCheckNotice check={detail.evidenceCheck} onOpen={verdict ? undefined : () => setSection('evidence')} />
-        {verdict && <VerdictEvidence change={detail} project={projectId} stale={stale} screenshots={screenshots} onOpen={() => setSection('evidence')} />}
+        {verdict && <VerdictEvidence change={detail} project={projectId} stale={stale} baseChanged={baseChanged} screenshots={screenshots} onOpen={() => setSection('evidence')} />}
         {(ordinaryChecks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           {ordinaryChecks.length > 0 && <section aria-label="Checks" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">{ordinaryChecks.map((check, i) => <span key={`${check.name}:${i}`} className="inline-flex items-center gap-1.5">
             {check.state === 'passed' ? <Check size={14} className="text-success" aria-hidden="true" /> : check.state === 'failed' ? <X size={14} className="text-destructive" aria-hidden="true" /> : <Circle size={14} className="text-muted-foreground" aria-hidden="true" />}
@@ -350,15 +355,10 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         </div>}
         </div>
         <div hidden={section !== 'evidence'} className="@container grid min-w-0 gap-4 [&[hidden]]:hidden">
-          {verdict && <h2 className="text-sm font-medium">Release evidence</h2>}
+          {verdict && <h2 className="sr-only">Release evidence</h2>}
           <EvidenceCheckNotice check={detail.evidenceCheck} />
-          <div className={verdict ? 'grid min-w-0 items-start gap-3 p-0.5 @xl:has-[>[data-media]:not(:empty)]:grid-cols-2' : 'min-w-0'}>
-            {verdict && <VerdictEvidence deepLink key={detail.id + detail.headSha} change={detail} project={projectId} screenshots={screenshots} stale={stale} />}
-            {changeTarget(detail.id) && <div data-media className={verdict ? 'min-w-0 rounded-xl border p-3 empty:hidden' : 'min-w-0'}>
-              <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)} onScreenshots={verdict ? setScreenshots : undefined} />
-            </div>}
-          </div>
-          {verdict && <VerdictMode project={projectId} enforce={verdict.verdictMode === 'enforce'} />}
+          {verdict ? <VerdictEvidence deepLink key={detail.id + detail.headSha} change={detail} project={projectId}
+            screenshots={screenshots} stale={stale} baseChanged={baseChanged}>{media}</VerdictEvidence> : media}
         </div>
         <div hidden={section !== 'diff'} className="grid gap-4 [&[hidden]]:hidden">
         <ChangeReviewFacts change={detail} />

@@ -149,6 +149,14 @@ when a design choice the hooks point out was already settled.
 
 ## 1. Find the idea's thread and join it, before any code
 
+**Write the Overview for people catching up.** When asking Chief to open a thread,
+give a few short paragraphs at most in plain words about what the thread is for and
+what you’re doing. Summarize a worker’s assignment in your own words. Keep file paths,
+function names, branch names, specifications, plans and acceptance checklists in
+your working notes, a thread comment or an attached page. Put choices in a decision
+proposal. When joining, give one plain sentence about your part. Pass the repository
+and branch in the join query.
+
 Look for the same idea, using the developer's words and the team's terms for it:
 
 - **Overlap check first:** `search threads/overlaps` with the idea's title and what it
@@ -196,9 +204,13 @@ separate.
   record what it follows from: `update threads/<newThreadId>/origin?thread=<closedThreadId>`.
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
-  thread for the idea with no delivery sandbox, because it is being built in a local
-  session on this repository and branch. When Chief answers that the idea matches an
-  existing thread (active or finished) and opened nothing, tell the developer and offer
+  record thread with no delivery sandbox. Send only the title and the short Overview
+  with that request, even if the worker assignment includes technical details.
+  For example, “Open a record thread for local work, no delivery sandbox. Call it
+  Save drafts across devices. Customers lose their draft when they switch devices.
+  We’re saving drafts so they can pick up where they left off.” End the body there.
+  When Chief answers that the idea matches an existing thread (active or finished)
+  and opened nothing, tell the developer and offer
   to join that thread instead; ask Chief again saying the work is separate only on their word. Then find the
   new thread with `read threads?q=<words>`, join it as above and record it.
 

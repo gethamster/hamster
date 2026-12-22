@@ -27,11 +27,12 @@ const incidents = [
 ];
 const body = (route, data, status = 200) => route.fulfill({ status, json: data });
 const captureDir = process.env.SIGNALS_STATE_SCREENSHOTS;
+const pageErrors = [];
 
 async function fixture(width, options) {
   const page = await browser.newPage({ viewport: { width, height: 850 }, colorScheme: "dark" });
   page.setDefaultTimeout(10000);
-  page.on("pageerror", error => console.error(error.message));
+  page.on("pageerror", error => pageErrors.push(error));
   if (options.advanceClock) await page.clock.install({ time: now });
   else await page.clock.setFixedTime(now);
   await page.route("**/api/**", route => body(route, []));
@@ -82,11 +83,7 @@ async function movingWindow(width, view, range) {
     retrying = true;
     await page.getByRole("button", { name: "Retry", exact: true }).click();
     await page.locator('.signals-results[aria-busy="false"]').waitFor();
-    if (process.env.SIGNALS_BASELINE) {
-      await page.getByText(`No matching ${view}.`, { exact: true }).waitFor();
-    } else {
-      await page.getByRole("table", { name: labels[view], exact: true }).waitFor();
-    }
+    await page.getByRole("table", { name: labels[view], exact: true }).waitFor();
     await capture(page, `relative-${view}-${range}`);
     assert.deepEqual(ends.at(-1), { start: future - range * hour, end: future });
   } finally { await page.close(); }
@@ -143,7 +140,10 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
       await page.getByRole("textbox", { name: "Search errors" }).fill(outcome === "match" ? "renew lease" : "no match");
     }
     const more = page.getByRole("button", { name: "Load more", exact: true });
-    const empty = page.getByText(`No matching ${view}.`, { exact: true });
+    const emptyMessage = view === "errors"
+      ? "No matching platform errors. For app failures, check Traces or Incidents."
+      : `No matching ${view}.`;
+    const empty = page.getByText(emptyMessage, { exact: true });
     if (outcome === "failure") {
       const retry = page.getByRole("button", { name: "Retry", exact: true });
       await retry.waitFor();
@@ -245,6 +245,97 @@ async function errorRetry(width) {
   } finally { await page.close(); }
 }
 
+async function errorContinuation(width, outcome) {
+  const cursors = [];
+  const unrelated = { ...entries.errors, event_id: "other-error", message: "An unrelated error" };
+  let failed = false;
+  let finishPage;
+  const pageHeld = new Promise(resolve => { finishPage = resolve; });
+  const page = await fixture(width, {
+    async list(route, path, params) {
+      if (path !== "errors") return body(route, { items: [] });
+      const cursor = params.get("cursor");
+      if (cursor) cursors.push(cursor);
+      if (!cursor) return body(route, { items: [unrelated], next_cursor: "2" });
+      if (outcome === "retry" && !failed) {
+        failed = true;
+        return body(route, { error: "More results could not load." }, 500);
+      }
+      if (outcome === "match") return body(route, { items: [entries.errors] });
+      if (outcome === "retry" || cursor === "5") {
+        await pageHeld;
+        return body(route, { items: outcome === "retry" ? [entries.errors] : [] });
+      }
+      return body(route, { items: [unrelated], next_cursor: String(Number(cursor) + 1) });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=errors&signal=error-1`);
+    const detail = page.locator('[data-panel-id="detail"]');
+    const opened = detail.getByRole("region", { name: "Error details" });
+    if (outcome === "match") {
+      await opened.getByRole("heading", { name: "Could not renew lease", exact: true }).waitFor();
+      assert.deepEqual(cursors, ["2"], "A deep link looks past unrelated errors without a click");
+      await capture(page, "error-continuation-match");
+      return;
+    }
+
+    const actionName = outcome === "retry" ? "Retry" : "Load more";
+    const action = detail.getByRole("button", { name: actionName, exact: true });
+    const missing = detail.getByText("Error not in these results.", { exact: true });
+    await action.waitFor();
+    assert.equal(await page.getByRole("button", { name: actionName, exact: true }).count(), 1);
+    assert.equal(await missing.count(), 0, "The selected error might still be in the remaining results");
+    const initialCursors = outcome === "retry" ? ["2"] : ["2", "3", "4"];
+    assert.deepEqual(cursors, initialCursors);
+    await capture(page, `error-continuation-${outcome}`);
+    await action.focus();
+    await page.keyboard.press("Enter");
+    const busy = detail.getByRole("button", { name: "Loading…", exact: true });
+    await busy.waitFor();
+    assert.equal(await busy.evaluate(button => button === document.activeElement), true);
+    finishPage();
+
+    const focused = outcome === "retry" ? opened : detail.getByRole("button", { name: "Close signal" });
+    await (outcome === "retry" ? opened : missing).waitFor();
+    assert.equal(await focused.evaluate(element => element === document.activeElement), true);
+    assert.deepEqual(cursors, [...initialCursors, outcome === "retry" ? "2" : "5"]);
+    assert.equal(new URLSearchParams(new URL(page.url()).hash.slice(1)).get("signal"), "error-1");
+  } finally {
+    finishPage();
+    await page.close();
+  }
+}
+
+async function searchWithErrorOpen(width) {
+  const matches = { ...entries.errors, event_id: "error-2", message: "Billing timeout" };
+  const cursors = [];
+  const page = await fixture(width, {
+    list(route, path, params) {
+      if (path !== "errors") return body(route, { items: [] });
+      const cursor = params.get("cursor");
+      if (cursor) cursors.push(cursor);
+      return body(route, cursor ? { items: [matches] } : { items: [entries.errors], next_cursor: "2" });
+    },
+  });
+  try {
+    await page.goto(`${origin}#signals&view=errors&signal=error-1`);
+    const opened = page.getByRole("region", { name: "Error details" });
+    const selected = opened.getByRole("heading", { name: "Could not renew lease", exact: true });
+    await selected.waitFor();
+    assert.deepEqual(cursors, []);
+    await page.getByRole("textbox", { name: "Search errors" }).fill("timeout");
+    const result = page.getByRole("row", { name: /Billing timeout/ });
+    const more = page.getByRole("button", { name: "Load more", exact: true });
+    await page.getByRole("row", { name: /Could not renew lease/ }).waitFor({ state: "hidden" });
+    await result.or(more).waitFor();
+    await capture(page, "search-with-error-open");
+    assert.equal(await result.isVisible(), true, "Searching keeps looking after the selected error is loaded");
+    assert.deepEqual(cursors, ["2"]);
+    assert.equal(await selected.isVisible(), true, "The error detail stays open while searching");
+  } finally { await page.close(); }
+}
+
 async function incidentClose(width, manager, status) {
   const page = await fixture(width, { manager });
   try {
@@ -300,6 +391,7 @@ async function errorMute(width, manager = true) {
 }
 
 const failures = [];
+let matched = 0;
 try {
   for (const width of [1280, 390]) {
     const scenarios = [
@@ -312,7 +404,10 @@ try {
       ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
       ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],
+      ...["match", "retry", "cap"].map(outcome =>
+        [`error continuation ${outcome}`, () => errorContinuation(width, outcome)]),
       ["keep paged error open", () => keepPagedErrorOpen(width)],
+      ...(width === 1280 ? [["search with error open", () => searchWithErrorOpen(width)]] : []),
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
       ["manager recovered incident", () => incidentClose(width, true, "recovered")],
@@ -321,6 +416,7 @@ try {
     ];
     for (const [name, run] of scenarios) {
       if (process.env.SIGNALS_CASE && !name.includes(process.env.SIGNALS_CASE)) continue;
+      matched++;
       try { await run(); }
       catch (error) {
         const failure = new Error(`${width}px ${name}: ${error.message}`);
@@ -329,7 +425,8 @@ try {
       }
     }
   }
-  if (failures.length) throw new AggregateError(failures, "Signals state regressions");
+  assert.ok(matched, `No Signals state scenario matched ${process.env.SIGNALS_CASE}`);
+  if (pageErrors.length || failures.length) throw new AggregateError([...failures, ...pageErrors], "Signals state regressions");
 } finally {
   await browser.close();
   await server.close();
