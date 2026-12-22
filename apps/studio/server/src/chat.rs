@@ -76,6 +76,7 @@ pub mod slack;
 #[cfg(test)]
 mod slack_qa_tier1;
 pub mod surface;
+pub(crate) mod telemetry_guess;
 pub mod thread_card;
 pub mod thread_list;
 pub mod unfurl;

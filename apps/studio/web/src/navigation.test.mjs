@@ -7,6 +7,7 @@ import {
   hashUrl,
   knowledgeUrl,
   parseCanonicalPath,
+  settingsPathUrl,
   signalsUrl,
   threadUrl,
 } from "./navigation.mjs";
@@ -154,4 +155,35 @@ test("canonicalUrlForLegacyHash normalizes legacy fragment URLs to canonical pat
   assert.equal(canonicalUrlForLegacyHash({ pathname: "/", hash: "#thread=activity-thread" }), null);
   assert.equal(canonicalUrlForLegacyHash({ pathname: "/", hash: "#knowledge&project=foo&doc=bar" }), null);
   assert.equal(canonicalUrlForLegacyHash({ pathname: "/", hash: "#settings/agents" }), null);
+});
+
+test("settingsPathUrl moves a /settings path to its #settings address at the root", () => {
+  const url = address => {
+    const { pathname, search, hash } = new URL(address, "https://studio.example");
+    return settingsPathUrl({ pathname, search, hash });
+  };
+  for (const [from, to] of [
+    ["/settings", "/#settings"],
+    ["/settings/", "/#settings"],
+    ["/settings/agents", "/#settings/agents"],
+    ["/settings/agents/", "/#settings/agents"],
+    ["/settings/no-such-page", "/#settings/no-such-page"],
+    ["/settings/instance-inference?tab=models", "/#settings/instance-inference?tab=models"],
+    ["/settings/web-search?control=a%26b", "/#settings/web-search?control=a%26b"],
+    [`/settings/projects/${PROJECT}/source?export=github`, `/#settings/projects/${PROJECT}/source?export=github`],
+    // Copied from the address bar before this was fixed.
+    ["/settings#settings/profile", "/#settings/profile"],
+    ["/settings/agents#settings/instance-inference?tab=models", "/#settings/instance-inference?tab=models"],
+    ["/settings?identityConnected=1#settings/security", "/?identityConnected=1#settings/security"],
+    // Sign-in reads its own parameters from the query.
+    ["/settings/agents?sso=1&control=x", "/?sso=1#settings/agents?control=x"],
+    // Never another origin.
+    ["/settings//outside.test", "/#settings//outside.test"],
+  ]) {
+    assert.equal(url(from), to, from);
+    assert.equal(new URL(to, "https://studio.example").origin, "https://studio.example");
+  }
+  for (const other of ["/", "/#settings/profile", "/settingsx", `/threads/${TARGET}#settings/profile`, "/tests/settings"]) {
+    assert.equal(url(other), null, other);
+  }
 });
