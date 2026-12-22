@@ -379,6 +379,52 @@ pub(crate) fn env_lines(endpoint: &str) -> Vec<String> {
     ]
 }
 
+/// The env lines as one copyable code block, with a blank line on each side. Not indented into
+/// its numbered step: Slack drops a code block inside a list item, and keeps the numbering
+/// around one outside it.
+pub(crate) fn env_block(lines: &[String]) -> String {
+    format!("\n\n```\n{}\n```\n\n", lines.join("\n"))
+}
+
+/// The answer when a card with its setup button follows it in Slack: the state, the button and
+/// one link to do it by hand. The setup reply then gives the variables, once, with real values.
+pub(crate) fn answer_above_card(guide: &Value, direct: bool) -> String {
+    let who = if direct {
+        "Use"
+    } else {
+        "A project admin can use"
+    };
+    format!(
+        "{}\n\nHamster can set it up from here. {who} the button below.\n\nTo do it by hand, open {}.",
+        guide["summary"].as_str().unwrap_or_default(),
+        md_link(
+            "Settings → Telemetry",
+            guide["link"].as_str().unwrap_or_default()
+        )
+    )
+}
+
+/// The full answer of a guide whose own answer is short, from the same summary and steps: what
+/// Slack gets when the card with the button does not reach it. `None` when it is not short.
+pub(crate) fn full_answer_if_short(guide: &Value) -> Option<String> {
+    let steps: Vec<String> = serde_json::from_value(guide["steps"].clone()).ok()?;
+    let full = numbered(guide["summary"].as_str()?, &steps);
+    (guide["answer"].as_str()? != full).then_some(full)
+}
+
+/// The summary, three numbered steps, then the thread offer when there is one.
+fn numbered(summary: &str, steps: &[String]) -> String {
+    let mut answer = summary.to_owned();
+    for (index, step) in steps.iter().enumerate() {
+        answer.push_str(&match index {
+            0 | 1 => format!("\n{}. {step}", index + 1),
+            2 => format!("\n\n3. {step}"),
+            _ => format!("\n\n{step}"),
+        });
+    }
+    answer
+}
+
 /// The receipt carries setup values only in the states where they apply: `envLines`
 /// and endpoints in the application states, `threadBrief` only with `offerThread`.
 pub(crate) fn receipt(facts: &GuideFacts) -> Value {
@@ -479,11 +525,7 @@ fn copy_for(facts: &GuideFacts) -> Copy {
 
 fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     let signals = md_link("Signals", &facts.signals_link);
-    let env_block = env_lines(&facts.endpoint)
-        .iter()
-        .map(|line| format!("`{line}`"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let env_block = env_block(&env_lines(&facts.endpoint));
     let permission_note = if facts.can_add {
         format!(
             "You can add an application in {telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
@@ -528,10 +570,12 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     let telemetry_page = md_link("Telemetry", &facts.link);
     let traces = md_link(
         "Traces",
-        &facts.signals_link.replacen("&view=incidents&", "&view=traces&", 1),
+        &facts
+            .signals_link
+            .replacen("&view=incidents&", "&view=traces&", 1),
     );
     let env_step = format!(
-        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}\n\n   After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):{env_block}After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
         facts.grpc_endpoint
     );
     let incident_step = crate::chat::incident_notice::guide_line(
@@ -540,20 +584,18 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         telemetry,
         &signals,
     );
-    let mut steps = vec![first_step.clone(), env_step.clone(), incident_step.clone()];
-    let mut answer = format!("{summary}\n1. {first_step}\n2. {env_step}\n3. {incident_step}");
+    let mut steps = vec![first_step.clone(), env_step, incident_step];
     if facts.offer_thread {
         let repo = facts.repository.as_deref().unwrap_or("this repository");
         let offer = format!(
             "Want me to open a thread that adds OpenTelemetry to `{repo}`? It reads the endpoint and token from environment variables."
         );
-        answer.push_str(&format!("\n\n{offer}"));
         steps.push(offer);
     }
     Copy {
+        answer: numbered(&summary, &steps),
         summary,
         steps,
-        answer,
         permission_note,
         next_action: first_step,
     }
@@ -759,7 +801,9 @@ mod tests {
             "After deploying, make one request, wait a minute, reload [Telemetry]({LINK}) for Last received, then find the service or trace ID in [Traces]({traces}). If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings."
         );
         for text in [answer, slack] {
-            assert!(text.contains(&format!("`OTEL_SERVICE_NAME=<your app>`\n\n   {check}")));
+            assert!(text.contains(&format!(
+                "\n\n```\nOTEL_EXPORTER_OTLP_ENDPOINT=https://foundry.tryhamster.com/otlp\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>\nOTEL_SERVICE_NAME=<your app>\n```\n\n{check}\n\n3. "
+            )));
         }
         assert!(answer.contains(&format!(
             "Add an application in [Settings → Telemetry]({LINK})"
@@ -892,11 +936,170 @@ mod postgres_tests {
         )
     }
 
+    async fn sources(State(fixture): State<Fixture>) -> (StatusCode, Json<Value>) {
+        if fixture.down.load(Ordering::SeqCst) {
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"down"})),
+            );
+        }
+        (StatusCode::OK, Json(json!({"items": []})))
+    }
+
+    /// Keys only one surface carries: Chief's topic wrapper, and the MCP receipt's source list.
+    const CHIEF_ONLY: [&str; 5] = ["topic", "availableTopics", "title", "studioUrl", "setUp"];
+    const MCP_ONLY: [&str; 5] = ["configured", "sources", "types", "items", "scopes"];
+
+    fn urls(text: &str, open: &str, close: char) -> std::collections::BTreeSet<String> {
+        text.split(open)
+            .skip(1)
+            .filter_map(|rest| rest.split(close).next())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The Slack answer (Chief's `workspace_setup_help`) and the MCP `read signals` answer
+    /// for one asker carry the same facts and links; only one-surface keys may differ.
+    ///
+    /// One difference is on purpose: when a card with a setup button follows the Slack answer,
+    /// that answer is short, because the setup reply gives the variables with real values.
+    /// MCP has no card, so its answer stays full. Every other key is still the same.
+    async fn assert_parity(
+        state: &AppState,
+        org: Uuid,
+        project: Uuid,
+        actor: Uuid,
+    ) -> anyhow::Result<Value> {
+        use crate::chat::slack::views::telemetry_setup::Asker;
+        let chief = crate::intelligence::workspace::setup_help::telemetry_help(
+            state,
+            actor,
+            &[actor],
+            org,
+            project,
+            false,
+            None,
+        )
+        .await?;
+        let grant = crate::agent_access::Grant {
+            id: Uuid::new_v4(),
+            actor_id: actor,
+            org_id: org,
+            project_id: project,
+            client_id: "parity".into(),
+        };
+        let mcp = crate::system_mcp::signals::sources(state, &grant).await?;
+        let (Value::Object(a), Value::Object(b)) = (&chief, &mcp) else {
+            anyhow::bail!("both surfaces answer with an object");
+        };
+        let shared = a
+            .keys()
+            .chain(b.keys())
+            .filter(|key| !CHIEF_ONLY.contains(&key.as_str()) && !MCP_ONLY.contains(&key.as_str()));
+        for key in shared {
+            assert_eq!(
+                a.get(key),
+                b.get(key),
+                "{key} differs for state {}",
+                chief["state"]
+            );
+        }
+        let answer = chief["answer"].as_str().unwrap_or_default();
+        let slack = crate::chat::slack::markdown::gfm_to_slack_mrkdwn(answer);
+        let slack_urls: std::collections::BTreeSet<String> = urls(&slack, "<", '>')
+            .into_iter()
+            .filter_map(|link| link.split('|').next().map(str::to_owned))
+            .filter(|url| url.starts_with("http"))
+            .collect();
+        let mcp_urls = urls(mcp["answer"].as_str().unwrap_or_default(), "](", ')');
+        assert!(!mcp_urls.is_empty(), "{mcp}");
+        assert_eq!(
+            slack_urls, mcp_urls,
+            "links differ for state {}",
+            chief["state"]
+        );
+        for (direct, is_admin, keeps_tokens) in [
+            (true, true, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, true),
+            (true, true, false),
+            (false, true, false),
+        ] {
+            let asker = Asker {
+                direct,
+                is_admin,
+                keeps_tokens,
+            };
+            let mut slack = crate::intelligence::workspace::setup_help::telemetry_help(
+                state,
+                actor,
+                &[actor],
+                org,
+                project,
+                false,
+                Some(asker),
+            )
+            .await?;
+            // `setUp` decides whether there is a card at all, `sees_set_up` whether it has the
+            // button. The answer is short only with both, and only before the first application.
+            let short = chief["state"] == "no_application" && keeps_tokens && (!direct || is_admin);
+            assert_eq!(slack["answer"] != chief["answer"], short);
+            // Only a guide that offered the setup can lose its card, so only that one is rebuilt.
+            if slack["setUp"].is_object() {
+                assert_eq!(
+                    full_answer_if_short(&slack),
+                    short.then(|| chief["answer"].as_str().unwrap_or_default().to_owned()),
+                    "the full guide is there when no button reaches Slack"
+                );
+            }
+            if short {
+                let answer = slack["answer"].as_str().unwrap_or_default();
+                assert!(
+                    answer.contains("Hamster can set it up from here."),
+                    "{answer}"
+                );
+                assert!(!answer.contains("OTEL_"), "{answer}");
+                assert_eq!(
+                    urls(answer, "](", ')'),
+                    [expected_link(project)].into(),
+                    "the way to do it by hand stays"
+                );
+                slack["answer"] = chief["answer"].clone();
+            }
+            assert_eq!(slack, chief, "only the answer is shorter");
+        }
+        // A guessed project has no card, so even an admin gets the full guide.
+        let guessed = crate::intelligence::workspace::setup_help::telemetry_help(
+            state,
+            actor,
+            &[actor],
+            org,
+            project,
+            true,
+            Some(Asker {
+                direct: true,
+                is_admin: true,
+                keeps_tokens: true,
+            }),
+        )
+        .await?;
+        assert!(guessed["setUp"].is_null());
+        assert!(
+            guessed["answer"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(chief["answer"].as_str().unwrap_or("no answer"))
+        );
+        Ok(chief)
+    }
+
     async fn start_signals(fixture: Fixture) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let app = Router::new()
             .route("/v1/telemetry/credentials", get(credentials))
+            .route("/v1/telemetry/sources", get(sources))
             .with_state(fixture);
         tokio::spawn(async move {
             axum::serve(listener, app).await.ok();
@@ -1064,6 +1267,10 @@ mod postgres_tests {
         let not_connected_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(not_connected_member["state"], "not_connected");
         assert_eq!(not_connected_member["canAdd"], false);
+        let mut covered = Vec::new();
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         let fixture = Fixture::default();
         let url = start_signals(fixture.clone()).await;
@@ -1096,7 +1303,12 @@ mod postgres_tests {
         let shared = setup_guide(&state, admin, &[admin, member], org, project).await?;
         assert_eq!(shared["state"], "no_application");
         assert_eq!(shared["canAdd"], false);
-        assert!(shared["answer"].as_str().unwrap().contains("Maya Lee can do it here"));
+        assert!(
+            shared["answer"]
+                .as_str()
+                .unwrap()
+                .contains("Maya Lee can do it here")
+        );
 
         let mixed = setup_guide(&state, admin, &[admin, outsider], org, project).await?;
         assert!(mixed["state"].is_null());
@@ -1105,6 +1317,9 @@ mod postgres_tests {
         assert!(mixed["threadBrief"].is_null());
         assert!(!mixed.to_string().contains("Maya Lee"));
         assert_eq!(mixed["canAdd"], false);
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         *fixture.items.lock().unwrap() = vec![json!({
             "id": "cred-1",
@@ -1119,12 +1334,18 @@ mod postgres_tests {
         let waiting_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(waiting_member["state"], "waiting_first_batch");
         assert_eq!(waiting_member["canAdd"], false);
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         fixture.items.lock().unwrap()[0]["last_received_at"] = json!("2026-01-01T00:00:00Z");
         let sending_admin = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(sending_admin["state"], "sending");
         let sending_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(sending_member["state"], "sending");
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
 
         fixture.down.store(true, Ordering::SeqCst);
         let unreachable = setup_guide(&state, admin, &[admin], org, project).await?;
@@ -1133,6 +1354,9 @@ mod postgres_tests {
         let unreachable_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(unreachable_member["state"], "unreachable");
         assert_eq!(unreachable_member["canAdd"], false);
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
         fixture.down.store(false, Ordering::SeqCst);
 
         configure_signals(org, project, &url, true);
@@ -1144,6 +1368,25 @@ mod postgres_tests {
         assert!(platform_admin["envLines"].is_null());
         let platform_member = setup_guide(&state, member, &[member], org, project).await?;
         assert_eq!(platform_member["state"], "platform_source");
+        for actor in [admin, member] {
+            covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
+        for expected in [
+            SetupState::NotConnected,
+            SetupState::PlatformSource,
+            SetupState::NoApplication,
+            SetupState::WaitingFirstBatch,
+            SetupState::Sending,
+            SetupState::Unreachable,
+        ] {
+            let count = covered.iter().filter(|s| **s == expected.as_str()).count();
+            assert_eq!(
+                count,
+                2,
+                "parity covers {} for admin and member",
+                expected.as_str()
+            );
+        }
 
         Ok(())
     }

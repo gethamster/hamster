@@ -36,12 +36,12 @@ export function TelemetryKeys({ base }: { base: string }) {
     setBusy(null);
   }
   if (!items.length) return null;
-  return <div className="grid min-w-0 gap-3" aria-label="Sending keys to store">
+  return <div className="grid min-w-0 gap-3" aria-label="Tokens to store">
     {items.map(item => <div key={item.id} className="grid min-w-0 gap-2 rounded-lg border p-3">
-      <p className="text-sm font-medium">Sending key for {item.name} ({item.environment})</p>
-      <CopyValue value={item.key} secret label="Sending key" toastId={`telemetry:key:${item.id}`} />
+      <p className="text-sm font-medium">Token for {item.name} ({item.environment})</p>
+      <CopyValue value={item.key} secret label="Token" toastId={`telemetry:key:${item.id}`} />
       <CopyValue value={item.headerLine} displayValue="Copy header line" label="Header line" toastId={`telemetry:header:${item.id}`} />
-      <p className="text-xs text-muted-foreground">Only you can see this key, until you store it or {new Date(item.expiresAt).toLocaleString()}. Lost it? Revoke the application and set it up again.</p>
+      <p className="text-xs text-muted-foreground">Only you can see this token, until you store it or {new Date(item.expiresAt).toLocaleString()}. Lost it? Revoke the application and set it up again.</p>
       <div className="flex flex-wrap gap-2">
         {item.hostPage && <a className={buttonVariants({ size: 'sm', variant: 'secondary' })} href={item.hostPage.url} target="_blank" rel="noreferrer noopener">
           {item.hostPage.label ?? `Open ${item.host}`}<ExternalLink size={14} aria-hidden="true" /></a>}

@@ -8,8 +8,11 @@ fn facts(direct: bool, admin: bool) -> CardFacts {
         project_name: "Payments".into(),
         repository: Some("acme/card-check".into()),
         admins: vec!["Maya Lee".into(), "Sam Ortiz".into()],
-        asker_is_admin: admin,
-        direct,
+        asker: Asker {
+            direct,
+            is_admin: admin,
+            keeps_tokens: true,
+        },
         other_projects: true,
     }
 }
@@ -45,6 +48,96 @@ fn a_non_admin_alone_sees_the_admins_and_no_admin_action() {
         !Value::Array(blocks)
             .to_string()
             .contains("Only a project admin")
+    );
+}
+
+#[test]
+fn no_button_and_no_short_answer_where_the_token_cannot_be_kept() {
+    for (direct, is_admin) in [(true, true), (false, true), (false, false)] {
+        let mut facts = facts(direct, is_admin);
+        assert!(facts.asker.sees_set_up());
+        facts.asker.keeps_tokens = false;
+        assert!(!facts.asker.sees_set_up());
+        assert!(actions(&card(&facts).1).is_empty());
+    }
+}
+
+/// The short answer points at the button. When the card is not built, or Slack refuses it, or
+/// it lost its button, the full guide follows in the same thread; otherwise it never does.
+#[tokio::test]
+async fn the_full_guide_follows_when_the_button_does_not_reach_slack() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    const GUIDE: &str = "The-full-guide";
+    let _lock = api::SLACK_API_URL_LOCK.lock().await;
+    let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+    let fixture = Wire::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let routes = axum::Router::new()
+        .fallback(wire)
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    // SAFETY: serialized by SLACK_API_URL_LOCK.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    let install = Install {
+        id: Uuid::nil(),
+        provider: crate::chat::Provider::Slack,
+        app_user_id: "UBOT".into(),
+        token: "xoxb-test".into(),
+        app_version: crate::chat::slack::MANIFEST_VERSION,
+        managed: true,
+    };
+    let built = |button| {
+        let (text, blocks) = card(&facts(true, button));
+        Ok((text, blocks, button))
+    };
+    let not_built = || Err(AppError::Unavailable("a read failed".into()));
+    let mut seen = vec![];
+    for (card, refused, guide) in [
+        (built(true), false, Some(GUIDE)),
+        (built(true), true, Some(GUIDE)),
+        (not_built(), false, Some(GUIDE)),
+        (built(false), false, Some(GUIDE)),
+        // The answer above was already the full guide.
+        (built(true), true, None),
+        (not_built(), false, None),
+    ] {
+        fixture.card_refused.store(refused, SeqCst);
+        send_card(&install, "C1", "1.1", card, guide).await;
+        let posted = std::mem::take(&mut *fixture.posted.lock().unwrap());
+        assert!(posted.iter().all(|body| body.contains("1.1")), "{posted:?}");
+        seen.push(
+            posted
+                .iter()
+                .map(|body| {
+                    if body.contains(GUIDE) {
+                        "guide"
+                    } else {
+                        "card"
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    // SAFETY: as above.
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+            None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+        }
+    }
+    server.abort();
+    assert_eq!(
+        seen,
+        [
+            vec!["card"],
+            vec!["guide"],
+            vec!["guide"],
+            vec!["card", "guide"],
+            vec![],
+            vec![],
+        ]
     );
 }
 
@@ -110,29 +203,29 @@ fn reply(host: Option<&Host>, github: bool) -> String {
 }
 
 #[test]
-fn the_reply_gives_one_step_on_the_hosts_page_with_links() {
+fn the_reply_gives_the_variables_once_in_one_block() {
     let text = reply(Some(&Host::Vercel), true);
     assert!(
         text.starts_with("Added *card-check* (production) to Payments."),
         "{text}"
     );
     assert!(
-        text.contains("card-check deploys on Vercel. One step left:"),
+        text.contains("card-check deploys on Vercel. Two steps left:"),
         "{text}"
     );
-    assert!(
-        text.contains("[Copy your sending key](https://h.example/#settings/projects/p/telemetry)")
-    );
+    assert!(text.contains("[Copy your token](https://h.example/#settings/projects/p/telemetry)"));
     assert!(
         text.contains("[Vercel → card-check → Environment Variables](https://vercel.com/d?to=")
     );
-    assert!(text.contains("`Authorization=Bearer%20<key>`"));
     assert!(text.contains("I'll reply here when the first batch arrives."));
 
     let generic = reply(None, true);
     assert!(generic.contains("Two steps left:"), "{generic}");
-    assert!(generic.contains("`OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<key>`"));
-    assert!(generic.contains("`OTEL_SERVICE_NAME=card-check`"));
+    let block = "\n\n```\nOTEL_EXPORTER_OTLP_ENDPOINT=https://h.example/otlp\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>\nOTEL_SERVICE_NAME=card-check\n```\n\n";
+    for reply in [&text, &generic] {
+        assert!(reply.contains(block), "{reply}");
+        assert_eq!(reply.matches("OTEL_SERVICE_NAME").count(), 1, "{reply}");
+    }
 
     // Actions secrets on an Our Git repository has no page: the generic steps instead.
     assert!(reply(Some(&Host::GitHubActions), false).contains("Two steps left:"));
@@ -165,11 +258,11 @@ fn after_the_timeout_hamster_names_causes_and_offers_check_again_and_a_confirmed
         text.contains("No telemetry from *card-check* in 24 hours."),
         "{text}"
     );
-    assert!(text.contains("the key is not set in <https://vercel.com/d?to=x|Vercel → card-check → Environment Variables>"), "{text}");
+    assert!(text.contains("the token is not set in <https://vercel.com/d?to=x|Vercel → card-check → Environment Variables>"), "{text}");
     assert!(text.contains("<https://h.example/t|Settings → Telemetry>"));
     assert_eq!(actions(&blocks), [CHECK, REVOKE]);
     let revoke = &blocks[1]["elements"][1];
-    assert_eq!(revoke["confirm"]["confirm"]["text"], "Revoke key");
+    assert_eq!(revoke["confirm"]["confirm"]["text"], "Revoke token");
     assert_eq!(revoke["value"], setup_id_of(&blocks));
 }
 
@@ -435,6 +528,8 @@ struct Wire {
     /// None: Signals cannot be read. Some(""): nothing received yet.
     last_received: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     slack_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Slack takes every message but the setup card.
+    card_refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     posted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -457,7 +552,9 @@ async fn wire(
             None => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
         };
     }
-    if wire.slack_down.load(std::sync::atomic::Ordering::SeqCst) {
+    let refused = wire.card_refused.load(std::sync::atomic::Ordering::SeqCst)
+        && body.contains("telemetry_setup");
+    if refused || wire.slack_down.load(std::sync::atomic::Ordering::SeqCst) {
         return (
             StatusCode::OK,
             Json(json!({"ok":false,"error":"internal_error"})),

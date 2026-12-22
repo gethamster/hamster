@@ -228,7 +228,7 @@ pub(crate) fn unread(setup: &Setup) -> (String, Vec<Value>) {
     (text, blocks)
 }
 
-/// The likely causes, and Check again and Revoke key for an admin.
+/// The likely causes, and Check again and Revoke token for an admin.
 pub(crate) fn timed_out(setup: &Setup, link: &str) -> (String, Vec<Value>) {
     let place = match (&setup.host_page, &setup.host) {
         (Some((label, url)), _) => format!("<{url}|{label}>"),
@@ -236,16 +236,16 @@ pub(crate) fn timed_out(setup: &Setup, link: &str) -> (String, Vec<Value>) {
         (None, None) => "the place your app runs".into(),
     };
     let text = format!(
-        "No telemetry from *{}* in {TIMEOUT_HOURS} hours. Likely causes: the key is not set in {place}, the thread's change is not merged and deployed yet, or the app does not read the OTEL_* variables. <{link}|Settings → Telemetry> shows Last received.",
+        "No telemetry from *{}* in {TIMEOUT_HOURS} hours. Likely causes: the token is not set in {place}, the thread's change is not merged and deployed yet, or the app does not read the OTEL_* variables. <{link}|Settings → Telemetry> shows Last received.",
         escaped(&setup.name)
     );
     let value = setup.id.to_string();
-    let mut revoke = button("Revoke key", REVOKE, &value);
+    let mut revoke = button("Revoke token", REVOKE, &value);
     revoke["style"] = json!("danger");
     revoke["confirm"] = json!({
-        "title": plain("Revoke this key?"),
+        "title": plain("Revoke this token?"),
         "text": plain(&format!("{} stops sending telemetry with it. This cannot be undone.", setup.name)),
-        "confirm": plain("Revoke key"),
+        "confirm": plain("Revoke token"),
         "deny": plain("Cancel"),
     });
     let blocks = vec![
@@ -275,7 +275,7 @@ pub(super) async fn check(
                 tracing::warn!(%error, setup = %setup.id, "revoked telemetry setup not closed");
             }
             format!(
-                "The key for *{name}* was revoked, so I stopped watching it. <{link}|Settings → Telemetry> shows its applications."
+                "The token for *{name}* was revoked, so I stopped watching it. <{link}|Settings → Telemetry> shows its applications."
             )
         }
         Ok(Reading::Received(at)) => {

@@ -209,8 +209,8 @@ pub(crate) fn sanitize_context_input(mut input: Value) -> anyhow::Result<Value> 
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetupHelpQuery {
     /// Optional setup topic: `slack`, `agent_kit` (or `claude_code`, `codex`, `cursor`,
-    /// `antigravity`), `invite` (or `members`, `access`), `models`, `webhooks`, or `source`.
-    /// Omit for an overview of all workspace setup links.
+    /// `antigravity`), `invite` (or `members`, `access`), `models`, `webhooks`, `telemetry`
+    /// (or `error_alerts`), or `source`. Omit for an overview of all workspace setup links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
 }

@@ -328,7 +328,7 @@ fn not_set_up(state: &AppState, project: Uuid) -> AppError {
 
 /// The setup receipt, with the shared setup guide merged in. Signals down still answers,
 /// with state `unreachable`, instead of failing before the guide is built.
-async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value> {
+pub(crate) async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     let origin = state.config.origin();
     let fetched = match require_signals(state, grant).await {

@@ -6,6 +6,7 @@
 //! instance's real validated origin and the caller's actual permissions.
 use crate::{
     AppState,
+    chat::slack::views::telemetry_setup::{self, Asker},
     error::{AppError, AppResult},
     intelligence::ExecutionContext,
     system_mcp::links::{self, ProjectSettingsPage, SettingsPage},
@@ -89,9 +90,11 @@ fn parse_topic(raw: Option<&str>) -> (Topic, Option<String>) {
         "invite" | "invites" | "invitations" | "invitation" | "members" | "people" | "access"
         | "roles" | "permissions" => Topic::Invite,
         "models" | "model" | "inference" | "providers" | "provider" | "llm" => Topic::Models,
-        "webhooks" | "webhook" | "notifications" | "alerts" => Topic::Webhooks,
+        "webhooks" | "webhook" | "notifications" => Topic::Webhooks,
         "source" | "github" | "git" | "repositories" | "repos" | "repo" => Topic::Source,
-        "telemetry" | "otel" | "opentelemetry" | "signals" | "error_telemetry" => Topic::Telemetry,
+        // Alerts about the person's own app errors come from telemetry, not agent webhooks.
+        "telemetry" | "otel" | "opentelemetry" | "signals" | "error_telemetry" | "alerts"
+        | "error_alerts" => Topic::Telemetry,
         _ => return (Topic::Overview, Some(raw.to_owned())),
     };
     (topic, None)
@@ -111,7 +114,29 @@ pub async fn execute(
     if let (Topic::Telemetry, Some(project)) =
         (parse_topic(input.topic.as_deref()).0, context.project_id)
     {
-        return telemetry_help(state, context, project).await;
+        let guess = match context.conversation_id {
+            Some(conversation) => {
+                crate::integrations::conversations::host_context::conversation_project_guess(
+                    &state.pool,
+                    context.organization_id,
+                    conversation,
+                    None,
+                )
+                .await?
+            }
+            None => false,
+        };
+        let asker = telemetry_setup::asker(state, context, project).await?;
+        return telemetry_help(
+            state,
+            context.actor_id,
+            &context.audience,
+            context.organization_id,
+            project,
+            guess,
+            asker,
+        )
+        .await;
     }
     let can_manage_org = state
         .authz
@@ -150,34 +175,29 @@ pub async fn execute(
 }
 
 /// The project's setup guide. Without a project, [`build_help`] answers (no new picker).
-async fn telemetry_help(
+/// `asker` is set only when Studio can post a card under this turn's answer.
+pub(crate) async fn telemetry_help(
     state: &AppState,
-    context: &ExecutionContext,
+    actor: Uuid,
+    audience: &[Uuid],
+    org: Uuid,
     project: Uuid,
+    guess: bool,
+    asker: Option<Asker>,
 ) -> AppResult<Value> {
-    let mut guide = crate::telemetry::setup_guide(
-        state,
-        context.actor_id,
-        &context.audience,
-        context.organization_id,
-        project,
-    )
-    .await?;
+    let mut guide = crate::telemetry::setup_guide(state, actor, audience, org, project).await?;
     guide["topic"] = json!("telemetry");
     guide["availableTopics"] = json!(AVAILABLE_TOPICS);
-    let guess = match context.conversation_id {
-        Some(conversation) => {
-            crate::integrations::conversations::host_context::conversation_project_guess(
-                &state.pool,
-                context.organization_id,
-                conversation,
-                None,
-            )
-            .await?
-        }
-        None => false,
-    };
     offer_set_up(&mut guide, project, guess);
+    // The card's button leads to the variables, so the answer above it has none. No button,
+    // no short answer: the full guide stays. It also stays for a project that already has an
+    // application, whose reader is finishing or checking a setup, not starting one.
+    if guide["setUp"].is_object()
+        && guide["state"] == "no_application"
+        && let Some(asker) = asker.filter(|asker| asker.sees_set_up())
+    {
+        guide["answer"] = json!(crate::telemetry::answer_above_card(&guide, asker.direct));
+    }
     Ok(guide)
 }
 
@@ -215,7 +235,7 @@ pub(crate) fn build_help(
         Topic::AgentKit(client) => agent_kit_help(origin, client),
         Topic::Invite => invite_help(origin, project_id, perms),
         Topic::Models => models_help(origin),
-        Topic::Webhooks => webhooks_help(origin),
+        Topic::Webhooks => webhooks_help(origin, project_id),
         Topic::Source => source_help(origin, project_id, perms),
         // A conversation with no project; `execute` answers a project's guide itself.
         Topic::Telemetry => json!({
@@ -547,26 +567,42 @@ fn models_help(origin: &str) -> Value {
     })
 }
 
-fn webhooks_help(origin: &str) -> Value {
+fn webhooks_help(origin: &str, project_id: Option<Uuid>) -> Value {
     let agents_url = links::settings(origin, Some(SettingsPage::PersonalAgents));
     let alerts_url = links::settings(origin, Some(SettingsPage::InstanceAlerts));
     let agents_link = md_link(SettingsPage::PersonalAgents.label(), &agents_url);
+    let mut page_links = vec![
+        link_entry(
+            "Settings → Personal → Agents (Webhooks & notifications)",
+            agents_url.clone(),
+            false,
+        ),
+        link_entry("Settings → Instance → Alerts", alerts_url, false),
+    ];
+    let mut steps = vec![
+        format!("Open {agents_link}."),
+        "Expand a connected agent row and choose Webhook to add or update its callback URL and bearer token.".to_owned(),
+        "Set your notification level on that page (or link Slack direct messages) to control which updates are delivered.".to_owned(),
+    ];
+    // ponytail: no project, no Telemetry page to link; the telemetry topic says to open one.
+    if let Some(project) = project_id {
+        let telemetry_url =
+            links::project_settings(origin, project, ProjectSettingsPage::Telemetry);
+        steps.push(format!(
+            "Want to see your app's errors in Hamster? {}",
+            md_link("Set up telemetry", &telemetry_url)
+        ));
+        page_links.push(link_entry("Settings → Telemetry", telemetry_url, false));
+    }
     json!({
         "topic": "webhooks",
         "title": "Configure agent webhooks & notifications",
         "studioUrl": agents_url,
-        "links": [
-            link_entry("Settings → Personal → Agents (Webhooks & notifications)", agents_url, false),
-            link_entry("Settings → Instance → Alerts", alerts_url, false),
-        ],
+        "links": page_links,
         "requiresOrgAdmin": false,
         "memberCanConfigure": true,
         "permissionNote": "Any member can manage webhooks and notification levels for their own connected agents.",
-        "steps": [
-            format!("Open {agents_link}."),
-            "Expand a connected agent row and choose Webhook to add or update its callback URL and bearer token.",
-            "Set your notification level on that page (or link Slack direct messages) to control which updates are delivered."
-        ],
+        "steps": steps,
     })
 }
 
@@ -1000,10 +1036,16 @@ mod tests {
             "signals",
             "error_telemetry",
             "error-telemetry",
+            "alerts",
+            "error_alerts",
+            "error alerts",
         ] {
             let (topic, unknown) = parse_topic(Some(alias));
             assert_eq!(topic, Topic::Telemetry, "{alias}");
             assert!(unknown.is_none(), "{alias}");
+        }
+        for alias in ["webhooks", "webhook", "notifications"] {
+            assert_eq!(parse_topic(Some(alias)).0, Topic::Webhooks, "{alias}");
         }
         let overview = build_help(
             ORIGIN,
@@ -1026,6 +1068,37 @@ mod tests {
                 .iter()
                 .any(|topic| topic == "telemetry")
         );
+    }
+
+    #[test]
+    fn webhooks_guide_links_app_error_alerts_to_telemetry() {
+        let project = Uuid::new_v4();
+        let telemetry_url =
+            links::project_settings(ORIGIN, project, ProjectSettingsPage::Telemetry);
+        let help = build_help(
+            ORIGIN,
+            Some(project),
+            Some("webhooks"),
+            MemberPermissions::default(),
+        )
+        .unwrap();
+        let line = format!(
+            "Want to see your app's errors in Hamster? [Set up telemetry]({telemetry_url})"
+        );
+        assert_eq!(
+            help["steps"].as_array().unwrap().last().unwrap(),
+            &json!(line)
+        );
+        assert!(
+            help["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|link| link["studioUrl"] == json!(telemetry_url))
+        );
+        let no_project =
+            build_help(ORIGIN, None, Some("webhooks"), MemberPermissions::default()).unwrap();
+        assert!(!no_project.to_string().contains("Set up telemetry"));
     }
 
     #[test]
