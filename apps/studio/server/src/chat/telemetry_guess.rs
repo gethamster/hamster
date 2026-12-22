@@ -12,6 +12,20 @@ use crate::{AppState, agent_access::Grant, error::AppResult};
 pub(crate) const QUESTION: &str = "telemetryQuestion";
 /// The turn's `chat` key with the chat event that started it.
 pub(crate) const EVENT: &str = "eventId";
+/// On a turn Try again sent: the chat event that holds the member's own words.
+const ASKED: &str = "askedEventId";
+
+/// The failed turn's `chat` for its resend, which `event` starts. The project, the guess and
+/// the repeated question stay, so the resend is answered and guarded as the first turn was.
+pub(crate) fn resent(mut chat: Value, event: &str) -> Value {
+    if let Some(first) = chat[EVENT].as_str().map(str::to_owned) {
+        if chat[ASKED].is_null() {
+            chat[ASKED] = json!(first);
+        }
+        chat[EVENT] = json!(event);
+    }
+    chat
+}
 
 /// Most project names listed to correct an unknown one.
 const NAMES_SHOWN: usize = 10;
@@ -70,7 +84,8 @@ pub(crate) async fn question(
     if chat["projectGuess"] != true {
         return Ok(None);
     }
-    let Some(text) = super::worker::ask_prompt_text(state, install, event).await else {
+    let asked = chat[ASKED].as_str().unwrap_or(event);
+    let Some(text) = super::worker::ask_prompt_text(state, install, asked).await else {
         return Ok(None);
     };
     let asked = !asks_for_work(&text)
@@ -108,6 +123,8 @@ fn asks_for_work(text: &str) -> bool {
             .find(|word| !polite.contains(&word.as_str()))
             .is_some_and(|first| {
                 [
+                    "add",
+                    "instrument",
                     "fix",
                     "build",
                     "implement",
@@ -268,6 +285,8 @@ mod tests {
         for text in [
             "Open a thread that adds OpenTelemetry to my app",
             "Please fix the telemetry parser",
+            "Add OpenTelemetry to my app",
+            "Can you instrument our app with OpenTelemetry?",
             "What changed this week?",
         ] {
             assert!(!asked(text), "{text}");

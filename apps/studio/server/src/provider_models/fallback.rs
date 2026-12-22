@@ -114,15 +114,25 @@ pub(crate) async fn retry(
     conversation: Uuid,
     actor: Uuid,
 ) -> AppResult<(String, Value)> {
-    let asker = last_asker(&state.pool, conversation).await?;
+    let (asker, chat) = last_ask(&state.pool, conversation).await?.unzip();
     if asker.is_some_and(|asker| asker != actor) {
         return Err(AppError::Forbidden);
     }
     let prompt = last_prompt(&state.pool, conversation).await?;
     let operation = format!("fallback-retry:{}", Uuid::new_v4());
-    let mut receipt =
-        crate::integrations::conversations::send(state, actor, conversation, &operation, &prompt)
-            .await?;
+    let chat = chat
+        .flatten()
+        .filter(Value::is_object)
+        .map(|chat| crate::chat::telemetry_guess::resent(chat, &format!("hamster:{operation}")));
+    let mut receipt = crate::integrations::conversations::resend(
+        state,
+        actor,
+        conversation,
+        &operation,
+        &prompt,
+        chat.as_ref(),
+    )
+    .await?;
     // The message is already sent: failing to follow its answer is not a failed retry.
     if let Err(error) =
         crate::chat::worker::follow_hamster_turn(state, conversation, &operation).await
@@ -135,9 +145,13 @@ pub(crate) async fn retry(
     Ok((operation, receipt))
 }
 
-async fn last_asker(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Option<Uuid>> {
-    sqlx::query_scalar(
-        "SELECT actor_id FROM backend_operations \
+/// Who sent the last message, and what Studio recorded about it when a chat app did.
+async fn last_ask(
+    pool: &sqlx::PgPool,
+    conversation: Uuid,
+) -> AppResult<Option<(Uuid, Option<Value>)>> {
+    sqlx::query_as(
+        "SELECT actor_id,request->'chat' FROM backend_operations \
          WHERE resource_id=$1 AND action='agent_message' \
            AND request->>'sourceKind' IN ('human','external_agent') \
          ORDER BY updated_at DESC, operation_id DESC LIMIT 1",

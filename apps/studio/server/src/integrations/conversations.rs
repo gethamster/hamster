@@ -883,13 +883,42 @@ pub(super) async fn send_with_provenance(
     file_ids: &[Uuid],
     provenance: Option<&Value>,
 ) -> AppResult<Value> {
-    let origin = if state.authz.external_grant_id().is_some() {
-        MessageOrigin::Ordinary("external_agent")
-    } else {
-        MessageOrigin::Ordinary("human")
-    };
+    let origin = member_origin(state);
     send_scoped(
         state, actor, id, operation, text, files, file_ids, provenance, origin, None,
+    )
+    .await
+}
+
+fn member_origin(state: &AppState) -> MessageOrigin {
+    MessageOrigin::Ordinary(if state.authz.external_grant_id().is_some() {
+        "external_agent"
+    } else {
+        "human"
+    })
+}
+
+/// [`send`] for a message that failed, with the `chat` facts its first send recorded.
+pub(crate) async fn resend(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    operation: &str,
+    text: &str,
+    chat: Option<&Value>,
+) -> AppResult<Value> {
+    let origin = member_origin(state);
+    send_scoped(
+        state,
+        actor,
+        id,
+        operation,
+        text,
+        &[],
+        &[],
+        None,
+        origin,
+        chat,
     )
     .await
 }

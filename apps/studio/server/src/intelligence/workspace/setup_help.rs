@@ -211,7 +211,7 @@ pub(crate) async fn telemetry_help(
     Ok(guide)
 }
 
-const GUESSED_PROJECT_NOTE: &str = "The project was guessed. This guide and every link in it are for that one project only: never change the project name in it or present it as another project's guide. If the member meant another project, say this guide is not for that project. Always keep the last line, \"Wrong project? Reply with the right one.\", so they can reply with its name.";
+const GUESSED_PROJECT_NOTE: &str = "The project was guessed. This guide and every link in it are for that one project only: never change the project name in it or present it as another project's guide. If the member meant another project, say this guide is not for that project.";
 
 /// An application can be added here: a Slack reply offers Set it up under the answer. Studio
 /// decides who may press it when it posts; this only names the project. A guessed project gets
@@ -750,7 +750,6 @@ mod tests {
         for part in [
             "every link in it are for that one project only",
             "never change the project name",
-            crate::chat::project_routing::WRONG_PROJECT,
         ] {
             assert!(note.contains(part), "{note}");
         }

@@ -1513,7 +1513,8 @@ async fn guard_fallback_home_write(
         return Ok(());
     };
     use crate::integrations::conversations::host_context;
-    if host_context::fallback_home_write_capability(capability)
+    if (host_context::fallback_home_write_capability(capability)
+        || matches!(capability, "team.message" | "team.retry"))
         && host_context::repeats_question(&state.pool, context.organization_id, conversation)
             .await?
     {

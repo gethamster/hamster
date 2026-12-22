@@ -1831,19 +1831,25 @@ pub fn chief_reply_card_blocks(
 /// The first sentence of `text`, or all of it. A stop ends a sentence only before a space and
 /// outside a Markdown link, so an address or a link's title is never cut.
 fn first_sentence(text: &str) -> &str {
-    let (mut label, mut address) = (false, false);
+    // Open brackets, then whether an address `(…)` or a Slack link `<https://…|title>` is open.
+    let (mut label, mut address, mut angle) = (0usize, false, false);
     let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
         let next = chars.peek().map(|(_, c)| *c);
         match c {
-            '[' => label = true,
+            '[' => label += 1,
             ']' => {
-                label = false;
-                address = next == Some('(');
+                label = label.saturating_sub(1);
+                address = label == 0 && next == Some('(');
             }
             ')' => address = false,
+            '<' => angle = text[at..].starts_with("<http"),
+            '>' => angle = false,
             '.' | '!' | '?'
-                if !label && !address && next.is_none_or(char::is_whitespace) =>
+                if label == 0
+                    && !address
+                    && !angle
+                    && next.is_none_or(char::is_whitespace) =>
             {
                 return text[..=at].trim();
             }
@@ -2541,6 +2547,12 @@ mod tests {
             compact_lead_for_card(&saved, &card),
             format!("Saved to **Platform** — thread: {link}.")
         );
+        for whole in [
+            "Saved as [Fix [auth] login. Retry](https://a.example/t).",
+            "Saved as <https://a.example/t|Fix login. Retry>.",
+        ] {
+            assert_eq!(first_sentence(&format!("{whole} Next. Then more.")), whole);
+        }
     }
 
     #[test]

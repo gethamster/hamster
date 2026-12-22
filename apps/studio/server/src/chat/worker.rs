@@ -2654,7 +2654,6 @@ pub(super) async fn route_chief_turn(
     };
     let mut home = home;
     if let Some(row) = &ask
-        && (home.guess || home.redo.is_some())
         && let Some(question) = super::telemetry_guess::question(
             state,
             install,
@@ -2667,11 +2666,13 @@ pub(super) async fn route_chief_turn(
         let readable =
             super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
                 .await?;
-        if super::project_routing::bare_project_reply(&message.text, &readable)
-            .is_some_and(|idx| readable[idx].id == project)
+        if let Some(idx) = super::project_routing::bare_project_reply(&message.text, &readable)
+            .filter(|idx| readable[*idx].id == project)
         {
             home.fallback = false;
             home.guess = false;
+            // The same name again, or from a second person, repeats the question again.
+            home.redo.get_or_insert_with(|| readable[idx].name.clone());
             home.question = Some(question);
         } else if home.redo.is_none()
             && let Some(answer) = super::telemetry_guess::unknown_name(
@@ -11025,13 +11026,22 @@ pub(in crate::chat) mod tests {
                     state.authz.grant_owner_in_tx(&mut tx, org, id, actor).await?;
                     tx.commit().await?;
                 }
+                let (other, grant) = super::slack_fixture::other_member(&state, org, platform).await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OTHER',$3,$4)")
+                    .bind(Uuid::new_v4()).bind(install).bind(other).bind(grant.id).execute(&pool).await?;
+                const DM: (&str, &str) = ("U_MEMBER", "D_TEST");
                 let mut sent = 0;
                 // Sends one message and returns the project that answered, the turn's chat
                 // facts and what Slack got.
-                let mut say = async |text: &str, thread: Option<&str>| -> anyhow::Result<(Uuid, Uuid, serde_json::Value, String)> {
+                let mut say = async |(user, channel): (&str, &str), text: &str, thread: Option<&str>| -> anyhow::Result<(Uuid, Uuid, serde_json::Value, String)> {
                     sent += 1;
                     let (id, ts) = (format!("repeat-{sent}"), format!("1700.{sent}"));
-                    let event = dm_event(&id, "U_MEMBER", "D_TEST", &ts, thread, text);
+                    let mut event = dm_event(&id, user, channel, &ts, thread, text);
+                    if channel != "D_TEST" {
+                        event["event"]["type"] = json!("app_mention");
+                        event["event"]["channel_type"] = json!("group");
+                        event["event"]["text"] = json!(format!("<@U_BOT> {text}"));
+                    }
                     sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
                         .bind(install).bind(&id).bind(event).execute(&pool).await?;
                     posts.lock().unwrap().clear();
@@ -11045,56 +11055,78 @@ pub(in crate::chat) mod tests {
                     Ok((conversation, project, chat, shown))
                 };
                 let refuses_work = async |conversation: Uuid, project: Uuid| {
-                    let result = crate::intelligence::execute(
-                        &state,
-                        &crate::intelligence::ExecutionContext {
-                            organization_id: org,
-                            actor_id: actor,
-                            initiating_actor_id: actor,
-                            conversation_id: Some(conversation),
-                            audience: vec![actor],
-                            project_id: Some(project),
-                            resource_id: None,
-                            policy_revision: 1,
-                            external_grant_id: None,
-                            capabilities: vec![],
-                        },
-                        "workspace.create_thread",
-                        json!({"projectId": project}),
-                    )
-                    .await;
-                    format!("{:?}", result.err()).contains("start no work")
+                    for capability in ["workspace.create_thread", "team.message", "team.retry"] {
+                        let result = crate::intelligence::execute(
+                            &state,
+                            &crate::intelligence::ExecutionContext {
+                                organization_id: org,
+                                actor_id: actor,
+                                initiating_actor_id: actor,
+                                conversation_id: Some(conversation),
+                                audience: vec![actor],
+                                project_id: Some(project),
+                                resource_id: None,
+                                policy_revision: 1,
+                                external_grant_id: None,
+                                capabilities: vec![],
+                            },
+                            capability,
+                            json!({"projectId": project}),
+                        )
+                        .await;
+                        if !format!("{:?}", result.err()).contains("start no work") {
+                            return false;
+                        }
+                    }
+                    true
                 };
+                // Presses Try again on the thread's ask after marking it failed. Returns how
+                // many messages that sent and what Slack got.
+                let try_again = async |thread: &str, conversation: Uuid| -> anyhow::Result<(i64, String)> {
+                    let messages = async || {
+                        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM backend_operations WHERE action='agent_message'").fetch_one(&pool).await
+                    };
+                    sqlx::query("UPDATE chat_asks SET state='failed' WHERE thread_id=$1").bind(thread).execute(&pool).await?;
+                    let before = messages().await?;
+                    posts.lock().unwrap().clear();
+                    let click = json!({"kind":"model_fallback_click","user":"U_MEMBER","conversation":"D_TEST","messageTs":"1800.1","threadTs":thread,"actionId":crate::chat::slack::MODEL_FALLBACK_RETRY_ACTION_ID,"value":conversation.to_string()});
+                    let installed = super::install(&state, install).await?.unwrap();
+                    super::model_fallback_click(&state, &installed, &click).await?;
+                    finish_open_asks(&state, &harness).await?;
+                    let shown = posts.lock().unwrap().join("\n");
+                    Ok((messages().await? - before, shown))
+                };
+                let root_of = |chat: &serde_json::Value| chat["eventId"].as_str().unwrap().replace("repeat-", "1700.");
 
                 // A long older history in the one direct message conversation.
                 for n in 0..12 {
-                    say(&format!("in System, note {n}"), None).await?;
+                    say(DM, &format!("in System, note {n}"), None).await?;
                 }
                 let root = "1700.13";
-                let (guessed_in, home, chat, shown) = say(QUESTION, None).await?;
+                let (guessed_in, home, chat, shown) = say(DM, QUESTION, None).await?;
                 assert_eq!((home, &chat["projectGuess"]), (system, &json!(true)), "{chat}");
                 assert!(shown.contains(&format!("Project: System. {LINE}")), "{shown}");
 
                 // Another thread of the same direct message comes in between.
-                let (between, _, _, _) = say("in System, another note", None).await?;
+                let (between, _, _, _) = say(DM, "in System, another note", None).await?;
                 assert_eq!(between, guessed_in, "one conversation holds both threads");
 
                 // An ordinary reply to the guess goes to the model and starts nothing by itself.
                 for text in ["thanks", "Ok", "Why?", "Interesting", "What does the project Payroll need?"] {
-                    let (conversation, _, chat, shown) = say(text, Some(root)).await?;
+                    let (conversation, _, chat, shown) = say(DM, text, Some(root)).await?;
                     assert_eq!(conversation, guessed_in, "{text}");
                     assert!(chat["telemetryQuestion"].is_null() && chat["redoProject"].is_null(), "{text}: {chat}");
                     assert!(shown.contains("Echo:") && !shown.contains("I cannot find"), "{text}: {shown}");
                 }
 
                 // The question again, then the correction.
-                let (_, _, _, shown) = say(QUESTION, Some(root)).await?;
+                let (_, _, _, shown) = say(DM, QUESTION, Some(root)).await?;
                 assert!(shown.contains(&format!("Project: System. {LINE}")), "{shown}");
-                let (_, _, _, shown) = say("I meant Zephyrus", Some(root)).await?;
+                let (_, _, _, shown) = say(DM, "I meant Zephyrus", Some(root)).await?;
                 assert!(shown.contains("I cannot find a project called Zephyrus"), "{shown}");
                 assert!(shown.contains("Platform Operations"), "{shown}");
 
-                let (conversation, home, chat, shown) = say("Platform", Some(root)).await?;
+                let (conversation, home, chat, shown) = say(DM, "Platform", Some(root)).await?;
                 assert_eq!(home, platform);
                 assert_eq!(chat["telemetryQuestion"], QUESTION, "{chat}");
                 assert!(!shown.contains("Echo:"), "the guide replaces what the model wrote: {shown}");
@@ -11103,27 +11135,72 @@ pub(in crate::chat) mod tests {
                 assert!(refuses_work(conversation, platform).await);
 
                 // A second correction repeats the first question, and confirming a guess does too.
-                let (_, home, chat, _) = say("I meant System", Some(root)).await?;
+                let (_, home, chat, _) = say(DM, "I meant System", Some(root)).await?;
                 assert_eq!((home, &chat["telemetryQuestion"]), (system, &json!(QUESTION)));
 
-                let (_, home, chat, _) = say("Platform please", Some(root)).await?;
+                let (_, home, chat, _) = say(DM, "Platform please", Some(root)).await?;
                 assert_eq!((home, &chat["telemetryQuestion"]), (platform, &json!(QUESTION)));
-                let (_, home, _, _) = say("no, System", Some(root)).await?;
+                let (_, home, _, _) = say(DM, "no, System", Some(root)).await?;
                 assert_eq!(home, system);
 
                 // A new request after that is an ordinary turn again.
-                let (conversation, home, chat, shown) = say("What changed this week?", Some(root)).await?;
+                let (conversation, home, chat, shown) = say(DM, "What changed this week?", Some(root)).await?;
                 assert_eq!(home, system);
                 assert!(chat["telemetryQuestion"].is_null(), "{chat}");
                 assert!(shown.contains("Echo:"), "{shown}");
                 assert!(!refuses_work(conversation, system).await);
 
                 // The same name after another question is not a telemetry reply.
-                let (_, _, chat, shown) = say("Tell me a story", None).await?;
+                let (_, _, chat, shown) = say(DM, "Tell me a story", None).await?;
                 assert!(!shown.contains(LINE), "{chat} {shown}");
-                let (_, _, chat, shown) = say("Platform", Some("1700.27")).await?;
+                let (_, _, chat, shown) = say(DM, "Platform", Some("1700.27")).await?;
                 assert!(chat["telemetryQuestion"].is_null(), "{chat}");
                 assert!(shown.contains("Echo:"), "{shown}");
+
+                // The name of the guessed project confirms it. The same name again repeats the
+                // question again, and an unknown name still gets the plain answer.
+                let (guessed_in, home, chat, _) = say(DM, QUESTION, None).await?;
+                assert_eq!((home, &chat["projectGuess"]), (platform, &json!(true)), "{chat}");
+                let root = root_of(&chat);
+                for _ in 0..2 {
+                    let (conversation, home, chat, shown) = say(DM, "Platform", Some(&root)).await?;
+                    assert_eq!((conversation, home), (guessed_in, platform));
+                    assert_eq!((&chat["telemetryQuestion"], &chat["redoProject"]), (&json!(QUESTION), &json!("Platform")));
+                    assert!(!shown.contains("Echo:") && !shown.contains(LINE), "{shown}");
+                    assert!(refuses_work(conversation, home).await);
+                }
+                let (_, _, _, shown) = say(DM, "I meant Zephyrus", Some(&root)).await?;
+                assert!(shown.contains("I cannot find a project called Zephyrus"), "{shown}");
+
+                // Two people name the project in one channel thread.
+                let (_, _, chat, _) = say(("U_MEMBER", "C_TEAM"), QUESTION, None).await?;
+                assert_eq!(chat["projectGuess"], true, "{chat}");
+                let root = root_of(&chat);
+                for user in ["U_MEMBER", "U_OTHER"] {
+                    let (_, home, chat, shown) = say((user, "C_TEAM"), "Platform", Some(&root)).await?;
+                    assert_eq!((home, &chat["telemetryQuestion"]), (platform, &json!(QUESTION)), "{user}: {chat}");
+                    assert!(!shown.contains("Echo:"), "{user}: {shown}");
+                }
+
+                // Try again on a failed guess: one message, the correction line, and the reply
+                // to it still repeats the question.
+                let (conversation, _, chat, _) = say(DM, QUESTION, None).await?;
+                assert_eq!(chat["projectGuess"], true, "{chat}");
+                let root = root_of(&chat);
+                let (messages, shown) = try_again(&root, conversation).await?;
+                assert_eq!(messages, 1);
+                assert!(shown.contains(LINE), "{shown}");
+                let (conversation, home, chat, _) = say(DM, "System", Some(&root)).await?;
+                assert_eq!((home, &chat["telemetryQuestion"]), (system, &json!(QUESTION)), "{chat}");
+
+                // Try again on a failed repeat, twice: the guide each time, and no work.
+                for _ in 0..2 {
+                    let (messages, shown) = try_again(&root, conversation).await?;
+                    assert_eq!(messages, 1);
+                    assert!(shown.contains(&format!("settings/projects/{system}/telemetry")), "{shown}");
+                    assert!(!shown.contains("Echo:"), "{shown}");
+                    assert!(refuses_work(conversation, system).await);
+                }
                 Ok(())
             }).await
         })
