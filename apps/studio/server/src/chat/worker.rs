@@ -2537,14 +2537,18 @@ pub(super) async fn route_chief_turn(
     } else {
         None
     };
-    let (project, home_fallback, choices) = if let Some((id, _)) = &renamed_project {
-        (*id, false, Vec::new())
+    let (project, home, choices) = if let Some((id, name)) = &renamed_project {
+        let home = HomePick {
+            redo: ask.is_some().then(|| name.clone()),
+            ..HomePick::default()
+        };
+        (*id, home, Vec::new())
     } else if let Some(pinned) = pinned_project {
-        (
-            pinned,
-            ask.as_ref().is_some_and(|row| row.get("home_fallback")),
-            Vec::new(),
-        )
+        let home = match &ask {
+            Some(row) => pinned_home(state, active, row, pinned, event_id, &message.text).await?,
+            None => HomePick::default(),
+        };
+        (pinned, home, Vec::new())
     } else {
         let external = !message.direct
             && turn_channel
@@ -2558,7 +2562,7 @@ pub(super) async fn route_chief_turn(
             .as_ref()
             .and_then(|ctx| ctx.project_id)
             .or_else(|| recent_dm.as_ref().and_then(|turn| turn.project_id));
-        let (route, choices) = super::project_routing::resolve_for_message(
+        let (route, choices, guess) = super::project_routing::resolve_for_message(
             state,
             install,
             active.actor_id,
@@ -2572,7 +2576,11 @@ pub(super) async fn route_chief_turn(
         match route {
             super::project_routing::RouteOutcome::Routed { project_id, reason } => (
                 project_id,
-                matches!(reason, super::project_routing::RouteReason::Fallback),
+                HomePick {
+                    fallback: matches!(reason, super::project_routing::RouteReason::Fallback),
+                    guess,
+                    redo: None,
+                },
                 choices,
             ),
             super::project_routing::RouteOutcome::ChannelAccessDenied => {
@@ -2643,7 +2651,7 @@ pub(super) async fn route_chief_turn(
             &key,
             event_id,
             skip_fallback,
-            home_fallback,
+            &home,
         )
         .await
         {
@@ -2667,7 +2675,7 @@ pub(super) async fn route_chief_turn(
             else {
                 return Ok(false);
             };
-            mark_chat_project(&mut chat, home_fallback, &message.text, &choices);
+            mark_chat_project(&mut chat, &home, &message.text, &choices);
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2761,10 +2769,7 @@ pub(super) async fn route_chief_turn(
             else {
                 return Ok(false);
             };
-            mark_chat_project(&mut chat, home_fallback, &message.text, &choices);
-            if let Some((_, name)) = renamed_project {
-                chat["redoProject"] = json!(name);
-            }
+            mark_chat_project(&mut chat, &home, &message.text, &choices);
             if let Some(hint) = assistant_ctx
                 .as_ref()
                 .and_then(super::slack::assistant::format_channel_hint)
@@ -2827,7 +2832,7 @@ pub(super) async fn route_chief_turn(
                 &key,
                 event_id,
                 skip_fallback,
-                home_fallback,
+                &home,
             )
             .await
         }
@@ -2848,22 +2853,83 @@ enum PreparedChief {
 /// home can be the only project in its connection even when the speaker has more.
 fn mark_chat_project(
     chat: &mut Value,
-    fallback: bool,
+    home: &HomePick,
     text: &str,
     choices: &[super::project_routing::ProjectCandidate],
 ) {
-    mark_chat_home_fallback(chat, fallback);
+    mark_chat_home(chat, home);
     if let Some(unknown) = super::unknown_project::unknown_project(text, choices) {
         chat["unknownProject"] = unknown.to_chat_value();
-    } else if fallback && choices.len() > 1 {
+    } else if home.fallback && choices.len() > 1 {
         chat["projectChoices"] = json!(choices.iter().take(3).map(|p| &p.name).collect::<Vec<_>>());
     }
 }
 
-fn mark_chat_home_fallback(chat: &mut Value, fallback: bool) {
+fn mark_chat_home(chat: &mut Value, home: &HomePick) {
     if let Some(object) = chat.as_object_mut() {
-        object.insert("homeFallback".into(), json!(fallback));
+        object.insert("homeFallback".into(), json!(home.fallback));
+        object.insert("projectGuess".into(), json!(home.guess));
+        if let Some(name) = &home.redo {
+            object.insert("redoProject".into(), json!(name));
+        }
     }
+}
+
+/// How a turn's project was picked, as the message's `chat` tells Chief and its tools.
+#[derive(Default)]
+struct HomePick {
+    /// The last fallback: the first readable project by name.
+    fallback: bool,
+    /// Nothing named or chose the project and the person can use others, so nothing is set up
+    /// in it before they confirm it.
+    guess: bool,
+    /// The project a reply chose: the thread's previous request runs again there.
+    redo: Option<String>,
+}
+
+/// The pick for a turn in a thread already on `pinned`. A guess stays one until a reply names
+/// that project; when the reply is only the name, the earlier request runs again.
+async fn pinned_home(
+    state: &AppState,
+    active: &ActiveLink,
+    ask: &sqlx::postgres::PgRow,
+    pinned: Uuid,
+    event_id: &str,
+    text: &str,
+) -> AppResult<HomePick> {
+    use super::project_routing as routing;
+    let mut home = HomePick {
+        fallback: ask.get("home_fallback"),
+        ..HomePick::default()
+    };
+    let turn = crate::integrations::external_agents::ask_creation_operation(
+        pinned,
+        &format!("chat:{event_id}"),
+    )?;
+    home.guess = crate::integrations::conversations::host_context::conversation_project_guess(
+        &state.pool,
+        active.org_id,
+        ask.get("invocation_id"),
+        Some(&turn),
+    )
+    .await?;
+    if !home.guess {
+        return Ok(home);
+    }
+    let readable = routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
+    let is_pinned = |idx: &usize| readable[*idx].id == pinned;
+    let only_name = routing::bare_project_reply(text, &readable).filter(is_pinned);
+    let named = only_name.or_else(|| {
+        routing::explicit_project_override(text, &readable)
+            .or_else(|| routing::project_in_sentence(text, &readable))
+            .filter(is_pinned)
+    });
+    if named.is_some() {
+        home.fallback = false;
+        home.guess = false;
+        home.redo = only_name.map(|idx| readable[idx].name.clone());
+    }
+    Ok(home)
 }
 
 /// Prepares a Slack message (and any attached files) for Chief: downloads and stores Slack files
@@ -3383,7 +3449,7 @@ async fn continue_ask(
     key: &str,
     event_id: &str,
     skip_fallback: bool,
-    home_fallback: bool,
+    home: &HomePick,
 ) -> AppResult<bool> {
     let PreparedChief::Send {
         text,
@@ -3393,7 +3459,7 @@ async fn continue_ask(
     else {
         return Ok(false);
     };
-    mark_chat_home_fallback(&mut chat, home_fallback);
+    mark_chat_home(&mut chat, home);
     let mut args = json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier, "chat": chat});
     if !media_ids.is_empty() {
         args["mediaIds"] = json!(media_ids);
@@ -3479,17 +3545,19 @@ pub(crate) async fn carry_on(
         return Ok(false);
     }
     let key = format!("chat:{event_id}");
+    let home = HomePick {
+        fallback: ask.get("home_fallback"),
+        guess: crate::integrations::conversations::host_context::conversation_project_guess(
+            &state.pool,
+            grant.org_id,
+            invocation,
+            None,
+        )
+        .await?,
+        redo: None,
+    };
     continue_ask(
-        state,
-        install,
-        message,
-        grant,
-        link,
-        invocation,
-        &key,
-        event_id,
-        false,
-        ask.get("home_fallback"),
+        state, install, message, grant, link, invocation, &key, event_id, false, &home,
     )
     .await
 }
@@ -10580,6 +10648,79 @@ pub(in crate::chat) mod tests {
                 assert_eq!(busy_replies,2);
                 let count: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_asks WHERE state='answered'").fetch_one(&pool).await?;
                 assert_eq!(count,2);
+                Ok(())
+            }).await
+        })
+    }
+
+    /// A project nobody named is a guess: setup help says how to correct it and offers nothing
+    /// until a reply or a later message names the project.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_guessed_project_stays_a_guess_until_it_is_named() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let api = coalesce_slack_api(Default::default());
+            super::slack_fixture::with_linked_member("dm_guess", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, org, project: system, actor, install, .. } = member;
+                let zephyr = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Zephyr','zephyr')").bind(zephyr).bind(org).execute(&pool).await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(zephyr).bind(org).bind(actor).execute(&pool).await?;
+                sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'active',1)").bind(zephyr).bind(org).execute(&pool).await?;
+                sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) SELECT $1,$2,1,'test2','test2',route_url FROM team_workspace_bindings WHERE project_id=$3").bind(Uuid::new_v4()).bind(zephyr).bind(system).execute(&pool).await?;
+                let mut tx = pool.begin().await?;
+                state.authz.grant_owner_in_tx(&mut tx, org, zephyr, actor).await?;
+                tx.commit().await?;
+
+                // (message, its thread, project, guess, the request runs again)
+                let mut conversations = Vec::new();
+                for (n, (text, thread, project, guess, redo)) in [
+                    ("Set up telemetry for Zephyr so we see errors", None, system, true, None),
+                    // A follow-up that names nothing keeps the guess; naming it confirms it.
+                    ("what does that need?", Some("1700.0"), system, true, None),
+                    ("system", Some("1700.0"), system, false, Some("System")),
+                    ("thanks, what next?", Some("1700.0"), system, false, None),
+                    // A new message on the DM's earlier conversation is a guess again.
+                    ("Set up error telemetry", None, system, true, None),
+                    ("zephyr", Some("1700.4"), zephyr, false, Some("Zephyr")),
+                    ("How do I connect OpenTelemetry so the System project sends its errors?", None, system, false, None),
+                ].into_iter().enumerate() {
+                    let (id, ts) = (format!("guess-{n}"), format!("1700.{n}"));
+                    let event = dm_event(&id, "U_MEMBER", "D_TEST", &ts, thread, text);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&id).bind(event).execute(&pool).await?;
+                    assert!(super::next_event(&state).await?);
+                    finish_open_asks(&state, &harness).await?;
+                    let conversation: Uuid = sqlx::query_scalar("SELECT invocation_id FROM chat_asks WHERE last_event_id=$1")
+                        .bind(&id).fetch_one(&pool).await?;
+                    conversations.push(conversation);
+                    let home: Uuid = sqlx::query_scalar("SELECT project_id FROM agent_conversations WHERE id=$1")
+                        .bind(conversation).fetch_one(&pool).await?;
+                    let chat: serde_json::Value = sqlx::query_scalar("SELECT request->'chat' FROM backend_operations WHERE resource_id=$1 AND action='agent_message' ORDER BY updated_at DESC LIMIT 1")
+                        .bind(conversation).fetch_one(&pool).await?;
+                    assert_eq!(home, project, "{text}");
+                    assert_eq!(chat["projectGuess"], guess, "{text}: {chat}");
+                    assert_eq!(chat["redoProject"].as_str(), redo, "{text}: {chat}");
+                    let help = crate::intelligence::workspace::setup_help::execute(
+                        &state,
+                        &crate::intelligence::ExecutionContext {
+                            organization_id: org,
+                            actor_id: actor,
+                            initiating_actor_id: actor,
+                            conversation_id: Some(conversation),
+                            audience: vec![actor],
+                            project_id: Some(home),
+                            resource_id: None,
+                            policy_revision: 1,
+                            external_grant_id: None,
+                            capabilities: vec![],
+                        },
+                        json!({"topic": "telemetry"}),
+                    )
+                    .await?;
+                    let answer = help["answer"].as_str().unwrap();
+                    assert_eq!(answer.ends_with("Wrong project? Reply with the right one."), guess, "{text}: {answer}");
+                }
+                assert_eq!(conversations[0], conversations[2], "confirming keeps the conversation");
                 Ok(())
             }).await
         })

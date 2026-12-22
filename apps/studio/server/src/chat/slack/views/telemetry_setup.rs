@@ -5,6 +5,7 @@
 mod watch;
 
 use super::*;
+use crate::chat::project_routing::{WRONG_PROJECT, readable_rows};
 use crate::telemetry::{
     self,
     host::{self, Host},
@@ -51,6 +52,8 @@ pub(crate) struct CardFacts {
     pub asker_is_admin: bool,
     /// Only the asker reads this conversation.
     pub direct: bool,
+    /// The asker can use another project, so the card says how to correct this one.
+    pub other_projects: bool,
 }
 
 /// The card's text and blocks. Set it up is never shown to the one reader who cannot use it:
@@ -72,9 +75,10 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
     );
     let mut blocks =
         vec![json!({"type":"section","text":{"type":"mrkdwn","text":cut(&offer, 2900)}})];
+    let context =
+        |text: &str| json!({"type":"context","elements":[{"type":"plain_text","text":text}]});
     if facts.direct && !facts.asker_is_admin {
-        blocks
-            .push(json!({"type":"context","elements":[{"type":"plain_text","text":only_admins}]}));
+        blocks.push(context(&only_admins));
         return (format!("{offer} {only_admins}"), blocks);
     }
     let value = facts.project.to_string();
@@ -85,8 +89,10 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         set_up, button("Not now", NOT_NOW, &value)]}),
     );
     if !(facts.direct && facts.asker_is_admin) {
-        blocks
-            .push(json!({"type":"context","elements":[{"type":"plain_text","text":only_admins}]}));
+        blocks.push(context(&only_admins));
+    }
+    if facts.other_projects {
+        blocks.push(context(WRONG_PROJECT));
     }
     (offer, blocks)
 }
@@ -105,12 +111,7 @@ pub(crate) async fn reply_card(
         return None;
     }
     let org = grant.org_id;
-    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
-        .bind(project)
-        .bind(org)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()??;
+    let name = project_name(state, org, project).await.ok()??;
     let asker_is_admin = state
         .authz
         .permissions(grant.actor_id, org, project, &["manage_access"])
@@ -122,6 +123,11 @@ pub(crate) async fn reply_card(
         .into_iter()
         .next()
         .map(|repo| repo.label);
+    let other_projects = readable_rows(state, grant.actor_id, org, None)
+        .await
+        .ok()?
+        .len()
+        > 1;
     Some(card(&CardFacts {
         project,
         project_name: name,
@@ -129,7 +135,18 @@ pub(crate) async fn reply_card(
         admins: telemetry::admin_names(&state.pool, org, project).await,
         asker_is_admin,
         direct: install.provider.private_conversation(conversation),
+        other_projects,
     }))
+}
+
+async fn project_name(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+            .bind(project)
+            .bind(org)
+            .fetch_optional(&state.pool)
+            .await?,
+    )
 }
 
 /// The dialog. Every check runs again on submit.
@@ -152,6 +169,9 @@ pub(super) async fn form(
             telemetry::telemetry_link(state, project)
         )));
     }
+    let project_name = project_name(state, org, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let repositories = telemetry::connected_repositories(&state.pool, org, project).await?;
     let suggested = repositories
         .first()
@@ -173,6 +193,7 @@ pub(super) async fn form(
         .map(|env| option(env, env))
         .collect();
     let mut blocks = vec![
+        section(&format!("Project: {project_name}")),
         input("Application", name, false),
         input(
             "Environment",
@@ -292,6 +313,9 @@ pub(super) async fn submit(
         ))
         .await;
     }
+    let project_name = project_name(state, org, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let name = word(&fields["name"]).ok_or(AppError::Forbidden)?.to_owned();
     let environment = word(&fields["environment"])
         .ok_or(AppError::Forbidden)?
@@ -359,6 +383,7 @@ pub(super) async fn submit(
     };
     let origin = state.config.origin();
     let message = setup_reply(&ReplyFacts {
+        project: &project_name,
         name: &setup.name,
         environment: &setup.environment,
         repository: repository.as_deref(),
@@ -551,6 +576,7 @@ pub(crate) fn thread_brief(name: &str, repo: &str) -> String {
 }
 
 pub(crate) struct ReplyFacts<'a> {
+    pub project: &'a str,
     pub name: &'a str,
     pub environment: &'a str,
     pub repository: Option<&'a str>,
@@ -565,9 +591,10 @@ pub(crate) struct ReplyFacts<'a> {
 /// It holds the placeholder `<key>`, never the key.
 pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
     let mut lines = vec![format!(
-        "Added *{}* ({}).{}",
+        "Added *{}* ({}) to {}.{}",
         facts.name,
         facts.environment,
+        facts.project,
         facts
             .thread
             .as_ref()

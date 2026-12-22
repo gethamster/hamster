@@ -55,6 +55,8 @@ const THREAD_TITLE_MAX_CHARS: usize = 100;
 const MESSAGE_MAX_CHARS: usize = 2_000;
 /// Maximum number of project names listed in a Slack reply footer before `+N`.
 const FOOTER_MAX_PROJECTS: usize = 4;
+/// How a person corrects a wrong pick: [`bare_project_reply`] takes the answer.
+pub(crate) const WRONG_PROJECT: &str = "Wrong project? Reply with the right one.";
 
 /// One non-archived candidate project the speaker is allowed to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,6 +431,50 @@ fn matches_explicit_phrase(lower: &str, name: &str) -> bool {
     suffixes.iter().any(|suffix| no_punct.ends_with(suffix))
 }
 
+/// The project a message names mid-sentence, as "the/our/my NAME project" or "project NAME". Only
+/// a message with no project yet uses this: in a thread, "does the control project do this too?"
+/// is not a move. A longer name beats a shorter one inside it; two different projects name neither.
+pub(crate) fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    let text = text.to_lowercase();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let inside_word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    let mut found: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    for (idx, candidate) in candidates.iter().enumerate() {
+        for name in [&candidate.name, &candidate.slug] {
+            let name = name.trim().to_lowercase();
+            if name.is_empty() {
+                continue;
+            }
+            for (lead, tail) in [
+                ("the ", " project"),
+                ("our ", " project"),
+                ("my ", " project"),
+                ("project ", ""),
+            ] {
+                let phrase = format!("{lead}{name}{tail}");
+                for (start, _) in text.match_indices(&phrase) {
+                    if !text[..start].ends_with(inside_word)
+                        && !text[start + phrase.len()..].starts_with(inside_word)
+                    {
+                        let start = start + lead.len();
+                        found.push((start..start + name.len(), idx));
+                    }
+                }
+            }
+        }
+    }
+    let mut named = found
+        .iter()
+        .filter(|(at, _)| {
+            !found.iter().any(|(other, _)| {
+                other.len() > at.len() && other.start <= at.start && other.end >= at.end
+            })
+        })
+        .map(|(_, idx)| *idx);
+    let first = named.next()?;
+    named.all(|idx| idx == first).then_some(first)
+}
+
 fn strip_optional_project_qualifiers(rest: &str) -> Vec<&str> {
     let mut out = vec![rest];
     if let Some(s) = rest.strip_prefix("the ") {
@@ -621,14 +667,18 @@ pub(crate) fn resolve_home_project(
             return RouteOutcome::ChannelAccessDenied;
         }
         let owned: Vec<ProjectCandidate> = mapped_readable.iter().map(|c| (*c).clone()).collect();
-        if let Some(idx) = explicit_project_override(message_text, &owned) {
+        if let Some(idx) = explicit_project_override(message_text, &owned)
+            .or_else(|| project_in_sentence(message_text, &owned))
+        {
             return routed(owned[idx].id, RouteReason::ExplicitOverride);
         }
         return one_or_first(&mapped_readable, RouteReason::ChannelDirect);
     }
 
     // 1. Explicit project name in the message.
-    if let Some(idx) = explicit_project_override(message_text, all_readable) {
+    if let Some(idx) = explicit_project_override(message_text, all_readable)
+        .or_else(|| project_in_sentence(message_text, all_readable))
+    {
         return routed(all_readable[idx].id, RouteReason::ExplicitOverride);
     }
 
@@ -669,8 +719,24 @@ fn one_or_first(candidates: &[&ProjectCandidate], reason: RouteReason) -> RouteO
     }
 }
 
+/// Whether the home project was only a guess: nothing named or chose it, and the person can use
+/// others. A channel mapped to one readable project is a choice; one mapped to several is not.
+fn is_guess(route: &RouteOutcome, mapped: &[Uuid], readable: &[ProjectCandidate]) -> bool {
+    let RouteOutcome::Routed { reason, .. } = route else {
+        return false;
+    };
+    match reason {
+        RouteReason::ExplicitOverride | RouteReason::SingleProject => false,
+        RouteReason::ChannelDirect => {
+            readable.iter().filter(|c| mapped.contains(&c.id)).count() > 1
+        }
+        _ => readable.len() > 1,
+    }
+}
+
 /// Resolves the home project for an inbound Slack `@mention` or DM that is NOT already pinned to an
 /// existing `chat_asks` thread, using the deterministic fixed home-project rule (zero model calls).
+/// Also returns the readable choices and whether the home was only a guess ([`is_guess`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_for_message(
     state: &AppState,
@@ -681,7 +747,7 @@ pub(crate) async fn resolve_for_message(
     conversation_project_id: Option<Uuid>,
     external: bool,
     message: &Message,
-) -> AppResult<(RouteOutcome, Vec<ProjectCandidate>)> {
+) -> AppResult<(RouteOutcome, Vec<ProjectCandidate>, bool)> {
     let all_readable = readable_rows(state, actor_id, org_id, None).await?;
     let (mapped, dm_default) = if message.direct {
         let dm_default: Option<Uuid> =
@@ -706,11 +772,12 @@ pub(crate) async fn resolve_for_message(
         dm_default,
         &all_readable,
     );
+    let guess = is_guess(&route, &mapped, &all_readable);
     let mut choices = all_readable;
     if external && !mapped.is_empty() {
         choices.retain(|candidate| mapped.contains(&candidate.id));
     }
-    Ok((route, choices))
+    Ok((route, choices, guess))
 }
 
 /// The project a thread reply names by itself ("Platform Operations", "use platform", "it's
@@ -1486,6 +1553,80 @@ mod tests {
     }
 
     #[test]
+    fn a_project_named_mid_sentence_is_the_home_project() {
+        let atlas = candidate("Atlas", "atlas", None, &[]);
+        let control = candidate("control", "control", None, &[]);
+        let all = [atlas.clone(), control.clone()];
+        let home = |text: &str| {
+            resolve_home_project(text, true, false, &[], Some(atlas.id), Some(atlas.id), &all)
+        };
+        for text in [
+            "How do I connect OpenTelemetry so the control project sends its errors?",
+            "The control project needs error telemetry",
+            "Set up telemetry for the project control. I want to be alerted when there are errors",
+            "How do I connect OpenTelemetry to send errors for the control project?",
+        ] {
+            // Named beats the direct message's conversation and default.
+            assert_eq!(
+                home(text),
+                routed(control.id, RouteReason::ExplicitOverride),
+                "{text}"
+            );
+        }
+        for text in [
+            "Set up telemetry for control so we see errors",
+            "how do I control project access?",
+            "does the quality-control project do this?",
+            "copy the Atlas project setup to the control project and tell me",
+        ] {
+            let route = home(text);
+            assert_eq!(
+                route,
+                routed(atlas.id, RouteReason::Conversation),
+                "{text}"
+            );
+            assert!(is_guess(&route, &[], &all), "{text}");
+        }
+        // A longer name beats a shorter one inside it.
+        let nested = [
+            candidate("Platform", "platform", None, &[]),
+            candidate("Platform Operations", "platform-operations", None, &[]),
+        ];
+        assert_eq!(
+            project_in_sentence("move project Platform Operations today", &nested),
+            Some(1)
+        );
+        // An Atlas thread stays there when a reply only mentions another project.
+        let reply = "does the control project do this too?";
+        assert_eq!(explicit_project_override(reply, &all), None);
+        assert_eq!(bare_project_reply(reply, &all), None);
+    }
+
+    #[test]
+    fn an_unnamed_project_is_a_guess_only_when_there_are_others() {
+        let all = [
+            candidate("Atlas", "atlas", None, &[]),
+            candidate("control", "control", None, &[]),
+        ];
+        let (atlas, control) = (all[0].id, all[1].id);
+        let guess = |reason, mapped: &[Uuid], readable: &[ProjectCandidate]| {
+            is_guess(&routed(atlas, reason), mapped, readable)
+        };
+        for reason in [
+            RouteReason::Conversation,
+            RouteReason::DmDefault,
+            RouteReason::Fallback,
+        ] {
+            assert!(guess(reason.clone(), &[], &all), "{reason:?}");
+            assert!(!guess(reason.clone(), &[], &all[..1]), "{reason:?}");
+        }
+        assert!(!guess(RouteReason::ExplicitOverride, &[], &all));
+        assert!(!guess(RouteReason::SingleProject, &[], &all[..1]));
+        assert!(!guess(RouteReason::ChannelDirect, &[atlas], &all));
+        assert!(guess(RouteReason::ChannelDirect, &[atlas, control], &all));
+    }
+
+    #[test]
     fn a_reply_that_only_names_a_readable_project_is_a_redo() {
         let all = [
             candidate("System", "system", None, &[]),
@@ -1812,7 +1953,7 @@ mod tests {
             let route = |who: Uuid, conversation: Option<Uuid>, external: bool, m: Message| {
                 let (state, install) = (state.clone(), install.clone());
                 async move {
-                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await.map(|(route, _)| route)
+                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await.map(|(route, ..)| route)
                 }
             };
             // 1. Channel mapped to Platform -> Platform.
