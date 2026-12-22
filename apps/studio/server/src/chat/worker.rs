@@ -2022,8 +2022,10 @@ async fn route(
         let readable =
             super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
                 .await?;
-        super::project_routing::explicit_project_override(&message.text, &readable)
-            .or_else(|| super::project_routing::bare_project_reply(&message.text, &readable))
+        super::project_routing::bare_project_reply(&message.text, &readable)
+            .or_else(|| {
+                super::project_routing::explicit_project_override(&message.text, &readable)
+            })
             .map(|idx| &readable[idx])
             .filter(|named| named.id != pinned)
             .map(|named| (named.id, named.name.clone()))
@@ -2538,9 +2540,13 @@ pub(super) async fn route_chief_turn(
         None
     };
     let (project, home, choices) = if let Some((id, name)) = &renamed_project {
+        let readable =
+            super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
+                .await?;
         let home = HomePick {
+            fallback: false,
+            guess: !super::project_routing::names_clearly(&message.text, *id, &readable),
             redo: ask.is_some().then(|| name.clone()),
-            ..HomePick::default()
         };
         (*id, home, Vec::new())
     } else if let Some(pinned) = pinned_project {
@@ -2887,8 +2893,8 @@ struct HomePick {
     redo: Option<String>,
 }
 
-/// The pick for a turn in a thread already on `pinned`. A guess stays one until a reply names
-/// that project; when the reply is only the name, the earlier request runs again.
+/// The pick for a turn in a thread already on `pinned`. A guess stays one until a reply is only
+/// that project's name, which also runs the earlier request again.
 async fn pinned_home(
     state: &AppState,
     active: &ActiveLink,
@@ -2917,17 +2923,12 @@ async fn pinned_home(
         return Ok(home);
     }
     let readable = routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
-    let is_pinned = |idx: &usize| readable[*idx].id == pinned;
-    let only_name = routing::bare_project_reply(text, &readable).filter(is_pinned);
-    let named = only_name.or_else(|| {
-        routing::explicit_project_override(text, &readable)
-            .or_else(|| routing::project_in_sentence(text, &readable))
-            .filter(is_pinned)
-    });
-    if named.is_some() {
+    if let Some(idx) = routing::bare_project_reply(text, &readable)
+        .filter(|idx| readable[*idx].id == pinned)
+    {
         home.fallback = false;
         home.guess = false;
-        home.redo = only_name.map(|idx| readable[idx].name.clone());
+        home.redo = Some(readable[idx].name.clone());
     }
     Ok(home)
 }
@@ -10677,11 +10678,12 @@ pub(in crate::chat) mod tests {
                     ("Set up telemetry for Zephyr so we see errors", None, system, true, None),
                     // A follow-up that names nothing keeps the guess; naming it confirms it.
                     ("what does that need?", Some("1700.0"), system, true, None),
+                    ("this isn't the System project", Some("1700.0"), system, true, None),
                     ("system", Some("1700.0"), system, false, Some("System")),
                     ("thanks, what next?", Some("1700.0"), system, false, None),
                     // A new message on the DM's earlier conversation is a guess again.
                     ("Set up error telemetry", None, system, true, None),
-                    ("zephyr", Some("1700.4"), zephyr, false, Some("Zephyr")),
+                    ("not the System project, zephyr", Some("1700.5"), zephyr, false, Some("Zephyr")),
                     ("How do I connect OpenTelemetry so the System project sends its errors?", None, system, false, None),
                 ].into_iter().enumerate() {
                     let (id, ts) = (format!("guess-{n}"), format!("1700.{n}"));
@@ -10720,7 +10722,7 @@ pub(in crate::chat) mod tests {
                     let answer = help["answer"].as_str().unwrap();
                     assert_eq!(answer.ends_with("Wrong project? Reply with the right one."), guess, "{text}: {answer}");
                 }
-                assert_eq!(conversations[0], conversations[2], "confirming keeps the conversation");
+                assert_eq!(conversations[0], conversations[3], "confirming keeps the conversation");
                 Ok(())
             }).await
         })
