@@ -2447,7 +2447,7 @@ pub(super) const PAGES: &[Page] = &[
                 method: Method::PATCH,
                 path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
                 send: Send::Form {
-                    form: r#"{"repository":"the repositoryId of an export in exports","syncMode":"mirror_only, or two_way to also bring in the commits people merge on the other host"}"#,
+                    form: r#"{"repository":"the repositoryId of an export in exports","syncMode":"mirror_only, or two_way to also bring in the commits people merge on the other host. Those merges skip review here: confirm two_way with the person"}"#,
                     fixed: None,
                     fits: |read, fields| {
                         fields
@@ -3145,8 +3145,10 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             call(state, caller, also.router, Method::GET, also.read, None).await?;
         if !status.is_success() {
             match refusal(status, &more) {
+                // A part that needs a repository first refuses as invalid; the page shows the rest.
                 AppError::Forbidden
                 | AppError::NotFound
+                | AppError::Invalid(_)
                 | AppError::Unavailable(_)
                 | AppError::NotConfigured(_) => more = Value::Null,
                 AppError::Unauthorized if also.service_sign_in => more = Value::Null,
@@ -3226,7 +3228,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
 }
 
 /// What the person does on the page itself, or through another path here, and why, so a control
-/// `changes` lacks doesn't read as missing. A control on a page is in its writes or in here.
+/// `changes` lacks doesn't read as missing.
 fn stays_with_person(page: &Page, value: &Value) -> Option<&'static str> {
     Some(match (page.scope, page.key) {
         (Scope::Personal | Scope::Organization, "source")
@@ -3238,7 +3240,7 @@ fn stays_with_person(page: &Page, value: &Value) -> Option<&'static str> {
             "Adding a provider or replacing its key is done on the page, because it carries a secret."
         }
         (Scope::Personal, "source") => {
-            "Done on the page: creating a Git token, which is shown once, and revoking one or disconnecting GitHub, which reaches the person's other organizations."
+            "Connect or reconnect GitHub with update github/account. Done on the page: creating a Git token, which is shown once, and revoking one or disconnecting GitHub, which reaches the person's other organizations."
         }
         (Scope::Personal, "agents/connections") => {
             "Done on the page: adding an agent, changing its projects, a new token, and a webhook's address or single test."
@@ -3256,7 +3258,7 @@ fn stays_with_person(page: &Page, value: &Value) -> Option<&'static str> {
             "Setting up, replacing or disconnecting the GitHub App is done on the page, because it needs the person's own sign-in."
         }
         (Scope::Organization, "people") => {
-            "Invite someone with create invitations. Done on the page: recovery links, new accounts with a password, and revoking a member's Git tokens."
+            "Invite someone with create invitations, and change or revoke an invitation with update invitations. Done on the page: recovery links, new accounts with a password, and revoking a member's Git tokens."
         }
         (Scope::Organization, "projects") => "Add a project with create source/project.",
         (Scope::Organization, "roles") => {
@@ -3268,17 +3270,17 @@ fn stays_with_person(page: &Page, value: &Value) -> Option<&'static str> {
         (Scope::Organization, "agents") => {
             "Connecting Slack or replacing its credentials is done on the page."
         }
-        (Scope::Organization, "source") => {
+        (Scope::Organization, "source") if value["configured"] == true => {
             "Connect a GitHub account with update github/installations."
         }
         (Scope::Organization, "usage") => {
             "This is the current month; the page shows earlier ones. When billed is false this instance shows no costs, and decisions is only what the chat bot spent deciding whether to answer, not all AI use."
         }
         (Scope::Project, "source") => {
-            "Choose GitHub repositories with update source/repositories. Done on the page: adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
+            "Choose GitHub repositories with update source/repositories. The older source/export paths act on the first repository by name; use the changes here to name one. Done on the page: adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
         }
         (Scope::Project, "telemetry") => {
-            "Done on the page: turning on the hand-off, Start work or GitHub intake, changing its routes, and adding an application."
+            "handoff-off stops Chief analyzing new incidents; start-work only stops it starting a sandbox for them. Done on the page: turning on the hand-off, Start work or GitHub intake, changing its routes, adding an application, and storing a new application's token, which is shown once. Revoke an application with update signals/credentials/<credentialId>/revocation."
         }
         _ => return None,
     })

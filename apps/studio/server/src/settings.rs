@@ -308,12 +308,9 @@ fn row_entry(definition: &Definition, row: Row) -> AppResult<Entry> {
     let value = match &row.availability {
         Availability::Readable { value }
         | Availability::Changeable { value }
-        | Availability::NeedsPerson { value, .. } => Some(value),
-        _ => None,
+        | Availability::NeedsPerson { value, .. } => value,
     };
-    if matches!(row.kind, ValueKind::Secret)
-        && value.is_some_and(|value| !matches!(value, SafeValue::SecretPresence { .. }))
-    {
+    if matches!(row.kind, ValueKind::Secret) && !matches!(value, SafeValue::SecretPresence { .. }) {
         return Err(AppError::Internal(anyhow::anyhow!(
             "Secret setting returned something other than presence"
         )));

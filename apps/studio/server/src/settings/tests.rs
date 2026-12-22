@@ -612,6 +612,7 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         let activity = settings::read(&state, organization, "activity").await?;
         let row = activity["value"]["audit"].as_array().unwrap().iter().find(|row| row["action"] == "agent.operation").expect("the agent's change");
         assert_eq!((&row["operation"], &row["setting"], &row["succeeded"]), (&json!("settings.update"), &json!("projects/connect"), &json!(true)), "{row}");
+        assert_eq!(row["targetName"], Value::Null, "an organization setting isn't the home project's: {row}");
 
         let mut repositories = Vec::new();
         for name in ["fixture/alpha", "fixture/beta"] {
@@ -735,6 +736,12 @@ async fn postgres_an_agent_chooses_who_is_told_about_an_incident() -> anyhow::Re
         sqlx::query("UPDATE chat_installs SET revoked_at=now()").execute(&pool).await?;
         let entry = settings::read(&state, caller, "telemetry").await?;
         assert!(entry.get("changes").is_none(), "Save needs Slack: {entry}");
+
+        // A project with no repository has no telemetry yet, and the rest of the page still shows.
+        sqlx::query("UPDATE projects SET backend_tenant_id=NULL,backend_project_id=NULL WHERE id=$1").bind(project).execute(&pool).await?;
+        let entry = settings::read(&state, caller, "telemetry").await?;
+        assert_eq!((&entry["state"], &entry["value"]["credentials"]), (&json!("readable"), &Value::Null), "{entry}");
+        assert!(entry["value"]["repositories"].is_array(), "{entry}");
         Ok(())
     })
     .await
