@@ -798,7 +798,8 @@ pub struct ResearchList {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[schemars(transform = require_query)]
 pub struct ProjectsSearch {
-    /// Search words (up to 200 characters). Always send it. A thread or change hit needs one of them, and hits holding more rank first. Use an empty string only with `since`, to list everything recent.
+    // The wording says nothing about an empty string: Particle-1 then sent one without `since`.
+    /// Search words (up to 200 characters): the topic of the question. A thread or change hit needs one of them, and hits holding more rank first.
     #[serde(default)]
     pub query: String,
     /// Optional: only threads and changes changed at or after this date (`YYYY-MM-DD`, counted from when that day begins anywhere) or RFC 3339 time, for questions about a time window such as "shipped in the last five days". Knowledge is matched by words only.
