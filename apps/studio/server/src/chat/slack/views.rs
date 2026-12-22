@@ -38,6 +38,9 @@ const REVIEW: &str = "hamster_review";
 const FORM: &str = "hamster_submit";
 const LINK: &str = "Link your account first. Send /hamster updates in a direct message to Hamster.";
 const RETRY: &str = "Hamster couldn't load your work. Open Home and try again.";
+const REFUSED: &str = "Slack can't show this here. Close this window and open Hamster to see it.";
+/// A form that takes longer than this to load says so instead of staying on the placeholder.
+const LOAD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The `(channel, thread_ts)` a clicked message belongs to: its thread, or itself as the root.
 fn clicked_thread(raw: &Value) -> Option<(String, String)> {
@@ -381,14 +384,15 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
         "Slack form opened"
     );
     if deferred {
-        let view = render(pending.await);
+        let loaded = tokio::time::timeout(LOAD_LIMIT, pending).await;
+        let view = render(loaded.unwrap_or_else(|_| {
+            Err(AppError::Unavailable(
+                "The form took too long to load.".into(),
+            ))
+        }));
         if let Some(view_id) = opened["view"]["id"].as_str().filter(|s| !s.is_empty()) {
             let hash = opened["view"]["hash"].as_str().filter(|s| !s.is_empty());
-            if !api::views_update_with_hash(&install.token, view_id, hash, view.clone()).await?
-                && action == home::REVIEW
-            {
-                home_review_retry(&install.token, view_id, hash, view).await?;
-            }
+            replace_placeholder(&install.token, view_id, hash, view).await?;
         }
     }
     tracing::info!(
@@ -438,22 +442,32 @@ async fn grant(
     }
 }
 
-/// Slack refuses a just-uploaded evidence image until it has processed the file, so the
-/// Review form waits briefly and tries again, then shows the form without its images.
-async fn home_review_retry(
+/// Puts the loaded form in place of the placeholder. Slack refuses a just-uploaded evidence
+/// image until it has processed the file, and a call can fail in transit, so this waits briefly
+/// and tries again, then leaves out the images. If Slack still refuses, the modal says so.
+async fn replace_placeholder(
     token: &str,
     view_id: &str,
     hash: Option<&str>,
     view: Value,
 ) -> AppResult<()> {
-    for _ in 0..3 {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        if api::views_update_with_hash(token, view_id, hash, view.clone()).await? {
-            return Ok(());
+    for attempt in 0..4 {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        }
+        match api::views_update_with_hash(token, view_id, hash, view.clone()).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, attempt, "Slack form update failed"),
         }
     }
-    tracing::info!("Slack Review form shown without images");
-    api::views_update_with_hash(token, view_id, hash, home::without_images(view)).await?;
+    tracing::info!("Slack form tried without images");
+    let plain = home::without_images(view);
+    if let Ok(true) = api::views_update_with_hash(token, view_id, hash, plain).await {
+        return Ok(());
+    }
+    tracing::warn!("Slack form not shown");
+    api::views_update_with_hash(token, view_id, hash, notice(REFUSED)).await?;
     Ok(())
 }
 

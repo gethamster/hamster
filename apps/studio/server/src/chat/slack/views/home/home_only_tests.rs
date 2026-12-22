@@ -730,3 +730,104 @@ async fn postgres_home_skips_settling_when_no_connection_is_free() -> anyhow::Re
     })
     .await
 }
+
+/// View from a row's menu opens on the placeholder while the form loads. Slack refuses the
+/// loaded form while it still processes a new evidence image: the form must show once Slack
+/// takes it, and the modal must say so when Slack never does.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_view_from_the_row_menu_replaces_the_placeholder() -> anyhow::Result<()> {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    environment();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    // SAFETY: isolated database tests run in a separate process.
+    unsafe {
+        std::env::set_var(
+            "STUDIO_SLACK_API_URL",
+            format!("http://{}", listener.local_addr()?),
+        );
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    };
+    let shown = Arc::new(Mutex::new(String::new()));
+    let opened = Arc::new(tokio::sync::Notify::new());
+    let refusals = Arc::new(AtomicUsize::new(0));
+    let open = {
+        let (shown, opened) = (shown.clone(), opened.clone());
+        move |body: String| async move {
+            *shown.lock().unwrap() = body;
+            opened.notify_one();
+            Json(json!({"ok":true,"view":{"id":"V1","hash":"H1"}}))
+        }
+    };
+    let update = {
+        let (shown, refusals) = (shown.clone(), refusals.clone());
+        move |body: String| async move {
+            let refuse = body.contains("Checkout")
+                && refusals
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                        left.checked_sub(1)
+                    })
+                    .is_ok();
+            if refuse {
+                return Json(json!({"ok":false,"error":"invalid_arguments"}));
+            }
+            *shown.lock().unwrap() = body;
+            Json(json!({"ok":true,"view":{"id":"V1","hash":"H2"}}))
+        }
+    };
+    let stub = axum::Router::new()
+        .route("/views.open", axum::routing::post(open))
+        .route("/views.update", axum::routing::post(update));
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, stub).await;
+    });
+    studio_db::test_util::isolated("home_row_view", |pool| async move {
+        use crate::variables::sealed;
+        sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let install = install(&pool, &ana).await?;
+        let token = sealed::store(install.id, Uuid::new_v4(), "xoxb-test").await?;
+        sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+            .bind(install.id)
+            .bind(token)
+            .execute(&pool)
+            .await?;
+        link(&pool, &install, "U1", &ana).await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let metadata = json!({"connection":ana.id,"project":ana.project_id}).to_string();
+        let click = json!({"team":"T1","user":"U1","action":ROW,"raw":{
+            "team":{"id":"T1"},"trigger_id":"TR1",
+            "view":{"type":"home","private_metadata":metadata},
+            "actions":[{"action_id":ROW,"selected_option":{"value":format!("view:t:{checkout}")}}]}});
+        for (refused, expected) in [(1, "Checkout"), (usize::MAX, "Slack can't show this here")] {
+            refusals.store(refused, Ordering::SeqCst);
+            // Holding the member's link keeps the form loading until the placeholder is open.
+            let mut slow = pool.begin().await?;
+            sqlx::query("LOCK TABLE chat_links IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *slow)
+                .await?;
+            let release = async {
+                opened.notified().await;
+                assert!(shown.lock().unwrap().contains("Checking your access"));
+                slow.commit().await
+            };
+            let (view, released) =
+                tokio::join!(super::super::show(&state, install.id, &click), release);
+            released?;
+            view?;
+            let shown = shown.lock().unwrap().clone();
+            assert!(shown.contains(expected), "{refused} refusals: {shown}");
+        }
+        Ok(())
+    })
+    .await?;
+    server.abort();
+    Ok(())
+}
