@@ -6,10 +6,11 @@ use crate::{
 };
 use axum::{
     Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 async fn authorize(app: &App, headers: &HeaderMap, tenant: &str) -> Result<(), ApiError> {
@@ -22,9 +23,18 @@ async fn authorize(app: &App, headers: &HeaderMap, tenant: &str) -> Result<(), A
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub(crate) struct SuspendQuery {
+    /// Sent for a customer's suspension. Billing enforcement omits it, as does
+    /// a tenant-manager older than this field, so admission then stays closed.
+    #[serde(default)]
+    reopen_on_refusal: bool,
+}
+
 pub(crate) async fn suspend(
     State(app): State<App>,
     Path(tenant): Path<String>,
+    Query(query): Query<SuspendQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     authorize(&app, &headers, &tenant).await?;
@@ -37,10 +47,13 @@ pub(crate) async fn suspend(
             StatusCode::NOT_FOUND,
             "workspace_binding_not_found",
         ))?;
-    // Serialize gate changes with provisioning. A refused first stop must not
-    // strand an otherwise running workspace with admission closed. Never reopen
-    // a gate already closed by an earlier stop or a completed suspension.
-    let mut keep_closed = app.store.compute_suspended(&tenant).map_err(store_error)?;
+    // Serialize gate changes with provisioning. A customer's suspension refused
+    // before it sent a stop leaves the workspace as it was. The gate is saved
+    // before any stop, so one already closed can mean an earlier unfinished stop
+    // and never reopens here. A sandbox found stopped is no such evidence: it
+    // stays stopped after its owner stops it or the workspace resumes.
+    let mut keep_closed =
+        !query.reopen_on_refusal || app.store.compute_suspended(&tenant).map_err(store_error)?;
     app.store
         .set_compute_suspended(&tenant, true)
         .map_err(store_error)?;
@@ -107,10 +120,7 @@ async fn stop_runtime(
             // Only an owned, observed transition is pending. A gateway
             // precondition alone can mean a permanent refusal.
             match sandbox.status.as_ref().map(SandboxStatus::phase) {
-                Some(SandboxPhase::Stopped) => {
-                    *keep_closed = true;
-                    continue;
-                }
+                Some(SandboxPhase::Stopped) => continue,
                 Some(
                     SandboxPhase::Provisioning | SandboxPhase::Starting | SandboxPhase::Deleting,
                 ) => {
@@ -200,9 +210,11 @@ mod tests {
 #[cfg(test)]
 mod suspension_tests {
     use super::*;
-    use crate::test_fixture::Fixture;
+    use crate::{store::Store, test_fixture::Fixture};
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
+
+    const CUSTOMER: &str = "suspend?reopen_on_refusal=true";
 
     async fn setup() -> (Fixture, String) {
         let mut f = crate::test_fixture::fixture().await;
@@ -255,7 +267,7 @@ mod suspension_tests {
     #[tokio::test]
     async fn suspension_checks_both_empty_runtimes_and_resume_reopens_admission() {
         let (f, token) = setup().await;
-        let body = post(&f, &token, "suspend", StatusCode::OK).await;
+        let body = post(&f, &token, CUSTOMER, StatusCode::OK).await;
         assert_eq!(body["stopped"], true);
         assert_eq!(body["retained"], true);
         assert_eq!(
@@ -285,7 +297,7 @@ mod suspension_tests {
                 .lock()
                 .await
                 .insert("tenant-a".into(), vec![sandbox(owner, phase)]);
-            let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+            let body = post(&f, &token, CUSTOMER, StatusCode::CONFLICT).await;
             assert_eq!(body["error"]["code"], code);
             assert_eq!(body["error"]["runtime"], "docker");
             assert!(
@@ -308,7 +320,7 @@ mod suspension_tests {
             .lock()
             .await
             .insert("tenant-a".into(), vec![Sandbox::default()]);
-        let missing = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+        let missing = post(&f, &token, CUSTOMER, StatusCode::CONFLICT).await;
         assert_eq!(missing["error"]["code"], "sandbox_ownership_unknown");
         f.app
             .store
@@ -323,7 +335,7 @@ mod suspension_tests {
             .lock()
             .expect("refusals")
             .insert("standard/ListSandboxes".into(), 9);
-        let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+        let body = post(&f, &token, CUSTOMER, StatusCode::CONFLICT).await;
         assert_eq!(body["error"]["code"], "workspace_conflict");
         assert_eq!(body["error"]["runtime"], "standard");
         assert!(
@@ -334,7 +346,7 @@ mod suspension_tests {
         );
         f.state.provider_refusals.lock().expect("refusals").clear();
         assert_eq!(
-            post(&f, &token, "suspend", StatusCode::OK).await["stopped"],
+            post(&f, &token, CUSTOMER, StatusCode::OK).await["stopped"],
             true
         );
     }
@@ -353,7 +365,7 @@ mod suspension_tests {
             let body = post(
                 &f,
                 &token,
-                "suspend",
+                CUSTOMER,
                 if pending {
                     StatusCode::CONFLICT
                 } else {
@@ -380,7 +392,6 @@ mod suspension_tests {
         for (phase, owner, code) in [
             (SandboxPhase::Ready, "tenant-a", "workspace_stop_pending"),
             (SandboxPhase::Ready, "other", "sandbox_ownership_mismatch"),
-            (SandboxPhase::Stopped, "other", "sandbox_ownership_mismatch"),
         ] {
             let (f, token) = setup().await;
             let mut sandboxes = f.state.sandboxes.lock().await;
@@ -390,7 +401,7 @@ mod suspension_tests {
                 vec![sandbox(owner, SandboxPhase::Starting)],
             );
             drop(sandboxes);
-            let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+            let body = post(&f, &token, CUSTOMER, StatusCode::CONFLICT).await;
             assert_eq!(body["error"]["code"], code);
             assert_eq!(body["error"]["runtime"], "standard");
             assert!(f.app.store.compute_suspended("tenant-a").expect("gate"));
@@ -406,6 +417,62 @@ mod suspension_tests {
     }
 
     #[tokio::test]
+    async fn a_refusal_before_any_stop_reopens_admission_only_for_a_customer() {
+        for (action, closed) in [(CUSTOMER, false), ("suspend", true)] {
+            let (f, token) = setup().await;
+            let mut sandboxes = f.state.sandboxes.lock().await;
+            sandboxes.insert(
+                "docker/tenant-a".into(),
+                vec![sandbox("tenant-a", SandboxPhase::Stopped)],
+            );
+            sandboxes.insert(
+                "standard/tenant-a".into(),
+                vec![sandbox("other", SandboxPhase::Ready)],
+            );
+            drop(sandboxes);
+            let body = post(&f, &token, action, StatusCode::CONFLICT).await;
+            assert_eq!(body["error"]["code"], "sandbox_ownership_mismatch");
+            assert_eq!(
+                f.state.admin_calls.lock().expect("calls").as_slice(),
+                ["ListSandboxes", "ListSandboxes"]
+            );
+            assert_eq!(
+                f.app.store.compute_suspended("tenant-a").expect("gate"),
+                closed
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unfinished_stop_keeps_admission_closed_after_a_restart() {
+        let (mut f, token) = setup().await;
+        f.state.sandboxes.lock().await.insert(
+            "docker/tenant-a".into(),
+            vec![sandbox("tenant-a", SandboxPhase::Ready)],
+        );
+        f.state
+            .stop_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let body = post(&f, &token, CUSTOMER, StatusCode::CONFLICT).await;
+        assert_eq!(body["error"]["code"], "workspace_stop_pending");
+
+        f.app.store = Store::open(&f.app.config.state_dir).expect("restart");
+        // The restarted process sends no stop of its own before the refusal.
+        f.state.sandboxes.lock().await.insert(
+            "docker/tenant-a".into(),
+            vec![sandbox("other", SandboxPhase::Stopped)],
+        );
+        f.state.admin_calls.lock().expect("calls").clear();
+        let body = post(&f, &token, CUSTOMER, StatusCode::CONFLICT).await;
+        assert_eq!(body["error"]["code"], "sandbox_ownership_mismatch");
+        assert_eq!(
+            f.state.admin_calls.lock().expect("calls").as_slice(),
+            ["ListSandboxes"]
+        );
+        assert!(f.app.store.compute_suspended("tenant-a").expect("gate"));
+    }
+
+    #[tokio::test]
     async fn a_gateway_conflict_after_dispatch_cannot_reopen_admission() {
         let (f, token) = setup().await;
         f.state.sandboxes.lock().await.insert(
@@ -417,7 +484,7 @@ mod suspension_tests {
             .lock()
             .expect("refusals")
             .insert("docker/StopSandbox".into(), 9);
-        let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+        let body = post(&f, &token, CUSTOMER, StatusCode::CONFLICT).await;
         assert_eq!(body["error"]["code"], "workspace_conflict");
         assert!(f.app.store.compute_suspended("tenant-a").expect("gate"));
     }
@@ -434,7 +501,7 @@ mod suspension_tests {
                 .lock()
                 .expect("refusals")
                 .insert("docker/ListSandboxes".into(), grpc);
-            let body = post(&f, &token, "suspend", status).await;
+            let body = post(&f, &token, CUSTOMER, status).await;
             assert_eq!(body["error"]["runtime"], "docker");
             assert_eq!(
                 f.app.store.compute_suspended("tenant-a").expect("gate"),
