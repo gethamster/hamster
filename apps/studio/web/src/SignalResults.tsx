@@ -9,7 +9,7 @@ export function SignalResults({ loading, error, refresh, empty, emptyAction, chi
   loading: boolean;
   error: string;
   refresh: () => void;
-  empty?: string;
+  empty?: ReactNode;
   emptyAction?: { label: string; onClick: () => void };
   children?: ReactNode;
 }) {
