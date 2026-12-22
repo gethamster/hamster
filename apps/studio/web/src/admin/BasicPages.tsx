@@ -16,7 +16,8 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
   const [adding, setAdding] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
   // The project as it was when the form opened, so a background reload can't hide someone else's rename.
-  const [renaming, setRenaming] = useState<Project | null>(null);
+  // `conflict`: the server said its version is out of date, so the form takes the next version the page shows, once.
+  const [renaming, setRenaming] = useState<Project & { conflict?: boolean } | null>(null);
   const renamed = useRef('');
   const queryClient = useQueryClient();
   const form = useAdminForm(mutate);
@@ -26,14 +27,19 @@ export function BasicPages({ page, data, base, busy, mutate }: PageProps & { pag
     document.getElementById(renamed.current)?.focus();
     renamed.current = '';
   }, [busy, renaming]);
+  useEffect(() => {
+    if (!renaming?.conflict) return;
+    const version = data.projects.find(project => project.id === renaming.id)?.version;
+    if (version !== undefined && version !== renaming.version) setRenaming({ ...renaming, version, conflict: false });
+  }, [data.projects, renaming]);
   async function rename(event: FormEvent<HTMLFormElement>, project: Project) {
     event.preventDefault();
     const name = formValue(new FormData(event.currentTarget), 'name');
-    const saved = await form.submit(`${base}/projects/${project.id}`, { name, expectedVersion: renaming?.version ?? project.version }, { method: 'PUT' });
+    const saved = await form.submit(`${base}/projects/${project.id}`, { name, expectedVersion: renaming?.version }, { method: 'PUT',
+      onConflict: () => setRenaming(current => current?.id === project.id ? { ...current, conflict: true } : current) });
     if (saved) { renamed.current = `rename-${project.id}`; setRenaming(null); }
-    // Other pages keep project names too. After a refusal this shows the current name, and the next try uses its version.
+    // Other pages keep project names too, and after a refusal this shows the current name.
     await queryClient.invalidateQueries();
-    if (!saved) setRenaming(current => current?.id === project.id ? { ...current, version: undefined } : current);
   }
   const unitName = (id?: string | null) => id ? data.units.find(unit => unit.id === id)?.name ?? 'Removed business unit' : 'Organization';
   async function submit(event: FormEvent<HTMLFormElement>) {

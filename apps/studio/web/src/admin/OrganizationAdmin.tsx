@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { isTransientError, request } from '@/api';
+import { ApiError, isTransientError, request } from '@/api';
 import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { useAuth } from '@/auth/AuthBoundary';
 import { Button } from '@/components/ui/button';
@@ -123,12 +123,15 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       return false;
     }
   }
-  const mutate: Mutate = async (path, body, { method = 'POST', toastId, onFormError } = {}) => {
+  const mutate: Mutate = async (path, body, { method = 'POST', toastId, onFormError, onConflict } = {}) => {
     setBusy(true);
     setError('');
     try {
       if (await runAction(() => request(path, { method, body: JSON.stringify(body) }), { toastId, onFormError: message => { if (mounted.current) (onFormError ?? setError)(message); },
-        describe: failure => userMessage(failure, 'The change could not be saved. Refresh the page.') }) !== 'ok') return false;
+        describe: failure => {
+          if (failure instanceof ApiError && failure.status === 409) onConflict?.();
+          return userMessage(failure, 'The change could not be saved. Refresh the page.');
+        } }) !== 'ok') return false;
       await refreshSession();
       if (!mounted.current) return false;
       // The change was saved, so the caller still closes its form.

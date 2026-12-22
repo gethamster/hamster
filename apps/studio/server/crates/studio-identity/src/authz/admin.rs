@@ -94,17 +94,38 @@ async fn lock_org(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
         .ok_or(AppError::NotFound)?;
     Ok(())
 }
-fn name(input: &str) -> AppResult<&str> {
+/// A name as people see it: trimmed, at most 200 characters, with something visible in it. The
+/// joiners and direction marks that scripts and emoji need stay allowed inside it.
+pub fn name(input: &str) -> AppResult<&str> {
     let n = input.trim();
-    if n.is_empty() || n.len() > 200 {
+    if n.is_empty() || n.chars().count() > 200 {
         return Err(AppError::Invalid(
             "Enter a name of at most 200 characters.".into(),
         ));
     }
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(
+                c,
+                '\u{200B}' | '\u{2028}' | '\u{2029}' | '\u{2060}' | '\u{FEFF}'
+            )
+    };
+    let unseen = |c: char| {
+        c.is_whitespace()
+            || matches!(c, '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{180B}'..='\u{180F}'
+                | '\u{200C}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2061}'..='\u{206F}' | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
+    };
+    if n.chars().any(hidden) || n.chars().all(unseen) {
+        return Err(AppError::Invalid(
+            "This name has characters that can't be seen, such as a line break. Type the name again without them.".into(),
+        ));
+    }
     Ok(n)
 }
-/// Refuses a name another active project of the organization has, ignoring case and spaces at
-/// the ends. The caller holds `lock_org`, so two projects can't take one name at once.
+/// Refuses a name another active project of the organization has as its name or its slug, ignoring
+/// case and spaces at the ends. The caller holds `lock_org`, so two projects can't take one name
+/// at once. A conflict is left to mean the version is out of date, so this is invalid input.
 async fn unused_project_name(
     conn: &mut PgConnection,
     org: Uuid,
@@ -112,7 +133,7 @@ async fn unused_project_name(
     renamed: Option<Uuid>,
 ) -> AppResult<()> {
     let taken: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND lower(btrim(name))=lower($2) AND archived_at IS NULL AND id IS DISTINCT FROM $3)",
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND (lower(btrim(name))=lower($2) OR lower(slug)=lower($2)) AND archived_at IS NULL AND id IS DISTINCT FROM $3)",
     )
     .bind(org)
     .bind(label)
@@ -120,8 +141,8 @@ async fn unused_project_name(
     .fetch_one(conn)
     .await?;
     if taken {
-        return Err(AppError::Conflict(
-            "Another project already has this name. Choose a different name.".into(),
+        return Err(AppError::Invalid(
+            "Another project already uses this name. Choose a different name.".into(),
         ));
     }
     Ok(())
@@ -1051,4 +1072,29 @@ async fn update_role(
     .await?;
     tx.commit().await?;
     Ok(Json(json!({"id":role})))
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::name;
+
+    #[test]
+    fn names_count_characters_and_need_something_visible() {
+        for good in ["é".repeat(200), "👩‍💻 ❤️".into(), "می‌خواهم".into()] {
+            assert_eq!(name(&good).unwrap(), good);
+        }
+        let long = "é".repeat(201);
+        for bad in [
+            "",
+            "  ",
+            &long,
+            "a\nb",
+            "a\0b",
+            "Plat\u{200B}form",
+            "\u{200D}\u{FE0F}",
+            "\u{3164}",
+        ] {
+            assert!(name(bad).is_err(), "{bad:?}");
+        }
+    }
 }

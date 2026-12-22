@@ -61,7 +61,7 @@ try {
     assert.equal(await page.getByRole('alert').count(), 1, 'The rejection is shown only at its form');
   }
 
-  // Renaming a project: a refusal stays at the form, the next try uses the current version, and the new name shows without a reload.
+  // Renaming a project: a refusal stays at the form, only a version conflict moves the form to the current version, and the new name shows without a reload.
   const project = { id: 'project-1', name: 'Foundry', version: 3 };
   const renames = [];
   overview = route => reply(route, { ...admin, projects: [{ ...project }] });
@@ -69,6 +69,11 @@ try {
     const sent = route.request().postDataJSON();
     renames.push([route.request().method(), sent]);
     if (sent.expectedVersion !== project.version) return reply(route, { error: 'This changed since you opened it. Check its current name, then try again.' }, 409);
+    if (sent.name === 'Taken') {
+      // Another admin renames the project just after this refusal.
+      Object.assign(project, { name: 'Newer', version: project.version + 1 });
+      return reply(route, { error: 'Another project already uses this name. Choose a different name.' }, 400);
+    }
     Object.assign(project, { name: sent.name, version: project.version + 1 });
     return reply(route, project);
   });
@@ -100,11 +105,20 @@ try {
   await page.getByRole('alert').filter({ hasText: 'This changed since you opened it.' }).waitFor();
   const retry = page.getByRole('form', { name: 'Rename Elsewhere', exact: true });
   assert.equal(await retry.getByLabel('Name', { exact: true }).inputValue(), ' Platform ', 'A refusal keeps what was typed');
-  await retry.getByRole('button', { name: 'Save name', exact: true }).click();
+  const save = name => page.getByRole('form', { name: `Rename ${name}`, exact: true }).getByRole('button', { name: 'Save name', exact: true }).click();
+  await retry.getByLabel('Name', { exact: true }).fill('Taken');
+  await save('Elsewhere');
+  await page.getByRole('alert').filter({ hasText: 'Another project already uses this name.' }).waitFor();
+  await page.getByRole('form', { name: 'Rename Newer', exact: true }).getByLabel('Name', { exact: true }).fill('Platform');
+  await save('Newer');
+  await page.getByRole('alert').filter({ hasText: 'This changed since you opened it.' }).waitFor();
+  assert.equal(project.name, 'Newer', 'A save after another refusal does not replace a newer rename unseen');
+  await page.waitForLoadState('networkidle');
+  await save('Newer');
   await renameButton('Platform').waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Rename Platform');
   assert.equal(await page.getByRole('form').count(), 0);
-  assert.deepEqual(renames, [3, 4].map(expectedVersion => ['PUT', { name: 'Platform', expectedVersion }]));
+  assert.deepEqual(renames, [['Platform', 3], ['Taken', 4], ['Platform', 4], ['Platform', 5]].map(([name, expectedVersion]) => ['PUT', { name, expectedVersion }]));
   overview = route => reply(route, forbidden, 403);
   await open('projects');
   await page.getByRole('alert').getByText(forbidden.error).waitFor();

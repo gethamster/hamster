@@ -89,6 +89,9 @@ struct Extra {
     /// Top-level fields of the route's own answer that the change passes on beside the page as
     /// it reads now, such as the id of a request the route accepted. Never the whole answer.
     receipt: &'static [&'static str],
+    /// The page of the thing the change was made to, from Studio's origin and the route's own
+    /// answer, passed on as `url`.
+    link: Option<fn(&str, &Value) -> Option<String>>,
 }
 
 impl Extra {
@@ -97,6 +100,7 @@ impl Extra {
         whole_organization: false,
         organization_action: None,
         receipt: &[],
+        link: None,
     };
 }
 
@@ -112,7 +116,8 @@ enum Send {
     /// named in the path's `{name}` goes there and not into the body. The connection alone fills
     /// `{org}` and `{project}`. The change reads the page again and acts only while the page
     /// still offers it and `fits` finds the fields among what it shows. The route checks the fields as
-    /// it checks the page's own save, and as there, the last save wins. It runs in-process,
+    /// it checks the page's own save, and as there, the last save wins unless the form sends the
+    /// version it was filled in from. It runs in-process,
     /// outside the HTTP stack's per-address limit and with no browser session, so a route that
     /// needs either can't be a form.
     Form {
@@ -352,7 +357,14 @@ const PROJECT_WRITES: &[Write] = &[Write {
         whole: true,
     },
     offered: |read| !ids_in(read, "projects").is_empty(),
-    extra: Extra::NONE,
+    extra: Extra {
+        receipt: &["previousName", "name"],
+        link: Some(|origin, renamed| {
+            let project = renamed["id"].as_str()?.parse().ok()?;
+            Some(ProjectSettingsPage::Source.url(origin, project))
+        }),
+        ..Extra::NONE
+    },
 }];
 
 /// Add group, as the Groups page shows it, and Add person and Remove beside each person in a
@@ -2995,7 +3007,7 @@ pub(super) async fn update(
     let (page, write) = find_write(caller, key)?;
     if expected.is_some() {
         return Some(Err(AppError::Invalid(
-            "A page change takes no expectedValue: it saves as the page does, and the last save wins."
+            "A page change takes no expectedValue. The last save wins, unless the change's form asks for a version or revision: then an out-of-date one is refused."
                 .into(),
         )));
     }
@@ -3201,6 +3213,13 @@ async fn send(
             .map(|field| ((*field).to_owned(), answered[*field].clone()))
             .collect::<serde_json::Map<_, _>>()
             .into();
+    }
+    if let Some(url) = write
+        .extra
+        .link
+        .and_then(|link| link(state.config.origin(), &answered))
+    {
+        changed["url"] = url.into();
     }
     Ok(changed)
 }

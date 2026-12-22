@@ -7479,16 +7479,20 @@ async fn postgres_a_project_rename_keeps_its_slug_and_refuses_taken_names() -> a
             assert_eq!(status.as_u16(), 200, "{made}");
         }
         sqlx::query("UPDATE projects SET archived_at=now() WHERE org_id=$1 AND name='Old'").bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("UPDATE projects SET slug='plain-slug' WHERE org_id=$1 AND name='Taken'").bind(owner.org_id).execute(&pool).await?;
 
         // Creating and renaming refuse the same names.
-        let (status, refused) = send("POST", admin.clone(), cookie.clone(), json!({"name": " tAKEN "})).await?;
-        assert_eq!(status.as_u16(), 409, "{refused}");
+        for name in [" tAKEN ", "Plain-Slug"] {
+            let (status, refused) = send("POST", admin.clone(), cookie.clone(), json!({"name": name})).await?;
+            assert_eq!(status.as_u16(), 400, "{name}: {refused}");
+        }
         let version = before.2;
         for (who, name, sent, code) in [
             (&reader_cookie, "Renamed".to_owned(), version, 403),
             (&cookie, "  ".into(), version, 400),
             (&cookie, "a".repeat(201), version, 400),
-            (&cookie, " tAKEN ".into(), version, 409),
+            (&cookie, " tAKEN ".into(), version, 400),
+            (&cookie, "Plain-Slug".into(), version, 400),
             (&cookie, "Renamed".into(), version + 1, 409),
         ] {
             let (status, refused) = send("PUT", route.clone(), who.clone(), json!({"name": name, "expectedVersion": sent})).await?;
@@ -7529,6 +7533,10 @@ async fn postgres_a_project_rename_keeps_its_slug_and_refuses_taken_names() -> a
         let renamed = agent.call("update", RENAME, Some(&sent)).await?;
         assert_eq!(renamed["changed"], true, "{renamed}");
         assert!(renamed["answer"]["projects"].to_string().contains("Agent name"), "{renamed}");
+        assert_eq!(renamed["receipt"], json!({"previousName": "OLD", "name": "Agent name"}), "{renamed}");
+        assert!(renamed["url"].as_str().is_some_and(|url| url.contains(&format!("/#settings/projects/{project}/"))), "{renamed}");
+        let recorded: Value = sqlx::query_scalar("SELECT data FROM audit_events WHERE resource_id=$1 AND action='organization.rename' ORDER BY (data->>'version')::bigint DESC LIMIT 1").bind(project).fetch_one(&pool).await?;
+        assert_eq!((&recorded["previousName"], &recorded["name"]), (&json!("OLD"), &json!("Agent name")));
         assert_eq!(stored().await?, ("Agent name".to_owned(), before.1, version + 3));
 
         // Creating by a name in other letters returns the project that has it, as it is named.
