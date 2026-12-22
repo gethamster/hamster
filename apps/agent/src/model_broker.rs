@@ -999,10 +999,11 @@ pub(crate) async fn coding_stream(
     request: &ModelRequest,
     bytes: &[u8],
 ) -> Result<ModelStream, CodingFailure> {
-    // Checked before a permit is reserved, as `stream` does.
+    // Checked before a permit is reserved, as `stream` does. One entry per hosted provider
+    // the session's `Relay` builds; `stream`'s other routes never reach it.
     if !matches!(
         model.provider(),
-        "google.vertex.chat" | "anthropic.messages"
+        "google.vertex.chat" | "anthropic.messages" | "openrouter.chat"
     ) || !request.headers.is_empty()
     {
         return Err(CodingFailure::Failed(budgets::error(

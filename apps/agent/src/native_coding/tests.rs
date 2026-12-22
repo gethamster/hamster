@@ -956,6 +956,15 @@ fn a_model_error_is_retried_only_when_a_later_call_can_succeed() {
         }),
         Failure::Transient(_)
     ));
+    // Hamster's own check stopped the call: the model is not blamed and no retry is offered.
+    let Failure::End(why) = classify(crate::budgets::error("not sent")) else {
+        panic!("a call Hamster stopped ends the turn");
+    };
+    assert!(why.starts_with("Hamster could not start"), "{why}");
+    assert!(
+        !why.contains("refused") && !why.contains("new round"),
+        "{why}"
+    );
 }
 
 #[tokio::test]
@@ -1154,4 +1163,83 @@ async fn bedrock_relay_reserves_coding_and_streams_anthropic_messages() {
     let sent = broker.received_requests().await.unwrap();
     assert_eq!(sent.len(), 1);
     assert!(!String::from_utf8_lossy(&sent[0].body).contains("AWS_"));
+}
+
+/// Particle-1, the hosted default, uses the same permit and coding-budget path on the
+/// broker's OpenRouter route. The tool call and its arguments arrive in pieces.
+#[tokio::test]
+#[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
+async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
+    use super::hosted::Relay;
+    use wiremock::{Mock, MockServer, Respond, ResponseTemplate, matchers::path};
+    let studio = MockServer::start().await;
+    let broker = MockServer::start().await;
+    let _environment = crate::budgets::smoke::StudioEnvironment::start(&studio.uri()).await;
+    struct Admission;
+    impl Respond for Admission {
+        fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            assert_eq!(body["capability"], "budget.reserve");
+            assert_eq!(body["arguments"]["class"], "coding");
+            assert_eq!(body["arguments"]["provider"], "openrouter.chat");
+            assert_eq!(body["arguments"]["modelId"], "particle-ai/particle-1");
+            ResponseTemplate::new(200).set_body_json(json!({
+                "callId":body["arguments"]["callId"],"callPermit":"p".repeat(64),
+                "connectionId":uuid::Uuid::new_v4(),"connectionRevision":1,
+                "outputTokens":512,"outputBytes":4096,
+                "policy":{"kind":"bounded_calls","deadlineUnixMs":now_ms()+60_000,"maxInputBytes":1_048_576,"maxOutputBytes":524_288}
+            }))
+        }
+    }
+    Mock::given(wiremock::matchers::path_regex(
+        "/internal/agent/conversations/.*/operations",
+    ))
+    .respond_with(Admission)
+    .expect(1)
+    .mount(&studio)
+    .await;
+    let events = [
+        json!({"id":"g","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call-1","type":"function","function":{"name":"bash","arguments":"{\"command\":"}}]},"finish_reason":null}]}),
+        json!({"id":"g","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]},"finish_reason":"tool_calls"}]}),
+        json!({"id":"g","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3,"total_tokens":10}}),
+    ]
+    .map(|event| format!("data: {event}\n\n"))
+    .concat();
+    Mock::given(path("/openrouter/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(format!("{events}data: [DONE]\n\n"), "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&broker)
+        .await;
+    let scope = json!({"organizationId":uuid::Uuid::new_v4(),"conversationId":uuid::Uuid::new_v4(),"actorId":uuid::Uuid::new_v4(),"sessionId":"session-1"});
+    let client = crate::client::StudioClient::for_coding_session(&scope).unwrap();
+    let config = Box::leak(Box::new(crate::model_broker::Config::plain(
+        broker.uri(),
+        String::new(),
+    )));
+    let relay = Relay::new(config, client, "particle-ai/particle-1", "openrouter");
+    let result = relay
+        .generate(ModelRequest::new(vec![ModelMessage::user_text("Task.")]))
+        .await
+        .unwrap();
+    let calls: Vec<_> = result
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            GeneratedPart::ToolCall {
+                tool_name, input, ..
+            } => Some((tool_name.as_str(), input.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls, [("bash", json!({"command":"ls"}))]);
+    assert_eq!(result.usage.input_tokens, 7);
+    assert_eq!(result.usage.output_tokens, 3);
+    let sent = broker.received_requests().await.unwrap();
+    let sent: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(sent["model"], "particle-ai/particle-1");
+    assert_eq!(sent["max_completion_tokens"], 512);
+    assert_eq!(sent["stream_options"], json!({"include_usage":true}));
 }

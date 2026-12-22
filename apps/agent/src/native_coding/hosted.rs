@@ -90,6 +90,16 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         ModelError::Aborted => Failure::Stopped,
         // Throttles, overloads and transport failures (408, 429, 5xx, network).
         other if other.is_retryable() => Failure::Transient(other.to_string()),
+        // Hamster stopped the call before it reached the model: not the model's refusal, and
+        // nothing here says a new round would pass.
+        ModelError::CallFailed {
+            effect: adam_protocol::FailureEffect::None,
+            ref message,
+            ..
+        } => {
+            tracing::warn!(%message, "Hamster did not send the coding session's model call");
+            Failure::End(NOT_STARTED.into())
+        }
         // The same request fails the same way again: a bad history, a missing thought
         // signature, a model setting the provider does not take.
         other => {
@@ -102,6 +112,9 @@ pub(crate) fn classify(error: ModelError) -> Failure {
     }
 }
 
+const NOT_STARTED: &str = "Hamster could not start the built-in coding session. Connect a coding \
+    subscription in Settings → Personal → Inference, or ask the people who run this Hamster \
+    installation.";
 const REFUSED: &str = "The model refused the built-in coding session's request, so the \
     session stopped. Start a new round of delivery, or connect a coding subscription in Studio \
     Settings";
