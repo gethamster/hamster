@@ -10,7 +10,33 @@ fn platform_label(provider: &str) -> &'static str {
         platform::ROUTER => "Platform OpenRouter",
         "openai.responses" => "Platform OpenAI",
         "google.vertex.chat" => "Google Agent Platform",
-        _ => "Platform Claude",
+        "anthropic.messages" => "Platform Claude",
+        // These hosted wires are not given a platform connection today; keep the old label.
+        "tuara.chat" | "openai.chat" | "codex.responses" => "Platform Claude",
+        other => {
+            tracing::warn!(
+                provider = other,
+                "unknown platform provider; using the Claude platform label"
+            );
+            "Platform Claude"
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::platform_label;
+
+    #[test]
+    fn platform_labels_stay_on_todays_names() {
+        assert_eq!(platform_label("openrouter.chat"), "Platform OpenRouter");
+        assert_eq!(platform_label("openai.responses"), "Platform OpenAI");
+        assert_eq!(
+            platform_label("google.vertex.chat"),
+            "Google Agent Platform"
+        );
+        assert_eq!(platform_label("anthropic.messages"), "Platform Claude");
+        assert_eq!(platform_label("tuara.chat"), "Platform Claude");
     }
 }
 

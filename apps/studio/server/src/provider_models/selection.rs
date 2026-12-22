@@ -49,7 +49,17 @@ impl Selection {
                 "openai.responses"
             }
             "openai-compatible" => "openai.chat",
-            _ => "google.vertex.chat",
+            "vertex" => "google.vertex.chat",
+            other => {
+                // Saved rows with an unknown library never become a Selection:
+                // `for_scope` refuses them (`compatible`). Keep today's Vertex wire name
+                // if a Selection is built another way, and say so.
+                tracing::warn!(
+                    provider = other,
+                    "unknown saved model provider; using the Vertex wire name"
+                );
+                "google.vertex.chat"
+            }
         }
     }
 }
@@ -345,7 +355,9 @@ pub(super) async fn for_scope(
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
         return Err(reason.error());
     }
-    let provider = compatible(&library).ok_or(AppError::Forbidden)?;
+    let provider = compatible(&library).ok_or_else(|| {
+        invalid("This saved model provider is not supported. Choose a connected model provider.")
+    })?;
     let config: Value = row.get("public_config");
     let transport = if library == "openai-compatible" {
         let models = endpoints::configured_models(&config)?;

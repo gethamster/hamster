@@ -39,6 +39,58 @@ fn an_openai_compatible_connection_is_a_model_choice() {
     let value = serde_json::to_value(&selection).unwrap();
     assert_eq!(value["baseUrl"], "http://host.openshell.internal:11434/v1");
 }
+
+#[test]
+fn wire_provider_names_every_saved_provider() {
+    let selection = |provider: &str, transport: Option<&str>| Selection {
+        provider: provider.into(),
+        model_id: "m".into(),
+        base_url: None,
+        transport: transport.map(str::to_owned),
+        context_window_tokens: None,
+        connection_id: Uuid::new_v4(),
+        connection_revision: 1,
+        work: "discovery",
+        personal: false,
+        personal_connection: false,
+        personal_model: false,
+        reasoning_effort: None,
+        max_output_tokens: None,
+    };
+    assert_eq!(
+        selection("openrouter", None).wire_provider(),
+        "openrouter.chat"
+    );
+    assert_eq!(selection("tuara", None).wire_provider(), "tuara.chat");
+    assert_eq!(
+        selection("openai", None).wire_provider(),
+        "openai.responses"
+    );
+    assert_eq!(
+        selection("anthropic", None).wire_provider(),
+        "anthropic.messages"
+    );
+    assert_eq!(
+        selection("bedrock", None).wire_provider(),
+        "anthropic.messages"
+    );
+    assert_eq!(
+        selection("chatgpt", None).wire_provider(),
+        "codex.responses"
+    );
+    assert_eq!(
+        selection("openai-compatible", Some("responses")).wire_provider(),
+        "openai.responses"
+    );
+    assert_eq!(
+        selection("openai-compatible", None).wire_provider(),
+        "openai.chat"
+    );
+    assert_eq!(
+        selection("vertex", None).wire_provider(),
+        "google.vertex.chat"
+    );
+}
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_model_defaults_respect_scope_and_current_provider() -> anyhow::Result<()> {

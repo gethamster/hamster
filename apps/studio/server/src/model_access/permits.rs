@@ -425,16 +425,7 @@ async fn reserve_steps(
     };
     let max_tokens = max_tokens.min(64_000);
     // Both personal and installation OpenRouter calls use this framing.
-    let output = if provider == "openrouter.chat" {
-        // OpenRouter can include reasoning metadata in each SSE event, and the broker
-        // meters that framing too, so this call may reserve 1024 bytes per token up to a
-        // third of the window. Where the Vertex rule is larger than that third, the call
-        // gets exactly the Vertex allowance, which can cut off a reasoning stream before
-        // the model sends an answer or usage receipt.
-        reserve_framed_output(output, window, max_tokens, OPENROUTER_BYTES_PER_TOKEN)
-    } else {
-        reserve_output(output, max_tokens)
-    };
+    let output = reserve_provider_output(provider, output, window, max_tokens);
     let permit = random()?;
     // A native permit is claimed at once and never replaced, so it keeps the 60 s it had.
     let lifetime = if native_deadline.is_some() {
@@ -516,6 +507,45 @@ fn reserve_framed_output(
 ) -> i64 {
     let share = (window / CONCURRENT_CALLS).max(framed(max_tokens, VERTEX_BYTES_PER_TOKEN));
     remaining.min(framed(max_tokens, bytes_per_token).min(share))
+}
+
+/// Bytes reserved per output token. OpenRouter pays for per-event reasoning metadata;
+/// every other hosted wire uses the Vertex figure. An unknown name keeps that Vertex
+/// figure: `model_call_permits_provider_check` (`schema.sql`) refuses a new permit whose
+/// provider is not one of the hosted wires, so this arm is not a saved charge.
+fn output_bytes_per_token(provider: &str) -> i64 {
+    match provider {
+        "openrouter.chat" => OPENROUTER_BYTES_PER_TOKEN,
+        "tuara.chat" | "openai.chat" | "openai.responses" | "codex.responses"
+        | "anthropic.messages" | "google.vertex.chat" => VERTEX_BYTES_PER_TOKEN,
+        other => {
+            tracing::warn!(
+                provider = other,
+                "unknown wire provider; reserving Vertex output bytes"
+            );
+            VERTEX_BYTES_PER_TOKEN
+        }
+    }
+}
+
+fn reserve_provider_output(provider: &str, remaining: i64, window: i64, max_tokens: i64) -> i64 {
+    match provider {
+        "openrouter.chat" => reserve_framed_output(
+            remaining,
+            window,
+            max_tokens,
+            output_bytes_per_token(provider),
+        ),
+        "tuara.chat" | "openai.chat" | "openai.responses" | "codex.responses"
+        | "anthropic.messages" | "google.vertex.chat" => reserve_output(remaining, max_tokens),
+        other => {
+            tracing::warn!(
+                provider = other,
+                "unknown wire provider; reserving Vertex output bytes"
+            );
+            reserve_output(remaining, max_tokens)
+        }
+    }
 }
 
 /// How long an admitted model call may run.
@@ -1314,7 +1344,32 @@ fn validate_claim(row: &PgRow, args: &Value) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod call_deadline_tests {
-    use super::{call_deadline, reserve_framed_output, reserve_output};
+    use super::{call_deadline, reserve_framed_output, reserve_output, reserve_provider_output};
+
+    /// Today's hosted reservation for a 1024-token call in a 1 MiB window.
+    #[test]
+    fn todays_output_reservation_charges_stay_on_their_provider() {
+        let remaining = 1_048_576;
+        let window = 1_048_576;
+        let tokens = 1024;
+        let vertex = 16 * 1024 + tokens * 64;
+        let table = [
+            ("openrouter.chat", 16 * 1024 + tokens * 1024),
+            ("tuara.chat", vertex),
+            ("openai.chat", vertex),
+            ("openai.responses", vertex),
+            ("codex.responses", vertex),
+            ("anthropic.messages", vertex),
+            ("google.vertex.chat", vertex),
+        ];
+        for (provider, reserved) in table {
+            assert_eq!(
+                reserve_provider_output(provider, remaining, window, tokens),
+                reserved,
+                "{provider}"
+            );
+        }
+    }
 
     #[test]
     fn a_call_reserves_what_its_token_limit_can_produce() {
