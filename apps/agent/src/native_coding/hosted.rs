@@ -141,16 +141,16 @@ pub(crate) fn adapter(provider: ModelProvider) -> Result<Adapter, &'static str> 
         ModelProvider::Bedrock => Ok(Adapter::AnthropicMessages),
         ModelProvider::OpenRouter => Ok(Adapter::OpenRouterChat),
         ModelProvider::Anthropic => Err(
-            "This installation uses Anthropic for its models. The built-in coding session cannot use Anthropic here.",
+            "This installation uses Anthropic for its models. The built-in coding session cannot use Anthropic on this installation.",
         ),
         ModelProvider::OpenAi => Err(
-            "This installation uses OpenAI for its models. The built-in coding session cannot use OpenAI here.",
+            "This installation uses OpenAI for its models. The built-in coding session cannot use OpenAI on this installation.",
         ),
         ModelProvider::ChatGpt => Err(
-            "This installation uses ChatGPT for its models. The built-in coding session cannot use ChatGPT here.",
+            "This installation uses ChatGPT for its models. The built-in coding session cannot use ChatGPT on this installation.",
         ),
         ModelProvider::Tuara => Err(
-            "This installation uses Tuara for its models. The built-in coding session cannot use Tuara here.",
+            "This installation uses Tuara for its models. The built-in coding session cannot use Tuara on this installation.",
         ),
     }
 }

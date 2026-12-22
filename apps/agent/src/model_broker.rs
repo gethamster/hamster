@@ -918,20 +918,39 @@ pub(crate) async fn stream(
     .await
 }
 
+/// How the hosted transport sends a provider's calls.
+#[derive(Clone, Copy)]
+enum Transport {
+    ChatCompletions,
+    Responses,
+    Messages,
+    Gemini,
+}
+
+/// The one list of Adam's provider names the hosted transport sends; `None` for any other.
+fn transport(provider: &str) -> Option<Transport> {
+    match provider {
+        "openrouter.chat" | "tuara.chat" | "openai.chat" => Some(Transport::ChatCompletions),
+        "openai.responses" | "openai-compatible.responses" => Some(Transport::Responses),
+        "anthropic.messages" => Some(Transport::Messages),
+        "google.vertex.chat" => Some(Transport::Gemini),
+        _ => None,
+    }
+}
+
 /// The broker route a hosted call of `provider` is sent on, as [`reserve_and_send_with`]
-/// builds its base URL; `None` for a provider the hosted transport does not send.
+/// builds its base URL.
 fn hosted_route(provider: &str, model_id: &str) -> Option<String> {
-    Some(match provider {
-        "openrouter.chat" | "tuara.chat" | "openai.chat" => format!(
+    Some(match transport(provider)? {
+        Transport::ChatCompletions => format!(
             "/{}/v1/chat/completions",
             provider.trim_end_matches(".chat")
         ),
-        "openai.responses" | "openai-compatible.responses" => "/openai/v1/responses".into(),
-        "anthropic.messages" => "/anthropic/v1/messages".into(),
-        "google.vertex.chat" => {
+        Transport::Responses => "/openai/v1/responses".into(),
+        Transport::Messages => "/anthropic/v1/messages".into(),
+        Transport::Gemini => {
             format!("/google/v1/models/{model_id}:streamGenerateContent?alt=sse")
         }
-        _ => return None,
     })
 }
 
@@ -940,17 +959,19 @@ fn relayable(provider: &str, model_id: &str) -> bool {
     hosted_route(provider, model_id).is_some_and(|path| crate::model_relay::allowed_path(&path))
 }
 
+const NO_TRANSPORT: &str =
+    "Hosted inference requires supported stateless transport and host-owned headers.";
 const NOT_RELAYED: &str =
     "The sandbox's model relay does not carry this model's route, so the call was not sent.";
+/// The same call fails the same way again, so this does not say to try again.
+const CODING_NOT_SENDABLE: &str = "Hamster cannot run the built-in coding session on this installation's model. Connect a coding subscription in Studio Settings, or ask the people who run this Hamster installation to choose another model.";
 
 /// Refuses, before a permit is reserved, a call the hosted transport cannot send.
 fn sendable(model: &SharedModel, request: &ModelRequest) -> ModelResult<()> {
     let (provider, model_id) = (model.provider(), model.model_id());
-    if hosted_route(provider, model_id).is_none() || !request.headers.is_empty() {
+    if transport(provider).is_none() || !request.headers.is_empty() {
         tracing::warn!(provider, "hosted model call has no supported transport");
-        return Err(budgets::error(
-            "Hosted inference requires supported stateless transport and host-owned headers.",
-        ));
+        return Err(budgets::error(NO_TRANSPORT));
     }
     // A route the sandbox's model relay does not carry is refused inside the sandbox with a
     // bare 403: say what happened before reserving.
@@ -1002,8 +1023,12 @@ pub(crate) async fn coding_stream(
     request: &ModelRequest,
     bytes: &[u8],
 ) -> Result<ModelStream, CodingFailure> {
-    // Checked before a permit is reserved, as `stream` does.
-    sendable(model, request).map_err(CodingFailure::Failed)?;
+    // Checked before a permit is reserved, as `stream` does. The cause stays in the log: the
+    // session gives this message to the member as it is.
+    sendable(model, request).map_err(|cause| {
+        tracing::warn!(%cause, "the built-in coding session cannot send its call");
+        CodingFailure::Failed(budgets::error(CODING_NOT_SENDABLE))
+    })?;
     let scope = client.broker_scope();
     reserve_and_send_with(
         config,
@@ -1106,8 +1131,8 @@ async fn reserve_and_send_with(
     request.abort = Some(abort.clone());
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
     let traceparent = observation.traceparent();
-    let remote: SharedModel = match model.provider() {
-        "openrouter.chat" | "tuara.chat" | "openai.chat" => {
+    let remote: SharedModel = match transport(model.provider()) {
+        Some(Transport::ChatCompletions) => {
             let provider = model.provider().trim_end_matches(".chat");
             let mut remote = OpenAiChatModel::new(model.model_id(), auth)
                 .with_provider(model.provider(), provider)
@@ -1122,7 +1147,7 @@ async fn reserve_and_send_with(
             }
             Arc::new(remote)
         }
-        "openai.responses" | "openai-compatible.responses" => {
+        Some(Transport::Responses) => {
             let mut remote = OpenAiResponsesModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/openai/v1", config.url))
                 .with_http_client(client)
@@ -1138,7 +1163,7 @@ async fn reserve_and_send_with(
             }
             Arc::new(remote)
         }
-        "anthropic.messages" => {
+        Some(Transport::Messages) => {
             let mut remote = AnthropicModel::new(model.model_id(), auth)
                 .with_base_url(format!("{}/anthropic/v1", config.url))
                 .with_http_client(client)
@@ -1151,7 +1176,7 @@ async fn reserve_and_send_with(
             }
             Arc::new(remote)
         }
-        "google.vertex.chat" => {
+        Some(Transport::Gemini) => {
             let mut remote = GoogleModel::new(model.model_id(), auth)
                 .with_vertex_base_url(format!("{}/google/v1", config.url))
                 .with_http_client(client)
@@ -1165,7 +1190,7 @@ async fn reserve_and_send_with(
             Arc::new(remote)
         }
         // `sendable` refuses such a model before the reservation.
-        _ => return Err(Attempt::Failed(budgets::error(NOT_RELAYED))),
+        None => return Err(Attempt::Failed(budgets::error(NO_TRANSPORT))),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
     let (personal_connection, personal_model) =

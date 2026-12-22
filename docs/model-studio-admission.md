@@ -271,13 +271,22 @@ hosted configuration fails startup; hosted admission never grants unmetered call
 
 ### What the provider checks do not catch
 
-`apps/agent/src/model_broker/tests/provider_table.rs` runs chat and the built-in coding
-session for every installation provider against fakes of Studio and the broker. A new
-provider does not compile until it has its rows there, and `native_coding/hosted.rs` names
-its coding adapter or the reason it has none. The fakes cannot show:
+`apps/agent/src/model_broker/tests/provider_table.rs` has a row for every installation
+provider, against fakes of Studio and the broker:
+
+- Chat runs for Anthropic, OpenAI, OpenRouter, Tuara, Vertex and Bedrock. The table
+  expects a refusal for ChatGPT, which the hosted transport does not carry.
+- The built-in coding session runs for Vertex, Bedrock and OpenRouter. The other
+  providers have a reason in `native_coding/hosted.rs`, which the member reads.
+
+A new provider does not compile until it has its rows. The chat rows prove the transport of
+each provider. They call a model that the test builds, so they do not prove how the agent
+chooses and builds the chat model. The table also cannot show:
 
 - a provider that behaves differently from its fake: event order, usage fields, error
   bodies, real rate limits, or reasoning that uses the whole output limit;
+- whether the real Studio admits the provider for chat or coding, or whether the real
+  broker accepts the request and reads its usage;
 - a new model on a known provider with other limits, or without a price or credit rule;
 - access, region rights, and network egress to the provider;
 - a Studio, broker and agent of different releases.

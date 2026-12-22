@@ -17,7 +17,7 @@ struct Wire {
     transport: &'static str,
     model: &'static str,
     path: &'static str,
-    /// A `bash {"command":"ls"}` call that uses 7 tokens in and 3 out.
+    /// A `bash {"command":"cat notes.md"}` call that uses 7 tokens in and 3 out.
     tool_call: String,
     answer: String,
     /// What the next request must carry from the call besides its input.
@@ -52,7 +52,7 @@ fn messages(model: &'static str) -> Wire {
         json!({"type":"content_block_delta","index":0,
             "delta":{"type":"input_json_delta","partial_json":"{\"command\":"}}),
         json!({"type":"content_block_delta","index":0,
-            "delta":{"type":"input_json_delta","partial_json":"\"ls\"}"}}),
+            "delta":{"type":"input_json_delta","partial_json":"\"cat notes.md\"}"}}),
         stop,
         delta,
         last,
@@ -89,7 +89,7 @@ fn chat_completions(transport: &'static str, model: &'static str, path: &'static
                 {"index":0,"id":"call-1","type":"function",
                     "function":{"name":"bash","arguments":"{\"command\":"}}]},"finish_reason":null}]}),
             json!({"id":"g","choices":[{"index":0,"delta":{"tool_calls":[
-                {"index":0,"function":{"arguments":"\"ls\"}"}}]},"finish_reason":"tool_calls"}]}),
+                {"index":0,"function":{"arguments":"\"cat notes.md\"}"}}]},"finish_reason":"tool_calls"}]}),
             usage.clone(),
         ]),
         answer: stream(&[
@@ -114,9 +114,9 @@ fn responses(model: &'static str) -> Wire {
             json!({"type":"response.output_item.added","item":{"id":"fc","type":"function_call",
                 "call_id":"call-1","name":"bash","arguments":""}}),
             json!({"type":"response.function_call_arguments.delta","item_id":"fc",
-                "delta":"{\"command\":\"ls\"}"}),
+                "delta":"{\"command\":\"cat notes.md\"}"}),
             json!({"type":"response.output_item.done","item":{"id":"fc","type":"function_call",
-                "call_id":"call-1","name":"bash","arguments":"{\"command\":\"ls\"}"}}),
+                "call_id":"call-1","name":"bash","arguments":"{\"command\":\"cat notes.md\"}"}}),
             completed.clone(),
         ]),
         answer: sse(&[
@@ -143,7 +143,7 @@ fn gemini() -> Wire {
         model: "gemini-4-hydrogen",
         path: "/google/v1/models/gemini-4-hydrogen:streamGenerateContent",
         tool_call: reply(json!({"functionCall":{"id":"call-1","name":"bash",
-            "args":{"command":"ls"}},"thoughtSignature":"c2lnbmF0dXJl"})),
+            "args":{"command":"cat notes.md"}},"thoughtSignature":"c2lnbmF0dXJl"})),
         answer: reply(json!({"text":"done"})),
         // Gemini refuses a history whose call lost its thought signature.
         replayed: "c2lnbmF0dXJl",
@@ -352,7 +352,7 @@ async fn every_provider_carries_chat_and_coding_or_says_why_not() {
             let [(id, "bash", input)] = calls.as_slice() else {
                 panic!("{case}: {calls:?}");
             };
-            assert_eq!(*input, json!({"command":"ls"}), "{case}");
+            assert_eq!(*input, json!({"command":"cat notes.md"}), "{case}");
             assert_eq!(
                 (called.usage.input_tokens, called.usage.output_tokens),
                 (7, 3),
@@ -381,6 +381,7 @@ async fn every_provider_carries_chat_and_coding_or_says_why_not() {
             assert_eq!(reserved.len(), 4, "{case}");
             for reserved in &reserved {
                 let body: Value = serde_json::from_slice(&reserved.body).unwrap();
+                assert_eq!(body["capability"], "budget.reserve", "{case}");
                 let arguments = &body["arguments"];
                 let coding = class == Class::Coding;
                 assert_eq!(arguments["class"] == "coding", coding, "{case}");
@@ -400,10 +401,27 @@ async fn every_provider_carries_chat_and_coding_or_says_why_not() {
                 assert!(body.contains(":512"), "{case} {body}");
                 assert!(!body.contains("AWS_"), "{case}");
             }
+            let first = String::from_utf8_lossy(&sent[0].body);
             let last = String::from_utf8_lossy(&sent[2].body);
-            for part in ["ls", "file.txt", wire.replayed] {
+            for part in ["cat notes.md", "file.txt", wire.replayed] {
+                assert!(!first.contains(part), "{case} {part}: {first}");
                 assert!(last.contains(part), "{case} {part}: {last}");
             }
         }
     }
+
+    // A model the relay does not carry: the member reads a sentence of Hamster, not the
+    // transport's cause, and nothing is reserved.
+    studio.reset().await;
+    let refused = call(
+        Class::Coding,
+        ModelProvider::Vertex,
+        "gemini-other",
+        broker.uri(),
+        request(vec![user()]),
+    )
+    .await;
+    let expected = format!("{:?}", Failure::End(CODING_NOT_SENDABLE.into()));
+    assert_eq!(refused.unwrap_err(), Failed::Other(expected));
+    assert!(studio.received_requests().await.unwrap().is_empty());
 }
