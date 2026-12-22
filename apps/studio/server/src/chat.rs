@@ -1294,6 +1294,40 @@ mod tests {
         assert!(super::note_notice("**1 question waits for you**").starts_with("1 question"));
     }
 
+    /// The summary comes from `prompts` itself, so a change to its copy that `note_notice` does
+    /// not follow fails here instead of bringing the marks back.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_the_summary_prompts_builds_notifies_in_clean_words() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests as events;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("chat_summary_notice", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let bob = events::member(&state, "Bob").await?;
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3)")
+                .bind(install).bind(bob.org_id).bind(bob.project_id).execute(&pool).await?;
+            for count in ["1 question waits for you", "2 questions wait for you"] {
+                sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,detail) VALUES($1,$2,'UBOB','thread_question',$3,$4)")
+                    .bind(Uuid::new_v4()).bind(install).bind(Uuid::new_v4())
+                    .bind(serde_json::json!({"text": "Which file?"})).execute(&pool).await?;
+                let text = super::prompts::manual_waiting(&state, install, "UBOB", Uuid::nil(), &bob)
+                    .await?
+                    .text;
+                assert!(text.starts_with("**") && text.ends_with("._"), "{text}");
+                let notice = super::slack::api::plain(&super::note_notice(&text));
+                assert_eq!(notice.lines().next(), Some(count), "{text}");
+                assert_eq!(
+                    notice.lines().last().unwrap(),
+                    format!("Stop these: /hamster dm off, or turn off Slack direct messages in {}.", studio_core::PRODUCT_NAME)
+                );
+                assert!(!notice.contains(['*', '_', '`']), "{notice}");
+            }
+            anyhow::Ok(())
+        })
+        .await
+    }
+
     #[test]
     fn a_studio_link_in_card_text_stays_a_slack_link_and_others_stay_inert() {
         let origin = Provider::studio_origin("https://acme.example/threads/1").unwrap();

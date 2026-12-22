@@ -2049,7 +2049,8 @@ fn render_open_card(card_id: Uuid, detail: &Value) -> (String, Vec<Value>) {
     let title = detail["card"]["title"]
         .as_str()
         .map(str::trim)
-        .filter(|title| !title.is_empty());
+        .filter(|title| !title.is_empty())
+        .map(|title| super::Provider::Slack.escape(title));
     // What a phone shows: the choice the card asks for. A revision has no Accept button.
     let fallback = match (title, revises) {
         (Some(title), false) => format!("Accept or reject: {title}"),
@@ -2688,6 +2689,16 @@ mod tests {
         let (text, blocks) = render_open_card(Uuid::nil(), &detail);
         assert_eq!(text, "Review revision: Use one queue");
         assert!(!json!(blocks).to_string().contains(":accept"));
+
+        // The fallback is sent as Slack text, where a raw `<!channel>` could notify everyone.
+        for (revises, says) in [(false, "Accept or reject"), (true, "Review revision")] {
+            detail["revises"] = json!(revises);
+            detail["card"]["title"] = json!("Tell <!channel> & <@U1>");
+            assert_eq!(
+                render_open_card(Uuid::nil(), &detail).0,
+                format!("{says}: Tell &lt;!channel&gt; &amp; &lt;@U1&gt;")
+            );
+        }
 
         for title in [json!(null), json!("  ")] {
             detail["card"]["title"] = title;
