@@ -123,17 +123,9 @@ async fn upload_cached(
     }
 }
 
-/// Uploads the avatars of the teammates on the team board and of the senders on Needs you.
-pub(super) async fn art(
-    state: &AppState,
-    install: &Install,
-    team: &[Teammate],
-    senders: &[Person],
-) -> Art {
-    let mut people = people(team);
-    // ponytail: the first dozen senders; more would slow every render with uploads.
-    people.extend(senders.iter().take(12).map(|p| (p.name.clone(), p.id)));
-    let people: Vec<_> = people.into_iter().collect();
+/// Uploads the avatars of the teammates on the team board.
+pub(super) async fn art(state: &AppState, install: &Install, team: &[Teammate]) -> Art {
+    let people: Vec<_> = people(team).into_iter().collect();
     let ids: Vec<Uuid> = people.iter().filter_map(|(_, id)| *id).collect();
     let linked: HashMap<Uuid, String> = if ids.is_empty() {
         HashMap::new()
