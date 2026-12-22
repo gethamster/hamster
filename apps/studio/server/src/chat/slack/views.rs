@@ -162,6 +162,10 @@ enum Request {
         project: Uuid,
         /// The `(channel, thread_ts)` of the card, where the reply goes.
         source: Option<(String, String)>,
+        /// The card's own `ts`. A form opened before forms carried it has none, and its card
+        /// stays as it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        card: Option<String>,
     },
 }
 
@@ -779,6 +783,7 @@ pub(crate) async fn submit(
         return Ok(true);
     }
     if let Some(message) = word(&event["receipt"]) {
+        telemetry_setup::settle(state, install, event_id).await;
         if let (Some(channel), Some(thread_ts)) = (
             word(&event["receiptTarget"]["channel"]),
             word(&event["receiptTarget"]["threadTs"]),
@@ -843,8 +848,17 @@ pub(crate) async fn submit(
             )
             .await
         }
-        Request::TelemetrySetUp { source, .. } => {
-            telemetry_setup::submit(state, install, event_id, &grant, source, fields).await
+        Request::TelemetrySetUp { source, card, .. } => {
+            telemetry_setup::submit(
+                state,
+                install,
+                event_id,
+                &grant,
+                source,
+                card.as_deref(),
+                fields,
+            )
+            .await
         }
     }
 }
