@@ -102,7 +102,7 @@ pub(crate) async fn create_repository(
 
 /// The project's selected, active Our Git repository. The calls here name none, so they are
 /// refused while the project has more than one.
-async fn selected_repository(
+pub(crate) async fn selected_repository(
     state: &AppState,
     org: Uuid,
     project: Uuid,
@@ -281,20 +281,7 @@ pub(crate) async fn export_import(
             "This project has no Our Git repository.".into(),
         ));
     };
-    state.authz.check(actor, org, project, "git_merge").await?;
-    let rewritten: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM source_export_targets WHERE repository_id=$1 AND reason='remote_rewritten')",
-    )
-    .bind(repository)
-    .fetch_one(&state.pool)
-    .await?;
-    if rewritten {
-        return Err(AppError::Conflict(format!(
-            "The other host's branch was rewritten, so importing also brings back commits removed there. The person can import them at {}.",
-            readiness::settings_url(state.config.origin(), project)
-        )));
-    }
-    super::export_import::import_in(state, user(actor), org, project, repository).await
+    super::export_import::import_in(state, user(actor), org, project, repository, false).await
 }
 
 /// Remove the selected repository's export target and revoke its token, as the Source

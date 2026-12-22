@@ -2509,7 +2509,7 @@ pub(super) const PAGES: &[Page] = &[
                 extra: Extra {
                     receipt: &["import"],
                     changed: |answer| {
-                        ["fast_forwarded", "merged"]
+                        ["fast_forwarded", "merged", "conflict"]
                             .contains(&answer["import"]["outcome"].as_str().unwrap_or_default())
                     },
                     ..Extra::NONE
@@ -4149,7 +4149,8 @@ mod tests {
         .await
     }
 
-    /// An import that brings nothing in is neither answered nor recorded as a change.
+    /// An import that brings nothing in is neither answered nor recorded as a change. One that
+    /// conflicts brings the commits in on a branch of their own.
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; isolated schema"]
     async fn postgres_an_import_is_a_change_only_when_commits_came_in() -> anyhow::Result<()> {
@@ -4191,7 +4192,7 @@ mod tests {
             };
             for (path, changed) in [
                 ("/import/up_to_date", false),
-                ("/import/conflict", false),
+                ("/import/conflict", true),
                 ("/import/fast_forwarded", true),
                 ("/import/merged", true),
             ] {

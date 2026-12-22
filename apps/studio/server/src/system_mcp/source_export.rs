@@ -216,7 +216,13 @@ pub(super) async fn with_export_offer(state: &AppState, grant: &Grant, receipt: 
         agent::export_offer_due(&state.pool, grant.project_id, repository).await
     };
     match due.await {
-        Ok(true) => receipt["exportOffer"] = export_offer(),
+        Ok(true) => {
+            let only = agent::selected_repository(state, grant.org_id, grant.project_id).await;
+            let elsewhere = !matches!(only, Ok(Some(only)) if only.to_string() == repository);
+            receipt["exportOffer"] = export_offer(elsewhere.then(|| {
+                crate::source::readiness::settings_url(state.config.origin(), grant.project_id)
+            }));
+        }
         Ok(false) | Err(AppError::Forbidden | AppError::NotFound) => {}
         Err(error) => tracing::warn!(?error, "System MCP could not check the export offer"),
     }
@@ -229,10 +235,16 @@ fn offer_candidate(receipt: &Value) -> Option<&str> {
         .flatten()
 }
 
-fn export_offer() -> Value {
+/// `page` is the Source settings page, where the person connects the export when the project's
+/// repositories leave `source/export` unable to say which one.
+fn export_offer(page: Option<String>) -> Value {
+    let connect = page.map_or_else(
+        || "ask which host and the HTTPS address of an empty repository there (no README), then call update source/export?kind=<host>&remote=<address> with no body and follow its guidance".into(),
+        |page| format!("send the person to {page}"),
+    );
     json!({
         "ask": concat!("Do you want to keep a copy of this repository on GitHub, GitLab, Bitbucket or Gitea? This change then appears there as a pull request. Review and merge stay in ", studio_core::product_name!(), "."),
-        "howToAsk": "Ask once per conversation, as one yes-or-no question. Do not repeat it after an answer or if you already offered it. If they say yes, ask which host and the HTTPS address of an empty repository there (no README), then call update source/export?kind=<host>&remote=<address> with no body and follow its guidance. A pull request for this change, already submitted, opens after the export is connected.",
+        "howToAsk": format!("Ask once per conversation, as one yes-or-no question. Do not repeat it after an answer or if you already offered it. If they say yes, {connect}. A pull request for this change, already submitted, opens after the export is connected."),
         "onNo": "Do not ask again in this conversation.",
     })
 }
@@ -452,6 +464,15 @@ mod tests {
             assert!(offered(&admin, "our_git").await, "an administrator gets the offer");
             assert!(!offered(&plain, "our_git").await, "a plain member gets no offer");
             assert!(!offered(&admin, "github").await, "a GitHub change gets no offer");
+            let second = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token','second','organization',$2,'second','second','second','active')")
+                .bind(second).bind(admin.org_id).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/second','main',true)")
+                .bind(second).bind(admin.project_id).execute(&pool).await?;
+            let mut receipt = json!({"provider": "our_git", "repositoryId": repository.to_string()});
+            with_export_offer(&state, &admin, &mut receipt).await;
+            let how = receipt["exportOffer"]["howToAsk"].as_str().unwrap_or_default();
+            assert!(how.contains(&format!("#settings/projects/{}/source", admin.project_id)) && !how.contains("source/export"), "{how}");
             sqlx::query("INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,created_by) VALUES($1,$2,'github','https://github.com/acme/copy','secret-ref',$3)")
                 .bind(repository).bind(admin.project_id).bind(admin.actor_id).execute(&pool).await?;
             assert!(!offered(&admin, "our_git").await, "a repository with an export gets no offer");
@@ -518,9 +539,6 @@ mod tests {
                 .bind(first).execute(&pool).await?;
             assert!(matches!(execute(&state, &admin, EXPORT_MODE, &two_way).await, Err(AppError::Invalid(_))));
             assert!(matches!(execute(&state, &admin, EXPORT_MODE, &json!({"mode": "mirror_only"})).await, Err(AppError::Conflict(message)) if message.contains("already")));
-            sqlx::query("UPDATE source_export_targets SET state='diverged',reason='remote_rewritten' WHERE repository_id=$1")
-                .bind(second).execute(&pool).await?;
-            assert!(matches!(execute(&state, &admin, EXPORT_IMPORT, &no_args).await, Err(AppError::Conflict(message)) if message.contains("rewritten")));
             let only = remove().await?;
             assert_eq!(only["removed"], true, "{only}");
             assert!(!exported(*second).await?, "a project's one export is removed");
@@ -535,7 +553,7 @@ mod tests {
 
     #[test]
     fn the_offer_is_asked_once_and_names_the_route() {
-        let offer = export_offer();
+        let offer = export_offer(None);
         assert!(offer["ask"].as_str().unwrap().contains("pull request"));
         let how = offer["howToAsk"].as_str().unwrap();
         for needed in [

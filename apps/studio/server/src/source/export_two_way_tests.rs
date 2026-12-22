@@ -1436,7 +1436,7 @@ async fn sync_mode_and_import_over_http() -> anyhow::Result<()> {
 
         // Not diverged -> 409 Conflict.
         assert!(matches!(
-            import_in(&state, current_user(contributor), org, project, repo_id).await,
+            import_in(&state, current_user(contributor), org, project, repo_id, true).await,
             Err(AppError::Conflict(_))
         ));
 
@@ -1453,7 +1453,7 @@ async fn sync_mode_and_import_over_http() -> anyhow::Result<()> {
 
         // Viewer (no git_merge) -> 403 Forbidden.
         assert!(matches!(
-            import_in(&state, current_user(viewer), org, project, repo_id).await,
+            import_in(&state, current_user(viewer), org, project, repo_id, true).await,
             Err(AppError::Forbidden)
         ));
 
@@ -1495,7 +1495,7 @@ async fn sync_mode_and_import_over_http() -> anyhow::Result<()> {
             .execute(&pool)
             .await?;
 
-        let imported = import_in(&state, current_user(contributor), org, project, repo_id).await?;
+        let imported = import_in(&state, current_user(contributor), org, project, repo_id, true).await?;
         assert_eq!(imported["import"]["outcome"], "fast_forwarded");
         assert_eq!(imported["state"], "current");
         assert_eq!(run_git(&our_bare, &["rev-parse", "refs/heads/main"]), tip_g);
@@ -1511,6 +1511,74 @@ async fn sync_mode_and_import_over_http() -> anyhow::Result<()> {
                 Err(AppError::Invalid(_))
             ));
         }
+        Ok(())
+    })
+    .await
+}
+
+/// The other host's branch is rewritten after its state was last recorded. Neither of an agent's
+/// paths imports it, and the person's confirmed import still does.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn an_agent_never_imports_a_branch_rewritten_since_it_was_last_seen() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("agent_rewritten_import", |pool| async move {
+        use crate::settings;
+        use studio_identity::settings::{Authority, Caller, Target};
+        let env = start_env().await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe {
+            std::env::set_var("STUDIO_OUR_GIT_URL", format!("{}/", env.origin));
+            std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "test");
+        }
+        let state = state_for(pool.clone()).await?;
+        let grant = member(&state, "admin").await?;
+        let (org, project, owner) = (grant.org_id, grant.project_id, grant.actor_id);
+
+        let our_bare = init_bare_repo(&env.git_root, "ours/app.git");
+        let remote_bare = init_bare_repo(&env.git_root, "remote/app.git");
+        let work = env._tmp.path().join("work");
+        std::fs::create_dir_all(&work)?;
+        run_git(&work, &["init", "-b", "main"]);
+        let base = commit_file(&work, "base.txt", "base\n", "base");
+        commit_file(&work, "ours.txt", "ours\n", "removed there later");
+        run_git(&work, &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"]);
+        let repo_id = insert_repo(
+            &pool, org, project, owner, "ours/app",
+            &format!("{}/ours/app.git", env.origin),
+            &format!("{}/remote/app.git", env.origin),
+            SyncMode::MirrorOnly,
+        )
+        .await?;
+        export::reconcile(&state).await?;
+
+        let rw = env._tmp.path().join("rw");
+        run_git(env._tmp.path(), &["clone", remote_bare.to_str().unwrap(), rw.to_str().unwrap()]);
+        commit_file(&rw, "ahead.txt", "ahead\n", "ahead");
+        run_git(&rw, &["push", "origin", "main:refs/heads/main"]);
+        let recorded_ahead = "UPDATE source_export_targets SET state='diverged',reason='remote_ahead' WHERE repository_id=$1";
+        run_git(&rw, &["reset", "--hard", &base]);
+        commit_file(&rw, "rewritten.txt", "rewritten\n", "rewritten");
+        run_git(&rw, &["push", "--force", "origin", "main:refs/heads/main"]);
+
+        let refs = || (run_git(&our_bare, &["for-each-ref"]), run_git(&remote_bare, &["for-each-ref"]));
+        let before = refs();
+        let caller = Caller { authority: Authority::Agent(&grant), target: Target::Project(project) };
+        let form = json!({"repository": repo_id}).to_string();
+        for through_settings in [true, false] {
+            sqlx::query(recorded_ahead).bind(repo_id).execute(&pool).await?;
+            let refused = if through_settings {
+                settings::update(&state, caller, "source/export-import", Some(&form), None).await
+            } else {
+                agent::export_import(&state, owner, org, project).await
+            };
+            let Err(AppError::Conflict(message)) = refused else {
+                panic!("an agent's import must be refused: {refused:?}");
+            };
+            assert!(message.contains("rewritten") && message.contains(&format!("#settings/projects/{project}/source")), "{message}");
+            assert_eq!(refs(), before, "nothing is written to either host");
+        }
+        let imported = import_in(&state, current_user(owner), org, project, repo_id, true).await?;
+        assert_eq!(imported["import"]["outcome"], "merged", "{imported}");
         Ok(())
     })
     .await
@@ -1703,7 +1771,7 @@ async fn manual_import_releases_renewed_lease_on_post_renewal_error() -> anyhow:
             Box::pin(async { Err(AppError::Unavailable("post-renewal failure".into())) })
         }))
         .await;
-        let err = import_in(&state, current_user(owner), org, project, repo_id).await;
+        let err = import_in(&state, current_user(owner), org, project, repo_id, true).await;
         assert!(err.is_err(), "expected injected post-renewal error");
         drop(_guard);
 
@@ -1720,7 +1788,7 @@ async fn manual_import_releases_renewed_lease_on_post_renewal_error() -> anyhow:
         );
 
         // A follow-up manual import immediately succeeds and recovers the intent.
-        let recovered = import_in(&state, current_user(owner), org, project, repo_id).await?;
+        let recovered = import_in(&state, current_user(owner), org, project, repo_id, true).await?;
         assert_eq!(recovered["state"], "current");
         assert_eq!(recovered["pushedSha"].as_str(), Some(tip_g.as_str()));
         Ok(())
