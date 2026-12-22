@@ -24,7 +24,15 @@ fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
 fn embedded_files_are_the_kit_folder() {
     let root = kit_dir();
     let mut found = Vec::new();
-    for part in ["skills", "claude", "codex", "cursor", "antigravity", "capy"] {
+    for part in [
+        "skills",
+        "claude",
+        "codex",
+        "cursor",
+        "antigravity",
+        "capy",
+        "omp",
+    ] {
         walk(&root.join(part), &mut found);
     }
     let mut names: Vec<String> = found
@@ -158,7 +166,14 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     );
     assert_eq!(
         served["clients"],
-        json!(["claude-code", "codex", "cursor", "antigravity", "capy"])
+        json!([
+            "claude-code",
+            "codex",
+            "cursor",
+            "antigravity",
+            "capy",
+            "omp"
+        ])
     );
     assert_eq!(served["coordinators"], json!(["grok-bot"]));
     assert!(served["minimumClient"]["claudeCode"].is_string());
@@ -173,7 +188,14 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
     );
     let both = steps::result(&kit, None);
     assert_eq!(both["version"], kit.version.as_str());
-    for client in ["claude-code", "codex", "cursor", "antigravity", "capy"] {
+    for client in [
+        "claude-code",
+        "codex",
+        "cursor",
+        "antigravity",
+        "capy",
+        "omp",
+    ] {
         let one = steps::result(&kit, Some(client));
         assert_eq!(one["steps"], both["steps"][client]);
         for flow in ["install", "update", "uninstall", "doctor"] {
@@ -298,6 +320,16 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         capy_install.contains("Settings → Devices → Plugin hooks"),
         "{capy_install}"
     );
+    let omp_install = steps::result(&kit, Some("omp"))["steps"]["install"].to_string();
+    for part in [
+        "~/.omp/agent/skills/hamster-oss",
+        "~/.omp/agent/extensions/hamster-oss.ts",
+        "install --client omp --url https://acme.tryhamster.dev/mcp",
+        "/mcp reauth hamster-acme",
+        "start a new OMP session",
+    ] {
+        assert!(omp_install.contains(part), "{part}: {omp_install}");
+    }
     let text = both.to_string();
     // Words a person or agent reads say Hamster OSS, and so does the MCP server's name, as
     // the account MCP's connect steps give it.
@@ -322,6 +354,10 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         (
             "capy",
             r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
+        ),
+        (
+            "omp",
+            r#"{\"hamster-acme\": {\"type\": \"http\", \"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
         ),
     ] {
         let install = both["steps"][client]["install"].to_string();
@@ -496,7 +532,7 @@ async fn get_connect_md_serves_unauthenticated_markdown_guide() -> anyhow::Resul
     assert!(body.contains(&expected_kit.version), "{body}");
     assert!(body.contains(&expected_kit.bundle_url()), "{body}");
     assert!(body.contains(&expected_kit.sha256), "{body}");
-    for client_flag in ["claude", "codex", "cursor", "antigravity", "capy"] {
+    for client_flag in ["claude", "codex", "cursor", "antigravity", "capy", "omp"] {
         assert!(
             body.contains(&format!(
                 "python3 ~/.hamster-oss/agent-kit/{}/scripts/hooks.py install --client {client_flag} --url https://acme.tryhamster.dev/mcp",

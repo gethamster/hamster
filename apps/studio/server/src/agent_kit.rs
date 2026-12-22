@@ -41,7 +41,7 @@ pub const CONNECT_GUIDE_PATH: &str = "/connect.md";
 const BUNDLE_NAME: &str = "agent-kit.tar.gz";
 
 /// The kit's source files that ship, as `build_kit.py`'s `source_files` selects them: every file
-/// under `skills/`, `claude/`, `codex/`, `cursor/`, `antigravity/` and `capy/`, plus the scripts. `tests.rs` fails when a file is
+/// under `skills/`, `claude/`, `codex/`, `cursor/`, `antigravity/`, `capy/` and `omp/`, plus the scripts. `tests.rs` fails when a file is
 /// added to the folder and not here.
 macro_rules! kit_files {
     ($($path:literal),* $(,)?) => {
@@ -58,6 +58,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "claude/plugin/hooks/hooks.json",
     "codex/hooks.json",
     "cursor/hooks.json",
+    "omp/hooks.ts",
     "scripts/design.py",
     "scripts/git_credential.py",
     "scripts/hooks.py",

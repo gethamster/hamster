@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
-import { ChevronLeft, ChevronRight, ExternalLink, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, X } from "lucide-react";
 import { cn } from "cn";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { leftItsPage, pageHeight } from "../html-frame.mjs";
@@ -72,15 +72,35 @@ function HtmlLightboxFrame({ src, title }: { src: string; title: string }) {
   </div>;
 }
 
-/** One image or HTML media item near full size with its caption, after v1's media lightbox; a click on the scrim or
- * Escape closes it. With `images` and `onChange`, Previous and Next (the arrow keys, or a swipe on a touch screen)
- * move through the image set, wrapping at either end. */
+/** A video in the viewer: plays from its start with the browser's controls, or offers the file when it can't. */
+function LightboxVideo({ src, name }: { src: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <div role="alert" className="flex w-[90vw] max-w-md flex-col items-start gap-3 rounded-lg border bg-background p-6 text-sm text-foreground">
+    <p className="m-0">This video can’t play here. Download it to watch it on your device.</p>
+    <a href={src} download={name} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "gap-1.5")}>
+      <Download size={14} aria-hidden="true" />Download video
+    </a>
+  </div>;
+  // The space above keeps the close button off the browser's own controls.
+  return <div className="pt-12">
+    <video className="block max-h-[70vh] max-w-[90vw] rounded-lg bg-muted" src={src} controls autoPlay playsInline aria-label={name}
+      onError={() => setFailed(true)}
+      // Some browsers play only the sound of a format they can't show.
+      onLoadedMetadata={event => { if (!event.currentTarget.videoWidth) setFailed(true); }} />
+  </div>;
+}
+
+/** One image, video or HTML media item near full size with its caption, after v1's media lightbox; a click on the
+ * scrim or Escape closes it. With `images` and `onChange`, Previous and Next (the arrow keys, or a swipe on an image)
+ * move through the set, wrapping at either end. */
 export function ImageLightbox<T extends LightboxImage>({ image, images = [], onChange, onClose }: {
   image: T | null; images?: T[]; onChange?: (image: T) => void; onClose: () => void;
 }) {
   const swipeFrom = useRef<number | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const isHtml = image?.kind === "html";
+  const isVideo = image?.kind === "video";
+  const noun = images.some(item => item.kind === "video") ? "item" : "image";
   const index = image && !isHtml ? images.findIndex(item => item.src === image.src) : -1;
   const step = onChange && index >= 0 && images.length > 1
     ? (by: number) => onChange(images[(index + by + images.length) % images.length])
@@ -91,11 +111,14 @@ export function ImageLightbox<T extends LightboxImage>({ image, images = [], onC
       <Dialog.Popup initialFocus={closeButtonRef} className={cn("attachment-lightbox flex flex-col gap-2", isHtml && "h-[90dvh] w-[94vw] max-w-7xl sm:h-[88vh] sm:w-[92vw]")}
         aria-label={image?.name}
         onKeyDown={event => {
-          if (step && event.key === "ArrowLeft") step(-1);
-          if (step && event.key === "ArrowRight") step(1);
+          // In a focused video the arrow keys move through the video.
+          if (!step || event.target instanceof HTMLVideoElement) return;
+          if (event.key === "ArrowLeft") step(-1);
+          if (event.key === "ArrowRight") step(1);
         }}>
         {image && (isHtml
           ? <HtmlLightboxFrame src={image.src} title={image.name} />
+          : isVideo ? <LightboxVideo key={image.src} src={image.src} name={image.name} />
           : <img className="touch-pan-y touch-pinch-zoom" src={image.src} alt={image.name}
             onPointerDown={event => { swipeFrom.current = event.pointerType === "touch" ? event.clientX : null; }}
             onPointerUp={event => {
@@ -110,12 +133,12 @@ export function ImageLightbox<T extends LightboxImage>({ image, images = [], onC
             <ExternalLink size={14} aria-hidden="true" />Open in new tab
           </a>}
           {step && <>
-            <Button variant="ghost" size="icon-sm" aria-label="Previous image" onClick={() => step(-1)}><ChevronLeft aria-hidden="true" /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label={`Previous ${noun}`} onClick={() => step(-1)}><ChevronLeft aria-hidden="true" /></Button>
             <span className="shrink-0 text-xs text-secondary-foreground tabular-nums">{index + 1} of {images.length}</span>
-            <Button variant="ghost" size="icon-sm" aria-label="Next image" onClick={() => step(1)}><ChevronRight aria-hidden="true" /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label={`Next ${noun}`} onClick={() => step(1)}><ChevronRight aria-hidden="true" /></Button>
           </>}
         </div>}
-        <Dialog.Close ref={closeButtonRef} render={<Button variant="ghost" size="icon" className="attachment-lightbox-close" />} aria-label={isHtml ? "Close preview" : "Close image"}>
+        <Dialog.Close ref={closeButtonRef} render={<Button variant="ghost" size="icon" className="attachment-lightbox-close" />} aria-label={isHtml ? "Close preview" : isVideo ? "Close video" : "Close image"}>
           <X size={20} aria-hidden="true" />
         </Dialog.Close>
       </Dialog.Popup>

@@ -8,6 +8,7 @@
 use super::fake_harness::Environment;
 use super::*;
 use crate::config::Config;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 #[tokio::test]
@@ -239,6 +240,51 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
             "required history must reach the upstream response: {fresh:?}");
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1,
             "a required-fresh read must still consult the active harness");
+        // The page's read after a failure copies from the workspace that holds the session. The
+        // organization's shared agent never saw it: its 404 would end a healthy session.
+        let agent = super::fake_harness::Harness::default();
+        agent.sessions.lock().unwrap().insert(
+            "chief-session".into(),
+            vec![
+                json!({"type":"message.completed","meta":{"id":"stored"},"data":{}}),
+                json!({"type":"turn.failed","meta":{"id":"evt-dead-key"},"data":{
+                    "code":"MODEL_CALL_FAILED","message":"The model did not answer.",
+                    "details":{"personFacingReason":"team_model_key_invalid","retryable":false}}}),
+            ],
+        );
+        let (workspace_url, workspace_server) = agent.serve().await?;
+        let (shared_url, shared_server) = super::fake_harness::Harness::default().serve().await?;
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":shared_url,"applicationId":"system-agent","revision":"rev"}}).to_string());
+            std::env::set_var("STUDIO_HARNESS_URL", &shared_url);
+        }
+        sqlx::query("UPDATE agent_conversations SET runtime_url=$2 WHERE id=$1")
+            .bind(chief).bind(&shared_url).execute(&pool).await?;
+        sqlx::query("UPDATE team_workspace_bindings SET route_url=$2 WHERE id=$1")
+            .bind(binding).bind(format!("{workspace_url}/sandboxes/test/")).execute(&pool).await?;
+        let token = "t".repeat(43);
+        sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+            .bind(Uuid::new_v4()).bind(actor).bind(hex::encode(Sha256::digest(token.as_bytes())))
+            .execute(&pool).await?;
+        let cookie = format!("studio-session-{:x}", Sha256::digest("http://localhost"));
+        let response = tower::ServiceExt::oneshot(
+            crate::router(state.clone()),
+            axum::http::Request::get(format!("/api/v1/conversations/{chief}/model-fallback"))
+                .header("Cookie", format!("{}={token}", &cookie[..cookie.len() - 52]))
+                .body(axum::body::Body::empty())?,
+        )
+        .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 65536).await?;
+        let offer: Value = serde_json::from_slice(&body)?;
+        let session: (String, Option<String>) = sqlx::query_as("SELECT s.state,c.harness_session_id FROM conversation_sessions s JOIN agent_conversations c ON c.id=s.conversation_id WHERE c.id=$1")
+            .bind(chief).fetch_one(&pool).await?;
+        assert_eq!(session, ("active".into(), Some("chief-session".into())),
+            "reading the way forward must not end the workspace's session");
+        assert_eq!(offer["tryAgain"], "Try again", "{offer}");
+        workspace_server.abort();
+        shared_server.abort();
         assert!(active_stream_route(&state, Some(binding)).await?);
         sqlx::query("UPDATE team_workspace_bindings SET state='revoked' WHERE id=$1")
             .bind(binding).execute(&pool).await?;

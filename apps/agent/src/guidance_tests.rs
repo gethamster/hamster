@@ -167,7 +167,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
     let chief = flat("agent/instructions.md");
     for required in [
         "workspace_setup_help",
-        "connect Slack, connect Claude Code, Codex, Cursor or Antigravity, invite teammates",
+        "connect Slack, connect Claude Code, Codex, Cursor, Antigravity, Capy or OMP, invite teammates",
         "It is OpenTelemetry, never an SDK. Never ask for, repeat or store a token.",
         "send the guide's `answer` as your whole reply, word for word with its links and env lines; add nothing before or after it, and no steps, settings, explanations or offers of your own.",
         "Offer a thread only when the guide's `offerThread` is true;",

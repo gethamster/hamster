@@ -9,6 +9,7 @@ import { THREAD_WORDS } from "./mcp-apps-cards.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { workEnded } from "./thread-activity.mjs";
 import { FailedTurn } from "./components/FailedTurn";
+import { ModelFallbackAsk } from "./components/ModelFallbackAsk";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
 import { activeHolds, exchangeMessages, helpWaiting, mergeJoins, remainingWork, shownMessages, timelineEvents, timelinePlacements, trailingSandboxStart, type HelpState, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
@@ -180,7 +181,7 @@ export function Detail({
   togglePin: () => void;
 }) {
   const agentId=(conversation.id===thread.id || (conversation.object && conversation.object.kind!=="artifact"))?thread.conversationId:thread.records.artifacts.find((record)=>record.id===conversation.object?.recordId)?.conversationId||thread.discussions.find((discussion)=>discussion.id===conversation.id)?.conversationId;
-  const {messages:agentMessages,failedTurn,refusal:agentRefusal}=useAgentConversation(agentId ?? undefined);
+  const {messages:agentMessages,failedTurn,failedReason,refusal:agentRefusal}=useAgentConversation(agentId ?? undefined);
   const messageArtifacts =
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
@@ -1253,6 +1254,7 @@ export function Detail({
                 </Fragment>
               ))}
               <FailedTurn message={failedTurn} />
+              <ModelFallbackAsk conversationId={agentId} reason={failedReason} reasonSentence={failedTurn} />
               {agentRefusal && <p role="alert">{agentRefusal}</p>}
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
               {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
@@ -1293,6 +1295,7 @@ export function Detail({
                     </Fragment>
                   ))}
                   {surfaceMode === "overview" && <FailedTurn message={failedTurn} />}
+                  {surfaceMode === "overview" && <ModelFallbackAsk conversationId={agentId} reason={failedReason} reasonSentence={failedTurn} />}
                   {surfaceMode === "overview" && agentRefusal && <p role="alert">{agentRefusal}</p>}
                 </PageContent>
               </div>

@@ -1540,6 +1540,13 @@ async fn invocation_with(
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
+            let _ = crate::provider_models::fallback::attach_to_failed_ask(
+                state,
+                id,
+                grant.actor_id,
+                &mut value,
+            )
+            .await;
         }
         ("input_required", _) => {
             value["status"] = json!("input_required");

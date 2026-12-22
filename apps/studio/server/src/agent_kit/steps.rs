@@ -1,4 +1,4 @@
-//! `read agent-kit[?client=claude-code|codex|cursor|antigravity|capy|grok-bot]`: the manifest plus the steps a person's
+//! `read agent-kit[?client=claude-code|codex|cursor|antigravity|capy|omp|grok-bot]`: the manifest plus the steps a person's
 //! own agent runs to install, update, remove and check the kit for one client. The steps live
 //! here, on the instance that serves the kit, so they always describe the kit this instance
 //! serves; the account MCP only decides when to offer them.
@@ -39,9 +39,10 @@ pub fn read(state: &AppState, args: &Value) -> AppResult<Value> {
     let kit = super::kit(state);
     let client = match args["client"].as_str().map(str::trim) {
         None | Some("") => None,
-        Some(client @ ("claude-code" | "codex" | "cursor" | "antigravity" | "capy" | GROK_BOT)) => {
-            Some(client)
-        }
+        Some(
+            client @ ("claude-code" | "codex" | "cursor" | "antigravity" | "capy" | "omp"
+            | GROK_BOT),
+        ) => Some(client),
         Some(other) => return Ok(unsupported(kit, other)),
     };
     Ok(match client {
@@ -83,6 +84,7 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
             "cursor": client_steps(kit, "cursor"),
             "antigravity": client_steps(kit, "antigravity"),
             "capy": client_steps(kit, "capy"),
+            "omp": client_steps(kit, "omp"),
         }),
     };
     out["client"] = json!(client);
@@ -133,6 +135,7 @@ fn client_parts(client: &str) -> (&'static str, &'static str, &'static str, &'st
         "cursor" => ("cursor", "Cursor", "cursor --version", "cursor"),
         "antigravity" => ("antigravity", "Antigravity", "agy --version", "antigravity"),
         "capy" => ("capy", "Capy", "capy dock version", "capy"),
+        "omp" => ("omp", "OMP", "omp --version", "omp"),
         _ => ("claude", "Claude Code", "claude --version", "claudeCode"),
     }
 }
@@ -162,6 +165,9 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "capy" => format!(
             "{HOME} and the Capy plugin (skill and native TypeScript hooks) in ~/.capy/plugins/hamster-oss"
         ),
+        "omp" => format!(
+            "{HOME}, ~/.omp/agent/skills/hamster-oss and ~/.omp/agent/extensions/hamster-oss.ts (the Hamster OSS hooks)"
+        ),
         _ => format!("{HOME} and the Claude Code plugin hamster-oss"),
     };
     let mcp = if flag == "codex" {
@@ -182,6 +188,10 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         format!(
             "When Capy has no MCP server with {mcp_url}, add one in Capy Settings → MCP & plugins: a Streamable HTTP server named {server} with the URL {mcp_url} (or paste {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under Advanced), then click Connect to sign in. A server already set up for {mcp_url} under any other name stays as it is. Only if the plugin is missing, add the Hamster OSS plugin in a Capy thread from {repository} (the skill and the native TypeScript hooks; it names no instance, and its hooks run the kit installed above)."
         )
+    } else if flag == "omp" {
+        format!(
+            "When mcp.json in the OMP agent folder (~/.omp/agent, or $PI_CODING_AGENT_DIR when set) has no server with {mcp_url}, add {{\"{server}\": {{\"type\": \"http\", \"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in with /mcp reauth {server} in a new OMP session. A server already set up for {mcp_url} under any other name stays as it is."
+        )
     } else {
         let cmd = studio_core::agent_connect::claude_code_command(&server, mcp_url);
         format!(
@@ -192,6 +202,8 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "Ask the person to open a new agent chat in a checkout of one of the project's repositories and ask: Read my Hamster instance root and tell me how many teammate messages wait."
     } else if flag == "codex" {
         "codex exec \"Read my Hamster instance root and tell me how many teammate messages wait.\""
+    } else if flag == "omp" {
+        "omp -p \"Read my Hamster instance root and tell me how many teammate messages wait.\""
     } else {
         "claude -p \"Read my Hamster instance root and tell me how many teammate messages wait.\" --allowedTools 'mcp__<server name>__read'"
     };
@@ -203,6 +215,8 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         "Ask the person to restart Antigravity, so its hooks and the skill load."
     } else if flag == "capy" {
         "If the session hook already ran, this step is complete. Otherwise ask the person to approve its hooks in Capy Settings → Devices → Plugin hooks and start a new thread."
+    } else if flag == "omp" {
+        "Ask the person to start a new OMP session, so the skill and the hooks load."
     } else {
         "Ask the person to start a new Claude Code session, so the plugin loads."
     };

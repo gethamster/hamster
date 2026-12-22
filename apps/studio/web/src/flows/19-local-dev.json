@@ -91,7 +91,7 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "In Claude Code, Codex, Cursor and Antigravity the kit's pre-edit hook refuses a code edit until the work file says joined: yes or scale: small, saying how to get there."
+          "missing": "In Claude Code, Codex, Cursor, Antigravity, Capy and OMP the kit's pre-edit hook refuses a code edit until the work file says joined: yes or scale: small, saying how to get there."
         }
       ],
       "given": "Priya's checkout belongs to the team's project and her session has not joined a thread",

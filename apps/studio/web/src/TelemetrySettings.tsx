@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { post, request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
@@ -14,6 +15,7 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { PanelAddAction } from './components/PanelAddAction';
 import { CopyValue } from './components/CopyValue';
 import { EvidenceDisclosure } from './components/EvidenceDisclosure';
+import { StatusRegion } from './components/StatusRegion';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
@@ -68,6 +70,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const errorId = useId();
   const [adding, setAdding] = useState(false);
   const [revoking, setRevoking] = useState<string | null>(null);
+  const [revokedNotice, setRevokedNotice] = useState('');
+  const revokedTrigger = useRef<HTMLButtonElement>(null);
   const operation = useRef(crypto.randomUUID());
   const generation = useRef(0);
   // The endpoints the shown-once token was issued with, so a failed or refused reload cannot take the token off screen.
@@ -77,7 +81,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const data = loaded?.selection === selection ? loaded : null;
   useEffect(() => {
     const abort = new AbortController();
-    ++generation.current; setData(null); setToken(''); setError(''); setAdding(false); setBusy(false); setFormError(''); setUncertain(''); setRefused(false);
+    ++generation.current; setData(null); setToken(''); setError(''); setAdding(false); setBusy(false); setFormError(''); setUncertain(''); setRefused(false); setRevokedNotice('');
     if (configured) void refresh(abort.signal).catch(failure => { if (!abort.signal.aborted) { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); } });
     return () => { ++generation.current; abort.abort(); };
   }, [base, configured]);
@@ -112,14 +116,17 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const snippet = issued.current && token ? configurationFromGuide(issued.current.envLines ?? fallbackEnvLines(issued.current.endpoint), token, protocol, issued.current.endpoint, issued.current.grpc_endpoint, name || 'my-application') : '';
   const items = data ? [...data.items, ...data.confirmed] : [];
   const setupEndpoints = data ?? (token ? issued.current : null);
-  const setupState = token ? 'configuration' : adding ? 'adding' : items.length ? 'listed' : 'first';
-  const visible = items.filter(item => !filterEnvironment.length || filterEnvironment.includes(item.environment ?? ''));
+  const active = items.filter(item => !item.revoked_at);
+  const setupState = token ? 'configuration' : adding ? 'adding' : active.length ? 'listed' : 'first';
+  const shown = items.filter(item => !filterEnvironment.length || filterEnvironment.includes(item.environment ?? ''));
+  const visible = shown.filter(item => !item.revoked_at);
+  const revoked = shown.filter(item => item.revoked_at);
   const environments = [...new Set([...filterEnvironment, ...items.map(item => item.environment).filter((value): value is string => Boolean(value))])];
-  const noMatches = items.length > 0 && visible.length === 0;
+  const noMatches = active.length > 0 && visible.length === 0;
   const loading = configured && !data && !error;
-  const hasProduction = items.some(item => !item.revoked_at && isProductionEnvironment(item.environment));
+  const hasProduction = active.some(item => isProductionEnvironment(item.environment));
   const incidents = useIncidentDestinations(base, configured && hasProduction);
-  return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={busy || loading}>
+  return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
       options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
@@ -127,6 +134,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
     {loading && <LoadingPulse label="Loading telemetry credentials…" />}
+    <StatusRegion className="sr-only">{revokedNotice}</StatusRegion>
     {configured && canManageAccess && <TelemetryKeys base={base} />}
     {setupEndpoints &&
       <EvidenceDisclosure key={`${selection}:${data ? setupState : 'issued'}`} label="Endpoint and protocol" defaultOpen={setupState !== 'listed'}>
@@ -165,16 +173,28 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         <Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button>
       </div>
     </div>}
-    {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !items.length ? <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry. Add an application and send telemetry; “Last received” confirms it arrived. Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
-    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{!item.revoked_at && isProductionEnvironment(item.environment) && incidents.state && <span className="block text-muted-foreground">Incident alerts: <a href={`#${INCIDENT_SECTION_ID}`} className="underline underline-offset-4" onClick={event => { event.preventDefault(); document.getElementById(INCIDENT_SECTION_ID)?.scrollIntoView({ block: 'center' }); }}>{incidentAlertSummary(incidents.state)}</a></span>}</>}
-      actions={canManageAccess && !item.revoked_at && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
-      panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
+    {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !active.length ? <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry. Add an application and send telemetry; “Last received” confirms it arrived. Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching active applications" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
+    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{isProductionEnvironment(item.environment) && incidents.state && <span className="block text-muted-foreground">Incident alerts: <a href={`#${INCIDENT_SECTION_ID}`} className="underline underline-offset-4" onClick={event => { event.preventDefault(); document.getElementById(INCIDENT_SECTION_ID)?.scrollIntoView({ block: 'center' }); }}>{incidentAlertSummary(incidents.state)}</a></span>}</>}
+      actions={canManageAccess && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => { setRevokedNotice(''); setRevoking(revoking === item.id ? null : item.id); }}>Revoke</Button>}
+      panel={revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
+          const current = generation.current;
           await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() });
-          setData(previous => previous?.selection === selection ? { ...previous, confirmed: previous.confirmed.filter(row => row.id !== item.id) } : previous);
-          setRevoking(null);
+          if (current !== generation.current) return;
+          // Marked here as well, so the row moves even when the reload fails.
+          const mark = (row: RecordRow) => row.id === item.id ? { ...row, revoked_at: new Date().toISOString() } : row;
+          flushSync(() => {
+            setData(previous => previous?.selection === selection ? { ...previous, items: previous.items.map(mark), confirmed: previous.confirmed.map(mark) } : previous);
+            setRevoking(null);
+            setRevokedNotice(`${item.name ?? 'Credential'} revoked. It is now in the Revoked list.`);
+          });
+          // The focused button left with its row. Focus the person moved elsewhere stays there.
+          if (document.activeElement === document.body) revokedTrigger.current?.focus();
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
+    {revoked.length > 0 && <EvidenceDisclosure label={`Revoked (${revoked.length})`} triggerRef={revokedTrigger}>
+      <DividedList card>{revoked.map(item => <DetailRow key={item.id} title={item.name} meta={`${item.environment} · Revoked`} />)}</DividedList>
+    </EvidenceDisclosure>}
     {configured && hasProduction && <IncidentDestinationsSection state={incidents.state} error={incidents.error} path={incidents.path} onChange={incidents.setState} onRefresh={() => incidents.load(undefined, true)} />}
     {configured && <SignalsHandoff key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />}
     <GitHubIntake key={`github:${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />

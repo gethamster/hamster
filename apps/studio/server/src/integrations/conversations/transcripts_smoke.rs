@@ -1114,6 +1114,36 @@ async fn postgres_typed_refusal_survives_live_lease_renewal_and_history() -> any
             history["streamCursor"]["nextIndex"], 6,
             "a live view continues after the stored history"
         );
+
+        // The page asks what to do next as soon as it hears of a failure: before any copy.
+        harness.emit(
+            loaded.session.as_deref().expect("the conversation has a session"),
+            json!({
+                "type":"turn.failed",
+                "data":{
+                    "code":"MODEL_CALL_FAILED",
+                    "message":"The model did not answer.",
+                    "details":{"personFacingReason":"team_model_key_invalid","retryable":false}
+                },
+                "meta":{"id":"evt-dead-key"}
+            }),
+        );
+        let cookie = format!("studio-session-{:x}", Sha256::digest("http://localhost"));
+        let response = app
+            .oneshot(
+                Request::get(format!("/api/v1/conversations/{conversation}/model-fallback"))
+                    .header("Cookie", format!("{}={token}", &cookie[..cookie.len() - 52]))
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 65536).await?;
+        let offer: Value = serde_json::from_slice(&body)?;
+        assert!(
+            offer["text"].as_str().is_some_and(|text| text.contains("provider")),
+            "{offer}"
+        );
+        assert_eq!(offer["tryAgain"], "Try again", "{offer}");
         server.abort();
         Ok(())
     })

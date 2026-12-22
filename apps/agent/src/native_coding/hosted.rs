@@ -60,7 +60,17 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         // wait: a throttle, which the session waits out like any other.
         ModelError::AdmissionRefused {
             reason, message, ..
-        } if crate::client::AGENT_REASONS.contains(&reason.as_str()) => Failure::Transient(message),
+        } if matches!(
+            reason.as_str(),
+            "model_provider_rate_limited"
+                | "team_model_calls_full"
+                | "team_model_busy"
+                | "team_model_provider_problems"
+                | "team_model_unreachable"
+        ) =>
+        {
+            Failure::Transient(message)
+        }
         ModelError::AdmissionRefused { reason, .. } if reason == "model_request_too_large" => {
             Failure::TooLarge
         }

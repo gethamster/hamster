@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -32,7 +33,7 @@ SOURCE = {"provider": "our_git", "repositories": [
      "cloneUrl": OUR_GIT}]}
 CLEARED = ("HAMSTER_OSS_LOCAL_DEV", "SUPABUILD_LOCAL_DEV", "HAMSTER_OSS_MCP_URL",
            "SUPABUILD_MCP_URL", "HAMSTER_OSS_HOME", "IS_SANDBOX", "SYSTEM_AGENT_ROLE",
-           "CLAUDE_CONFIG_DIR", "HAMSTER_OSS_GIT_NO_BROWSER")
+           "CLAUDE_CONFIG_DIR", "HAMSTER_OSS_GIT_NO_BROWSER", "PI_CODING_AGENT_DIR")
 
 
 def sh(cwd, *args):
@@ -369,6 +370,31 @@ class EditGateTest(Base):
         only_work = "*** Begin Patch\n*** Add File: .hamster-oss/work.md\n+scale: small\n*** End Patch\n"
         self.assertIsNone(self.edit("codex", tool_name="apply_patch",
                                     tool_input={"command": only_work}))
+
+    def test_omp_addresses_do_not_hide_repository_files(self):
+        root = self.repo
+        encoded = str(root / "src/a.ts").replace("src", "%73rc")
+        for path in (f"file://{root}/src/a.ts", f"FILE://{root}/src/a.ts", f"file://{encoded}",
+                     f"file://{root}/src%2Fa.ts", "x://../src/a.ts", "X://../src/a.ts",
+                     "src/x://../../a.ts", "local://../src/a.ts", "local://%2e%2e/src/a.ts",
+                     "conflict://1", "vault://note.md"):
+            for tool_input in ({"filePaths": [path]}, {"filePaths": ["local://note.md", path]},
+                               {"command": f"*** Update File: {path}\n@@\n-a\n+b\n"}):
+                with self.subTest(tool_input=tool_input):
+                    self.denied(self.edit("omp", tool_name="apply_patch", tool_input=tool_input))
+        for path in ("local://note.md", "LOCAL://note.md", "xd://lsp", "file:///tmp/scratch.txt",
+                     f"file://{root}/.hamster-oss/work.md"):
+            for tool_input in ({"filePaths": [path]}, {"command": f"*** Edit File: {path}\n"}):
+                with self.subTest(tool_input=tool_input):
+                    self.assertIsNone(self.edit("omp", tool_name="apply_patch",
+                                                tool_input=tool_input))
+        (root / "sub").mkdir()
+        for path in ("../src/a.ts", "x://../../src/a.ts"):
+            self.denied(self.edit("omp", tool_name="apply_patch", cwd=str(root / "sub"),
+                                  tool_input={"filePaths": [path]}))
+        # Only OMP has these addresses: another client's path is taken as written.
+        self.assertEqual(hooks.edited_paths({"tool_name": "apply_patch", "tool_input": {
+            "command": "*** Update File: local://note.md\n"}}, "codex"), ["local://note.md"])
 
     def test_cursor_refuses_in_its_own_shape(self):
         refused = self.denied(self.edit("cursor", tool_name="Write",
@@ -1909,6 +1935,104 @@ class KitTest(Base):
         self.assertEqual(git_credential.configured("https://foundry.tryhamster.com"), [])
         self.assertIsNone(hooks.find_instance("capy", self.repo, self.home, URL))
 
+    def test_omp_install_update_doctor_and_uninstall(self):
+        version, kit_dir = self.build()
+        for agent in (self.home / ".omp" / "agent", self.home / ".omp/profiles/work/agent"):
+            with self.subTest(agent=agent):
+                if "profiles" in agent.parts:
+                    os.environ["PI_CODING_AGENT_DIR"] = str(agent)
+                skill = agent / "skills" / "hamster-oss" / "SKILL.md"
+                extension = agent / "extensions" / "hamster-oss.ts"
+                extension.parent.mkdir(parents=True)
+                other = extension.parent / "mine.ts"
+                other.write_text("export default () => {};\n")
+                servers = agent / "mcp.json"
+                servers.write_text(json.dumps({"mcpServers": {"hamster-mine": {"url": URL}}}))
+                before = (other.read_bytes(), servers.read_bytes())
+
+                installed = self.kit_command(kit_dir, "install", "--client", "omp")
+                self.assertEqual((installed["client"], installed["version"]), ("omp", version))
+                self.assertTrue(skill.is_file())
+                self.assertEqual(extension.read_bytes(),
+                                 (kit_dir / "omp" / "hooks.ts").read_bytes())
+                files = {p: p.read_bytes() for p in agent.rglob("*") if p.is_file()}
+                self.kit_command(kit_dir, "install", "--client", "omp")
+                self.assertEqual(
+                    {p: p.read_bytes() for p in agent.rglob("*") if p.is_file()}, files)
+                self.assertEqual(hooks.find_instance("omp", self.repo, self.home, URL),
+                                 ("hamster-mine", URL))
+
+                report = self.kit_command(kit_dir, "doctor", "--client", "omp")
+                self.assertTrue(report["ok"], report)
+                self.assertEqual(report["client_setup"], {"skill": True, "hooks": True})
+
+                removed = self.kit_command(kit_dir, "uninstall", "--client", "omp")
+                self.assertTrue(removed["uninstalled"], removed)
+                self.assertFalse(skill.parent.exists())
+                self.assertFalse(extension.exists())
+                self.assertEqual((other.read_bytes(), servers.read_bytes()), before)
+
+    @unittest.skipUnless(shutil.which("bun"), "OMP runs its extensions on Bun")
+    def test_omp_extension_gates_patches_and_keeps_quiet_calls_off_python(self):
+        """Drives omp/hooks.ts as OMP does, with a stand-in kit that logs each hook it runs."""
+        script = self.home / ".hamster-oss/agent-kit/current/scripts/hooks.py"
+        script.parent.mkdir(parents=True)
+        log = self.home / "calls.jsonl"
+        script.write_text(
+            "import json, sys\n"
+            f"open({str(log)!r}, 'a').write(json.dumps([sys.argv[1], json.load(sys.stdin)]) + '\\n')\n")
+        driver = self.home / "driver.ts"
+        driver.write_text("""
+const on: Record<string, Function> = {};
+(await import(process.argv[2])).default({ on: (name: string, run: Function) => (on[name] = run) });
+const ctx = { cwd: process.argv[3], sessionManager: { getSessionId: () => "s1" } };
+for (const [name, event] of JSON.parse(process.argv[4])) await on[name](event, ctx);
+""")
+
+        def calls(name, **event):
+            log.unlink(missing_ok=True)
+            subprocess.run(
+                ["bun", str(driver), str(Path(hooks.__file__).parents[1] / "omp" / "hooks.ts"),
+                 str(self.repo), json.dumps([[name, event]])],
+                check=True, env={**os.environ, "HOME": str(self.home), "HAMSTER_OSS_HOME": ""})
+            return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+        for patch in ("*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n",
+                      "*** Edit File: src/lib.rs\n*** Find\na\n*** Replace\nb\n"):
+            [(event, payload)] = calls("tool_call", toolName="edit", input={"input": patch})
+            self.assertEqual((event, hooks.edited_paths(payload, "omp")),
+                             ("pre", [str(self.repo / "src/lib.rs")]))
+        note = {"input": "*** Edit File: local://note.md\n*** Find\na\n*** Replace\nb\n"}
+        [(_, payload)] = calls("tool_call", toolName="edit", input=note)
+        self.assertIsNone(hooks.edited_paths(payload, "omp"))
+
+        self.assertEqual(calls("tool_call", toolName="write", input={"path": "xd://lsp"}), [])
+        for path in ("xd://../src/a.ts", f"file://{self.repo}/src/a.ts"):
+            [(_, payload)] = calls("tool_call", toolName="write", input={"path": path})
+            self.assertEqual(payload["tool_input"], {"filePaths": [path]})
+
+        def ran(command, **event):
+            return len(calls("tool_result", toolName="bash", input={"command": command}, **event))
+
+        self.assertEqual(ran("ls"), 0)
+        self.assertEqual(ran("ls", isError=True), 1)
+        self.assertEqual(ran("cargo test | tail", content=[{"text": "test result: FAILED"}]), 1)
+        self.assertEqual(ran("git push origin work"), 1)
+        marker = self.repo / ".hamster-oss" / ".shared"
+        marker.parent.mkdir(exist_ok=True)
+        marker.touch()
+        self.assertEqual(ran("ls"), 0)
+        os.utime(marker, (0, 0))
+        self.assertEqual(ran("ls"), 1)
+
+    def test_omp_and_capy_share_one_quiet_path_filter(self):
+        """OMP installs its extension as one file, so the filter is a copy of Capy's."""
+        kit = Path(hooks.__file__).parents[1]
+        capy, omp = (re.search(r"^const POST_TRIGGER =\s*(/.+/i);$",
+                               (kit / client / "hooks.ts").read_text(), re.MULTILINE)[1]
+                     for client in ("capy", "omp"))
+        self.assertEqual(omp, capy)
+
     def test_capy_uninstall_removes_symlinked_plugin_dir(self):
         _, kit_dir = self.build()
         target = self.home / "external-capy-plugin"
@@ -2797,7 +2921,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         """The check's state for the named client, without its rows and next step."""
         res = hooks.main(argv, home=self.home)
         self.assertEqual([r["client"] for r in res["clients"]],
-                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+                         ["claude-code", "codex", "cursor", "antigravity", "capy", "omp"])
         return {k: res[k] for k in ("ok", "version", "installedVersion", "reason")}
 
     def test_check_has_a_row_per_shipped_client_and_refuses_an_unknown_one(self):
@@ -2818,7 +2942,7 @@ class OfflineCheckAndMarkerTest(unittest.TestCase):
         unknown = hooks.main(["check", "--client", "windsurf"], home=self.home)
         self.assertEqual((unknown["ok"], unknown["reason"]), (False, "unsupported"))
         self.assertEqual(unknown["supported"],
-                         ["claude-code", "codex", "cursor", "antigravity", "capy"])
+                         ["claude-code", "codex", "cursor", "antigravity", "capy", "omp"])
         # A hook named with an unknown client stays quiet instead of failing.
         self.assertIsNone(hooks.main(["start", "--client", "windsurf"], stdin=io.StringIO("{}"),
                                      home=self.home))

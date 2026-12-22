@@ -13,7 +13,7 @@ use system_service_lifecycle::version::Version;
 /// The `agent-harness` levels this build serves, as `contracts/interfaces.json` declares
 /// them (a test keeps the two equal). Level 8 is the signed speaker: a participant's turn
 /// acts as them, so Studio sends one only to an agent that reports 8.
-const AGENT_HARNESS: (u64, u64) = (4, 8);
+const AGENT_HARNESS: (u64, u64) = (4, 9);
 
 pub fn channel() -> Channel {
     define_channel(ChannelDefinition::<()>::new(vec![get(

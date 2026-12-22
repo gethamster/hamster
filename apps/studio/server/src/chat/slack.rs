@@ -1555,6 +1555,8 @@ pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
 }
 
 pub(crate) const STOP_ANSWER_ACTION_ID: &str = "chief_stop_answer";
+/// Rerun the same request after a long-lasting team-model failure.
+pub(crate) const MODEL_FALLBACK_RETRY_ACTION_ID: &str = "model_fallback_retry";
 /// Slack `action_id` for per-question radio buttons on a question-set card.
 pub(crate) const PROMPT_RADIO_ACTION_ID: &str = "prompt_radio";
 /// Slack `action_id` for submitting all radio answers on a question-set card.
@@ -1956,6 +1958,28 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     }
     if let Some(envelope) = super::notice::review::click(&click, action_id) {
         return Some((id, envelope));
+    }
+    if matches!(
+        action_id,
+        MODEL_FALLBACK_RETRY_ACTION_ID
+    ) && action_type == "button"
+    {
+        let value = action.value.as_deref()?.trim();
+        if value.is_empty() || value.len() > 80 {
+            return None;
+        }
+        return Some((
+            id,
+            json!({
+                "kind": "model_fallback_click",
+                "user": click.user_id,
+                "conversation": conversation,
+                "messageTs": message_ts,
+                "threadTs": click.thread_ts,
+                "actionId": action_id,
+                "value": value,
+            }),
+        ));
     }
     if action_id == ALIGNMENT_DECISION_ACCEPT_ACTION_ID
         || action_id == ALIGNMENT_DECISION_REJECT_ACTION_ID

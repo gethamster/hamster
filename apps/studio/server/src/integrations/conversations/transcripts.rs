@@ -421,6 +421,7 @@ pub(crate) async fn sync(
     }
     let copied = store(
         &state.pool,
+        state.config.origin(),
         conversation.id,
         conversation.dream_run,
         generation.number,
@@ -463,9 +464,13 @@ fn stream_request(
 }
 
 /// Stores events read from absolute index `start` and advances the generation's cursor.
-/// Copies are idempotent, so concurrent readers of the same session agree.
+/// Copies are idempotent, so concurrent readers of the same session agree. A long-lasting
+/// team-model failure among the inserted events queues the admins' DM before the waiting reply
+/// is woken, so the reply can say who was told.
+#[allow(clippy::too_many_arguments)]
 async fn store(
     pool: &PgPool,
+    origin: &str,
     conversation: Uuid,
     dream_run: Option<&str>,
     generation: i64,
@@ -503,6 +508,15 @@ async fn store(
     tx.commit().await?;
     log_failed_turns(conversation, generation, start, events, &inserted);
     persist_failed_turns(pool, conversation, start, events, &inserted).await;
+    let new_events = || {
+        inserted.iter().filter_map(|&index| {
+            usize::try_from(index - start)
+                .ok()
+                .and_then(|offset| events.get(offset))
+        })
+    };
+    let failure = crate::provider_models::outage::stored_failure(new_events());
+    crate::provider_models::outage::note_stored_failure(pool, origin, conversation, failure).await;
     if copied > 0 && has_answer_signal(start, events, &inserted) {
         crate::chat::worker::notify_invocation_updated(pool, conversation).await;
     }
@@ -813,6 +827,7 @@ impl Live {
         let start = self.stored_cursor() - (batch.len() - self.held.len()) as i64;
         store(
             &self.state.pool,
+            self.state.config.origin(),
             self.conversation.id,
             self.conversation.dream_run,
             self.generation,
@@ -846,14 +861,23 @@ impl Drop for Live {
         };
         let start = self.stored_cursor();
         let batch = std::mem::take(&mut self.held);
-        let pool = self.state.pool.clone();
+        let state = self.state.clone();
         let conversation = self.conversation.id;
         let dream_run = self.conversation.dream_run;
         let generation = self.generation;
         let route = self.conversation.minion.as_ref().map(|route| route.binding);
         runtime.spawn(async move {
-            if let Err(error) =
-                store(&pool, conversation, dream_run, generation, start, &batch, route).await
+            if let Err(error) = store(
+                &state.pool,
+                state.config.origin(),
+                conversation,
+                dream_run,
+                generation,
+                start,
+                &batch,
+                route,
+            )
+            .await
             {
                 tracing::debug!(%error, "streamed pieces left for the next transcript copy");
             }
@@ -1295,7 +1319,7 @@ mod tests {
                 .bind(install_id).bind(link_id).bind(conv_answered).execute(&pool).await?;
 
             // Non-terminal event must not pull next_check_at forward.
-            let copied = store(&pool, conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
+            let copied = store(&pool, "", conv_open, None, 1, 0, &[json!({"type": "turn.delta"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_delta: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1306,7 +1330,7 @@ mod tests {
             assert!(!due_after_delta, "non-terminal delta should not wake open ask");
 
             // Terminal event pulls open working ask's next_check_at to now().
-            let copied = store(&pool, conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
+            let copied = store(&pool, "", conv_open, None, 1, 1, &[json!({"type": "turn.completed"})], None).await?;
             assert_eq!(copied, 1);
             let due_after_complete: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
@@ -1317,7 +1341,7 @@ mod tests {
             assert!(due_after_complete, "turn.completed must pull open ask next_check_at to now()");
 
             // Already-answered ask must stay untouched.
-            let _ = store(&pool, conv_answered, None, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
+            let _ = store(&pool, "", conv_answered, None, 1, 0, &[json!({"type": "turn.completed"})], None).await?;
             let due_answered: bool = sqlx::query_scalar(
                 "SELECT next_check_at <= now() FROM chat_asks WHERE invocation_id = $1",
             )

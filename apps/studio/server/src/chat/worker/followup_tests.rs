@@ -126,3 +126,68 @@ async fn exercise(reject_blocks: bool) -> anyhow::Result<()> {
     })
     .await
 }
+
+/// Try again in a direct message, which records no origin, posts the resend's answer there. A
+/// click on an ask that is already followed, or that a newer conversation replaced, changes
+/// nothing.
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_try_again_in_a_direct_message_posts_the_answer_there() -> anyhow::Result<()> {
+    super::slack_fixture::on_large_stack(|| async {
+        let posted = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let captured = posted.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let captured = captured.clone();
+            async move {
+                let mut fields: HashMap<String, String> =
+                    url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                if uri.path() == "/chat.postMessage" {
+                    assert_eq!(fields.get("thread_ts").map(String::as_str), Some("1700.1"));
+                    let text = fields
+                        .remove("text")
+                        .or_else(|| fields.remove("markdown_text"));
+                    captured.lock().unwrap().push((
+                        fields.remove("channel").unwrap_or_default(),
+                        text.unwrap_or_default(),
+                    ));
+                    return Json(json!({"ok":true,"ts":"1700.2","channel":"D_MEMBER"}));
+                }
+                Json(json!({"ok":true,"ts":"1700.2","channel":{"id":"D_MEMBER"},"messages":[]}))
+            }
+        });
+        super::slack_fixture::with_linked_member("slack_dm_retry", router, move |member| async move {
+            let super::slack_fixture::Member { state, pool, harness, grant, install: install_id, link, .. } = member;
+            let install = super::install(&state, install_id).await?.unwrap();
+            let first = super::run(&state, &grant, "chief.start", json!({"idempotencyKey":"first","message":"First ask"})).await?;
+            let invocation = Uuid::parse_str(first["invocationId"].as_str().expect("invocation"))?;
+            let session: String = sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1").bind(invocation).fetch_one(&pool).await?;
+            let settle = || harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
+            settle();
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'D_MEMBER','1700.1',$2,$3,'first','failed')").bind(install_id).bind(link).bind(invocation).execute(&pool).await?;
+            let click = json!({"kind":"model_fallback_click","user":"U_MEMBER","conversation":"D_MEMBER","messageTs":"1700.3","threadTs":"1700.1","actionId":crate::chat::slack::MODEL_FALLBACK_RETRY_ACTION_ID,"value":invocation.to_string()});
+            let ask = || async { sqlx::query_as::<_, (String, String)>("SELECT state,last_event_id FROM chat_asks").fetch_one(&pool).await };
+
+            super::model_fallback_click(&state, &install, &click).await.context("try again")?;
+            let (now, event) = ask().await?;
+            assert_eq!(now, "working");
+            assert!(event.starts_with("hamster:fallback-retry:"), "{event}");
+            settle();
+            assert!(super::next_answer(&state).await.context("post answer")?);
+            let (channel, answer) = posted.lock().unwrap().last().cloned().unwrap();
+            assert_eq!(channel, "D_MEMBER");
+            assert!(!answer.contains("Trying this request again"), "the answer was not posted: {answer}");
+            assert_eq!(ask().await?.0, "answered");
+
+            for (state_now, other) in [("working", invocation), ("failed", Uuid::new_v4())] {
+                sqlx::query("UPDATE chat_asks SET state=$1,invocation_id=$2,last_event_id='newer'").bind(state_now).bind(other).execute(&pool).await?;
+                super::model_fallback_click(&state, &install, &click).await?;
+                assert_eq!(ask().await?, (state_now.to_owned(), "newer".to_owned()));
+                settle();
+            }
+            Ok(())
+        })
+        .await
+    })
+}

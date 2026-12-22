@@ -245,8 +245,10 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const destination = onProjectPage ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
   useEffect(() => {
     if (!open) return;
+    // A link's own query (`?control=`, `?tab=`) stays while its page is open; a page change keeps only the Inference tab.
     const target = `#settings/${destination}`;
-    if (location.hash.split("?")[0] !== target) replaceHash(target);
+    const tabQuery = (page === "instance-inference" || page === "personal-inference") && tab ? `?tab=${tab}` : "";
+    if (location.hash.split("?")[0] !== target) replaceHash(`${target}${tabQuery}`);
   }, [open, destination]);
   // Delivery opens on its first tab this member can use.
   const landing = (id: SettingsPage) => id === "delivery" ? deliveryTabs[0]?.value ?? id : id;

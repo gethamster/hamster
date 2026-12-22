@@ -151,6 +151,8 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
             connection_revision: 1,
             work: "delivery",
             personal: true,
+            personal_connection: false,
+            personal_model: false,
             reasoning_effort: None,
             max_output_tokens: None,
         };

@@ -9,7 +9,7 @@ import { ImageLightbox } from './components/ImageLightbox';
 import { HtmlFrame } from './components/HtmlFrame';
 import { toast } from './components/ui/sonner';
 import { EVIDENCE_TYPES, captionFromFile, evidenceRows, mediaLinks, takenAt, type Evidence } from './evidence.mjs';
-import { videoPreviewSrc } from './media-card.mjs';
+import { PreviewVideo } from './components/PreviewVideo';
 import { SectionTitle } from './release-parts';
 
 export type Listing = { media: Evidence[]; canAdd: boolean };
@@ -110,7 +110,7 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
           {media.kind === 'html'
             ? <HtmlFrame src={links.src} title={media.caption} onExpand={() => setOpen({ src: links.src, name: media.caption, kind: 'html' })} />
             : media.kind === 'video'
-            ? <video controls preload="metadata" playsInline src={videoPreviewSrc(links.src, links.still)} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
+            ? <PreviewVideo controls src={links.src} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
             : <button type="button" aria-label={`Open ${imageName}`} onClick={() => setOpen({ src: links.src, name: imageName })}
               onKeyDown={event => {
                 // The phone drawer can still have focus while the viewer opens.

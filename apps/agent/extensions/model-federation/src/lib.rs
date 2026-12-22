@@ -28,6 +28,22 @@ pub const OUTCOME_UNKNOWN: &str = "model_relay_outcome_unknown";
 /// with bounded backoff (see `docs/model-broker-contract.md`). Both sides import this value.
 pub const PROVIDER_RATE_LIMITED: &str = "model_provider_rate_limited";
 
+/// Provider-error class the broker puts on `error.class`. Old clients ignore the field
+/// and keep today's generic sentence. Both sides import these values.
+pub const CLASS_CREDIT: &str = "credit";
+pub const CLASS_KEY: &str = "key";
+pub const CLASS_BUSY: &str = "busy";
+pub const CLASS_PROVIDER: &str = "provider";
+pub const CLASS_MODEL_NOT_FOUND: &str = "model_not_found";
+pub const CLASS_OTHER: &str = "other";
+/// The broker's own billing refusal, never a provider class.
+pub const CLASS_BILLING: &str = "billing";
+
+/// Long-lasting classes are not retried. Brief ones retry as a provider error does today.
+pub fn long_lasting_class(class: &str) -> bool {
+    matches!(class, CLASS_CREDIT | CLASS_KEY | CLASS_MODEL_NOT_FOUND)
+}
+
 pub type Result<T> = std::result::Result<T, Error>;
 /// Deliberately contains no remote diagnostics or credentials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
