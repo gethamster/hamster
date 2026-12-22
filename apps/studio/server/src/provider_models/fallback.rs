@@ -174,10 +174,12 @@ async fn latest_failure(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Op
     .bind(conversation)
     .fetch_all(pool)
     .await?;
-    if let Some(end) = events
-        .iter()
-        .position(|event| matches!(event["type"].as_str(), Some("turn.started" | "turn.completed")))
-    {
+    if let Some(end) = events.iter().position(|event| {
+        matches!(
+            event["type"].as_str(),
+            Some("turn.started" | "turn.completed")
+        )
+    }) {
         events.truncate(end);
     }
     events.reverse();
@@ -216,7 +218,16 @@ async fn conversation_offer(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
+    let conversation =
+        crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
+    // The page hears of a failure seconds before the timer stores it, so store it now. That
+    // also queues the admins' DM, so this answer can already name them.
+    if let Err(error) =
+        crate::integrations::conversations::transcripts::sync(&state, &conversation, user.user_id)
+            .await
+    {
+        tracing::info!(%error, conversation = %id, "latest events not copied; answering from the stored ones");
+    }
     let Some(reason) = latest_failure(&state.pool, id).await? else {
         return Ok(Json(Value::Null));
     };
