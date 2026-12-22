@@ -49,6 +49,8 @@ pub(crate) struct CardFacts {
     pub project: Uuid,
     pub project_name: String,
     pub repository: Option<String>,
+    /// Several are connected, so the card says that the person chooses.
+    pub choose_repository: bool,
     pub admins: Vec<String>,
     pub asker: Asker,
     /// The asker can use another project, so the card says how to correct this one.
@@ -126,6 +128,9 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         Some(repo) => format!(
             "Signals is on for {project_name}. I can add an application, open a thread that adds OpenTelemetry to `{repo}`, and tell you here when the first errors arrive.",
         ),
+        None if facts.choose_repository => format!(
+            "Signals is on for {project_name}. You choose the repository your app runs from. I can add an application, open a thread that adds OpenTelemetry to that repository, and tell you here when the first errors arrive.",
+        ),
         None => format!(
             "Signals is on for {project_name}. I can add an application and tell you here when its first telemetry arrives.",
         ),
@@ -186,16 +191,15 @@ async fn reply_card(
     if !asker.keeps_tokens {
         return Err(no_card("this installation cannot keep a new token"));
     }
+    let repositories = telemetry::connected_repositories(&state.pool, org, project).await?;
+    let repository = telemetry::only_repository(&repositories);
     let (text, blocks) = card(&CardFacts {
         project,
         project_name: project_name(state, org, project)
             .await?
             .ok_or(AppError::NotFound)?,
-        repository: telemetry::connected_repositories(&state.pool, org, project)
-            .await?
-            .into_iter()
-            .next()
-            .map(|repo| repo.label),
+        repository: repository.map(|repo| repo.label.clone()),
+        choose_repository: repositories.len() > 1,
         admins: telemetry::admin_names(&state.pool, org, project).await,
         asker,
         other_projects: readable_rows(state, grant.actor_id, org, None).await?.len() > 1,
@@ -291,21 +295,9 @@ pub(super) async fn form(
         .await?
         .ok_or(AppError::NotFound)?;
     let repositories = telemetry::connected_repositories(&state.pool, org, project).await?;
-    let suggested = repositories
-        .first()
-        .map(|repo| {
-            repo.label
-                .rsplit('/')
-                .next()
-                .unwrap_or(&repo.label)
-                .to_owned()
-        })
-        .unwrap_or_default();
-    let mut name = json!({"type":"plain_text_input","action_id":"name","max_length":NAME_MAX,
+    // The person names the application: a repository's name is often not the app's.
+    let name = json!({"type":"plain_text_input","action_id":"name","max_length":NAME_MAX,
         "placeholder":plain("card-check")});
-    if !suggested.is_empty() {
-        name["initial_value"] = json!(cut(&suggested, NAME_MAX));
-    }
     let environments = telemetry::application::ENVIRONMENTS
         .iter()
         .map(|env| option(env, env))
@@ -329,7 +321,7 @@ pub(super) async fn form(
             select(
                 "repository",
                 choices,
-                repositories.first().map(|repo| repo.full_name.as_str()),
+                telemetry::only_repository(&repositories).map(|repo| repo.full_name.as_str()),
             ),
             false,
         ));
@@ -391,10 +383,15 @@ pub(super) fn fields(values: &Value) -> Fields {
     if !telemetry::application::ENVIRONMENTS.contains(&environment) {
         return Err(("environment", "Choose an environment."));
     }
+    let repository = selection(values, "repository");
+    // The dialog has this field only when the project has a repository.
+    if repository.is_none() && !values["repository"].is_null() {
+        return Err(("repository", "Choose the repository your app runs from."));
+    }
     Ok(json!({
         "name": name,
         "environment": environment,
-        "repository": selection(values, "repository"),
+        "repository": repository,
     }))
 }
 

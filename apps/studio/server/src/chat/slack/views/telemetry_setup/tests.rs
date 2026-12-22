@@ -7,6 +7,7 @@ fn facts(direct: bool, admin: bool) -> CardFacts {
         project: Uuid::new_v4(),
         project_name: "Payments".into(),
         repository: Some("acme/card-check".into()),
+        choose_repository: false,
         admins: vec!["Maya Lee".into(), "Sam Ortiz".into()],
         asker: Asker {
             direct,
@@ -147,6 +148,19 @@ fn the_card_says_hamster_and_names_the_repository() {
     assert!(text.contains("`acme/card-check`"), "{text}");
     let all = format!("{text}{}", Value::Array(blocks));
     assert!(!all.contains("Chief"), "{all}");
+}
+
+#[test]
+fn the_card_names_no_repository_when_the_person_must_choose() {
+    let (text, _) = card(&CardFacts {
+        repository: None,
+        choose_repository: true,
+        ..facts(true, true)
+    });
+    assert!(
+        text.contains("You choose the repository your app runs from."),
+        "{text}"
+    );
 }
 
 #[test]
@@ -441,6 +455,12 @@ fn the_dialog_refuses_a_missing_name_and_an_unknown_environment() {
     assert_eq!(
         fields(&values("app", "staging")).unwrap()["repository"],
         Value::Null
+    );
+    let mut unchosen = values("app", "staging");
+    unchosen["repository"] = json!({"repository": {"selected_option": null}});
+    assert_eq!(
+        fields(&unchosen).unwrap_err(),
+        ("repository", "Choose the repository your app runs from.")
     );
 }
 
@@ -952,6 +972,37 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         let metadata: Value =
             serde_json::from_str(view["private_metadata"].as_str().expect("metadata"))?;
         assert_eq!(metadata["request"]["TelemetrySetUp"]["card"], "2.0");
+
+        // The name is always the person's. One repository is selected; with two they choose.
+        let fields_of = async || -> anyhow::Result<(Value, Value)> {
+            let view = form(&state, &loaded, "U1", &person, &click("2.0")).await?;
+            let element = |id: &str| {
+                view["blocks"].as_array().unwrap().iter()
+                    .find(|block| block["block_id"] == id)
+                    .map(|block| block["element"].clone())
+                    .unwrap_or_default()
+            };
+            Ok((
+                element("name")["initial_value"].clone(),
+                element("repository")["initial_option"]["value"].clone(),
+            ))
+        };
+        let connect = async |name: &str| -> anyhow::Result<()> {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$3,'organization',$2,$3,$3,$3,'active')")
+                .bind(id).bind(owner.org_id).bind(name).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'o/'||$3,'main',true)")
+                .bind(id).bind(project).bind(name).execute(&pool).await?;
+            Ok(())
+        };
+        connect("card-check").await?;
+        assert_eq!(fields_of().await?, (Value::Null, json!("o/card-check")));
+        connect("a-library").await?;
+        assert_eq!(fields_of().await?, (Value::Null, Value::Null));
+        sqlx::query("DELETE FROM our_git_repositories WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
 
         // Another form from that card adds nothing and leaves the card.
         submit("V2", Some("2.0"), owner.id).await?;

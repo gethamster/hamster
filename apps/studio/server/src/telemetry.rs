@@ -42,8 +42,8 @@ pub(crate) mod trace_snapshot;
 pub(crate) use setup_guide::{GuideFacts, SetupState, receipt as guide_receipt};
 pub(crate) use setup_guide::{
     KnownCredentials, admin_names, answer_above_card, connected_repositories, contains_token_key,
-    drop_thread_offer, env_block, env_lines, full_answer_if_short, merge_order_ask, not_configured_message,
-    setup_guide, setup_guide_with, telemetry_link,
+    drop_thread_offer, env_block, env_lines, full_answer_if_short, merge_order_ask,
+    not_configured_message, only_repository, setup_guide, setup_guide_with, telemetry_link,
 };
 
 pub(crate) use browse::{
