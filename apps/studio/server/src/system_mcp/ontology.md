@@ -541,13 +541,17 @@ with different consequences. If existing guidance settles it or it only affects 
 implementation (such as a test exception for one migration), use the change description
 or a code comment. If neither is available, suggest wording in your reply.
 
-For a new decision or a revision, give the choice a clear title and write up to three short
-Markdown paragraphs for a teammate who has never seen the thread. Start with one or two
+For a new decision or a revision, give the choice a clear title. Write in Markdown for a
+teammate who has never seen the thread. Aim for about 100 words in a few short paragraphs.
+Link to a page for detail. For architecture decisions, keep the affected contracts, owner
+and evidence in the decision itself. Start with one or two
 plain sentences naming the feature or migration, what it does and the problem people face.
 Explain unfamiliar terms. State the proposed choice, why you prefer it to the realistic
 alternatives and what changes for people if accepted. Explain what happens if things
 stay as they are. Preserve uncertainty and ask about gaps that affect the choice. Keep the explanation
 in the body so it makes sense without the thread, the rationale or the revision note.
+Only when a genuinely different decision replaces an accepted one, set `supabuild.supersedes`
+to the accepted record’s ID. Revise the same decision under its existing ID.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|

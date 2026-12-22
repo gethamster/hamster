@@ -70,7 +70,9 @@ Only for an open team choice with different consequences for people:
 - Publish a decision proposal on the thread, with `status: proposed` under
   `supabuild:` in its front matter. Without it the document is only reference text and
   nobody is asked to decide.
-- Write up to three short Markdown paragraphs for a teammate who missed the thread. Open with
+- Write in Markdown for a teammate who missed the thread. Aim for about 100 words in a
+  few short paragraphs. Link to a page for detail. For architecture decisions, keep the
+  affected contracts, owner and evidence in the decision itself. Open with
   one or two plain sentences naming the feature or migration, what it does and the problem
   people face. Explain shorthand and preserve uncertainty. State the choice, why you prefer it to
   the alternatives and what changes for people if accepted. Name the alternative even

@@ -95,8 +95,10 @@ how people use or build the product. Check `search knowledge/context` first. If 
 choice is settled or only concerns this implementation, use the change description
 or a code comment. If neither is available, give the wording in your reply.
 
-Use up to three short Markdown paragraphs without extra sections or lists, even on
-revision. Write for someone who has never seen the thread. Explain unfamiliar terms.
+Write standalone Markdown for someone who missed the thread, even on revisions.
+Aim for about 100 words in a few short paragraphs. Link to a page for detail.
+For architecture decisions, keep the affected contracts, owner and evidence in
+the decision itself. Explain unfamiliar terms.
 Keep risks distinct from observed facts in both body and rationale. Preserve “may”
 when the source gives no frequency. Ask about gaps that affect the choice. Keep
 the reasoning in the body. Keep to one choice. If a source also mentions a test
@@ -113,7 +115,7 @@ supabuild:
   status: proposed
   applies_to: [<scope or component keys>]
   rationale: '<Why the recommended option matters to the people affected.>'
-  supersedes: <path of the accepted record it replaces, or omit>
+  supersedes: <ID or path of the accepted decision this replaces, or omit>
   links:
   - rel: references
     target: <documentId or path of related guidance>

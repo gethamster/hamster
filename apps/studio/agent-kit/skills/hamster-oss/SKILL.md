@@ -395,8 +395,9 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   for a decision. Give each change its own reason, never appended to the rationale
   ([notes](references/notes.md#revising-a-document)).
 - **Propose a decision only when teammates have a real choice.**
-  Publish the [proposal](references/notes.md#decision) with the thread. Use at most three
-  short Markdown paragraphs for a teammate who missed the thread, even on revisions.
+  Publish the [proposal](references/notes.md#decision) with the thread. Write for someone
+  who missed the thread, even on revisions. Aim for about 100 words in a few short
+  paragraphs. Link to a page for detail.
   Start with one or two sentences about the problem. Name the feature or migration and
   what it does. Preserve uncertainty. Explain just this choice, why it beats the alternatives
   and what changes for people if accepted. For team-wide decisions, omit `deciders` and
