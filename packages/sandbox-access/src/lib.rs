@@ -289,6 +289,12 @@ pub async fn serve_handing_over(
 pub struct ApiError(pub axum::http::StatusCode, pub &'static str);
 impl axum::response::IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
+        self.response(None)
+    }
+}
+impl ApiError {
+    fn response(self, runtime: Option<runtime::Runtime>) -> axum::response::Response {
+        use axum::response::IntoResponse;
         platform_telemetry::failure(
             if self.0.is_server_error() {
                 "platform_error"
@@ -299,11 +305,11 @@ impl axum::response::IntoResponse for ApiError {
             "sandbox-access",
             self.1,
         );
-        (
-            self.0,
-            axum::Json(serde_json::json!({"error":{"code":self.1,"message":self.1}})),
-        )
-            .into_response()
+        let mut error = serde_json::json!({"code":self.1,"message":self.1});
+        if let Some(runtime) = runtime {
+            error["runtime"] = serde_json::json!(runtime);
+        }
+        (self.0, axum::Json(serde_json::json!({"error":error}))).into_response()
     }
 }
 
