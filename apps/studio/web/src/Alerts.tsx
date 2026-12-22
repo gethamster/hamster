@@ -168,7 +168,7 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
   const page = actionTarget !== undefined;
   const addAction = <PanelAddAction label="Add alert" open={form !== null} disabled={busy || !visible?.projects.length}
     onToggle={() => { if (form) { setForm(null); setFormError(''); } else begin(); }} />;
-  return <section className={page ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto' : 'grid gap-4'} aria-label="Alerts" aria-busy={busy || (!data && !displayedLoadError)}>
+  return <section className={page ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto' : 'grid gap-5'} aria-label="Alerts" aria-busy={busy || (!data && !displayedLoadError)}>
     {actionTarget && createPortal(<PageAddAction label="Add alert" disabled={busy || !!form || !visible?.projects.length} onClick={() => begin()} />, actionTarget)}
     {showHeading && <PanelContentHeader title="Alerts" actions={!page && !refused ? addAction : undefined} />}
     {displayedLoadError && <div role="alert" className="grid gap-2 text-sm text-destructive"><p>{displayedLoadError}</p>{!refused && retryable && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => { setLoadError(''); void refresh(true); }}>Try again</Button>}</div>}

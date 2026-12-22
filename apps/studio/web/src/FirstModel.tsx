@@ -35,8 +35,7 @@ export function FirstModel({ userId, onDone }: { userId: string; onDone: () => v
 
   return <PageContent width="standard">
     <PageHeader title="Choose Chief’s model" />
-    {/* One left edge: headings, sentences and group labels line up with the cards. */}
-    <div className="grid gap-10 [&_[data-slot=settings-note]]:px-0 [&_[data-slot=settings-section-heading]]:px-0">
+    <div className="grid gap-10">
       <SettingsSection variant="step" label="1. Connect a provider" actions={!providerView && header?.actions}
         description="Use an API key, a Claude or ChatGPT subscription, or a local model. Studio checks a key with its provider before it saves it.">
         {/* Inside a step, the provider view's own title reads below the step heading, at body size. */}

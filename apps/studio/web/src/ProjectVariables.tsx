@@ -105,7 +105,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
       }));
     }
   }
-  return <div className="grid gap-6" aria-busy={busy}>
+  return <div className="grid gap-5" aria-busy={busy}>
     <PanelContentHeader title="Variables and secrets" actions={<>
       {(!form || secret) && secretsAvailable && <PanelAddAction label="Add secret" open={!!form && secret} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin(undefined, true)} />}
       {(!form || !secret) && <PanelAddAction label="Add variable" open={!!form && !secret} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />}

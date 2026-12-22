@@ -78,7 +78,7 @@ export function ProfileSettings() {
 
   if (refused) {
     return (
-      <section className="grid w-full min-w-0 gap-6">
+      <section className="grid w-full min-w-0 gap-5">
         <PanelContentHeader title="Profile" />
         <p role="alert" className="text-sm text-destructive">{userMessage(profile.error)}</p>
       </section>
@@ -86,7 +86,7 @@ export function ProfileSettings() {
   }
 
   return (
-    <section className="grid w-full min-w-0 gap-6">
+    <section className="grid w-full min-w-0 gap-5">
       <PanelContentHeader title="Profile" />
       <SettingsSection>
         <form onSubmit={save} noValidate>

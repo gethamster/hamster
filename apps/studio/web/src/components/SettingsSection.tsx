@@ -5,7 +5,7 @@ import { PillPicker } from "./PillPicker";
 import { StatusRegion } from "./StatusRegion";
 import { Button } from "./ui/button";
 
-/** A group on a Settings page: a small muted label naming the group, then its card (`DividedList card` or a
+/** A group on a Settings page: a label aligned with the outer edge of its card (`DividedList card` or a
  * `settingsFormClass` form). Consecutive sections keep a gap between them. A `step` is one numbered step of a
  * setup page: its heading reads above the groups inside it, and its description is body text. */
 export function SettingsSection({ label, description, actions, variant = "group", className, children, ...props }: Omit<ComponentPropsWithoutRef<"section">, "children"> & {
@@ -19,9 +19,9 @@ export function SettingsSection({ label, description, actions, variant = "group"
   const step = variant === "step";
   const Heading = step ? "h2" : "h3";
   return <section {...props} data-slot="settings-section" aria-labelledby={label ? id : undefined}
-    className={cn("grid min-w-0", step ? "gap-1" : "gap-2", className)}>
-    {(label || actions) && <div data-slot="settings-section-heading" className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset)">
-      {label && <Heading id={id} className={cn("m-0 min-w-0", step ? "text-base font-semibold text-foreground" : "text-sm font-medium text-muted-foreground")}>{label}</Heading>}
+    className={cn("grid min-w-0 grid-cols-1", step ? "gap-1" : "gap-2", className)}>
+    {(label || actions) && <div data-slot="settings-section-heading" className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3">
+      {label && <Heading id={id} className={cn("m-0 min-w-0 font-semibold text-foreground", step ? "text-base" : "text-sm")}>{label}</Heading>}
       {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 [&>.panel-add-action]:m-0">{actions}</div>}
     </div>}
     {description && <SettingsNote className={step ? "mb-2" : "mb-1 text-xs"}>{description}</SettingsNote>}
@@ -29,9 +29,9 @@ export function SettingsSection({ label, description, actions, variant = "group"
   </section>;
 }
 
-/** Supporting text outside a Settings card, aligned with its row content and section heading. */
+/** Supporting text outside a Settings card, aligned with its edge and section heading. */
 export function SettingsNote({ className, ...props }: ComponentPropsWithoutRef<"p">) {
-  return <p {...props} data-slot="settings-note" className={cn("m-0 px-(--card-inset) text-sm text-muted-foreground", className)} />;
+  return <p {...props} data-slot="settings-note" className={cn("m-0 text-sm text-muted-foreground", className)} />;
 }
 
 /** One setting inside a card: label and optional description on the left, its control at the end. The control drops

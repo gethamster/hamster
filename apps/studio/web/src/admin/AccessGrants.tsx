@@ -36,7 +36,7 @@ export function AccessGrants({ grants, name, email, scope, busy, onRevoke }: {
   // With no grants the region stays mounted, so focus after revoking the last one still has a place to land.
   if (!grants.length) return <div ref={region} tabIndex={-1} className="outline-none"><SettingsStatus label="No direct or inherited assignments." /></div>;
   return <div ref={region} tabIndex={-1} className="grid gap-2 outline-none">
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-(--card-inset)">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
       <div className="flex items-center gap-2">
         <Switch id={switchId} size="sm" checked={showInherited} onCheckedChange={setShowInherited} />
         <Label htmlFor={switchId} className="text-sm font-normal">Show inherited</Label>
@@ -70,7 +70,7 @@ export function AccessGrants({ grants, name, email, scope, busy, onRevoke }: {
       </TableBody>)}
     </Table>
     </div>
-    <p aria-live="polite" className="m-0 px-(--card-inset) text-xs text-muted-foreground">{accessSummary(grants, shown.length)}</p>
+    <p aria-live="polite" className="m-0 text-xs text-muted-foreground">{accessSummary(grants, shown.length)}</p>
   </div>;
 }
 
