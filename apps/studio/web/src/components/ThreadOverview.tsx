@@ -746,7 +746,7 @@ function ArtifactThumbnailStrip({
             }}
             aria-label={isVideo ? `Play video: ${tile.name}` : `Inspect ${tile.name}`}
             className={cn(
-              "group/thumb flex max-w-28 flex-col overflow-hidden rounded-control border border-border bg-surface-subtle p-0 text-left transition-colors hover:border-stroke-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong",
+              "group/thumb flex max-w-28 flex-col overflow-hidden rounded-control border border-border bg-surface-subtle p-0 text-left transition-colors hover:border-stroke-hover focus-visible:outline-2! focus-visible:outline-offset-2 focus-visible:outline-stroke-strong!",
               isVideo ? "cursor-pointer" : "cursor-zoom-in",
             )}
           >
