@@ -703,17 +703,9 @@ async fn render_view(
     } else {
         blocks::FIRST
     })];
-    let senders: Vec<model::Person> = if tab == Tab::Needs {
-        rows.iter()
-            .filter(|r| !r.older || expanded)
-            .filter_map(|r| r.person.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
     let (pulse, mut pictures, latest) = tokio::join!(
         art::pulse(install, &header, snapshot, merges),
-        art::art(state, install, &snapshot.team, &senders),
+        art::art(state, install, &snapshot.team),
         art::latest(state, install, person.org, person.actor, project.id, shown),
     );
     pictures.latest = latest;
@@ -802,7 +794,6 @@ fn compose(page: &Page<'_>) -> Value {
         blocks.extend(needs::list(
             tab.rows(snapshot),
             page.expanded,
-            page.art,
             page.now,
             project.id,
             Tab::Needs.empty(snapshot.complete),

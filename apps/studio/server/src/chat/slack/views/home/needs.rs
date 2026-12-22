@@ -1,7 +1,7 @@
 //! Needs you: one group each for decisions, reviews and messages, newest first. A row has one
 //! button whose label is the same within its group; every other action is in its menu.
 use super::super::{cut, plain};
-use super::blocks::{Art, MORE, REVIEW, ROW, escape};
+use super::blocks::{MORE, REVIEW, ROW, escape};
 use super::charts::Kind;
 use super::model::{Group, Primary, Row, age};
 use serde_json::{Value, json};
@@ -86,12 +86,13 @@ pub(super) fn menu(row: &Row) -> Value {
     json!({"type":"overflow","action_id":ROW,"options":options})
 }
 
-/// The quiet line under a title: sender, what it is, the thread it is on and its age.
-fn context(row: &Row, art: &Art, now: chrono::DateTime<chrono::Utc>) -> Value {
-    let mut words = Vec::new();
-    if let Some(person) = &row.person {
-        words.push(escape(&person.name));
-    }
+/// The byline under a title: sender, what it is, the thread it is on and its age. A row with
+/// no sender says its kind, so the byline is never empty: Slack refuses an empty text.
+fn meta(row: &Row, now: chrono::DateTime<chrono::Utc>) -> String {
+    let mut words = vec![match &row.person {
+        Some(person) => escape(&person.name),
+        None => row.kind.label().to_owned(),
+    }];
     words.extend(row.tag.map(str::to_owned));
     match row.kind {
         Kind::Change => {
@@ -114,37 +115,20 @@ fn context(row: &Row, art: &Art, now: chrono::DateTime<chrono::Utc>) -> Value {
     if let Some(at) = row.at {
         words.push(age(at, now));
     }
-    let mut elements: Vec<Value> = row
-        .person
-        .as_ref()
-        .and_then(|p| art.avatar(&p.name))
-        .into_iter()
-        .collect();
-    elements.push(mrkdwn(&words.join("  ·  ")));
-    json!({"type":"context","elements":elements})
+    words.join("  ·  ")
 }
 
-/// One row in three blocks: the title with its one button, the quiet line, then the menu on
-/// its own line, because a section holds one accessory and a context block none.
-pub(super) fn row(
-    row: &Row,
-    art: &Art,
-    now: chrono::DateTime<chrono::Utc>,
-    project: Uuid,
-) -> Vec<Value> {
+/// One row in two blocks: the title with its one button, then the byline with the row's menu.
+pub(super) fn row(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Vec<Value> {
     let title = match row.kind {
         Kind::Message => format!("“{}”", escape(&cut(&row.title, 120))),
         _ => format!("*{}*", link(&row.url, &cut(&row.title, 120))),
     };
-    let first = json!({"type":"section","block_id":cut(&format!("needs:{}", row.key), 255),
-        "text":mrkdwn(&title),"accessory":button(row, project)});
-    let mut second = context(row, art, now);
-    // A context block has no accessory, so the menu sits on its own one-element actions row.
-    second["block_id"] = json!(cut(&format!("needs-meta:{}", row.key), 255));
     vec![
-        first,
-        second,
-        json!({"type":"actions","elements":[menu(row)]}),
+        json!({"type":"section","block_id":cut(&format!("needs:{}", row.key), 255),
+            "text":mrkdwn(&title),"accessory":button(row, project)}),
+        json!({"type":"section","block_id":cut(&format!("needs-meta:{}", row.key), 255),
+            "text":mrkdwn(&meta(row, now)),"accessory":menu(row)}),
     ]
 }
 
@@ -167,7 +151,6 @@ fn top(waiting: usize, messages: usize, default: bool) -> Value {
 pub(super) fn list(
     rows: &[Row],
     expanded: bool,
-    art: &Art,
     now: chrono::DateTime<chrono::Utc>,
     project: Uuid,
     empty: &str,
@@ -198,7 +181,8 @@ pub(super) fn list(
         if members.is_empty() && folded.is_empty() {
             continue;
         }
-        if !fits(&blocks, 5) {
+        // A divider, the header and one whole row.
+        if !fits(&blocks, 4) {
             hidden += members.len();
             continue;
         }
@@ -207,8 +191,8 @@ pub(super) fn list(
         }
         blocks.push(json!({"type":"header","text":plain(&format!("{} · {count}", group.label()))}));
         for r in &members {
-            if fits(&blocks, 3) {
-                blocks.extend(row(r, art, now, project));
+            if fits(&blocks, 2) {
+                blocks.extend(row(r, now, project));
             } else {
                 hidden += 1;
             }
@@ -274,7 +258,6 @@ mod tests {
         let blocks = list(
             &sample(),
             false,
-            &Art::default(),
             Utc::now(),
             Uuid::nil(),
             "none",
@@ -317,16 +300,7 @@ mod tests {
         assert!(all.contains("Max  ·  FYI"));
         assert!(all.contains("1 older than 14 days"));
         assert!(!all.contains("Title i:c"), "folded until Show");
-        let open = list(
-            &sample(),
-            true,
-            &Art::default(),
-            Utc::now(),
-            Uuid::nil(),
-            "none",
-            false,
-            100,
-        );
+        let open = list(&sample(), true, Utc::now(), Uuid::nil(), "none", false, 100);
         assert!(texts(&open).contains("Title i:c"));
     }
 
@@ -347,20 +321,11 @@ mod tests {
             ("Answer", json!("https://h/q:1"))
         );
         let headers = |rows: &[Row]| -> Vec<String> {
-            list(
-                rows,
-                false,
-                &Art::default(),
-                Utc::now(),
-                Uuid::nil(),
-                "none",
-                false,
-                100,
-            )
-            .iter()
-            .filter(|b| b["type"] == "header")
-            .map(|b| b["text"]["text"].as_str().unwrap().to_owned())
-            .collect()
+            list(rows, false, Utc::now(), Uuid::nil(), "none", false, 100)
+                .iter()
+                .filter(|b| b["type"] == "header")
+                .map(|b| b["text"]["text"].as_str().unwrap().to_owned())
+                .collect()
         };
         let mut rows = sample();
         rows.extend([thread, question]);
@@ -419,20 +384,39 @@ mod tests {
     }
 
     #[test]
+    fn every_row_is_two_blocks_with_a_byline_and_its_menu_beside_it() {
+        let now = Utc::now();
+        let mut rows = sample();
+        rows.push(at(Kind::Question, "q:1", 2, Primary::Link("Answer")));
+        rows.push(at(Kind::Thread, "t:1", 2, Primary::Review));
+        // As Foundry returns an old proposal: no author, and no time either.
+        let mut unsigned = rows[0].clone();
+        unsigned.person = None;
+        let mut bare = unsigned.clone();
+        bare.at = None;
+        rows.extend([unsigned, bare]);
+        let bylines: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                let blocks = row(r, now, Uuid::nil());
+                assert_eq!(blocks.len(), 2, "{}", r.key);
+                assert_eq!(blocks[0]["accessory"], button(r, Uuid::nil()));
+                assert_eq!(blocks[1]["type"], "section");
+                assert_eq!(blocks[1]["accessory"], menu(r));
+                let byline = blocks[1]["text"]["text"].as_str().unwrap();
+                assert!(!byline.trim().is_empty(), "{}", r.key);
+                byline.to_owned()
+            })
+            .collect();
+        assert_eq!(bylines[0], "Max  ·  3 h");
+        assert_eq!(bylines[7..], ["Decision  ·  3 h", "Decision"]);
+    }
+    #[test]
     fn many_rows_stay_under_the_block_limit() {
         let rows: Vec<Row> = (0..80)
             .map(|i| at(Kind::Message, &format!("i:{i}"), i, Primary::Reply))
             .collect();
-        let blocks = list(
-            &rows,
-            true,
-            &Art::default(),
-            Utc::now(),
-            Uuid::nil(),
-            "none",
-            false,
-            70,
-        );
+        let blocks = list(&rows, true, Utc::now(), Uuid::nil(), "none", false, 70);
         assert!(blocks.len() <= 70, "{}", blocks.len());
         assert!(texts(&blocks).contains("more not shown"));
     }
