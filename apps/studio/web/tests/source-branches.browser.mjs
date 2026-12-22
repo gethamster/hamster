@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { toastWith } from './toasts.mjs';
+import { checkSettingsAlignment } from './settings-alignment.mjs';
 
 const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -81,17 +82,6 @@ async function capture(name){
     await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     await page.waitForFunction(()=>!document.getAnimations().some(animation=>animation.playState==='running'&&animation.effect?.getComputedTiming().iterations!==Infinity));
-    const cloneSection=page.getByRole('region',{name:'Clone address',exact:true});
-    if(await cloneSection.count()){
-      const aligned=await cloneSection.evaluate(section=>{
-        const note=section.querySelector('[data-slot="settings-note"]'),range=document.createRange();
-        range.selectNodeContents(note);
-        const title=section.closest('[data-slot="settings-page"]').querySelector('.panel-content-heading h2');
-        return {title:title.getBoundingClientRect().x,note:range.getClientRects()[0].x,
-          heading:section.querySelector('h3').getBoundingClientRect().x,card:section.querySelector('.card-surface').getBoundingClientRect().x};
-      });
-      assert.ok(Object.values(aligned).every(x=>Math.abs(x-aligned.title)<=1),`Source title, clone heading, help and card share a left edge: ${JSON.stringify(aligned)}`);
-    }
     await page.screenshot({path:`${captureDirectory}/${name}-${theme}-${width}.png`,animations:'disabled'});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} fits ${width}px`);
   }
@@ -222,6 +212,7 @@ try{
   const providers=page.getByRole('tablist',{name:'Source provider',exact:true});
   assert.equal(await providers.getByRole('tab').count(),2);
   assert.equal(await providers.getByRole('tab',{name:/^Built-in Git.*In use/,selected:true}).count(),1);
+  await checkSettingsAlignment(page,'Clone address');
   await capture('source-selected');
   await repositories.getByRole('button',{name:'Select repositories',exact:true}).click();
   await repositories.getByLabel('example/first base branch',{exact:true}).waitFor();
