@@ -963,8 +963,9 @@ const NO_TRANSPORT: &str =
     "Hosted inference requires supported stateless transport and host-owned headers.";
 const NOT_RELAYED: &str =
     "The sandbox's model relay does not carry this model's route, so the call was not sent.";
-/// The same call fails the same way again, so this does not say to try again.
-const CODING_NOT_SENDABLE: &str = "Hamster cannot run the built-in coding session on this installation's model. Connect a coding subscription in Studio Settings, or ask the people who run this Hamster installation to choose another model.";
+/// The same call fails the same way again, so this does not say to try again. Studio links the
+/// `Settings → …` path to that page where it shows a delivery question.
+const CODING_NOT_SENDABLE: &str = "Hamster cannot run the built-in coding session on this installation's model. Connect a coding subscription in Settings → Personal → Inference, or ask the people who run this Hamster installation to choose another model.";
 
 /// Refuses, before a permit is reserved, a call the hosted transport cannot send.
 fn sendable(model: &SharedModel, request: &ModelRequest) -> ModelResult<()> {
