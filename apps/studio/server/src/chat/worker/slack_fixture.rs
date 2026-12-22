@@ -20,7 +20,7 @@ pub(super) struct Member {
 
 /// Runs `exercise` on its own thread: the real command futures need more than the test runner's
 /// 2 MB debug stack.
-pub(super) fn on_large_stack<F, Fut>(exercise: F) -> anyhow::Result<()>
+pub(in crate::chat) fn on_large_stack<F, Fut>(exercise: F) -> anyhow::Result<()>
 where
     F: FnOnce() -> Fut + Send + 'static,
     Fut: Future<Output = anyhow::Result<()>>,

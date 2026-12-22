@@ -758,3 +758,327 @@ async fn postgres_a_reply_that_failed_after_its_claim_is_retried_once() -> anyho
     server.abort();
     result
 }
+
+/// What the card fixture's Signals and Slack answer, every card edit and reply, and the
+/// applications Signals added.
+#[derive(Clone, Default)]
+struct CardWire {
+    signals_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    edits_refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    edits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    replies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    added: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+async fn card_wire(
+    axum::extract::State(wire): axum::extract::State<CardWire>,
+    uri: axum::http::Uri,
+    body: String,
+) -> (axum::http::StatusCode, axum::Json<Value>) {
+    use axum::{Json, http::StatusCode};
+    use std::sync::atomic::Ordering::SeqCst;
+    let body = url::form_urlencoded::parse(body.as_bytes())
+        .map(|(key, value)| format!("{key}{value}"))
+        .collect::<String>();
+    let path = uri.path();
+    if path.starts_with("/v1/") {
+        if wire.signals_down.load(SeqCst) {
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+        }
+        if path.ends_with("/credentials") {
+            wire.added.fetch_add(1, SeqCst);
+        }
+        return (
+            StatusCode::OK,
+            Json(json!({"id":Uuid::new_v4(),"token":KEY})),
+        );
+    }
+    if path.ends_with("users.info") {
+        return (
+            StatusCode::OK,
+            Json(json!({"ok":true,"user":{"id":"U1","team_id":"T1"}})),
+        );
+    }
+    if path.ends_with("chat.update") {
+        if wire.edits_refused.load(SeqCst) {
+            return (
+                StatusCode::OK,
+                Json(json!({"ok":false,"error":"internal_error"})),
+            );
+        }
+        wire.edits.lock().unwrap().push(body);
+    } else {
+        wire.replies.lock().unwrap().push(body);
+    }
+    (
+        StatusCode::OK,
+        Json(json!({"ok":true,"channel":"C1","ts":"9.0","message":{"ts":"9.0","thread_ts":"1.1"}})),
+    )
+}
+
+/// The card follows its submitted form: no buttons while it runs, who set it up when it is
+/// done, the buttons again when it is not, and one application per card.
+#[test]
+#[ignore = "needs PostgreSQL"]
+fn postgres_the_card_follows_its_form_and_adds_one_application() -> anyhow::Result<()> {
+    worker::slack_fixture::on_large_stack(the_card_follows_its_form)
+}
+
+async fn the_card_follows_its_form() -> anyhow::Result<()> {
+    use crate::integrations::conversations::fake_harness::Environment;
+    use crate::system_mcp::events::tests as events;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let _lock = api::SLACK_API_URL_LOCK.lock().await;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _env = Environment::capture();
+    let _more = Environment::keys(&[
+        "STUDIO_SLACK_API_URL",
+        "STUDIO_SIGNALS_URL",
+        "STUDIO_PROJECT_SECRETS_GCLOUD",
+        "STUDIO_PROJECT_SECRETS_PROJECT",
+    ]);
+    let temporary = tempfile::tempdir()?;
+    let secrets = temporary.path().join("secret-fixture");
+    std::fs::write(&secrets, "#!/bin/sh\nprintf xoxb-local-fixture\n")?;
+    std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700))?;
+    let fixture = CardWire::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let routes = axum::Router::new()
+        .fallback(card_wire)
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    // SAFETY: database tests run one at a time; `Environment` restores these. The key stays:
+    // the process reads it once.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &url);
+        std::env::set_var("STUDIO_SIGNALS_URL", &url);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &secrets);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
+        std::env::set_var("STUDIO_HARNESS_URL", &url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    let result = studio_db::test_util::isolated("telemetry_setup_card", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let (owner, _) = events::decider_and_editor(&state).await?;
+        let project = owner.project_id;
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+                json!({project.to_string(): {"organizationId":owner.org_id,
+                    "tenantId":"tenant-card","signalsToken":"operator"}})
+                .to_string(),
+            );
+        }
+        sqlx::query("UPDATE projects SET backend_tenant_id='tenant-card', backend_project_id=$2 WHERE id=$1")
+            .bind(project)
+            .bind(project.to_string())
+            .execute(&pool)
+            .await?;
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','U_BOT',$3,$4)")
+            .bind(install)
+            .bind(owner.org_id)
+            .bind(format!("system-project-{install}-{}", Uuid::new_v4()))
+            .bind(crate::chat::slack::MANIFEST_VERSION)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U1',$3,$4)")
+            .bind(Uuid::new_v4())
+            .bind(install)
+            .bind(owner.actor_id)
+            .bind(owner.id)
+            .execute(&pool)
+            .await?;
+        // A submitted form, as `enqueue` saves it.
+        let submit = async |view: &str, card: Option<&str>, connection: Uuid| -> anyhow::Result<()> {
+            let mut request = json!({"project":project,"source":["C1","1.1"]});
+            if let Some(card) = card {
+                request["card"] = json!(card);
+            }
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                .bind(install)
+                .bind(format!("view:{view}"))
+                .bind(json!({"kind":DECIDE,
+                    "form":{"user":"U1","connection":connection,"request":{"TelemetrySetUp":request}},
+                    "fields":{"name":"noodler","environment":"production","repository":null}}))
+                .execute(&pool)
+                .await?;
+            Ok(())
+        };
+        let run = async || -> anyhow::Result<()> {
+            assert!(worker::next_action(&state).await?, "a form was due");
+            Ok(())
+        };
+        let edits = || std::mem::take(&mut *fixture.edits.lock().unwrap());
+        let replies = || std::mem::take(&mut *fixture.replies.lock().unwrap());
+        let added = || fixture.added.swap(0, SeqCst);
+        let buttons = |edit: &str| edit.contains(SET_UP) && edit.contains(NOT_NOW);
+
+        // Submitted: the buttons go at once, then the card says who set up what.
+        submit("V1", Some("2.0"), owner.id).await?;
+        run().await?;
+        let shown = edits();
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(shown.iter().all(|edit| edit.contains("2.0")
+            && edit.contains("Signals is on for")
+            && !edit.contains(SET_UP)
+            && !edit.contains(NOT_NOW)
+            && !edit.contains(KEY)), "{shown:?}");
+        assert!(shown[0].contains("Setting up noodler (production)..."));
+        assert!(shown[1].contains("Set up by <@U1>: noodler (production)."));
+        assert!(shown[1].contains("|Settings → Telemetry>"), "{shown:?}");
+        assert!(replies()[0].contains("Two steps left"));
+        assert_eq!(added(), 1);
+
+        // Not now from a client that still shows the buttons leaves that card, and works on
+        // another. The form carries the card it was opened from.
+        let loaded = crate::chat::install(&state, install).await?.expect("install");
+        let click = |card: &str| json!({"team":{"id":"T1"},"channel":{"id":"C1"},
+            "message":{"ts":card,"thread_ts":"1.1"},"actions":[{"value":project}]});
+        act(&state, &loaded, "U1", NOT_NOW, &click("2.0")).await?;
+        assert!(edits().is_empty());
+        act(&state, &loaded, "U1", NOT_NOW, &click("2.5")).await?;
+        assert!(edits()[0].contains("Not now. Ask me again"));
+        let person = member(&state, install, "U1", "T1").await?;
+        let view = form(&state, &loaded, "U1", &person, &click("2.0")).await?;
+        let metadata: Value =
+            serde_json::from_str(view["private_metadata"].as_str().expect("metadata"))?;
+        assert_eq!(metadata["request"]["TelemetrySetUp"]["card"], "2.0");
+
+        // Another form from that card adds nothing and leaves the card.
+        submit("V2", Some("2.0"), owner.id).await?;
+        run().await?;
+        assert!(edits().is_empty());
+        assert!(replies()[0].contains("already submitted the form from this card"));
+        assert_eq!(added(), 0);
+
+        // Two forms at once from one card: one application.
+        submit("V3", Some("3.0"), owner.id).await?;
+        submit("V4", Some("3.0"), owner.id).await?;
+        let (one, two) = tokio::join!(run(), run());
+        one?;
+        two?;
+        assert_eq!(added(), 1);
+        let (_, sent) = (edits(), replies());
+        assert_eq!(sent.len(), 2, "{sent:?}");
+
+        // Signals refuses: the buttons are back, and pressing again works.
+        fixture.signals_down.store(true, SeqCst);
+        submit("V5", Some("4.0"), owner.id).await?;
+        run().await?;
+        let shown = edits();
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(!buttons(&shown[0]) && buttons(&shown[1]), "{shown:?}");
+        assert!(replies()[0].contains("Press the button again"));
+        fixture.signals_down.store(false, SeqCst);
+        submit("V6", Some("4.0"), owner.id).await?;
+        run().await?;
+        assert!(edits()[1].contains("Set up by <@U1>"));
+        assert_eq!((added(), replies().len()), (1, 1));
+
+        // The member loses access between two tries: no reply, but the buttons are back.
+        submit("V7", Some("5.0"), Uuid::new_v4()).await?;
+        sqlx::query("UPDATE chat_events SET envelope=envelope||$1 WHERE event_id='view:V7'")
+            .bind(json!({"telemetryCard":{"text":"Offer",
+                "blocks":card(&facts(true, true)).1}}))
+            .execute(&pool)
+            .await?;
+        run().await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && buttons(&shown[0]), "{shown:?}");
+
+        let again = async |view: &str| -> anyhow::Result<()> {
+            sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE event_id=$1 AND state='queued'")
+                .bind(format!("view:{view}"))
+                .execute(&pool)
+                .await?;
+            run().await
+        };
+        // Slack refuses every edit of the card: the setup runs once, and its one reply waits
+        // for the card.
+        fixture.edits_refused.store(true, SeqCst);
+        submit("V8", Some("6.0"), owner.id).await?;
+        run().await?;
+        assert_eq!((added(), replies().len()), (1, 0));
+        fixture.edits_refused.store(false, SeqCst);
+        again("V8").await?;
+        assert!(edits()[0].contains("Set up by <@U1>"));
+        assert_eq!((added(), replies().len()), (0, 1));
+
+        // The same after a failure: the button is back before the reply names it.
+        fixture.signals_down.store(true, SeqCst);
+        fixture.edits_refused.store(true, SeqCst);
+        submit("V10", Some("7.0"), owner.id).await?;
+        run().await?;
+        assert!(replies().is_empty());
+        fixture.edits_refused.store(false, SeqCst);
+        again("V10").await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && buttons(&shown[0]), "{shown:?}");
+        let sent = replies();
+        assert!(sent.len() == 1 && sent[0].contains(PRESS_AGAIN), "{sent:?}");
+
+        // Still refused on the last try: the reply comes without naming the button.
+        fixture.edits_refused.store(true, SeqCst);
+        submit("V11", Some("7.5"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET attempts=$1 WHERE event_id='view:V11'")
+            .bind(worker::MAX_ATTEMPTS - 1)
+            .execute(&pool)
+            .await?;
+        run().await?;
+        let sent = replies();
+        assert!(
+            sent.len() == 1 && sent[0].contains("Ask me again") && !sent[0].contains(PRESS_AGAIN),
+            "{sent:?}"
+        );
+        fixture.edits_refused.store(false, SeqCst);
+        fixture.signals_down.store(false, SeqCst);
+        assert_eq!(added(), 0);
+
+        // An older Studio, which takes no card, added the application and stopped before the
+        // reply: neither another form from the card nor the retry adds a second one.
+        submit("V12", Some("8.0"), owner.id).await?;
+        run().await?;
+        assert_eq!((added(), edits().len(), replies().len()), (1, 2, 1));
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM telemetry_setups WHERE operation=$1")
+            .bind(format!("slack-telemetry:{install}:view:V12"))
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(kept, 1, "the operation older versions use");
+        sqlx::query("UPDATE chat_events SET envelope=envelope-'telemetryCard'-'receipt'-'receiptTarget' WHERE event_id='view:V12'")
+            .execute(&pool)
+            .await?;
+        submit("V13", Some("8.0"), owner.id).await?;
+        run().await?;
+        assert!(replies()[0].contains("already submitted the form from this card"));
+        sqlx::query("UPDATE chat_events SET state='queued' WHERE event_id='view:V12'")
+            .execute(&pool)
+            .await?;
+        again("V12").await?;
+        assert!(edits().last().is_some_and(|edit| edit.contains("Set up by <@U1>")));
+        assert_eq!((added(), replies().len()), (0, 1));
+
+        // A form opened before forms carried the card.
+        submit("V9", None, owner.id).await?;
+        run().await?;
+        assert!(edits().is_empty());
+        assert_eq!((added(), replies().len()), (1, 1));
+        let unfinished: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM chat_events WHERE state NOT IN ('done','ignored')")
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(unfinished, 0);
+        Ok(())
+    })
+    .await;
+    server.abort();
+    result
+}

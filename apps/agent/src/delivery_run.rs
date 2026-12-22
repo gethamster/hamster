@@ -83,7 +83,8 @@ const DOCKER_MOVED: &str = "Your sandbox moved to one that can run Docker, becau
 const AUTO_CHECKOUT: usize = 3;
 /// What a session that replaces another is told about the one before it.
 const EARLIER: &str = "An earlier coding session worked on this thread and stopped. Any commits \
-                       it made are in the checkouts: keep what serves the scope.";
+                       and uncommitted changes it made are in the checkouts: keep what serves \
+                       the scope.";
 /// The longest summary `team.complete` accepts, in bytes: Studio's `team_work/completion.rs`
 /// reads it with `text(args, "summary", 4000)`, and `text` (`team_work.rs`) measures `len()`.
 const SUMMARY_BYTES: usize = 4000;
@@ -116,9 +117,11 @@ pub struct Input {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
     /// Set only when the request names a coding harness (`native` is the built-in coding
-    /// session on the hosted model). Otherwise the call uses the subscription the member has
-    /// connected, or the built-in coding session when none is. A harness other than the one the thread's
-    /// session runs on starts a new session on it.
+    /// session on the hosted model), or a member chose to retry the built-in session: then
+    /// `native`. Otherwise the call uses the subscription the member has connected, or the
+    /// built-in coding session when none is; a connected subscription also takes over from a
+    /// built-in session that failed. A harness other than the one the thread's session runs
+    /// on starts a new session on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<Harness>,
 }
@@ -712,6 +715,37 @@ async fn settled<E: Effects>(
         }
         tokio::time::sleep(SUBSCRIPTION_POLL).await;
     }
+}
+
+/// The harness that could replace the thread's session now, waiting for a subscription Studio
+/// said connected (`expected`) and for nothing else.
+async fn replacement<E: Effects>(
+    effects: &E,
+    asked: Option<Harness>,
+    preferred: Option<Harness>,
+    expected: bool,
+) -> Option<Harness> {
+    if expected {
+        return settled(effects, asked, preferred, true).await.ok();
+    }
+    let mut connected = effects.connected();
+    prefer(&mut connected, preferred);
+    harness(&connected, asked).ok()
+}
+
+/// Whether the thread's built-in session stopped with a failure. One that is running, idle
+/// or interrupted with its sandbox did not fail, nor did one stopped for a Docker move.
+async fn built_in_failed<E: Effects>(effects: &E, progress: &Progress) -> anyhow::Result<bool> {
+    let (Some(attempt_id), Some(Harness::Native)) = (&progress.attempt_id, progress.harness) else {
+        return Ok(false);
+    };
+    let session = effects
+        .session(Session::Inspect {
+            attempt_id: attempt_id.clone(),
+            wait_seconds: None,
+        })
+        .await?;
+    Ok(session["state"] == "failed" && session["dockerMove"].is_null())
 }
 
 /// The answer an older Studio writes when a member's subscription connects, with no
@@ -2891,21 +2925,22 @@ pub(crate) async fn run<E: Effects>(
         .or_else(|| coding_agent(&status, "codingAgent"));
     let preferred = coding_agent(&status, "preferredCodingAgent");
     let expected = subscription_expected(&status);
-    let requested = if progress.turns == 0
-        && progress.attempt_id.is_some()
-        && input.harness.is_some()
-        && input.harness != progress.harness
-    {
-        if expected {
-            settled(effects, input.harness, preferred, true)
-                .await
-                .ok()
-                .filter(|chosen| Some(*chosen) == input.harness)
+    let requested = if progress.turns > 0 || progress.attempt_id.is_none() {
+        None
+    } else if input.harness.is_some() {
+        if input.harness == progress.harness {
+            None
         } else {
-            input
-                .harness
-                .filter(|asked| effects.connected().contains(asked))
+            replacement(effects, input.harness, preferred, expected)
+                .await
+                .filter(|chosen| Some(*chosen) == input.harness)
         }
+    } else if built_in_failed(effects, &progress).await? {
+        // Chow, 22 December 2026, thread 6c362a4c: the member connected Claude because the
+        // built-in session had failed, and the round resumed the built-in session first.
+        replacement(effects, explicit, preferred, expected)
+            .await
+            .filter(|chosen| *chosen != Harness::Native)
     } else {
         None
     };

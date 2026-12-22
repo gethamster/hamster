@@ -1058,7 +1058,12 @@ impl Supervisor {
             "cancelled"
         } else if turn.cancel_outcome.is_some() {
             "cancel_failed"
-        } else if turn.generation != self.generation && turn.exit_code.is_none() {
+        } else if turn.generation != self.generation
+            && turn.exit_code.is_none()
+            // A sandbox stop sends SIGTERM and the agent may still record it: the session was
+            // well. Any other signal, the out-of-memory killer's for one, ended it by itself.
+            && turn.exit_signal.is_none_or(|signal| signal == libc::SIGTERM)
+        {
             "interrupted"
         } else if summary.error
             || turn.exit_code.is_some_and(|c| c != 0)
@@ -2056,6 +2061,21 @@ mod tests {
                 .is_some_and(|error| error.contains("signal 9")),
             "{seen}"
         );
+        // After a sleep the next generation still sees that failure, but not in a session
+        // the sandbox's own stop ended, which resumes.
+        let woken = Supervisor::at(&dir.path().join("coding"), &app, 2);
+        assert_eq!(woken.inspect("att-killed").unwrap()["state"], "failed");
+        s.write(
+            &s.turn_path("att-killed", 1),
+            &Turn {
+                pid: Some(pid),
+                generation: 1,
+                exit_signal: Some(libc::SIGTERM),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(woken.inspect("att-killed").unwrap()["state"], "interrupted");
     }
 
     /// A turn the workspace helper stopped for a Docker request, inspected by the

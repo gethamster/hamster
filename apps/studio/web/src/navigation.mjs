@@ -267,6 +267,30 @@ export function normalizeLegacyHashInPlace() {
   return true;
 }
 
+/** The `/#settings…` address for a typed or copied `/settings…` path, or `null` for any other path. Settings is a
+ * hash route over the page beneath it, so `/settings` is never a page of its own. A hash already on the address wins.
+ * The path's query belongs to the Settings page, except the sign-in parameters, which are read from the address's query.
+ * @param {{ pathname: string, search?: string, hash?: string }} loc */
+export function settingsPathUrl({ pathname, search = "", hash = "" }) {
+  const path = /^\/(settings(?:\/.*)?)$/.exec(pathname)?.[1].replace(/\/+$/, "");
+  if (!path) return null;
+  if (hash && hash !== "#") return `/${search}${hash}`;
+  const page = new URLSearchParams(search);
+  const signIn = new URLSearchParams();
+  for (const key of ["identityError", "mfa", "enroll", "sso"]) {
+    const value = page.get(key);
+    if (value !== null) signIn.set(key, value);
+    page.delete(key);
+  }
+  return `/${signIn.size ? `?${signIn}` : ""}#${path}${page.size ? `?${page}` : ""}`;
+}
+
+// Runs as this module loads, before sign-in or any route parser reads the address.
+if (typeof window !== "undefined") {
+  const settings = settingsPathUrl(window.location);
+  if (settings) window.history.replaceState(window.history.state, "", settings);
+}
+
 let lastTrackedUrl = typeof window !== "undefined" ? window.location.href : "";
 /** @type {Set<(event: { oldURL: string, newURL: string }) => void>} */
 const subscribers = new Set();

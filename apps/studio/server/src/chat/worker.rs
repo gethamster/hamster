@@ -30,7 +30,7 @@ use crate::integrations::conversations::MESSAGE_MAX;
 
 /// How many times an event is tried before it is marked failed. A claim counts as a try, so
 /// an event that stops the process each time also ends here.
-const MAX_ATTEMPTS: i64 = 5;
+pub(in crate::chat) const MAX_ATTEMPTS: i64 = 5;
 /// How many times a button click retries while Chief's workspace is cold-starting (at 2s each,
 /// ~90 seconds total) before restoring the buttons and telling the person.
 const MAX_STARTING_ATTEMPTS: i64 = 45;
@@ -1192,6 +1192,15 @@ async fn next_event(state: &AppState) -> AppResult<bool> {
     process_event(state, row).await
 }
 
+/// Takes one due click or submitted form and acts on it. Returns whether there was one.
+#[cfg(test)]
+pub(super) async fn next_action(state: &AppState) -> AppResult<bool> {
+    let Some(row) = claim_action(&state.pool).await? else {
+        return Ok(false);
+    };
+    process_event(state, row).await
+}
+
 async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResult<bool> {
     let (install_id, event_id): (Uuid, String) = (row.get("install_id"), row.get("event_id"));
     let envelope: Value = row.get("envelope");
@@ -1253,6 +1262,16 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     };
     if let Err(error) = &outcome {
         tracing::warn!(%install_id, %event_id, attempts, starting, %error, "chat event not handled");
+    }
+    // A telemetry setup form that ends without a reply still gives its card the buttons back,
+    // before the event is final: nothing takes it up again after that.
+    if matches!(next, "failed" | "ignored")
+        && envelope["kind"] == super::slack::views::DECIDE
+        && let Ok(Some(install)) = install(state, install_id).await
+        && let Err(error) =
+            super::slack::views::telemetry_setup::settle(state, &install, &event_id).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "slack telemetry setup card not settled");
     }
     sqlx::query(
         "UPDATE chat_events \
@@ -12463,7 +12482,7 @@ mod post_once_tests;
 mod public_line_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
-mod slack_fixture;
+pub(in crate::chat) mod slack_fixture;
 #[cfg(test)]
 mod share_offer_tests;
 #[cfg(test)]
