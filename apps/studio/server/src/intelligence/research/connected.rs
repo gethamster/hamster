@@ -2447,7 +2447,7 @@ mod tests {
         ));
         assert!(matches!(
             Search::parse(&json!({"mode": "files"})),
-            Err(AppError::Invalid(msg)) if msg.contains("mode to paths")
+            Err(AppError::InvalidCode { message, .. }) if message.contains("`mode` to `paths`")
         ));
         assert!(matches!(
             Search::parse(&json!({"query": "line1\nline2"})),
