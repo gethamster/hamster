@@ -3,20 +3,21 @@ import {
   ChevronDown,
   ChevronRight,
   ExternalLink,
-  Film,
   LayoutTemplate,
   Maximize2,
   MoveHorizontal,
+  Play,
 } from "lucide-react";
 import { cn } from "cn";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { HtmlFrame } from "./HtmlFrame";
 import { ImageLightbox, useStudioTheme } from "./ImageLightbox";
+import { PreviewVideo } from "./PreviewVideo";
 import { AboutPill } from "./MessageAbout";
 import { milestoneDotClass } from "./MilestoneBadge";
 import { MarkdownView } from "../MarkdownView";
-import { videoPreviewSrc, type MediaTileImage } from "../media-card.mjs";
+import type { MediaTileImage } from "../media-card.mjs";
 import { shortDate, type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
 import { eventTime } from "../thread-timeline.mjs";
 import {
@@ -125,13 +126,11 @@ function SingleAidCard({
             hideShowMore
           />
         ) : tile.kind === "video" ? (
-          <video
+          <PreviewVideo
             className="block h-full w-full bg-surface-subtle object-contain"
-            src={videoPreviewSrc(tile.src, tile.poster)}
+            src={tile.src}
             poster={tile.poster}
             controls
-            preload="metadata"
-            playsInline
             aria-label={tile.name}
           />
         ) : (
@@ -624,13 +623,11 @@ function AsBuiltGalleryCard({
           data-gallery-stage="video"
           className="relative aspect-16/10 max-h-112 overflow-hidden bg-surface-subtle"
         >
-          <video
+          <PreviewVideo
             className="block h-full w-full bg-surface-subtle object-contain"
-            src={videoPreviewSrc(singleTile.src, singleTile.poster)}
+            src={singleTile.src}
             poster={singleTile.poster}
             controls
-            preload="metadata"
-            playsInline
             aria-label={singleTile.name}
           />
           <span className="pointer-events-none absolute top-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
@@ -714,7 +711,7 @@ function ArtifactThumbnailStrip({
   tiles: MediaTileImage[];
   onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
 }) {
-  const imageTiles = tiles.filter(tile => tile.kind === "image");
+  const viewerTiles = tiles.filter(tile => tile.kind !== "html");
   return (
     <div className="flex flex-wrap items-start gap-2">
       {tiles.map(tile => {
@@ -737,46 +734,45 @@ function ArtifactThumbnailStrip({
             </button>
           );
         }
-        if (tile.kind === "video") {
-          return (
-            <div
-              key={tile.key}
-              data-artifact-thumb={tile.key}
-              className="flex h-16 max-w-44 min-w-28 flex-col overflow-hidden rounded-control border border-border bg-surface-subtle"
-            >
-              <video
-                className="block h-full w-full object-cover"
-                src={videoPreviewSrc(tile.src, tile.poster)}
-                poster={tile.poster}
-                controls
-                preload="metadata"
-                playsInline
-                aria-label={tile.name}
-              />
-              <span className="sr-only">
-                <Film className="size-3" aria-hidden="true" />
-                {tile.name}
-              </span>
-            </div>
-          );
-        }
+        const isVideo = tile.kind === "video";
         return (
           <button
             key={tile.key}
             type="button"
             data-artifact-thumb={tile.key}
-            onClick={() => onInspect(tile, imageTiles)}
-            aria-label={`Inspect ${tile.name}`}
-            className="group/thumb flex max-w-28 cursor-zoom-in flex-col overflow-hidden rounded-control border border-border bg-surface-subtle p-0 text-left transition-colors hover:border-stroke-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong"
+            onClick={() => onInspect(tile, viewerTiles)}
+            aria-label={isVideo ? `Play video: ${tile.name}` : `Inspect ${tile.name}`}
+            className={cn(
+              "group/thumb flex max-w-28 flex-col overflow-hidden rounded-control border border-border bg-surface-subtle p-0 text-left transition-colors hover:border-stroke-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong",
+              isVideo ? "cursor-pointer" : "cursor-zoom-in",
+            )}
           >
-            <img
-              src={tile.src}
-              alt={tile.name}
-              width={tile.width}
-              height={tile.height}
-              loading="lazy"
-              className="block h-16 w-28 object-cover"
-            />
+            {isVideo ? (
+              <span className="relative block">
+                <PreviewVideo
+                  className="pointer-events-none block h-16 w-28 object-cover"
+                  src={tile.src}
+                  poster={tile.poster}
+                  muted
+                  tabIndex={-1}
+                  aria-hidden="true"
+                />
+                <span className="absolute inset-0 flex items-center justify-center" aria-hidden="true">
+                  <span className="flex size-7 items-center justify-center rounded-full border border-border bg-surface-panel text-foreground shadow-xs">
+                    <Play className="size-3.5 fill-current" />
+                  </span>
+                </span>
+              </span>
+            ) : (
+              <img
+                src={tile.src}
+                alt={tile.name}
+                width={tile.width}
+                height={tile.height}
+                loading="lazy"
+                className="block h-16 w-28 object-cover"
+              />
+            )}
             <span className="w-full truncate px-1.5 py-1 text-label text-muted-foreground" title={tile.name}>
               {tile.name}
             </span>

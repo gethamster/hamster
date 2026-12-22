@@ -45,6 +45,8 @@ const BEFORE_WIDE_ID = uuid(12);
 const AFTER_WIDE_ID = uuid(13);
 const BEFORE_MISMATCH_PORTRAIT_ID = uuid(14);
 const AFTER_MISMATCH_WIDE_ID = uuid(15);
+const VIDEO_ID = uuid(16);
+const BROKEN_VIDEO_ID = uuid(17);
 
 const svgImage = (title, accent, rows, { dark = false, width = 1440, height = 900 } = {}) => {
   const bg = dark ? '#09090b' : '#fafafa';
@@ -108,6 +110,11 @@ const MEDIA_PAYLOADS = new Map([
   [BEFORE_MISMATCH_PORTRAIT_ID, { contentType: 'image/svg+xml', body: svgImage('Before · Portrait', '#71717a', [0.85, 0.62, 0.78, 0.54, 0.7, 0.64], { dark: false, width: 390, height: 844 }) }],
   [AFTER_MISMATCH_WIDE_ID, { contentType: 'image/svg+xml', body: svgImage('After · Wide Banner', '#10b981', [0.9, 0.74, 0.62], { dark: false, width: 1400, height: 460 }) }],
 ]);
+
+// Three seconds: blank white for 0.6 s, then blue, as a recording that starts before its page has loaded.
+const LATE_START_WEBM = Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAN7EU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHYTbuMU6uEElTDZ1OsggElTbuMU6uEHFO7a1OsggNT7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsirXsYMPQkBNgI1MYXZmNjIuMTIuMTAyV0GNTGF2ZjYyLjEyLjEwMkSJiECncAAAAAAAFlSua8iuAQAAAAAAAD/XgQFzxYhYyjKaFJOT/5yBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhAvrwgDgkLCBQLqBKJqBAlWwhFW5gQESVMNn/HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjIuMTIuMTAyc3PWY8CLY8WIWMoymhSTk/9nyKFFo4dFTkNPREVSRIeUTGF2YzYyLjI4LjEwMiBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAzLjAwMDAwMDAwMAAfQ7Z1QafngQCjqIEAAICwAgCdASpAACgAAEcIhYWIhYSIAgIABo5PzMeb8VgA/v+j3gCjloEAyADRAQABEBAAGAAYWC/0AAiMAACjloEBkADRAQABEBAAGAAYWC/0AAiMAACjwYECWIBQAwCdASpAACgAAEcIhYWIhYSIAgICdaoD+AIHCNVnmY830gD+/00S//xYV/FhX8WFf/FhX/z8zu3F/OYAo5aBAyAA0QEAARAQABgAGFgv9AAIjAAAo5aBA+gA0QEAARAQABgAGFgv9AAIjAAAo5aBBLAA0QEAARAQABgAGFgv9AAIjAAAo5aBBXgA0QEAARAQABgAGFgv9AAIjAAAo5aBBkAA0QEAARAQABgAGFgv9AAIjAAAo5aBBwgA0QEAARAQABgAGFgv9AAIjAAAo5WBB9AAsQEAARAQFGAAYWC/0AAiMACjloEImADRAQABEBAAGAAYWC/0AAiMAACjloEJYADRAQABEBAAGAAYWC/0AAiMAACjloEKKADRAQABEBAAGAAYWC/0AAiMAACjloEK8ADRAQABEBAAGAAYWC/0AAiMAAAcU7tro7uPs4EAt4r3gQHxggGm8IEDu5CzggJYt4r3gQHxggGm8IFd', 'base64');
+MEDIA_PAYLOADS.set(VIDEO_ID, { contentType: 'video/webm', body: LATE_START_WEBM });
+MEDIA_PAYLOADS.set(BROKEN_VIDEO_ID, { contentType: 'video/mp4', body: Buffer.from('not a video') });
 
 function makeActiveThread() {
   const opening = '## Goal\n\nShow **progress** in the Overview.\n\n- Keep `status` visible\n- Link to [details](https://example.org)\n\n<iframe></iframe> [unsafe](javascript:alert(1))';
@@ -274,6 +281,24 @@ function makeBeforeAfterModesThread() {
   };
 }
 
+function makeVideoThread() {
+  const base = makeActiveThread();
+  const by = { by: 'Jordan Lee', byId: 'u-jordan', at: t(80) };
+  return {
+    ...base,
+    version: 22,
+    conversation: [{
+      entryId: 'e-videos', kind: 'comment', at: t(80), by: { memberId: 'u-jordan', name: 'Jordan Lee' },
+      body: 'Recordings from the last run.', data: { mediaIds: [VIDEO_ID, REVIEW_SHOT_ID, BROKEN_VIDEO_ID] },
+    }],
+    media: [
+      { id: VIDEO_ID, kind: 'video', mediaType: 'video/webm', caption: 'Late start', ...by },
+      { id: REVIEW_SHOT_ID, kind: 'image', mediaType: 'image/svg+xml', caption: 'Still', ...by, width: 1440, height: 900 },
+      { id: BROKEN_VIDEO_ID, kind: 'video', mediaType: 'video/mp4', caption: 'Unplayable', ...by },
+    ],
+  };
+}
+
 let currentThread = makeActiveThread();
 const recordedCommands = [];
 
@@ -332,7 +357,13 @@ const server = createServer(async (req, res) => {
     if (media) {
       res.statusCode = 200;
       res.setHeader('Content-Type', media.contentType);
-      return res.end(media.body);
+      res.setHeader('Accept-Ranges', 'bytes');
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '');
+      if (!range) return res.end(media.body);
+      const [from, to] = [Number(range[1]), Math.min(Number(range[2] || Infinity), media.body.length - 1)];
+      res.statusCode = 206;
+      res.setHeader('Content-Range', `bytes ${from}-${to}/${media.body.length}`);
+      return res.end(media.body.subarray(from, to + 1));
     }
     res.statusCode = 404;
     return res.end('Not found');
@@ -957,6 +988,33 @@ try {
   await page.locator('[data-thread-project-chip]').waitFor({ state: 'visible' });
   assert.equal(await page.locator('[data-thread-project-chip]').isVisible(), true, 'Project chip is visible on desktop for cross-project deep links');
   assert.equal((await page.locator('[data-thread-project-chip]').textContent())?.trim(), 'External Project');
+
+  // 5. A video in the Discussion strip shows a frame from one second in, and opens in the viewer to play from its start.
+  currentThread = makeVideoThread();
+  await page.goto('about:blank');
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  const videoTile = overview.getByRole('button', { name: 'Play video: Late start' });
+  await videoTile.scrollIntoViewIfNeeded();
+  await page.waitForFunction(id => {
+    const video = document.querySelector(`[data-artifact-thumb="${id}"] video`);
+    return video && video.readyState >= 2 && !video.seeking && video.currentTime === 1 && !video.controls;
+  }, VIDEO_ID);
+  await videoTile.focus();
+  await page.keyboard.press('Enter');
+  const player = page.getByRole('dialog', { name: 'Late start' }).locator('video');
+  await player.waitFor();
+  await page.waitForFunction(() => document.querySelector('[role="dialog"] video').played.length > 0);
+  assert.ok(await player.evaluate(video => video.controls && video.played.start(0) < 0.5), 'The viewer plays the video from its start');
+  const openedVideo = await player.elementHandle();
+  await dialog.getByRole('button', { name: 'Next item' }).click();
+  await dialog.getByRole('img', { name: 'Still' }).waitFor();
+  await page.waitForFunction(video => video.paused, openedVideo); // Moving on stops the sound.
+  await dialog.getByRole('button', { name: 'Next item' }).click();
+  await dialog.getByRole('alert').waitFor();
+  assert.equal(await dialog.getByRole('link', { name: 'Download video' }).getAttribute('href'), `/api/v1/media/${BROKEN_VIDEO_ID}`);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  await page.waitForFunction(id => document.activeElement?.getAttribute('data-artifact-thumb') === id, VIDEO_ID);
 
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
   console.log('PASS thread-visual-overview: Active & Heavy settled, Light & Dark, 1440px & 390px, cohesive visuals, Before/Split/After, Lightbox, expandable milestone artifacts, inline Discussion, and Jump to timeline.');

@@ -16,13 +16,10 @@ export const GROUP_WINDOW_MS = 2 * 60 * 1000;
 const SIDES = { before: 'Before', after: 'After' };
 const mediaUrl = (id, preview) => `/api/v1/media/${encodeURIComponent(id)}${preview ? '/preview' : ''}`;
 
-/** The `<video>` `src` for a media item: when it has no explicit poster image, appends `#t=0.001`
- * so browsers that defer frame decoding at `t=0` with `preload="metadata"` (notably Safari/WebKit)
- * paint the first frame as a preview. HTTP requests strip fragments, so signed and session routes
- * are unchanged. */
-export function videoPreviewSrc(src, poster) {
-  if (!src || poster || src.includes('#') || src.startsWith('data:')) return src;
-  return `${src}#t=0.001`;
+/** How far into a video its preview frame is, in seconds: one second, because a recording often opens on a blank
+ * frame, or the middle of a video shorter than two. */
+export function videoPreviewTime(duration) {
+  return duration > 0 ? Math.min(1, duration / 2) : 0;
 }
 
 /** One item as a card shows it, or null for a record it can't show: `{ key, kind, name, src,
