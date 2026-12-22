@@ -39,6 +39,12 @@ pub(crate) const VARIABLES: Definition = Definition {
     page: "variables",
     label: "Variables and secrets",
     search_words: &[
+        "variable",
+        "variables",
+        "secret",
+        "secrets",
+        "environment",
+        "env",
         "variables and secrets",
         "project variable",
         "environment variable",

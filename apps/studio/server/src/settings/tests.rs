@@ -36,7 +36,7 @@ const FIXTURES: &[SettingFixture] = &[
 
 #[tokio::test]
 async fn setting_secrets_only_project_presence() -> anyhow::Result<()> {
-    use studio_identity::settings::{Resolution, SafeValue, Scope, Visibility};
+    use studio_identity::settings::{Resolution, SafeValue, Scope};
 
     let state = state_for(
         sqlx::postgres::PgPoolOptions::new().connect_lazy("postgres://localhost/unused")?,
@@ -49,7 +49,7 @@ async fn setting_secrets_only_project_presence() -> anyhow::Result<()> {
         }),
         target: Target::Personal,
     };
-    let mut definition = Definition {
+    let definition = Definition {
         key: "fixture",
         scope: Scope::Personal,
         page: "fixture",
@@ -57,7 +57,6 @@ async fn setting_secrets_only_project_presence() -> anyhow::Result<()> {
         search_words: &[],
         entries: Entries::One {
             kind: ValueKind::Secret,
-            visibility: Visibility::Hidden,
             resolve: |_, _| {
                 Box::pin(async {
                     Ok(Resolution::Readable {
@@ -80,12 +79,6 @@ async fn setting_secrets_only_project_presence() -> anyhow::Result<()> {
         Err(AppError::Internal(_))
     ));
     assert!(definition.entry_for(Resolution::Refused)?.is_none());
-    if let Entries::One { visibility, .. } = &mut definition.entries {
-        *visibility = Visibility::NameAndReason("Sign in to read this setting.");
-    }
-    let unavailable = serde_json::to_value(definition.entry_for(Resolution::Refused)?)?;
-    assert_eq!(unavailable["state"], "name_only");
-    assert!(unavailable.get("value").is_none());
     Ok(())
 }
 
@@ -562,4 +555,187 @@ fn row_forms_require_the_whole_typed_form_and_never_accept_secret_input() {
         )
         .is_err()
     );
+}
+
+/// Connect a repository and each export's own controls act on the item the agent names, and
+/// Activity names the setting an agent changed.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("settings_connect_export", |pool| async move {
+        use crate::system_mcp::events::tests::member;
+        let state = state_for(pool.clone()).await?;
+        let grant = member(&state, "Settings owner").await?;
+        let (org, home) = (grant.org_id, grant.project_id);
+        let (plain, archived) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, name) in [(plain, "Plain"), (archived, "Archived")] {
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug,archived_at) VALUES($1,$2,$3,$3,CASE WHEN $3='Archived' THEN now() END)")
+                .bind(id).bind(org).bind(name).execute(&pool).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(id).bind(org).bind(grant.actor_id).execute(&pool).await?;
+        }
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(grant.id).bind(org).bind(plain).execute(&pool).await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe {
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({
+                "shop": {"organizationId": org, "tenantId": "tenant", "repo": "/repositories/shop.git", "signalsToken": "fixture"},
+            }).to_string());
+            std::env::set_var("STUDIO_OUR_GIT_URL", "http://127.0.0.1:1/git/");
+            std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "settings-fixture");
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", "/usr/bin/true");
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
+        }
+        let organization = Caller { authority: Authority::Agent(&grant), target: Target::Organization(org) };
+        let project = Caller { authority: Authority::Agent(&grant), target: Target::Project(home) };
+
+        let entry = settings::read(&state, organization, "projects").await?;
+        assert_eq!(entry["changes"], json!(["projects/rename", "projects/connect"]), "{entry}");
+        let shown = entry["value"]["projects"].as_array().unwrap();
+        let marked: Vec<_> = shown.iter().filter(|project| project["archived"] == true).map(|project| &project["id"]).collect();
+        assert_eq!(marked, [&json!(archived)], "{entry}");
+        let connect = |resource: Uuid, repository: &'static str| {
+            let state = &state;
+            async move {
+                let form = json!({"resource": resource, "repositoryId": repository}).to_string();
+                settings::update(state, organization, "projects/connect", Some(&form), None).await
+            }
+        };
+        for (resource, repository) in [(archived, "shop"), (home, "shop"), (plain, "elsewhere")] {
+            assert!(connect(resource, repository).await.is_err(), "{resource} {repository}");
+        }
+        assert_eq!(connect(plain, "shop").await?["changed"], true);
+        let connected: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM projects WHERE backend_project_id='shop'").fetch_all(&pool).await?;
+        assert_eq!(connected, [plain]);
+        let entry = settings::read(&state, organization, "projects").await?;
+        assert_eq!(entry["changes"], json!(["projects/rename"]), "every live project is connected: {entry}");
+        let activity = settings::read(&state, organization, "activity").await?;
+        let row = activity["value"]["audit"].as_array().unwrap().iter().find(|row| row["action"] == "agent.operation").expect("the agent's change");
+        assert_eq!((&row["operation"], &row["setting"], &row["succeeded"]), (&json!("settings.update"), &json!("projects/connect"), &json!(true)), "{row}");
+
+        let mut repositories = Vec::new();
+        for name in ["fixture/alpha", "fixture/beta"] {
+            let id = Uuid::new_v4();
+            let key = id.simple().to_string();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'settings-fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$5,$6,'{}','active')")
+                .bind(id).bind(format!("source-{id}")).bind(org).bind(grant.actor_id)
+                .bind(system_provider_library::connection_name(&key)).bind(system_provider_library::profile_name(&key)).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,$3,'main',true)")
+                .bind(id).bind(home).bind(name).execute(&pool).await?;
+            sqlx::query("INSERT INTO source_export_targets(repository_id,project_id,kind,remote,secret_reference,state,created_by) VALUES($1,$2,'github',$3,'fixture','current',$4)")
+                .bind(id).bind(home).bind(format!("https://git.example/{name}.git")).bind(grant.actor_id).execute(&pool).await?;
+            repositories.push(id);
+        }
+        let (alpha, beta) = (repositories[0], repositories[1]);
+        let entry = settings::read(&state, project, "source").await?;
+        assert_eq!(entry["changes"], json!(["source/our-git", "source/export-mode", "source/export-remove"]), "nothing to import yet: {entry}");
+        let change = |key: &'static str, form: Value| {
+            let state = &state;
+            async move { settings::update(state, project, key, Some(&form.to_string()), None).await }
+        };
+        let stored = || async {
+            anyhow::Ok(sqlx::query_as::<_, (Uuid, String)>("SELECT t.repository_id,t.sync_mode FROM source_export_targets t JOIN our_git_repositories r ON r.id=t.repository_id ORDER BY r.full_name")
+                .fetch_all(&pool).await?)
+        };
+        assert!(change("source/export-mode", json!({"repository": Uuid::new_v4(), "syncMode": "two_way"})).await.is_err());
+        assert!(change("source/export-mode", json!({"repository": beta, "syncMode": "sometimes"})).await.is_err());
+        assert_eq!(change("source/export-mode", json!({"repository": beta, "syncMode": "two_way"})).await?["changed"], true);
+        assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned()), (beta, "two_way".to_owned())]);
+
+        sqlx::query("UPDATE source_export_targets SET state='diverged',reason=CASE WHEN repository_id=$1 THEN 'unrelated' ELSE 'remote_ahead' END").bind(alpha).execute(&pool).await?;
+        let entry = settings::read(&state, project, "source").await?;
+        assert!(entry["changes"].to_string().contains("source/export-import"), "{entry}");
+        assert!(change("source/export-import", json!({"repository": alpha})).await.is_err(), "the two share no history");
+
+        assert_eq!(change("source/export-remove", json!({"repository": beta})).await?["changed"], true);
+        assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned())], "the first repository's export stays");
+        Ok(())
+    })
+    .await
+}
+
+/// Who is told about an incident shows once a production application exists, and saves through
+/// the page's route.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_agent_chooses_who_is_told_about_an_incident() -> anyhow::Result<()> {
+    let environment = Arc::new(std::sync::Mutex::new("staging"));
+    let shown = environment.clone();
+    let service = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+        let environment = *shown.lock().unwrap();
+        async move {
+            axum::Json(match uri.path() {
+                "/v1/telemetry/credentials" => json!({"items": [
+                    {"id": "app", "name": "shop", "tenant_id": "tenant-events", "project_id": "project-events", "scope": "product", "environment": environment, "revoked_at": null},
+                ]}),
+                _ => json!({"ok": true, "channels": [{"id": "C1", "name": "ops", "is_private": true, "is_member": true}]}),
+            })
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(axum::serve(listener, service).into_future());
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let temporary = tempfile::tempdir()?;
+    let secrets = temporary.path().join("secret-fixture");
+    std::fs::write(&secrets, "#!/bin/sh\nprintf fixture\n")?;
+    std::fs::set_permissions(
+        &secrets,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )?;
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        for name in [
+            "STUDIO_SIGNALS_URL",
+            "STUDIO_HARNESS_URL",
+            "STUDIO_SLACK_API_URL",
+        ] {
+            std::env::set_var(name, &origin);
+        }
+        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &secrets);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
+    }
+    studio_db::test_util::isolated("settings_incident_destinations", move |pool| async move {
+        use crate::system_mcp::events::tests::member;
+        let state = state_for(pool.clone()).await?;
+        let grant = member(&state, "Incident owner").await?;
+        let (org, project) = (grant.org_id, grant.project_id);
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({
+                "project-events": {"organizationId": org, "tenantId": "tenant-events", "signalsToken": "fixture"},
+            }).to_string());
+        }
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UBOT',$3,1)")
+            .bind(install).bind(org).bind(format!("system-project-{install}-{}", Uuid::new_v4())).execute(&pool).await?;
+        let caller = Caller { authority: Authority::Agent(&grant), target: Target::Project(project) };
+        let save = |form: Value| {
+            let state = &state;
+            async move { settings::update(state, caller, "telemetry/incident-destinations", Some(&form.to_string()), None).await }
+        };
+        let quiet = json!({"notifyAdmins": false, "notifyAdders": true, "channel": null});
+
+        let entry = settings::read(&state, caller, "telemetry").await?;
+        assert_eq!(entry["value"]["credentials"]["items"][0]["environment"], "staging", "{entry}");
+        assert!(entry["value"].get("incidentDestinations").is_none(), "{entry}");
+        assert!(save(quiet.clone()).await.is_err(), "the page shows no such section yet");
+
+        *environment.lock().unwrap() = "Production";
+        let entry = settings::read(&state, caller, "telemetry").await?;
+        assert_eq!(entry["value"]["incidentDestinations"]["notifyAdmins"], true, "{entry}");
+        assert_eq!(entry["changes"], json!(["telemetry/incident-destinations"]), "{entry}");
+        let listed = json!({"notifyAdmins": true, "notifyAdders": true, "channel": "C2"});
+        assert!(save(listed).await.is_err(), "a channel the page doesn't list");
+        assert_eq!(save(quiet).await?["changed"], true);
+        let stored: (bool, bool, Uuid) = sqlx::query_as("SELECT notify_admins,notify_adders,updated_by FROM telemetry_incident_destinations WHERE project_id=$1")
+            .bind(project).fetch_one(&pool).await?;
+        assert_eq!(stored, (false, true, grant.actor_id));
+
+        sqlx::query("UPDATE chat_installs SET revoked_at=now()").execute(&pool).await?;
+        let entry = settings::read(&state, caller, "telemetry").await?;
+        assert!(entry.get("changes").is_none(), "Save needs Slack: {entry}");
+        Ok(())
+    })
+    .await
 }

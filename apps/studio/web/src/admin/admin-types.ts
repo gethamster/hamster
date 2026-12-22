@@ -11,12 +11,12 @@ export type MemberAccess = {
 };
 export type Member = Named & { email?: string | null; active: boolean; kind: string; access?: MemberAccess };
 export type Unit = Named & { parent_id?: string | null };
-export type Project = Named & { version?: number; unit_id?: string | null; repositoryName?: string | null; executionConfigured?: boolean };
+export type Project = Named & { version?: number; unit_id?: string | null; repositoryName?: string | null; executionConfigured?: boolean; archived?: boolean };
 export type Group = Named & { members?: Member[] };
 export type Role = Named & { actions: string[]; builtin: boolean };
 export type AccessRole = Role & { canGrant: boolean };
 export type Resource = Named & { kind: string; parentId?: string | null; projectId?: string | null; private?: boolean; context?: string | null };
-export type Activity = { id: number; action: string; created_at: string; actorName?: string | null; targetName?: string | null; detail?: Record<string, unknown> };
+export type Activity = { id: number; action: string; created_at: string; actorName?: string | null; targetName?: string | null; detail?: Record<string, unknown>; operation?: string | null; setting?: string | null; succeeded?: boolean | null };
 export type AdminData = { units: Unit[]; projects: Project[]; groups: Group[]; roles: Role[]; tiers?: Tier[]; members: Member[]; memberCount?: number; resources: Resource[]; actions: string[]; audit: Activity[]; repositories?: Named[]; repositoriesUnavailable?: boolean };
 export type AccessData = Pick<AdminData, 'projects' | 'members' | 'groups' | 'resources'> & { roles: AccessRole[]; tiers?: Tier[] };
 export type ProjectAccessOptions = { project: Named; members: Pick<Member, 'id' | 'name' | 'active' | 'kind'>[]; groups: Named[]; roles: AccessRole[]; tiers?: Tier[]; resources?: Resource[] };

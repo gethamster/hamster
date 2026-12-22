@@ -339,33 +339,70 @@ const UNIT_WRITES: &[Write] = &[Write {
     extra: Extra::NONE,
 }];
 
-/// Rename beside each project, as the Projects page shows it. The version keeps it from
-/// replacing a name someone else just gave.
-const PROJECT_WRITES: &[Write] = &[Write {
-    name: "rename",
-    router: crate::authz::router,
-    method: Method::PUT,
-    path: "/api/v1/admin/organizations/{org}/projects/{resource}",
-    send: Send::Form {
-        form: r#"{"resource":"the id of a project in projects","name":"its new name, at most 200 characters and not another project's; its links stay the same","expectedVersion":"that project's version as the read shows it"}"#,
-        fixed: None,
-        fits: |read, fields| {
-            fields
-                .get("resource")
-                .is_some_and(|project| ids_in(read, "projects").contains(project))
+/// Projects with no repository yet, beside which the page shows Connect a repository.
+fn unconnected_projects(read: &Value) -> Vec<Value> {
+    read["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|project| project["executionConfigured"] == false && project["archived"] != true)
+        .map(|project| project["id"].clone())
+        .collect()
+}
+
+/// Rename beside each project, as the Projects page shows it, and Connect a repository beside
+/// each one without. The version keeps a rename from replacing a name someone else just gave.
+/// Sending the same repository again changes nothing.
+const PROJECT_WRITES: &[Write] = &[
+    Write {
+        name: "rename",
+        router: crate::authz::router,
+        method: Method::PUT,
+        path: "/api/v1/admin/organizations/{org}/projects/{resource}",
+        send: Send::Form {
+            form: r#"{"resource":"the id of a project in projects","name":"its new name, at most 200 characters and not another project's; its links stay the same","expectedVersion":"that project's version as the read shows it"}"#,
+            fixed: None,
+            fits: |read, fields| {
+                fields
+                    .get("resource")
+                    .is_some_and(|project| ids_in(read, "projects").contains(project))
+            },
+            whole: true,
         },
-        whole: true,
+        offered: |read| !ids_in(read, "projects").is_empty(),
+        extra: Extra {
+            receipt: &["previousName", "name"],
+            link: Some(|origin, renamed| {
+                let project = renamed["id"].as_str()?.parse().ok()?;
+                Some(ProjectSettingsPage::Source.url(origin, project))
+            }),
+            ..Extra::NONE
+        },
     },
-    offered: |read| !ids_in(read, "projects").is_empty(),
-    extra: Extra {
-        receipt: &["previousName", "name"],
-        link: Some(|origin, renamed| {
-            let project = renamed["id"].as_str()?.parse().ok()?;
-            Some(ProjectSettingsPage::Source.url(origin, project))
-        }),
-        ..Extra::NONE
+    Write {
+        name: "connect",
+        router: crate::authz::router,
+        method: Method::POST,
+        path: "/api/v1/admin/organizations/{org}/projects/{resource}/connection",
+        send: Send::Form {
+            form: r#"{"resource":"the id of a project in projects whose executionConfigured is false","repositoryId":"an id from repositories. Confirm it with the person: a connected project can't be moved to another repository here"}"#,
+            fixed: None,
+            fits: |read, fields| {
+                fields
+                    .get("resource")
+                    .is_some_and(|project| unconnected_projects(read).contains(project))
+                    && fields
+                        .get("repositoryId")
+                        .is_some_and(|repository| ids_in(read, "repositories").contains(repository))
+            },
+            whole: true,
+        },
+        offered: |read| {
+            !unconnected_projects(read).is_empty() && !ids_in(read, "repositories").is_empty()
+        },
+        extra: Extra::NONE,
     },
-}];
+];
 
 /// Add group, as the Groups page shows it, and Add person and Remove beside each person in a
 /// group.
@@ -605,10 +642,14 @@ const PEOPLE_WRITES: &[Write] = &[
     },
 ];
 
-/// Set project role's picker names each project and nothing else about it.
+/// Set project role's picker names each project; the entry also marks an archived one.
 fn project_names(read: &mut Value) {
     for project in read["projects"].as_array_mut().into_iter().flatten() {
-        *project = json!({"id": project["id"], "name": project["name"]});
+        if let Some(project) = project.as_object_mut() {
+            project.retain(|name, value| {
+                matches!(name.as_str(), "id" | "name") || (name == "archived" && *value == true)
+            });
+        }
     }
 }
 
@@ -1014,8 +1055,8 @@ fn unit_parent_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bo
 }
 
 /// Add alert, and Pause, Enable or an edit beside each alert, for alerts that notify one of
-/// the person's API destinations. An agent never sees agent ids, so alerts that notify an agent
-/// stay with the person.
+/// the person's API destinations. An alert that notifies an agent wakes it each time it fires,
+/// which is standing work in the person's name, so those stay with the person.
 const ALERT_WRITES: &[Write] = &[
     Write {
         name: "add",
@@ -1327,18 +1368,12 @@ fn through_slack(
 
 const THROUGH_SLACK: &str = "You're working through Slack, and removing the Slack app would end this connection. Make that change yourself in Studio.";
 
-/// Delivery's controls show to everyone who can open the page: its read already needs an
-/// organization admin.
 /// The Previews part shows only while the installation offers previews, and the size pickers
 /// only while it offers more than one size, so the save sets those fields only then.
 fn delivery_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
     (!fields.contains_key("previewLinks") || read["previewLinks"]["offered"] == true)
         && (!(fields.contains_key("size") || fields.contains_key("largestSize"))
             || read["chooseSize"] == true)
-}
-
-fn delivery_shown(_: &Value) -> bool {
-    true
 }
 
 /// The project's build providers can be changed while it has one chosen (Remove and the
@@ -1358,12 +1393,12 @@ fn knowledge_changeable(read: &Value) -> bool {
     read["canChange"] == true
 }
 
-/// Comparisons per review shows while dreaming is on.
 /// The budget change sends the switch as the page shows it, so it can't turn dreaming off.
 fn knowledge_switch_kept(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
     fields.get("enabled") == Some(&read["enabled"])
 }
 
+/// Comparisons per review shows while dreaming is on.
 fn knowledge_comparisons(read: &Value) -> bool {
     knowledge_changeable(read) && read["enabled"] == true
 }
@@ -1762,11 +1797,97 @@ fn covered_alerts(read: &mut Value, organization: Uuid, covered: &BTreeSet<Uuid>
     }
 }
 
-/// While the service doesn't answer, the page lists no caches.
-fn dependencies_unavailable(read: &mut Value) {
+/// While the service doesn't answer, the page lists no caches. Beside each cache it shows its
+/// state and outcome; the saved build record also lists every source file.
+fn dependencies_shown(read: &mut Value) {
     if read["available"] != true {
         read["preparations"] = json!([]);
     }
+    for cache in read["preparations"].as_array_mut().into_iter().flatten() {
+        if let Some(status) = cache["status"].as_object_mut() {
+            status.retain(|name, _| matches!(name.as_str(), "build" | "result"));
+            only(status.get_mut("build"), &["state"]);
+            only(status.get_mut("result"), &["outcome"]);
+        }
+        only(
+            cache.pointer_mut("/status/result/outcome"),
+            &["status", "reason", "code"],
+        );
+    }
+}
+
+fn only(part: Option<&mut Value>, fields: &[&str]) {
+    if let Some(part) = part.and_then(Value::as_object_mut) {
+        part.retain(|name, _| fields.contains(&name.as_str()));
+    }
+}
+
+/// Who is told about an incident shows once an application in production can open one.
+fn telemetry_shown(read: &mut Value) {
+    let production = read["credentials"]["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|application| {
+            application["revoked_at"].is_null()
+                && application["environment"].as_str().is_some_and(|name| {
+                    matches!(name.trim().to_lowercase().as_str(), "production" | "prod")
+                })
+        });
+    if !production && let Some(page) = read.as_object_mut() {
+        page.remove("incidentDestinations");
+    }
+}
+
+/// Save shows to a manager while Slack is connected.
+fn incident_destinations_offered(read: &Value) -> bool {
+    let told = &read["incidentDestinations"];
+    told["canManage"] == true && told["slackConnected"] == true
+}
+
+/// The channel is none, one the page lists, or the one already chosen.
+fn incident_channel_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let told = &read["incidentDestinations"];
+    let channel = fields.get("channel").unwrap_or(&Value::Null);
+    channel.is_null()
+        || told["channel"]["id"] == *channel
+        || ids_in(told, "channels").contains(channel)
+}
+
+/// Repositories whose export `shown` picks, while the page lists exports: the project's source
+/// is Our Git, exports are available, and the project selected the repository.
+fn exports(read: &Value, shown: fn(&Value) -> bool) -> Vec<Value> {
+    if read["provider"] != "our_git" || read["exportAvailable"] != true {
+        return Vec::new();
+    }
+    let selected: Vec<&Value> = read["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|repository| &repository["repositoryId"])
+        .collect();
+    read["exports"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|export| selected.contains(&&export["repositoryId"]) && shown(export))
+        .map(|export| export["repositoryId"].clone())
+        .collect()
+}
+
+/// Sync mode and Disconnect show beside each connected export.
+fn connected_exports(read: &Value) -> Vec<Value> {
+    exports(read, |_| true)
+}
+
+/// Import commits shows beside an export the other host moved ahead of, unless a conflict has
+/// to be resolved first or the two share no history.
+fn importable_exports(read: &Value) -> Vec<Value> {
+    exports(read, |export| {
+        export["state"] == "diverged"
+            && export["reason"] != "conflict"
+            && export["reason"] != "unrelated"
+    })
 }
 
 /// How search learns that the person can open a page without changing anything.
@@ -1787,7 +1908,8 @@ enum Who {
 }
 
 enum Reach {
-    /// The page shows only what the connection's organization or project holds.
+    /// The page shows the connection's organization or project, or, for an instance or personal
+    /// page, whatever the person's own role shows.
     Grant,
     /// The page lists the person's things in every organization they belong to, so the answer
     /// keeps only the connection's organization and the projects it covers. This narrows reads
@@ -1903,6 +2025,7 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Organization,
         label: "Projects",
         search_words: &[
+            "archived projects",
             "projects",
             "project list",
             "project repositories",
@@ -1931,7 +2054,13 @@ pub(super) const PAGES: &[Page] = &[
         key: "groups",
         scope: Scope::Organization,
         label: "Groups",
-        search_words: &["groups", "group members", "teams of people", "user groups"],
+        search_words: &[
+            "group",
+            "groups",
+            "group members",
+            "teams of people",
+            "user groups",
+        ],
         who: Who::OrganizationAction("manage_org"),
         router: crate::authz::router,
         read: OVERVIEW,
@@ -1948,6 +2077,7 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Organization,
         label: "Roles",
         search_words: &[
+            "role",
             "roles",
             "custom roles",
             "default roles",
@@ -2113,7 +2243,7 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Organization,
         label: "Usage",
         search_words: &[
-            "usage", "cost", "costs", "bill", "billing", "spend", "spending",
+            "tokens", "invoice", "usage", "cost", "costs", "bill", "billing", "spend", "spending",
         ],
         who: Who::OrganizationAction("manage_org"),
         router: crate::team_work::usage::router,
@@ -2194,8 +2324,8 @@ pub(super) const PAGES: &[Page] = &[
             offered: dependencies_retry,
             extra: Extra::NONE,
         }],
-        withhold: &["/preparations/*/status/logTail"],
-        hidden: Some(dependencies_unavailable),
+        withhold: &[],
+        hidden: Some(dependencies_shown),
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Dependencies),
     },
@@ -2204,6 +2334,10 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Project,
         label: "Delivery",
         search_words: &[
+            "sandbox",
+            "sandboxes",
+            "previews",
+            "memory",
             "delivery",
             "delivery sandbox",
             "sandbox size",
@@ -2227,7 +2361,8 @@ pub(super) const PAGES: &[Page] = &[
                 fits: delivery_fits,
                 whole: false,
             },
-            offered: delivery_shown,
+            // The page's read already needs an organization admin.
+            offered: always,
             extra: Extra::NONE,
         }],
         withhold: &[],
@@ -2251,7 +2386,7 @@ pub(super) const PAGES: &[Page] = &[
             method: Method::PUT,
             path: "/api/v1/organizations/{org}/projects/{project}/build-connection",
             send: Send::Form {
-                form: r#"{"connectionIds":"required: the project's whole ordered list, highest priority first, ids from connections. One left out is removed; [] uses the installation default"}"#,
+                form: r#"{"connectionIds":"required: the project's whole ordered list, highest priority first: ids already in it, or ids from connections whose state is active. One left out is removed; [] uses the installation default"}"#,
                 fixed: None,
                 fits: any_fields,
                 whole: false,
@@ -2288,23 +2423,74 @@ pub(super) const PAGES: &[Page] = &[
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
         }],
-        // GitHub repositories are chosen through `update source/repositories`. Connecting,
-        // changing, removing and force-syncing an export stay off this row: connecting carries
-        // the other host's token, and force sync overwrites commits on another host.
-        writes: &[Write {
-            name: "our-git",
-            router: crate::source::router,
-            method: Method::PUT,
-            path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
-            send: Send::Form {
-                form: r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
-                fixed: None,
-                fits: any_fields,
-                whole: false,
+        // GitHub repositories are chosen through `update source/repositories`. Connecting or
+        // replacing an export carries the other host's token, and force sync overwrites commits
+        // on another host, so those stay with the person.
+        writes: &[
+            Write {
+                name: "our-git",
+                router: crate::source::router,
+                method: Method::PUT,
+                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/selection",
+                send: Send::Form {
+                    form: r#"{"repositoryId":"add one: an id from ourGitRepositories","repositoryIds":"or replace the whole selection: ids from ourGitRepositories; one left out is no longer selected. Send one of the two"}"#,
+                    fixed: None,
+                    fits: any_fields,
+                    whole: false,
+                },
+                offered: our_git_selectable,
+                extra: Extra::NONE,
             },
-            offered: our_git_selectable,
-            extra: Extra::NONE,
-        }],
+            Write {
+                name: "export-mode",
+                router: crate::source::router,
+                method: Method::PATCH,
+                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
+                send: Send::Form {
+                    form: r#"{"repository":"the repositoryId of an export in exports","syncMode":"mirror_only, or two_way to also bring in the commits people merge on the other host"}"#,
+                    fixed: None,
+                    fits: |read, fields| {
+                        fields
+                            .get("repository")
+                            .is_some_and(|id| connected_exports(read).contains(id))
+                    },
+                    whole: true,
+                },
+                offered: |read| !connected_exports(read).is_empty(),
+                extra: Extra::NONE,
+            },
+            Write {
+                name: "export-remove",
+                router: crate::source::router,
+                method: Method::DELETE,
+                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export",
+                send: Send::Choice {
+                    form: r#"{"repository":"the repositoryId of the export in exports the person confirmed disconnecting; pushes to that host stop, the repository there stays as it is, and connecting it again needs its access token"}"#,
+                    name: "repository",
+                    ids: connected_exports,
+                    request: None,
+                },
+                offered: |read| !connected_exports(read).is_empty(),
+                extra: Extra::NONE,
+            },
+            Write {
+                name: "export-import",
+                router: crate::source::router,
+                method: Method::POST,
+                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/import",
+                send: Send::Choice {
+                    form: r#"{"repository":"the repositoryId of a diverged export in exports; this brings the other host's commits into Our Git and overwrites nothing. When its reason is remote_rewritten, confirm with the person first: it also brings back commits removed there"}"#,
+                    name: "repository",
+                    ids: importable_exports,
+                    request: None,
+                },
+                offered: |read| !importable_exports(read).is_empty(),
+                extra: Extra {
+                    receipt: &["import"],
+                    ..Extra::NONE
+                },
+            },
+        ],
         withhold: &[
             "/github/githubWaitingAuthorizations",
             "/github/installations",
@@ -2325,6 +2511,12 @@ pub(super) const PAGES: &[Page] = &[
             "telemetry credentials",
             "otel",
             "handoff",
+            "hand-off",
+            "start work",
+            "incident",
+            "incidents",
+            "otlp",
+            "observability",
             "github issues",
         ],
         who: Who::ProjectAction("read"),
@@ -2346,11 +2538,19 @@ pub(super) const PAGES: &[Page] = &[
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
                 fields: &[],
             },
+            Also {
+                name: "incidentDestinations",
+                service_sign_in: false,
+                router: crate::telemetry::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
+                fields: &[],
+            },
         ],
         // A credential is revoked through `update signals/credentials/<credentialId>/revocation`,
         // which takes a key, and one is created only in Studio, where its token is shown once.
         // Turning the hand-off, Start work or GitHub intake on sets up work that runs in the
         // person's name with nobody watching, so only switching them off is a change here.
+        // Changing intake's routes while it is on makes the saver its owner, so that stays too.
         writes: &[
             Write {
                 name: "handoff-off",
@@ -2384,9 +2584,23 @@ pub(super) const PAGES: &[Page] = &[
                 offered: github_intake_on,
                 extra: Extra::NONE,
             },
+            Write {
+                name: "incident-destinations",
+                router: crate::telemetry::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
+                send: Send::Form {
+                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none. With both false and no channel, nobody is told: confirm that with the person"}"#,
+                    fixed: None,
+                    fits: incident_channel_fits,
+                    whole: true,
+                },
+                offered: incident_destinations_offered,
+                extra: Extra::NONE,
+            },
         ],
         withhold: &[],
-        hidden: None,
+        hidden: Some(telemetry_shown),
         reach: Reach::Grant,
         link: Link::Project(ProjectSettingsPage::Telemetry),
     },
@@ -2466,6 +2680,10 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Project,
         label: "Project access",
         search_words: &[
+            "permissions",
+            "roles",
+            "members",
+            "member",
             "access",
             "project access",
             "grants",
@@ -2662,6 +2880,10 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Personal,
         label: "Agent connections",
         search_words: &[
+            "notification",
+            "connections",
+            "bearer token",
+            "direct messages",
             "agents",
             "my agents",
             "connected clients",
@@ -2726,6 +2948,8 @@ pub(super) const PAGES: &[Page] = &[
         scope: Scope::Instance,
         label: "Alerts",
         search_words: &[
+            "alert",
+            "notifications",
             "alerts",
             "telemetry alerts",
             "alert destinations",
@@ -2991,8 +3215,73 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
             entry["forms"] = Value::Object(forms);
         }
     }
+    if let Some(stays) = stays_with_person(page, &value) {
+        entry["withPerson"] = stays.into();
+    } else if offered.is_empty() && !page.writes.is_empty() {
+        entry["withPerson"] =
+            "This page offers the person no change now. Give them its url to see why.".into();
+    }
     entry["value"] = value;
     Ok(entry)
+}
+
+/// What the person does on the page itself, or through another path here, and why, so a control
+/// `changes` lacks doesn't read as missing. A control on a page is in its writes or in here.
+fn stays_with_person(page: &Page, value: &Value) -> Option<&'static str> {
+    Some(match (page.scope, page.key) {
+        (Scope::Personal | Scope::Organization, "source")
+            if value["configured"] == false && value["unusable"].is_null() =>
+        {
+            "This installation has no GitHub App, so a GitHub account listed here isn't in use. An installation administrator sets one up on the Instance source page. Git tokens are created and revoked on the My source page."
+        }
+        (Scope::Personal | Scope::Instance, "inference/connections") => {
+            "Adding a provider or replacing its key is done on the page, because it carries a secret."
+        }
+        (Scope::Personal, "source") => {
+            "Done on the page: creating a Git token, which is shown once, and revoking one or disconnecting GitHub, which reaches the person's other organizations."
+        }
+        (Scope::Personal, "agents/connections") => {
+            "Done on the page: adding an agent, changing its projects, a new token, and a webhook's address or single test."
+        }
+        (Scope::Instance, "alerts") => {
+            "Done on the page: adding, replacing or removing a destination, a first alert on an unused destination, and alerts that notify an agent."
+        }
+        (Scope::Instance, "build-providers") => {
+            "Done on the page: adding a provider, which carries its credentials, and registered Macs."
+        }
+        (Scope::Instance, "networks") => {
+            "Adding a network is done on the page, because it carries its key."
+        }
+        (Scope::Instance, "source") => {
+            "Setting up, replacing or disconnecting the GitHub App is done on the page, because it needs the person's own sign-in."
+        }
+        (Scope::Organization, "people") => {
+            "Invite someone with create invitations. Done on the page: recovery links, new accounts with a password, and revoking a member's Git tokens."
+        }
+        (Scope::Organization, "projects") => "Add a project with create source/project.",
+        (Scope::Organization, "roles") => {
+            "Editing a role is done on the page, because it can change this person's own access."
+        }
+        (Scope::Organization, "sign-in") => {
+            "Adding a provider is done on the page, because it carries a secret."
+        }
+        (Scope::Organization, "agents") => {
+            "Connecting Slack or replacing its credentials is done on the page."
+        }
+        (Scope::Organization, "source") => {
+            "Connect a GitHub account with update github/installations."
+        }
+        (Scope::Organization, "usage") => {
+            "This is the current month; the page shows earlier ones. When billed is false this instance shows no costs, and decisions is only what the chat bot spent deciding whether to answer, not all AI use."
+        }
+        (Scope::Project, "source") => {
+            "Choose GitHub repositories with update source/repositories. Done on the page: adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
+        }
+        (Scope::Project, "telemetry") => {
+            "Done on the page: turning on the hand-off, Start work or GitHub intake, changing its routes, and adding an application."
+        }
+        _ => return None,
+    })
 }
 
 /// `None` when `key` names no change of a page in the caller's scope. A page change saves
@@ -3890,6 +4179,25 @@ mod tests {
             {"status": {"state": "failed"}},
             {"status": {"state": "ready"}},
         ], "status": {"phase": "checked"}})
+        );
+    }
+
+    /// A cache keeps what the page shows beside it, not its build's source files.
+    #[test]
+    fn a_dependency_cache_keeps_its_state_and_outcome() {
+        let mut answer = json!({"available": true, "preparations": [{
+            "repository": "acme/shop", "workspace": ".",
+            "status": {"build": {"state": "failed", "files": ["a", "b"]}, "tenant": "t",
+                "result": {"image": "base", "outcome": {"status": "unsupported", "reason": "no lock file", "code": "lock", "log": "x"}}},
+        }, {"repository": "acme/shop", "status": null}]});
+        dependencies_shown(&mut answer);
+        assert_eq!(
+            answer["preparations"],
+            json!([{
+                "repository": "acme/shop", "workspace": ".",
+                "status": {"build": {"state": "failed"},
+                    "result": {"outcome": {"status": "unsupported", "reason": "no lock file", "code": "lock"}}},
+            }, {"repository": "acme/shop", "status": null}])
         );
     }
 

@@ -35,7 +35,7 @@ async fn overview(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Json<Va
     .bind(org)
     .fetch_all(&mut *tx)
     .await?;
-    let mut projects = sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('id',p.id,'org_id',p.org_id,'name',p.name,'unit_id',p.unit_id,'version',r.version,'executionConfigured',p.backend_project_id IS NOT NULL,'repositoryId',p.backend_project_id) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id WHERE p.org_id=$1 ORDER BY p.name").bind(org).fetch_all(&mut *tx).await?;
+    let mut projects = sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('id',p.id,'org_id',p.org_id,'name',p.name,'unit_id',p.unit_id,'version',r.version,'executionConfigured',p.backend_project_id IS NOT NULL,'repositoryId',p.backend_project_id,'archived',p.archived_at IS NOT NULL) FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id WHERE p.org_id=$1 ORDER BY p.name").bind(org).fetch_all(&mut *tx).await?;
     let (repositories, repositories_unavailable) =
         match studio_core::project_bindings::repositories(org) {
             Ok(repositories) => (repositories, false),
@@ -69,7 +69,7 @@ async fn overview(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Json<Va
     // Authorize only the distinct resource IDs referenced by the latest 100 audit events.
     let audit_sql = format!(
         "WITH recent AS MATERIALIZED (\
-            SELECT a.id,a.action,a.created_at,a.actor_id,a.resource_id,a.org_id \
+            SELECT a.id,a.action,a.created_at,a.actor_id,a.resource_id,a.org_id,a.data \
             FROM audit_events a \
             WHERE a.org_id=$1 AND a.action <> 'identity.login' \
             ORDER BY a.id DESC LIMIT 100\
@@ -82,7 +82,7 @@ async fn overview(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Json<Va
             SELECT id FROM audit_resource_ids,authz_permitted_resources($1,$2,audit_resource_ids.ids,'manage_access') id \
             WHERE cardinality(audit_resource_ids.ids) > 0\
         ) \
-        SELECT jsonb_build_object('id',a.id,'action',a.action,'created_at',a.created_at,'actorId',a.actor_id,'actorName',COALESCE(actor.name,'Former member'),'resourceId',CASE WHEN allowed.id IS NOT NULL THEN r.id END,'targetName',CASE WHEN a.resource_id IS NULL THEN NULL WHEN r.id IS NULL THEN 'Removed resource' WHEN allowed.id IS NOT NULL THEN {RESOURCE_NAME} ELSE 'Restricted resource' END) \
+        SELECT jsonb_build_object('id',a.id,'action',a.action,'created_at',a.created_at,'actorId',a.actor_id,'actorName',COALESCE(actor.name,'Former member'),'resourceId',CASE WHEN allowed.id IS NOT NULL THEN r.id END,'targetName',CASE WHEN a.resource_id IS NULL OR a.action LIKE 'git.credential.%' THEN NULL WHEN r.id IS NULL THEN 'Removed resource' WHEN allowed.id IS NOT NULL THEN {RESOURCE_NAME} ELSE 'Restricted resource' END)||CASE WHEN a.action='agent.operation' THEN jsonb_build_object('operation',a.data->'operation','setting',a.data->'setting','succeeded',a.data->'succeeded') ELSE '{{}}'::jsonb END \
         FROM recent a \
         LEFT JOIN users actor ON actor.id=a.actor_id \
         LEFT JOIN resources r ON r.id=a.resource_id AND r.org_id=a.org_id \
