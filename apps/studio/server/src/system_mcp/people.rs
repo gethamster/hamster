@@ -265,10 +265,6 @@ pub(super) async fn invite(
                 "sent": false,
                 "error": "This address has no account, and this instance cannot email a new one. An admin invites it from Settings > People with a private link.",
             }),
-            Err(error @ (AppError::Database(_) | AppError::Internal(_))) => {
-                tracing::error!(%error, "An invitation among several failed");
-                json!({"email": email, "sent": false, "error": "The invitation could not be sent. Try this address again."})
-            }
             Err(error) => json!({"email": email, "sent": false, "error": error.to_string()}),
         };
         listed.push(entry);
