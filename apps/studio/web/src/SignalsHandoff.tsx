@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { apiSession, canOpenProjectSource, request } from './api';
 import { SettingsRow, SettingsSection } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Button } from './components/ui/button';
+import { Switch } from './components/ui/switch';
 import { useMountEffect } from './hooks/useMountEffect';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
@@ -23,6 +24,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   const [handoff, setHandoff] = useState<Handoff | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const id = useId();
   useMountEffect(() => {
     const abort = new AbortController();
     request<Handoff>(path, { signal: abort.signal })
@@ -56,23 +58,24 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     : handoff.active ? `Running as ${actor}.`
     : handoff.stopped === 'access' ? `Stopped: ${you ? 'you no longer have' : `${handoff.turnedOnBy.name} no longer has`} the access the hand-off needs in this project.`
     : `Stopped: ${you ? 'your' : `${handoff.turnedOnBy.name}’s`} Incident hand-off connection was revoked or has ended.`;
-  // A manager runs it as themselves: turning it on, again once it stopped, or in place of another member.
-  const turnOn = !member ? 'Turn on' : member.active ? (you ? null : 'Run as you') : (member.stopped === 'signals' || member.stopped === 'cursor') ? null : 'Turn on';
+  // Beside the switch: a manager turns a stopped hand-off on again, or runs it in place of another member.
+  const rerun = !member ? null : member.active ? (you ? null : 'Run as you') : (member.stopped === 'signals' || member.stopped === 'cursor') ? null : 'Turn on';
   return <SettingsSection label="Incident hand-off" aria-busy={busy || (!handoff && !error)}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!handoff && !error && <LoadingPulse label="Loading…" />}
     {handoff && <DividedList card>
-      <SettingsRow label="Analyze new incidents" description={<>
+      <SettingsRow label="Analyze new incidents" controlLayout="inline" htmlFor={handoff.canManage ? `${id}-analyze` : undefined} description={<>
         <p className="m-0">When Signals opens an incident, Chief records its analysis on the issue’s thread.</p>
         <p className="m-0">{state}</p>
       </>}
         control={handoff.canManage && <>
-          {turnOn && <Button type="button" size="sm" variant={member ? 'ghost' : 'outline'} disabled={busy}
-            onClick={() => void act('PUT', 'telemetry:handoff-on')}>{turnOn}</Button>}
-          {member && <Button type="button" size="sm" variant="outline" disabled={busy} aria-label="Turn incident hand-off off"
-            onClick={() => void act('DELETE', 'telemetry:handoff-off')}>Turn off</Button>}
+          {rerun && <Button type="button" size="sm" variant="outline" disabled={busy}
+            onClick={() => void act('PUT', 'telemetry:handoff-on')}>{rerun}</Button>}
+          <Switch id={`${id}-analyze`} checked={handoff.on} disabled={busy}
+            onCheckedChange={on => void (on ? act('PUT', 'telemetry:handoff-on') : act('DELETE', 'telemetry:handoff-off'))} />
         </>} />
-      {member && <SettingsRow label="Start work" description={<>
+      {member && <SettingsRow label="Start work" controlLayout="inline" htmlFor={member.canStartWork ? `${id}-start` : undefined} description={<>
+        {member.startWork && !member.canStartWork && 'On. '}
         {member.startWork
           ? (member.repository ? `When Chief recommends work and the issue’s thread has none, a delivery sandbox starts work there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.` : noRepository)
           : member.canStartWork ? 'Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.'
@@ -82,10 +85,8 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
           : ` Only ${member.turnedOnBy.name} can change this setting.`)}
         {!member.startWork && !member.repository && <p className="m-0">{noRepository}</p>}
       </>}
-        control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy || (!member.startWork && !member.repository)} aria-pressed={member.startWork}
-          aria-label={member.startWork ? 'Turn Start work off' : 'Turn Start work on'}
-          onClick={() => void act('PUT', 'telemetry:handoff-start-work', `${path}/start-work`, { on: !member.startWork })}>
-          {member.startWork ? 'Turn off' : 'Turn on'}</Button>} />}
+        control={member.canStartWork && <Switch id={`${id}-start`} checked={member.startWork} disabled={busy || (!member.startWork && !member.repository)}
+          onCheckedChange={on => void act('PUT', 'telemetry:handoff-start-work', `${path}/start-work`, { on })} />} />}
     </DividedList>}
   </SettingsSection>;
 }
