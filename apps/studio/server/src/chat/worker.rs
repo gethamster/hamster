@@ -1901,19 +1901,31 @@ async fn route_message(
                 &message.conversation,
                 &message.thread,
                 &message.user,
+                event_id,
             )
             .await?;
             (ask, None)
         };
-    // A turn queued before Chief asked a question cannot answer it. The five-second
-    // retry also comes through here, before either prompt matching or free-text answers.
-    if let Some(row) = &ask {
+    let mut answered_by = None;
+    let mut others_question = false;
+    if let Some(row) = ask.as_ref().filter(|_| !message.direct) {
+        // A message sent before Chief's question appeared cannot answer it: it is its own turn,
+        // held until this one ends. The five-second retry also comes through here, before
+        // prompt matching and free-text answers.
         let status: String = row.get("state");
-        if (deferred && matches!(status.as_str(), "working" | "posting" | "waiting"))
-            || (status == "waiting" && message.mention && !row.get::<bool, _>("last_speaker"))
-        {
+        let before: Option<bool> = row.get("before_question");
+        if match status.as_str() {
+            "working" | "posting" => deferred,
+            "waiting" => before.unwrap_or(deferred),
+            _ => false,
+        } {
             return Ok(EventOutcome::DeferredBusy);
         }
+        if status != "waiting" {
+            answered_by = row.get::<Option<String>, _>("answered_by");
+        }
+        others_question = !row.get::<bool, _>("last_speaker")
+            && (answered_by.is_some() || (status == "waiting" && row.get("question_open")));
     }
     let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
     // A message that may call the app by name, where nothing else would answer it, gets one
@@ -1957,9 +1969,10 @@ async fn route_message(
         }
     }
     // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
-    // to the app.
+    // to the app. So does an answer to a question another person's turn led to: people who talk
+    // about the question with each other have not answered it.
     let mut judged = false;
-    if !message.direct && !message.mention && (ask.is_none() || !own) {
+    if !message.direct && !message.mention && (ask.is_none() || !own || others_question) {
         if let Some(row) = &ask {
             let starter: String = row.get("starter");
             if message.runs_no_turn()
@@ -1972,6 +1985,16 @@ async fn route_message(
         } else {
             return Ok(EventOutcome::Ignored);
         }
+    }
+    // Sent while the question was open, but another person's answer was recorded first.
+    if let Some(by) = answered_by {
+        tell(
+            install,
+            &message,
+            &format!("{}{by}.", crate::intelligence::presentation::ANSWERED_BY),
+        )
+        .await?;
+        return Ok(EventOutcome::Done);
     }
     let first = (message.mention || message.direct)
         && first_time(&state.pool, install.id, &message.user).await?;
@@ -3414,12 +3437,32 @@ async fn thread_ask(
     conversation: &str,
     thread: &str,
     user: &str,
+    event: &str,
 ) -> AppResult<Option<sqlx::postgres::PgRow>> {
-    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    // `q` is the ask's latest question that anyone in the thread may answer, `sent` when the
+    // message `event` was written. `before_question` is null without an open question.
+    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
+          CASE WHEN q.open THEN sent.at<coalesce(q.shown_at,q.created_at) END AS before_question,coalesce(q.open,false) AS question_open,
+          CASE WHEN sent.at>=coalesce(q.shown_at,q.created_at) AND sent.at<q.replied_at
+            AND q.replied_by IS DISTINCT FROM (SELECT m.actor_id FROM chat_links m WHERE m.install_id=a.install_id AND m.external_user_id=$4 AND m.revoked_at IS NULL LIMIT 1)
+            THEN coalesce((SELECT '<@'||m.external_user_id||'>' FROM chat_links m WHERE m.install_id=a.install_id AND m.actor_id=q.replied_by AND m.revoked_at IS NULL ORDER BY m.created_at DESC LIMIT 1),(SELECT NULLIF(btrim(u.name),'') FROM users u WHERE u.id=q.replied_by),'someone else') END AS answered_by
+        FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id
+        LEFT JOIN chat_events e ON e.install_id=a.install_id AND e.event_id=$5
+        CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(e.envelope->'event'->>'ts','double precision') THEN to_timestamp((e.envelope->'event'->>'ts')::double precision) ELSE coalesce(e.received_at,now()) END AS at) sent
+        LEFT JOIN LATERAL (
+          SELECT n.created_at,n.replied_at,n.replied_by,n.state='pending' AND n.reply_operation_id IS NULL AS open,
+            CASE WHEN pg_input_is_valid(p.detail->>'cardTs','double precision') THEN to_timestamp((p.detail->>'cardTs')::double precision) END AS shown_at
+          FROM intelligence_native_inputs n
+          LEFT JOIN chat_prompts p ON p.install_id=a.install_id AND p.kind='discovery_input' AND p.target_id=n.conversation_id AND p.request_id=n.input_request_id AND p.conversation_id=a.conversation_id AND p.message_ts=a.thread_id
+          WHERE n.conversation_id=a.invocation_id AND n.native_request->>'kind'='question' AND n.native_request->'action'->>'toolName'='ask_question'
+            AND NOT coalesce(n.native_request->'action'->'input' ? 'teammateRouteId',false)
+          ORDER BY (n.state='pending' AND n.reply_operation_id IS NULL) DESC,n.created_at DESC LIMIT 1) q ON true
+        WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install)
         .bind(conversation)
         .bind(thread)
         .bind(user)
+        .bind(event)
         .fetch_optional(pool)
         .await?)
 }
@@ -3839,17 +3882,25 @@ async fn answer_waiting_ask(
             Ok(EventOutcome::Done)
         }
         Err(
-            AppError::NotFound
+            refused @ (AppError::NotFound
             | AppError::Forbidden
             | AppError::Invalid(_)
             | AppError::Conflict(_)
             | AppError::ConflictWithRecovery { .. }
-            | AppError::AnswerSessionEnded,
+            | AppError::AnswerSessionEnded),
         ) => {
             if shown_status {
                 clear_working_status(install, &message.conversation, &message.thread).await;
             }
-            say(install, message, &answer_in_studio(state, Some(invocation))).await?;
+            let note = match refused {
+                AppError::Conflict(note)
+                    if note.starts_with(crate::intelligence::presentation::ANSWERED_BY) =>
+                {
+                    note
+                }
+                _ => answer_in_studio(state, Some(invocation)),
+            };
+            say(install, message, &note).await?;
             Ok(EventOutcome::Done)
         }
         Err(error) => {
@@ -8138,7 +8189,7 @@ pub(in crate::chat) mod tests {
             sqlx::query("UPDATE chat_asks SET thread_id='1000.3',last_event_id='current'").execute(&pool).await?;
             let exact = candidate().await?.unwrap();
             assert!(exact.get::<bool,_>("exact"));
-            let original = super::thread_ask(&pool,install,"D_TEST","1000.3","UMAX").await?.unwrap();
+            let original = super::thread_ask(&pool,install,"D_TEST","1000.3","UMAX","").await?.unwrap();
             for key in ["own","last_speaker","stopped"] {
                 assert_eq!(exact.get::<bool,_>(key),original.get::<bool,_>(key),"{key}");
             }
@@ -8171,7 +8222,7 @@ pub(in crate::chat) mod tests {
             let seen = |user: &'static str| {
                 let pool = pool.clone();
                 async move {
-                    let row = super::thread_ask(&pool, install, "C1", "1.1", user).await?.expect("the thread holds an ask");
+                    let row = super::thread_ask(&pool, install, "C1", "1.1", user, "").await?.expect("the thread holds an ask");
                     anyhow::Ok((row.get::<bool, _>("own"), row.get::<bool, _>("last_speaker"), row.get::<String, _>("starter")))
                 }
             };

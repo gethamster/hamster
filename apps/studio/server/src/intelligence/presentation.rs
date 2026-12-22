@@ -19,7 +19,7 @@ pub(crate) use inputs::reduce_inputs;
 #[cfg(test)]
 pub(crate) use inputs::runtime_limit_smoke;
 pub(crate) use inputs::{
-    RoutedAnswer, channel_reply, channel_requests, channel_requests_from_history,
+    ANSWERED_BY, RoutedAnswer, SENDER_GONE, channel_reply, channel_requests, channel_requests_from_history,
     end_stale_questions, eve_delivery, routed_outcomes, routed_replies, routed_requests,
     stored_channel_requests, stored_routed_requests,
 };

@@ -330,12 +330,13 @@ try {
   assert.equal(await composer2.getAttribute('readonly'), null, 'model_request_too_large leaves draft editable.');
   await page2.close();
 
-  // The same question belongs to a Slack participant. A read-only member has no controls.
+  // Anyone who can message a shared conversation can answer its question. A read-only member
+  // has no controls, and only the person who asked is offered Stop.
   const shared = await browser.newPage();
   shared.on('pageerror', error => errors.push(error.message));
   const prompt = 'Which color should I use?';
   pendingInputs = [{ id: 'color', inputRequestId: 'color', kind: 'question', question: prompt, prompt,
-    options: [{ id: 'green', label: 'Green' }, { id: 'blue', label: 'Blue' }], allowFreeform: true, state: 'pending', canReply: true }];
+    options: [{ id: 'green', label: 'Green' }, { id: 'blue', label: 'Blue' }], allowFreeform: true, state: 'pending', canReply: true, respondentId: 'someone-else' }];
   access = 'reader';
   await shared.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
   await shared.getByText(/You can read this conversation because/).waitFor();
@@ -346,7 +347,14 @@ try {
   access = 'participant';
   await shared.reload();
   await green.waitFor();
+  assert.equal(await stop.count(), 0);
+  pendingInputs = pendingInputs.map(input => ({ ...input, respondentId: 'edwin' }));
+  await shared.reload();
+  await green.waitFor();
   assert.equal(await stop.count(), 1);
+  pendingInputs = pendingInputs.map(input => ({ ...input, respondentId: 'someone-else' }));
+  await shared.reload();
+  await green.waitFor();
   const prior = submittedInputs.length;
   await green.click();
   await waitFor(() => submittedInputs.length === prior + 1);

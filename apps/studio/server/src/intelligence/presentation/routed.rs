@@ -174,8 +174,28 @@ pub(super) async fn flush_held(
             continue;
         }
         let replier: Uuid = row.get("replied_by");
+        let ordinary = super::super::runtime_limits::ordinary_question(
+            conversation,
+            &row.get("native_request"),
+        );
+        let mut held = conversation.clone();
+        held.reader = false;
+        held.steers = false;
         let mut context = if replier == creator {
             browser_context(state, replier, conversation.org, Some(conversation.id)).await?
+        } else if ordinary && conversation.thread.is_none() {
+            // Another member of the shared conversation answered Chief's own question.
+            held.reader = true;
+            held.steers = conversations::readers::steers(
+                state,
+                replier,
+                conversation.org,
+                conversation.id,
+                conversation.project,
+            )
+            .await?
+            .is_ok();
+            input_context(state, replier, conversation, true).await?
         } else {
             private_respondent_context(state, replier, conversation).await?
         };
@@ -187,7 +207,7 @@ pub(super) async fn flush_held(
         )?;
         let operation: String = row.get("reply_operation_id");
         if let Err(error) =
-            dispatch_reply(state, &context, conversation, &row, &operation, &response).await
+            dispatch_reply(state, &context, &held, &row, &operation, &response).await
         {
             tracing::warn!(input = %row.get::<Uuid, _>("id"), %error, "held teammate answer not sent");
         }

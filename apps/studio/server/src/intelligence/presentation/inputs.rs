@@ -89,11 +89,17 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
             routed::private_respondent_context(state,respondent,conversation).await?
         } else {
             let participant=conversation.thread.is_none() && respondent!=conversation.creator && super::runtime_limits::ordinary_question(conversation,&request);
-            if participant && !(context.actor_id==respondent && conversation.steers)
-                && conversations::readers::steers(state,respondent,conversation.org,id,conversation.project).await?.is_err() {
-                return Err(AppError::Forbidden);
+            if participant && !(context.actor_id==respondent && conversation.steers) {
+                match conversations::readers::steers(state,respondent,conversation.org,id,conversation.project).await? {
+                    Ok(())=>{}
+                    Err(conversations::readers::Refusal::ChannelUnverified)=>return Err(AppError::Unavailable("Slack channel members are unavailable.".into())),
+                    Err(_)=>return Err(AppError::QuestionResponderUnavailable),
+                }
             }
-            input_context(state,respondent,conversation,participant).await?
+            match input_context(state,respondent,conversation,participant).await {
+                Err(AppError::Forbidden|AppError::NotFound) if participant=>return Err(AppError::QuestionResponderUnavailable),
+                context=>context?,
+            }
         };
         scoped.conversation_id=Some(id);
         if routed.is_some() {scoped.audience=vec![respondent];}
@@ -204,7 +210,7 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
                      AND p.thread_id=r.thread_id AND p.external_user_id=e.envelope->'event'->>'user'
                    JOIN chat_links l ON l.install_id=i.id AND l.external_user_id=p.external_user_id AND l.actor_id=p.member_id
                    JOIN chat_asks a ON a.install_id=i.id AND a.conversation_id=r.conversation_id AND a.thread_id=r.thread_id
-                     AND a.invocation_id=c.id AND a.link_id=l.id AND a.last_event_id=e.event_id
+                     AND a.invocation_id=c.id AND a.link_id=l.id
                    WHERE r.agent_conversation_id=c.id AND p.member_id=o.actor_id AND l.revoked_at IS NULL
                      AND e.envelope->'event'->>'channel'=r.conversation_id
                      AND coalesce(e.envelope->'event'->>'thread_ts',e.envelope->'event'->>'ts')=r.thread_id
@@ -343,7 +349,6 @@ pub(super) async fn native_inputs(
         let request: Value = row.get("native_request");
         if conversation.reader {
             if !conversation.steers
-                || actor != row.get::<Uuid, _>("respondent_id")
                 || !super::runtime_limits::ordinary_question(conversation, &request)
             {
                 continue;
@@ -507,18 +512,22 @@ async fn input_reason_in_connection(
     if audience.is_empty() || audience.len() > 500 {
         return Ok(Some("The audience changed."));
     }
-    let participant = conversation.steers
-        && context.actor_id == row.get::<Uuid, _>("respondent_id")
-        && super::runtime_limits::ordinary_question(conversation, &row.get("native_request"));
+    // Anyone who may send a message here may answer Chief's question. Approvals, budget
+    // prompts and private teammate questions stay with the person they name.
+    let respondent: Uuid = row.get("respondent_id");
+    let ordinary =
+        super::runtime_limits::ordinary_question(conversation, &row.get("native_request"));
     if conversation.reader
-        && !participant
+        && !(conversation.steers && ordinary)
         && !crate::intelligence::outreach::names_route(&row.get("native_request"))
     {
         return Ok(Some("You cannot reply to this question."));
     }
-    if participant && audience != context.audience {
-        return Ok(Some("The audience changed."));
-    }
+    // The answerer or the turn's sender takes part through the Slack thread: they have project
+    // access, not a grant on the starter's conversation.
+    let shared = ordinary
+        && conversation.thread.is_none()
+        && (conversation.reader || respondent != conversation.creator);
     // A live private teammate route stands in for its respondent's access to the conversation.
     // Rows that name no route skip the lookup.
     let private =
@@ -549,10 +558,29 @@ async fn input_reason_in_connection(
     {
         return Ok(Some("The session or authority changed."));
     }
+    // Both people need the project today, the conversation's starter included: owning the
+    // conversation does not show it.
+    if shared {
+        let project = conversation.project.ok_or(AppError::Forbidden)?;
+        for (actor, refusal) in [
+            (context.actor_id, "You cannot reply to this question."),
+            (respondent, SENDER_GONE),
+        ] {
+            match state
+                .authz
+                .check_in_tx(conn, actor, context.organization_id, project, "read")
+                .await
+            {
+                Ok(()) => {}
+                Err(AppError::Forbidden | AppError::NotFound) => return Ok(Some(refusal)),
+                Err(e) => return Err(e),
+            }
+        }
+    }
     for actor in audience.iter().filter(|_| !private) {
         // The channel audience has project access, not individual grants on the
         // starter's conversation. Recheck that access in the reply transaction.
-        let resource = if participant && *actor != conversation.creator {
+        let resource = if shared && *actor != conversation.creator {
             conversation.project.ok_or(AppError::Forbidden)?
         } else {
             target
@@ -569,21 +597,21 @@ async fn input_reason_in_connection(
             Err(e) => return Err(e),
         }
     }
-    // Recheck the original link and the followed ask alongside the target version,
-    // including in the dispatch transaction. A new link cannot revive an old answer.
-    let version: Option<i64> = sqlx::query_scalar(
-        "SELECT version FROM resources WHERE org_id=$1 AND id=$2 AND (NOT $3 OR EXISTS(
-            SELECT 1 FROM chat_ask_origins r
-            JOIN chat_installs i ON i.id=r.install_id AND i.org_id=$1 AND i.revoked_at IS NULL
-            JOIN chat_asks a ON a.install_id=i.id AND a.conversation_id=r.conversation_id AND a.thread_id=r.thread_id
-            JOIN chat_links l ON l.install_id=i.id AND l.id=a.link_id AND l.actor_id=$4 AND l.revoked_at IS NULL
-            JOIN agent_connections g ON g.id=l.connection_id AND g.org_id=$1 AND g.actor_id=$4
-            WHERE r.agent_conversation_id=$2 AND a.invocation_id=$2 AND r.continued_elsewhere_at IS NULL
-              AND g.revoked_at IS NULL AND g.expires_at>now()))")
-        .bind(context.organization_id).bind(target).bind(participant).bind(context.actor_id)
-        .fetch_optional(&mut *conn).await?;
+    let version: Option<i64> =
+        sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2")
+            .bind(context.organization_id)
+            .bind(target)
+            .fetch_optional(&mut *conn)
+            .await?;
     if version != Some(row.get("target_version")) {
         return Ok(Some("The target changed."));
+    }
+    if shared
+        && sender_connection(conn, context.organization_id, conversation.id, respondent)
+            .await?
+            .is_none()
+    {
+        return Ok(Some(SENDER_GONE));
     }
     let scoped = ExecutionContext {
         audience,
@@ -601,35 +629,82 @@ async fn input_reason_in_connection(
     if !valid {
         return Ok(Some("A source changed or is no longer accessible."));
     }
-    if row.get::<Uuid, _>("respondent_id") != context.actor_id {
+    if respondent != context.actor_id && !ordinary {
         return Ok(Some("This question is assigned to another person."));
     }
-    for resource in [conversation.id, target]
-        .into_iter()
-        .filter(|_| !private && !participant)
-    {
-        match state
-            .authz
-            .check_in_tx(
-                conn,
-                context.actor_id,
-                context.organization_id,
-                resource,
-                "comment",
-            )
-            .await
-        {
-            Ok(()) => {}
-            Err(AppError::Forbidden | AppError::NotFound) => {
-                return Ok(Some("You cannot reply to this question."));
+    // The answerer may send here, and so may the person whose turn the answer continues.
+    for (actor, refusal) in [
+        (context.actor_id, "You cannot reply to this question."),
+        (respondent, SENDER_GONE),
+    ] {
+        if private || (shared && actor != conversation.creator) {
+            continue;
+        }
+        for resource in [conversation.id, target] {
+            match state
+                .authz
+                .check_in_tx(conn, actor, context.organization_id, resource, "comment")
+                .await
+            {
+                Ok(()) => {}
+                Err(AppError::Forbidden | AppError::NotFound) => return Ok(Some(refusal)),
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
         }
     }
     if row.get::<String, _>("state") != "pending" {
         return Ok(Some("This question has already been answered."));
     }
     Ok(None)
+}
+
+/// Why nobody can answer a question whose turn can no longer continue as its sender.
+pub(crate) const SENDER_GONE: &str = "The person who asked no longer has access here, so an answer cannot continue their work. Send a new message to ask again.";
+
+/// How a late answer's refusal starts; the name of the person who answered follows.
+pub(crate) const ANSWERED_BY: &str = "This was already answered by ";
+
+/// The refusal of `actor`'s answer to a question that already has one.
+async fn already_answered(pool: &sqlx::PgPool, input: Uuid, actor: Uuid) -> AppResult<AppError> {
+    let (by, name): (Option<Uuid>, Option<String>) = sqlx::query_as(
+        "SELECT i.replied_by,NULLIF(btrim(u.name),'') FROM intelligence_native_inputs i LEFT JOIN users u ON u.id=i.replied_by WHERE i.id=$1",
+    )
+    .bind(input)
+    .fetch_one(pool)
+    .await?;
+    Ok(AppError::Conflict(if by == Some(actor) {
+        "You already answered this.".into()
+    } else {
+        format!(
+            "{ANSWERED_BY}{}.",
+            name.as_deref().unwrap_or("someone else")
+        )
+    }))
+}
+
+/// The live Slack connection of `sender`, who sent a turn in the shared conversation, while its
+/// thread still follows that conversation. Another person's answer continues the turn with this
+/// connection, never with their own.
+async fn sender_connection(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    conversation: Uuid,
+    sender: Uuid,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT g.id FROM chat_ask_origins r
+         JOIN chat_installs i ON i.id=r.install_id AND i.org_id=$1 AND i.revoked_at IS NULL
+         JOIN chat_asks a ON a.install_id=i.id AND a.conversation_id=r.conversation_id AND a.thread_id=r.thread_id AND a.invocation_id=$2
+         JOIN chat_links l ON l.install_id=i.id AND l.actor_id=$3 AND l.revoked_at IS NULL
+         JOIN agent_connections g ON g.id=l.connection_id AND g.org_id=$1 AND g.actor_id=$3 AND g.revoked_at IS NULL AND g.expires_at>now()
+         WHERE r.agent_conversation_id=$2 AND r.continued_elsewhere_at IS NULL
+         ORDER BY l.created_at DESC LIMIT 1",
+    )
+    .bind(org)
+    .bind(conversation)
+    .bind(sender)
+    .fetch_optional(conn)
+    .await?)
 }
 
 fn response_schema(request: &Value) -> Value {
@@ -792,7 +867,13 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     let context = input_context(state, actor, &conversation, conversation.steers).await?;
     let readable = conversations::load(state, actor, id, "read").await?;
     capture_native_inputs(state, &context, &readable).await?;
-    reply_in(state, &context, &conversation, input).await
+    let request = input.input_request_id.clone();
+    let receipt = reply_in(state, &context, &conversation, input).await?;
+    // The question's Slack card shows the answer and who gave it, as after a click there.
+    if let Err(error) = crate::chat::prompts::answered_outside_slack(state, id, &request).await {
+        tracing::warn!(conversation=%id, %error, "Slack question card not updated");
+    }
+    Ok(receipt)
 }
 
 /// Reply to one captured native input as `context`'s actor, under today's authority.
@@ -810,6 +891,32 @@ async fn reply_in(
         &input.input_request_id,
         &input.value,
     )?;
+    // The turn goes on as its sender, who must still take part in the Slack thread. The answerer
+    // was checked when the conversation was loaded.
+    let sender: Uuid = row.get("respondent_id");
+    if sender != actor
+        && sender != conversation.creator
+        && conversation.thread.is_none()
+        && super::runtime_limits::ordinary_question(conversation, &row.get("native_request"))
+    {
+        match conversations::readers::steers(
+            state,
+            sender,
+            conversation.org,
+            id,
+            conversation.project,
+        )
+        .await?
+        {
+            Ok(()) => {}
+            Err(conversations::readers::Refusal::ChannelUnverified) => {
+                return Err(AppError::Unavailable(
+                    "Slack channel members are unavailable.".into(),
+                ));
+            }
+            Err(_) => return Err(AppError::Conflict(SENDER_GONE.into())),
+        }
+    }
     // Replay may return the receipt, but it must still satisfy today's authority.
     let reason = input_reason(state, context, conversation, &row).await?;
     if reason.is_some_and(|reason| reason != "This question has already been answered.") {
@@ -820,9 +927,7 @@ async fn reply_in(
             || row.get::<Option<Value>, _>("reply_value") != Some(input.value.clone())
             || row.get::<Option<Uuid>, _>("replied_by") != Some(actor)
         {
-            return Err(AppError::Conflict(
-                "This native request already has a different reply.".into(),
-            ));
+            return Err(already_answered(&state.pool, row.get("id"), actor).await?);
         }
     } else if row.get::<String, _>("state") != "pending" {
         return Err(AppError::Conflict(
@@ -884,16 +989,16 @@ async fn reply_in(
         return result;
     }
     // A concurrent response may have won the freeze while this caller acquired its lease.
-    // Never report a different losing answer as held or dispatch it to the runtime.
-    let committed: Option<String> =
-        sqlx::query_scalar("SELECT reply_operation_id FROM intelligence_native_inputs WHERE id=$1")
-            .bind(input_id)
-            .fetch_one(&state.pool)
-            .await?;
-    if committed.as_deref() != Some(input.operation_id.as_str()) {
-        let result = Err(AppError::Conflict(
-            "This native request already has a different reply.".into(),
-        ));
+    // Never report a different losing answer as held or dispatch it to the runtime. Two people
+    // who pick the same answer share its operation id, so the person must match as well.
+    let committed: (Option<String>, Option<Uuid>) = sqlx::query_as(
+        "SELECT reply_operation_id,replied_by FROM intelligence_native_inputs WHERE id=$1",
+    )
+    .bind(input_id)
+    .fetch_one(&state.pool)
+    .await?;
+    if committed != (Some(input.operation_id.clone()), Some(actor)) {
+        let result = Err(already_answered(&state.pool, input_id, actor).await?);
         operations::finish(
             state,
             conversation.org,
@@ -1138,19 +1243,36 @@ async fn dispatch_reply_with(
     )
     .await
     .map_err(DispatchFailure::pre)?;
+    // The answer continues the turn as the person who sent it, whoever gave the answer.
+    let sender =
+        if super::runtime_limits::ordinary_question(conversation, &current.get("native_request")) {
+            current.get("respondent_id")
+        } else {
+            context.actor_id
+        };
     let execution_actor = continuation
         .as_ref()
-        .map_or(context.actor_id, |identity| identity.actor_id);
+        .map_or(sender, |identity| identity.actor_id);
     let batch = routed::held_batch(state, &mut tx, row, response)
         .await
         .map_err(DispatchFailure::pre)?;
     // In a batch with a private teammate route, every answer resumes the asker's session with
     // the asker's own connection, never the grant of whoever caused this send.
-    let external_grant = continuation
+    let external_grant = match continuation
         .as_ref()
         .and_then(|identity| identity.asker_external_grant)
         .or(batch.asker_grant)
-        .unwrap_or_else(|| state.authz.external_grant_id());
+    {
+        Some(grant) => grant,
+        None if sender == context.actor_id => state.authz.external_grant_id(),
+        None if conversation.thread.is_some() => None,
+        None => Some(
+            sender_connection(&mut tx, conversation.org, conversation.id, sender)
+                .await
+                .map_err(DispatchFailure::pre)?
+                .ok_or_else(|| DispatchFailure::pre(AppError::Conflict(SENDER_GONE.into())))?,
+        ),
+    };
     let (responses, sent) = (batch.responses, batch.ids);
     // Persisted question reads deliberately omit the runtime route. Resolve it only
     // for an actual dispatch, after completed receipts have already returned.
@@ -1181,9 +1303,7 @@ async fn dispatch_reply_with(
             // The asker's conversation continues: an ordinary message opens a new session seeded
             // with the transcript. A teammate cannot send into the asker's private session, so
             // they keep the refusal as it is.
-            AppError::AgentSessionEnded if execution_actor == context.actor_id => {
-                AppError::AnswerSessionEnded
-            }
+            AppError::AgentSessionEnded if continuation.is_none() => AppError::AnswerSessionEnded,
             error => error,
         })
     })?;

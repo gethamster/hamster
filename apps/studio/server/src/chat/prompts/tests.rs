@@ -5951,7 +5951,6 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             &set_click,
             "ev-conflict",
             conversation_id,
-            bob.actor_id,
             &open_rows,
             None,
         )
@@ -6038,7 +6037,6 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             &set_click,
             "ev-conflict-2",
             conversation_id,
-            bob.actor_id,
             &open_rows2,
             None,
         )
