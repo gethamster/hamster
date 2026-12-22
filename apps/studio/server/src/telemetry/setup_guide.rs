@@ -412,6 +412,23 @@ pub(crate) fn full_answer_if_short(guide: &Value) -> Option<String> {
     (guide["answer"].as_str()? != full).then_some(full)
 }
 
+/// Takes the thread offer, always the last step, out of a full guide.
+pub(crate) fn drop_thread_offer(guide: &mut Value) {
+    if guide["offerThread"] != true {
+        return;
+    }
+    let mut steps: Vec<String> =
+        serde_json::from_value(guide["steps"].clone()).unwrap_or_default();
+    steps.pop();
+    guide["answer"] = json!(numbered(
+        guide["summary"].as_str().unwrap_or_default(),
+        &steps
+    ));
+    guide["steps"] = json!(steps);
+    guide["offerThread"] = json!(false);
+    guide["threadBrief"] = Value::Null;
+}
+
 /// The summary, three numbered steps, then the thread offer when there is one.
 fn numbered(summary: &str, steps: &[String]) -> String {
     let mut answer = summary.to_owned();
@@ -1085,12 +1102,12 @@ mod postgres_tests {
         )
         .await?;
         assert!(guessed["setUp"].is_null());
-        assert!(
-            guessed["answer"]
-                .as_str()
-                .unwrap_or_default()
-                .starts_with(chief["answer"].as_str().unwrap_or("no answer"))
-        );
+        // The same guide, but it offers no work for a project nobody named.
+        let mut named = chief.clone();
+        drop_thread_offer(&mut named);
+        let answer = guessed["answer"].as_str().unwrap_or_default();
+        assert!(answer.starts_with(named["answer"].as_str().unwrap_or("no answer")));
+        assert!(!answer.contains("Want me to"), "{answer}");
         Ok(chief)
     }
 

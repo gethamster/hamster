@@ -1828,6 +1828,37 @@ pub fn chief_reply_card_blocks(
     }
 }
 
+/// The first sentence of `text`, or all of it. A stop ends a sentence only before a space and
+/// outside a Markdown link, so an address or a link's title is never cut.
+fn first_sentence(text: &str) -> &str {
+    // Open brackets, then whether an address `(…)` or a Slack link `<https://…|title>` is open.
+    let (mut label, mut address, mut angle) = (0usize, false, false);
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|(_, c)| *c);
+        match c {
+            '[' => label += 1,
+            ']' => {
+                label = label.saturating_sub(1);
+                address = label == 0 && next == Some('(');
+            }
+            ')' => address = false,
+            '<' => angle = text[at..].starts_with("<http"),
+            '>' => angle = false,
+            '.' | '!' | '?'
+                if label == 0
+                    && !address
+                    && !angle
+                    && next.is_none_or(char::is_whitespace) =>
+            {
+                return text[..=at].trim();
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 /// Compacts Chief's prose lead-in when a native Slack Block Kit card renders directly below it,
 /// avoiding double-verbosity where Chief repeats every card field (`Title:`, `Standing:`, `Why:`,
 /// `Path:`, or bulleted item dumps) verbatim above the card.
@@ -1889,14 +1920,14 @@ pub(crate) fn compact_lead_for_card(text: &str, card: &Value) -> String {
     if let Some(lead) = first_line {
         // Keep up to the first sentence when the first paragraph is itself long.
         let candidate = if lead.chars().count() > 220 {
-            lead.split_inclusive(['.', '!', '?'])
-                .next()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or(lead)
+            first_sentence(lead)
         } else {
             lead
         };
+        // A cut link opens nothing, so a lead with one stays whole.
+        if candidate.contains("://") {
+            return candidate.to_owned();
+        }
         return plain_text_cut(candidate, 240);
     }
 
@@ -2508,6 +2539,20 @@ mod tests {
             compact_lead_for_card(wall, &card),
             "Here is the proposed decision from Max on ranked search:"
         );
+
+        // The Foundry reply that ended at "https://foundry.".
+        let link = "[Send the Platform dashboard's errors, traces and logs to Hamster. All of them](https://foundry.tryhamster.com/projects/00000000-0000-0000-0000-000000000001/threads/00000000-0000-0000-0000-000000000002)";
+        let saved = format!("Saved to **Platform** — thread: {link}. It has not started.\n\n- one\n- two");
+        assert_eq!(
+            compact_lead_for_card(&saved, &card),
+            format!("Saved to **Platform** — thread: {link}.")
+        );
+        for whole in [
+            "Saved as [Fix [auth] login. Retry](https://a.example/t).",
+            "Saved as <https://a.example/t|Fix login. Retry>.",
+        ] {
+            assert_eq!(first_sentence(&format!("{whole} Next. Then more.")), whole);
+        }
     }
 
     #[test]

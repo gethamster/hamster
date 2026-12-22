@@ -1052,15 +1052,18 @@ fn telemetry_setup(turn: &[Value]) -> Option<Value> {
         .filter(|result| result["isError"] != true)
         .map(|result| &result["output"])
         .filter(|output| output["topic"] == "telemetry")
-        .filter_map(|output| {
-            let project = Uuid::parse_str(output["setUp"]["projectId"].as_str()?).ok()?;
-            let mut setup = json!({ "projectId": project });
-            if let Some(guide) = crate::telemetry::full_answer_if_short(output) {
-                setup["guide"] = json!(guide);
-            }
-            Some(setup)
-        })
+        .filter_map(offered_setup)
         .next_back()
+}
+
+/// The setup card one telemetry guide offers, if any.
+pub(crate) fn offered_setup(guide: &Value) -> Option<Value> {
+    let project = Uuid::parse_str(guide["setUp"]["projectId"].as_str()?).ok()?;
+    let mut setup = json!({ "projectId": project });
+    if let Some(full) = crate::telemetry::full_answer_if_short(guide) {
+        setup["guide"] = json!(full);
+    }
+    Some(setup)
 }
 
 /// The latest inline card a completed turn's tool calls produced, mirroring the web app's
