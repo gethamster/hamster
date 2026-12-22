@@ -36,6 +36,7 @@ enum AgentClient {
     Cursor,
     Antigravity,
     Capy,
+    Omp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ const AVAILABLE_TOPICS: &[&str] = &[
     "cursor",
     "antigravity",
     "capy",
+    "omp",
     "invite",
     "members",
     "access",
@@ -87,6 +89,7 @@ fn parse_topic(raw: Option<&str>) -> (Topic, Option<String>) {
         "cursor" => Topic::AgentKit(Some(AgentClient::Cursor)),
         "antigravity" | "agy" => Topic::AgentKit(Some(AgentClient::Antigravity)),
         "capy" => Topic::AgentKit(Some(AgentClient::Capy)),
+        "omp" => Topic::AgentKit(Some(AgentClient::Omp)),
         "invite" | "invites" | "invitations" | "invitation" | "members" | "people" | "access"
         | "roles" | "permissions" => Topic::Invite,
         "models" | "model" | "inference" | "providers" | "provider" | "llm" => Topic::Models,
@@ -279,10 +282,10 @@ fn overview(origin: &str, project_id: Option<Uuid>, perms: MemberPermissions) ->
         }),
         json!({
             "topic": "agent_kit",
-            "title": "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity)",
+            "title": "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity, Capy, OMP)",
             "studioUrl": links::settings(origin, Some(SettingsPage::PersonalAgents)),
             "connectGuideUrl": format!("{origin}/connect.md"),
-            "summary": "Connect Claude Code, Codex, Cursor, or Antigravity over MCP and install the Hamster agent kit.",
+            "summary": "Connect Claude Code, Codex, Cursor, Antigravity, Capy, or OMP over MCP and install the Hamster agent kit.",
             "requiresOrgAdmin": false,
             "memberCanConfigure": true,
         }),
@@ -388,6 +391,7 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
     let claude_cmd = agent_connect::claude_code_command(&server, &mcp_url);
     let codex_cmd = agent_connect::codex_command(&server, &mcp_url);
     let config_entry = agent_connect::antigravity_config_entry(&server, &mcp_url);
+    let omp_entry = agent_connect::omp_config_entry(&server, &mcp_url);
 
     let (title, client_key, primary_step) = match client {
         Some(AgentClient::ClaudeCode) => (
@@ -426,11 +430,18 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
                 studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY
             ),
         ),
+        Some(AgentClient::Omp) => (
+            "Connect OMP",
+            Some("omp"),
+            format!(
+                "Add the MCP server `{server}` (`{mcp_url}`) to `mcpServers` in `mcp.json` in your OMP agent folder (`~/.omp/agent`, or `$PI_CODING_AGENT_DIR` when set): `{omp_entry}`, or follow the {connect_guide_link}. Then start a new OMP session and run `/mcp reauth {server}` to sign in."
+            ),
+        ),
         None => (
-            "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity, Capy)",
+            "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity, Capy, OMP)",
             None,
             format!(
-                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers`; Capy then adds the Hamster OSS plugin from {}.",
+                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers`; for OMP add `{omp_entry}`; Capy then adds the Hamster OSS plugin from {}.",
                 studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY
             ),
         ),
@@ -747,6 +758,7 @@ mod tests {
                 "antigravity",
                 "https://noodler.tryhamster.dev/#settings/agents",
             ),
+            ("omp", "https://noodler.tryhamster.dev/#settings/agents"),
             ("invite", "https://noodler.tryhamster.dev/#settings/people"),
             ("members", "https://noodler.tryhamster.dev/#settings/people"),
             ("access", "https://noodler.tryhamster.dev/#settings/people"),
@@ -804,6 +816,21 @@ mod tests {
         assert_eq!(unknown["requestedTopic"], "billing");
         assert!(unknown["note"].as_str().unwrap().contains("overview"));
         assert_no_secrets(&unknown);
+    }
+
+    #[test]
+    fn the_omp_server_entry_names_its_transport() {
+        for topic in ["omp", "agent_kit"] {
+            let result =
+                build_help(ORIGIN, None, Some(topic), MemberPermissions::default()).unwrap();
+            let step = result["steps"][1].as_str().unwrap();
+            assert!(
+                step.contains(
+                    r#"{"hamster-noodler":{"type":"http","url":"https://noodler.tryhamster.dev/mcp"}}"#
+                ),
+                "{topic}: {step}"
+            );
+        }
     }
 
     #[test]

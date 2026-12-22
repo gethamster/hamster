@@ -63,8 +63,8 @@ yourself at the start and the close-out check before you end.
 
 The agent kit installs this skill and its hooks once per machine, for every repository
 of the developer's Hamster projects: as the `hamster-oss` plugin in Claude Code, and as
-a user skill plus user hooks in Codex, Cursor and Antigravity, and as the Hamster OSS plugin
-in Capy. Its files live in `~/.hamster-oss/agent-kit/`. When the instance offers
+a user skill plus user hooks in Codex, Cursor and Antigravity, as the Hamster OSS plugin
+in Capy, and as a user skill plus an extension in OMP. Its files live in `~/.hamster-oss/agent-kit/`. When the instance offers
 `read agent-kit`, follow the steps it returns; its install always names the instance
 (`--url <instance MCP address>`). The hooks script it installs also answers
 `hooks.py doctor --client <client> --url <instance MCP address>`, which reports what is

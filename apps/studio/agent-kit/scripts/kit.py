@@ -20,6 +20,9 @@ Run from a built kit (`build_kit.py`), unpacked at `~/.hamster-oss/agent-kit/<ve
   (plugin.json, native TypeScript hooks.ts, and skills/hamster-oss), the same files as its
   public repository, for Capy's plugin_save. Neither names an instance: the person adds the
   instance's MCP server in Capy, and the hooks run the kit installed here.
+- `install --client omp` copies the skill to `~/.omp/agent/skills/hamster-oss` and the kit's
+  extension to `~/.omp/agent/extensions/hamster-oss.ts` (under `PI_CODING_AGENT_DIR` when
+  set, as OMP does for a named profile). It touches no other OMP file.
 - Saving repositories configures the Git credential helper only for instances with
   built-in repositories. An update also reconciles the cached list.
 - `uninstall` reverses that for the client; when no client keeps the kit, it also revokes
@@ -99,7 +102,7 @@ def _prune(base, keep):
 
 
 # The clients the kit ships, by their `--client` name, in kit.json's order.
-CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy")
+CLIENTS = ("claude", "codex", "cursor", "antigravity", "capy", "omp")
 
 
 def supported():
@@ -308,6 +311,33 @@ def _capy_uninstall(home):
     return {"plugin": "removed", "path": str(plugin)}
 
 
+def _omp_paths(home):
+    """(skill folder, extension file) in OMP's agent folder."""
+    agent = hooks.omp_home(home)
+    return agent / "skills" / PLUGIN, agent / "extensions" / f"{PLUGIN}.ts"
+
+
+def _omp_install(active, home):
+    skill, extension = _omp_paths(home)
+    _omp_uninstall(home)
+    skill.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(active / "skills" / PLUGIN, skill)
+    extension.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(active / "omp" / "hooks.ts", extension)
+    return {"skill": str(skill), "hooks": str(extension),
+            "next": "Ask the person to start a new OMP session, so the skill and hooks load."}
+
+
+def _omp_uninstall(home):
+    skill, extension = _omp_paths(home)
+    if skill.is_symlink():
+        skill.unlink()
+    elif skill.is_dir():
+        shutil.rmtree(skill)
+    extension.unlink(missing_ok=True)
+    return {"skill": "removed", "hooks": str(extension)}
+
+
 def _claude_install(active):
     listed = _run("claude", "plugin", "marketplace", "list", max_output=None)
     steps = []
@@ -370,6 +400,8 @@ def install(client, home, now, cwd=None, url=None):
         result = _file_install(client, active, home)
     elif client == "capy":
         result = _capy_install(active, home)
+    elif client == "omp":
+        result = _omp_install(active, home)
     else:
         result = _codex_install(active, home)
     if result.get("ok", True):
@@ -394,6 +426,8 @@ def uninstall(client, home, now, cwd=None, url=None):
         result = _file_uninstall(client, home)
     elif client == "capy":
         result = _capy_uninstall(home)
+    elif client == "omp":
+        result = _omp_uninstall(home)
     else:
         skill = _codex_skill(home)
         if skill.is_dir():
@@ -447,6 +481,9 @@ def _client_check(client, home):
             "skill": (plugin / "skills" / PLUGIN / "SKILL.md").is_file(),
             "hooks": has_hooks,
         }
+    if client == "omp":
+        skill, extension = _omp_paths(home)
+        return {"skill": (skill / "SKILL.md").is_file(), "hooks": extension.is_file()}
     config = hooks._load_json(_codex_home(home) / "hooks.json")
     commands = [h.get("command", "") for groups in (config.get("hooks") or {}).values()
                 for g in groups or [] for h in g.get("hooks") or []]
@@ -463,6 +500,8 @@ def _location(client, home):
         return f"{skill} and {path}"
     if client == "capy":
         return str(_capy_plugin(home))
+    if client == "omp":
+        return " and ".join(map(str, _omp_paths(home)))
     return f"{_codex_skill(home)} and {_codex_home(home) / 'hooks.json'}"
 
 
