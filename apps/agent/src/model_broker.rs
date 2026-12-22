@@ -928,7 +928,7 @@ enum Transport {
 }
 
 /// The one list of Adam's provider names the hosted transport sends; `None` for any other.
-fn transport(provider: &str) -> Option<Transport> {
+fn hosted_transport(provider: &str) -> Option<Transport> {
     match provider {
         "openrouter.chat" | "tuara.chat" | "openai.chat" => Some(Transport::ChatCompletions),
         "openai.responses" | "openai-compatible.responses" => Some(Transport::Responses),
@@ -941,7 +941,7 @@ fn transport(provider: &str) -> Option<Transport> {
 /// The broker route a hosted call of `provider` is sent on, as [`reserve_and_send_with`]
 /// builds its base URL.
 fn hosted_route(provider: &str, model_id: &str) -> Option<String> {
-    Some(match transport(provider)? {
+    Some(match hosted_transport(provider)? {
         Transport::ChatCompletions => format!(
             "/{}/v1/chat/completions",
             provider.trim_end_matches(".chat")
@@ -970,7 +970,7 @@ const CODING_NOT_SENDABLE: &str = "Hamster cannot run the built-in coding sessio
 /// Refuses, before a permit is reserved, a call the hosted transport cannot send.
 fn sendable(model: &SharedModel, request: &ModelRequest) -> ModelResult<()> {
     let (provider, model_id) = (model.provider(), model.model_id());
-    if transport(provider).is_none() || !request.headers.is_empty() {
+    if hosted_transport(provider).is_none() || !request.headers.is_empty() {
         tracing::warn!(provider, "hosted model call has no supported transport");
         return Err(budgets::error(NO_TRANSPORT));
     }
@@ -1132,7 +1132,7 @@ async fn reserve_and_send_with(
     request.abort = Some(abort.clone());
     let auth = ModelAuth::Source(Arc::new(PermitSource(receipt.call_permit)));
     let traceparent = observation.traceparent();
-    let remote: SharedModel = match transport(model.provider()) {
+    let remote: SharedModel = match hosted_transport(model.provider()) {
         Some(Transport::ChatCompletions) => {
             let provider = model.provider().trim_end_matches(".chat");
             let mut remote = OpenAiChatModel::new(model.model_id(), auth)
