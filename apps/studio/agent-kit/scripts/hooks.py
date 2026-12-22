@@ -1960,7 +1960,9 @@ CLIENT_LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file",
               "edit_file", "write_to_file", "replace_file_content",
               "multi_replace_file_content", "edit", "write"}
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+?)\s*$", re.MULTILINE)
+# `Edit File` is OMP's `sloppy` form; an internal address such as `local://` is no file.
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete|Edit) File: (?!\w+://)(.+?)\s*$",
+                        re.MULTILINE)
 
 
 def edit_call(payload):

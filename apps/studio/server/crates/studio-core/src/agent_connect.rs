@@ -99,7 +99,7 @@ pub fn client_from_name(name: &str) -> Option<&'static str> {
         Some("claude-code")
     } else if has("capy") {
         Some("capy")
-    } else if has("omp") {
+    } else if has("omp") || joined == "oh-my-pi" {
         Some("omp")
     } else if has("codex") {
         Some("codex")
@@ -313,7 +313,7 @@ fn client_section(ctx: &Ctx<'_>, client: &str) -> String {
             "### Capy\nAdd the MCP server: in Capy Settings, MCP & plugins, add a Streamable HTTP server named `{server}` with the URL `{mcp_url}` (or paste `{config_entry}` under Advanced), then click Connect and sign in.\n```bash\n{install}\n```\nAdd the plugin: in any Capy thread, add the Hamster OSS plugin from its repository `{CAPY_PLUGIN_REPOSITORY}`, then approve its hooks for this device in Settings, Devices, Plugin hooks. The plugin holds no instance: the install above tells it which one to use. Restart: start a new Capy thread.\n"
         ),
         "omp" => format!(
-            "### OMP\nMerge this entry into the `mcpServers` object in `~/.omp/agent/mcp.json` (keep the other servers; do not overwrite the file):\n```json\n{config_entry}\n```\n```bash\n{install}\n```\nRestart: start a new OMP session and run `/mcp reauth {server}` there to sign in. The MCP tools, the `hamster-oss` skill and the hooks load together.\n"
+            "### OMP\nMerge this entry into the `mcpServers` object in `mcp.json` in your OMP agent folder (`~/.omp/agent`, or `$PI_CODING_AGENT_DIR` when set; keep the other servers; do not overwrite the file):\n```json\n{config_entry}\n```\n```bash\n{install}\n```\nRestart: start a new OMP session and run `/mcp reauth {server}` there to sign in. The MCP tools, the `hamster-oss` skill and the hooks load together.\n"
         ),
         _ => format!(
             "### Claude Code\n```bash\n{}\n{install}\n```\nRestart: start a new Claude Code session and sign in to `{server}` from `/mcp` there. The MCP tools and the `hamster-oss` plugin load together.\n",
@@ -743,6 +743,7 @@ mod tests {
             ("Capy Captain", Some("capy")),
             ("omp-coding-agent", Some("omp")),
             ("omp", Some("omp")),
+            ("oh-my-pi", Some("omp")),
             ("codex-mcp-client", Some("codex")),
             ("cursor-vscode", Some("cursor")),
             ("antigravity", Some("antigravity")),

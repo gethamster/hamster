@@ -3,7 +3,7 @@
 // agent kit installed on this device, and stays quiet without it. Any failure lets the
 // session go on: OMP blocks a tool call when a tool_call handler throws or times out.
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -36,6 +36,10 @@ type Reply = {
 };
 
 const MCP_VERB = /^(?:read|create|update|message)$/;
+// The same quiet-path filter as capy/hooks.ts: most calls must not start Python.
+const POST_TRIGGER =
+  /git\s+(?:commit|push)\b|\.(?:png|jpe?g|webp|gif|mp4|webm|mov)\b|threads\/|thread[:=]|knowledge\/|discovery/i;
+const READ_TRIGGER = /openFiles=|lesson-index|\/guidance/;
 
 function hooksPy(): string | null {
   const base = process.env.HAMSTER_OSS_HOME || join(homedir(), ".hamster-oss");
@@ -80,10 +84,29 @@ function editedFiles(input: Record<string, unknown>): string[] {
     .map((path) => (path.startsWith("~/") ? join(homedir(), path.slice(2)) : path));
 }
 
+function hasInjectedLessons(cwd: string): boolean {
+  return [".hamster-oss", ".supabuild"].some((folder) =>
+    existsSync(join(cwd, folder, "lessons-injected.json"))
+  );
+}
+
+function idleMarkerDue(cwd: string): boolean {
+  const raw = process.env.HAMSTER_OSS_IDLE_MINUTES || process.env.SUPABUILD_IDLE_MINUTES || "30";
+  const minutes = /^\d+$/.test(raw) && Number(raw) > 0 ? Number(raw) : 30;
+  for (const folder of [".hamster-oss", ".supabuild"]) {
+    const marker = statSync(join(cwd, folder, ".shared"), { throwIfNoEntry: false });
+    if (marker) return Date.now() - marker.mtimeMs >= (minutes - 1) * 60_000;
+  }
+  return false;
+}
+
 /** The hooks.py payload for a finished tool, or null when the kit has nothing to learn. */
-function finished(event: ToolEvent): Record<string, unknown> | null {
+function finished(event: ToolEvent, cwd: string): Record<string, unknown> | null {
   const reply = (event.content ?? []).map((part) => part.text ?? "").join("\n");
   if (event.toolName === "bash") {
+    const speaks =
+      event.isError || POST_TRIGGER.test(String(event.input.command)) || hasInjectedLessons(cwd);
+    if (!speaks && !idleMarkerDue(cwd)) return null;
     return {
       tool_name: "Bash",
       tool_input: event.input,
@@ -95,6 +118,13 @@ function finished(event: ToolEvent): Record<string, unknown> | null {
   // OMP folds the server into the tool name (`mcp__my_server_read`); the details keep both.
   const { serverName, mcpToolName } = event.details ?? {};
   if (!serverName || !mcpToolName || !MCP_VERB.test(mcpToolName)) return null;
+  if (
+    mcpToolName === "read" &&
+    !READ_TRIGGER.test(String(event.input.path)) &&
+    !idleMarkerDue(cwd)
+  ) {
+    return null;
+  }
   return {
     hook_event_name: "PostToolUse",
     tool_name: `mcp__${serverName}__${mcpToolName}`,
@@ -125,9 +155,13 @@ export default function hamsterOss(pi: Extension) {
 
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName !== "edit" && event.toolName !== "write") return;
+    const { path, paths, input } = event.input;
+    // OMP's `apply_patch` and `sloppy` edit modes give patch text and no path.
+    const patch = !path && !paths && typeof input === "string";
     const filePaths = editedFiles(event.input);
-    if (!filePaths.length) return;
-    const out = (await run("pre", ctx, { tool_name: "apply_patch", tool_input: { filePaths } }))
+    if (!patch && !filePaths.length) return;
+    const tool_input = patch ? { command: input } : { filePaths };
+    const out = (await run("pre", ctx, { tool_name: "apply_patch", tool_input }))
       ?.hookSpecificOutput;
     if (out?.permissionDecision === "deny") {
       return { block: true, reason: out.permissionDecisionReason };
@@ -136,7 +170,7 @@ export default function hamsterOss(pi: Extension) {
   });
 
   pi.on("tool_result", async (event, ctx) => {
-    const payload = finished(event);
+    const payload = finished(event, ctx.cwd);
     const context = payload && (await run("post", ctx, payload))?.hookSpecificOutput?.additionalContext;
     if (context) return { additionalContext: context };
   });

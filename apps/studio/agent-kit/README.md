@@ -67,7 +67,8 @@ switched-on repository it refuses an edit to any file outside `.hamster-oss/` un
 file says `joined: yes` or `scale: small`, and its reason says what to do: run the overlap
 check (`search threads/overlaps`), join the idea's thread, or mark the work small. Each client
 gets the refusal in its own shape (`permissionDecision: deny`, Cursor's `permission: deny`,
-Antigravity's `decision: deny`). It never runs inside a delivery sandbox, and any error lets
+Antigravity's `decision: deny`). Edits made through the shell or OMP's code-rewrite tool
+(`ast_edit`) are not checked. It never runs inside a delivery sandbox, and any error lets
 the edit through.
 
 ## Evidence on a raised change

@@ -433,7 +433,7 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
             "Connect OMP",
             Some("omp"),
             format!(
-                "Add the MCP server `{server}` (`{mcp_url}`) to `mcpServers` in `~/.omp/agent/mcp.json`: `{config_entry}`, or follow the {connect_guide_link}. Then start a new OMP session and run `/mcp reauth {server}` to sign in."
+                "Add the MCP server `{server}` (`{mcp_url}`) to `mcpServers` in `mcp.json` in your OMP agent folder (`~/.omp/agent`, or `$PI_CODING_AGENT_DIR` when set): `{config_entry}`, or follow the {connect_guide_link}. Then start a new OMP session and run `/mcp reauth {server}` to sign in."
             ),
         ),
         None => (

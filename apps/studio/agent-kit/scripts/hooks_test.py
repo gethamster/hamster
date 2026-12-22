@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1945,6 +1946,52 @@ class KitTest(Base):
                 self.assertFalse(skill.parent.exists())
                 self.assertFalse(extension.exists())
                 self.assertEqual((other.read_bytes(), servers.read_bytes()), before)
+
+    @unittest.skipUnless(shutil.which("bun"), "OMP runs its extensions on Bun")
+    def test_omp_extension_gates_patches_and_keeps_quiet_calls_off_python(self):
+        """Drives omp/hooks.ts as OMP does, with a stand-in kit that logs each hook it runs."""
+        script = self.home / ".hamster-oss/agent-kit/current/scripts/hooks.py"
+        script.parent.mkdir(parents=True)
+        log = self.home / "calls.jsonl"
+        script.write_text(
+            "import json, sys\n"
+            f"open({str(log)!r}, 'a').write(json.dumps([sys.argv[1], json.load(sys.stdin)]) + '\\n')\n")
+        driver = self.home / "driver.ts"
+        driver.write_text("""
+const on: Record<string, Function> = {};
+(await import(process.argv[2])).default({ on: (name: string, run: Function) => (on[name] = run) });
+const ctx = { cwd: process.argv[3], sessionManager: { getSessionId: () => "s1" } };
+for (const [name, event] of JSON.parse(process.argv[4])) await on[name](event, ctx);
+""")
+
+        def calls(name, **event):
+            log.unlink(missing_ok=True)
+            subprocess.run(
+                ["bun", str(driver), str(Path(hooks.__file__).parents[1] / "omp" / "hooks.ts"),
+                 str(self.repo), json.dumps([[name, event]])],
+                check=True, env={**os.environ, "HOME": str(self.home), "HAMSTER_OSS_HOME": ""})
+            return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+        for patch in ("*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n",
+                      "*** Edit File: src/lib.rs\n*** Find\na\n*** Replace\nb\n"):
+            [(event, payload)] = calls("tool_call", toolName="edit", input={"input": patch})
+            self.assertEqual((event, hooks.edited_paths(payload, "omp")), ("pre", ["src/lib.rs"]))
+        note = {"input": "*** Edit File: local://note.md\n*** Find\na\n*** Replace\nb\n"}
+        [(_, payload)] = calls("tool_call", toolName="edit", input=note)
+        self.assertIsNone(hooks.edited_paths(payload, "omp"))
+
+        def ran(command, **event):
+            return len(calls("tool_result", toolName="bash", input={"command": command}, **event))
+
+        self.assertEqual(ran("ls"), 0)
+        self.assertEqual(ran("ls", isError=True), 1)
+        self.assertEqual(ran("git push origin work"), 1)
+        marker = self.repo / ".hamster-oss" / ".shared"
+        marker.parent.mkdir(exist_ok=True)
+        marker.touch()
+        self.assertEqual(ran("ls"), 0)
+        os.utime(marker, (0, 0))
+        self.assertEqual(ran("ls"), 1)
 
     def test_capy_uninstall_removes_symlinked_plugin_dir(self):
         _, kit_dir = self.build()
