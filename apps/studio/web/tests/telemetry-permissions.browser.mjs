@@ -77,6 +77,22 @@ try {
   assert.equal(await split.telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), 1, 'Only the active application can be revoked');
   assert.deepEqual(split.errors, []);
   await split.page.close();
+  // Signals can keep a revoked application or drop it at once; the focus stays in Telemetry either way.
+  for (const kept of [true, false]) {
+    const revoking = await open(true, [credential]);
+    const { page, telemetry } = revoking;
+    await telemetry.getByRole('button', { name: 'Revoke', exact: true }).press('Enter');
+    await page.route('**/telemetry/credential-1/revoke', route => reply(route, {}));
+    await page.route('**/telemetry?view=credentials', route => reply(route, { items: kept ? [{ ...credential, revoked_at: '2026-12-01T00:00:00Z' }] : [], ...endpoints }));
+    const settled = page.waitForResponse('**/telemetry?view=credentials');
+    await telemetry.getByRole('region', { name: 'Revoke web', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).press('Enter');
+    await settled;
+    await telemetry.getByText('web revoked.', { exact: true }).waitFor();
+    await telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).waitFor({ state: kept ? 'visible' : 'detached' });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Telemetry', `Focus after revoke, row ${kept ? 'kept' : 'dropped'}`);
+    assert.deepEqual(revoking.errors, []);
+    await page.close();
+  }
   const onlyRevoked = await open(true, [revokedRow]);
   await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
   assert.equal(await onlyRevoked.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).getAttribute('aria-expanded'), 'false');

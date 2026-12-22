@@ -73,7 +73,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const [panel, setPanel] = useState<{ id: string; task: 'alerts' | 'revoke' } | null>(null);
   const alertsTrigger = useRef<HTMLButtonElement>(null);
   const [revokedNotice, setRevokedNotice] = useState('');
-  const revokedTrigger = useRef<HTMLButtonElement>(null);
+  const section = useRef<HTMLElement>(null);
   const operation = useRef(crypto.randomUUID());
   const generation = useRef(0);
   // The endpoints the shown-once token was issued with, so a failed or refused reload cannot take the token off screen.
@@ -137,7 +137,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     flushSync(() => setPanel(null));
     trigger.focus();
   }
-  return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={loading}>
+  return <section ref={section} tabIndex={-1} className="grid min-w-0 gap-5 outline-none" aria-label="Telemetry" aria-busy={loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
       options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
@@ -205,13 +205,14 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           flushSync(() => {
             setData(previous => previous?.selection === selection ? { ...previous, items: previous.items.map(mark), confirmed: previous.confirmed.map(mark) } : previous);
             setPanel(null);
-            setRevokedNotice(`${item.name ?? 'Credential'} revoked. It is now in the Revoked list.`);
+            setRevokedNotice(`${item.name ?? 'Credential'} revoked.`);
           });
-          // The focused button left with its row. Focus the person moved elsewhere stays there.
-          if (document.activeElement === document.body) revokedTrigger.current?.focus();
+          // The focused button left with its row, and the reload can drop the Revoked list too, so the page takes the
+          // focus. Focus the person moved elsewhere stays there.
+          if (document.activeElement === document.body) section.current?.focus({ preventScroll: true });
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setPanel(null)} />} />)}</DividedList>}
-    {revoked.length > 0 && <EvidenceDisclosure label={`Revoked (${revoked.length})`} triggerRef={revokedTrigger}>
+    {revoked.length > 0 && <EvidenceDisclosure label={`Revoked (${revoked.length})`}>
       <DividedList card>{revoked.map(item => <DetailRow key={item.id} title={item.name} meta={`${item.environment} · Revoked`} />)}</DividedList>
     </EvidenceDisclosure>}
     {configured && <SignalsHandoff key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />}
