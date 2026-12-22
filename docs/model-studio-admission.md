@@ -269,6 +269,27 @@ resets the tenant allowance. Conversation limits/deadline are also immutable.
 Omitting every setting leaves standalone calls unmetered. Partial/invalid
 hosted configuration fails startup; hosted admission never grants unmetered calls.
 
+### What the provider checks do not catch
+
+`apps/agent/src/model_broker/tests/provider_table.rs` runs chat and the built-in coding
+session for every installation provider against fakes of Studio and the broker. A new
+provider does not compile until it has its rows there, and `native_coding/hosted.rs` names
+its coding adapter or the reason it has none. The fakes cannot show:
+
+- a provider that behaves differently from its fake: event order, usage fields, error
+  bodies, real rate limits, or reasoning that uses the whole output limit;
+- a new model on a known provider with other limits, or without a price or credit rule;
+- access, region rights, and network egress to the provider;
+- a Studio, broker and agent of different releases.
+
+So check a new provider or model live on a test tenant before you offer it:
+
+1. Run one chat turn and one built-in coding session. Each must call a tool and use its
+   result. For a provider without built-in coding, read the reason the member gets.
+2. Ask for one long reasoning answer. It must not be cut.
+3. Read the broker's `model_call` line of each call: `completed`, with token counts.
+4. On an installation that uses credit, find the charge of each call.
+
 ## Connections
 
 The user-facing connection manager is **Settings → Providers**, with personal

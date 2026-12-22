@@ -906,33 +906,7 @@ pub(crate) async fn stream(
     scope: Value,
     bytes: Vec<u8>,
 ) -> ModelResult<ModelStream> {
-    if !matches!(
-        model.provider(),
-        "openai.responses"
-            | "openai.chat"
-            | "openai-compatible.responses"
-            | "anthropic.messages"
-            | "google.vertex.chat"
-            | "openrouter.chat"
-            | "tuara.chat"
-    ) || !request.headers.is_empty()
-    {
-        return Err(budgets::error(
-            "Hosted inference requires supported stateless transport and host-owned headers.",
-        ));
-    }
-    // A route the sandbox's model relay does not carry is refused inside the sandbox with a
-    // bare 403: say what happened before reserving.
-    if !relayable(model.provider(), model.model_id()) {
-        tracing::warn!(
-            provider = model.provider(),
-            model = model.model_id(),
-            "hosted model route is not relayed"
-        );
-        return Err(budgets::error(
-            "The sandbox's model relay does not carry this model's route, so the call was not sent.",
-        ));
-    }
+    sendable(&model, &request)?;
     let config = CONFIG
         .get()
         .and_then(Option::as_ref)
@@ -964,6 +938,31 @@ fn hosted_route(provider: &str, model_id: &str) -> Option<String> {
 /// Whether the sandbox's model relay, and the owner's forward behind it, carry this call.
 fn relayable(provider: &str, model_id: &str) -> bool {
     hosted_route(provider, model_id).is_some_and(|path| crate::model_relay::allowed_path(&path))
+}
+
+const NOT_RELAYED: &str =
+    "The sandbox's model relay does not carry this model's route, so the call was not sent.";
+
+/// Refuses, before a permit is reserved, a call the hosted transport cannot send.
+fn sendable(model: &SharedModel, request: &ModelRequest) -> ModelResult<()> {
+    let (provider, model_id) = (model.provider(), model.model_id());
+    if hosted_route(provider, model_id).is_none() || !request.headers.is_empty() {
+        tracing::warn!(provider, "hosted model call has no supported transport");
+        return Err(budgets::error(
+            "Hosted inference requires supported stateless transport and host-owned headers.",
+        ));
+    }
+    // A route the sandbox's model relay does not carry is refused inside the sandbox with a
+    // bare 403: say what happened before reserving.
+    if !relayable(provider, model_id) {
+        tracing::warn!(
+            provider,
+            model = model_id,
+            "hosted model route is not relayed"
+        );
+        return Err(budgets::error(NOT_RELAYED));
+    }
+    Ok(())
 }
 
 /// The relay configuration [`configure`] validated, when this process sends hosted calls.
@@ -1003,21 +1002,8 @@ pub(crate) async fn coding_stream(
     request: &ModelRequest,
     bytes: &[u8],
 ) -> Result<ModelStream, CodingFailure> {
-    // Checked before a permit is reserved, as `stream` does. One entry per hosted provider
-    // the session's `Relay` builds; `stream`'s other routes never reach it.
-    if !matches!(
-        model.provider(),
-        "google.vertex.chat" | "anthropic.messages" | "openrouter.chat"
-    ) || !request.headers.is_empty()
-    {
-        tracing::warn!(
-            provider = model.provider(),
-            "the coding session sends configured hosted model calls only"
-        );
-        return Err(CodingFailure::Failed(budgets::error(
-            budgets::RESERVATION_FAILED,
-        )));
-    }
+    // Checked before a permit is reserved, as `stream` does.
+    sendable(model, request).map_err(CodingFailure::Failed)?;
     let scope = client.broker_scope();
     reserve_and_send_with(
         config,
@@ -1178,7 +1164,8 @@ async fn reserve_and_send_with(
             }
             Arc::new(remote)
         }
-        _ => unreachable!("provider validated before reservation"),
+        // `sendable` refuses such a model before the reservation.
+        _ => return Err(Attempt::Failed(budgets::error(NOT_RELAYED))),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
     let (personal_connection, personal_model) =
@@ -1247,6 +1234,8 @@ async fn send(
 mod tests {
     use super::*;
     use crate::budgets::RESERVATION_FAILED;
+
+    mod provider_table;
 
     #[test]
     fn a_long_lasting_failure_names_a_personal_provider_or_model() {
@@ -3654,6 +3643,25 @@ pub(crate) mod stream_fixture {
             }
         });
         (url, received)
+    }
+
+    /// The URL of a broker that answers each call with `opening` and then drops the
+    /// connection in the middle of the body.
+    pub(crate) async fn cut(opening: String) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                read_request(&mut socket).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n{:x}\r\n{opening}\r\n",
+                    opening.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        url
     }
 
     async fn read_request(socket: &mut tokio::net::TcpStream) {

@@ -29,13 +29,15 @@
 //! So every tool call runs at most once.
 mod events;
 mod history;
-mod hosted;
+pub(crate) mod hosted;
 mod tools;
 mod transcript;
 mod turn;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use turn::tests_support;
 
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
