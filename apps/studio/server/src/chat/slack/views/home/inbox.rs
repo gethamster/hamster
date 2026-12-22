@@ -162,7 +162,7 @@ pub(super) fn review_outcome(
             let (said, done) = match (approve, change["state"].as_str()) {
                 (false, _) => ("Sent back for changes", true),
                 (true, Some("merged")) => ("Approved and merged", true),
-                (true, Some("approved")) => ("Approved", true),
+                (true, Some("approved")) => ("Approved, not merged yet", true),
                 (true, Some("held")) => ("Merge blocked", false),
                 (true, _) => ("Check change status", false),
             };
@@ -614,7 +614,7 @@ mod tests {
         };
         for (state, words, done) in [
             (json!("merged"), "Approved and merged", true),
-            (json!("approved"), "Approved", true),
+            (json!("approved"), "Approved, not merged yet", true),
             (json!("held"), "Merge blocked", false),
             (json!("pending"), "Check change status", false),
             (json!(null), "Check change status", false),
