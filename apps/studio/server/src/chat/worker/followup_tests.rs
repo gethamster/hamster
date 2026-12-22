@@ -191,3 +191,450 @@ fn postgres_try_again_in_a_direct_message_posts_the_answer_there() -> anyhow::Re
         .await
     })
 }
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question() -> anyhow::Result<()> {
+    shared_question(Scenario::Answer)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_stop() -> anyhow::Result<()> {
+    shared_question(Scenario::AdminStop)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_starter_stop() -> anyhow::Result<()> {
+    shared_question(Scenario::StarterStop)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_queue() -> anyhow::Result<()> {
+    shared_question(Scenario::Queue)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_participant_stop() -> anyhow::Result<()> {
+    shared_question(Scenario::ParticipantStop)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_mismatched_event() -> anyhow::Result<()> {
+    shared_question(Scenario::Mismatch)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_expiry() -> anyhow::Result<()> {
+    shared_question(Scenario::Expire)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_ambiguous_delivery() -> anyhow::Result<()> {
+    shared_question(Scenario::Ambiguous)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_repeated_in_a_new_conversation() -> anyhow::Result<()> {
+    shared_question(Scenario::Repeat)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    Repeat,
+    Answer,
+    AdminStop,
+    StarterStop,
+    ParticipantStop,
+    Queue,
+    Mismatch,
+    Expire,
+    Ambiguous,
+}
+
+fn shared_question(case: Scenario) -> anyhow::Result<()> {
+    slack_fixture::on_large_stack(move || async move {
+        let posted = Arc::new(Mutex::new(Vec::new()));
+        let captured = posted.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let captured = captured.clone();
+            async move {
+                let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                Json(match uri.path() {
+                    "/chat.postMessage" => {
+                        captured.lock().unwrap().push(fields);
+                        json!({"ok":true,"ts":"1700.5","channel":"C_TEST"})
+                    }
+                    "/conversations.info" => json!({"ok":true,"channel":{"id":"C_TEST","is_private":true,"is_ext_shared":false}}),
+                    "/conversations.members" => json!({"ok":true,"members":["U_MEMBER","U_OTHER"],"response_metadata":{"next_cursor":""}}),
+                    "/users.info" => json!({"ok":true,"user":{"id":fields.get("user"),"team_id":"T_TEST","profile":{"display_name":"Member"}}}),
+                    _ => json!({"ok":true,"messages":[]}),
+                })
+            }
+        });
+        slack_fixture::with_linked_member("shared_question", router, move |member| {
+            exercise_question(case, member, posted)
+        })
+        .await
+    })
+}
+
+async fn exercise_question(
+    case: Scenario,
+    member: slack_fixture::Member,
+    posted: Arc<Mutex<Vec<HashMap<String, String>>>>,
+) -> anyhow::Result<()> {
+    let slack_fixture::Member {
+        state,
+        pool,
+        harness,
+        org,
+        project,
+        actor,
+        grant,
+        install: app,
+        link,
+    } = member;
+    let install = install(&state, app).await?.unwrap();
+    let (other, second) = slack_fixture::other_member(&state, org, project).await?;
+    let second_link = Uuid::new_v4();
+    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U_OTHER',$3,$4)")
+                .bind(second_link).bind(app).bind(other).bind(second.id).execute(&pool).await?;
+    sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1")
+        .bind(app)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+    narrow(&state, &install, &grant, "C_TEST", "first", project).await?;
+    let first = run(
+        &state,
+        &grant,
+        "chief.start",
+        json!({"idempotencyKey":"first","message":"Start here"}),
+    )
+    .await?;
+    let id = Uuid::parse_str(first["invocationId"].as_str().unwrap())?;
+    let session: String =
+        sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    harness.emit(
+        &session,
+        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+    );
+    sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'C_TEST','1700.1',$2,$3,'first','answered')")
+                .bind(app).bind(link).bind(id).execute(&pool).await?;
+    let event = |user: &str, ts: &str, text: &str| json!({"type":"event_callback","team_id":"T_TEST","event":{"type":"app_mention","channel":"C_TEST","thread_ts":"1700.1","user":user,"ts":ts,"text":format!("<@U_BOT> {text}")}});
+    // Exercise the queue independently of participant capture by reversing the roles.
+    let (speaker, sender, sender_link, asker, later) = if case == Scenario::Queue {
+        ("U_MEMBER", &grant, link, actor, "U_OTHER")
+    } else {
+        ("U_OTHER", &second, second_link, other, "U_MEMBER")
+    };
+    let turn = event(speaker, "1700.2", "Ask me a question");
+    let message = read_message(&install, &turn).unwrap();
+    record_ask_origin(&state, &install, &message, id).await?;
+    join(&pool, app, &message, asker, "mention").await?;
+    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,'second',$2,'done'),($1,'queued',$3,'queued')")
+                .bind(app).bind(turn).bind(event(later,"1700.3","Run a later task")).execute(&pool).await?;
+    harness
+        .scripted
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    harness.run_until_cancelled.store(
+        matches!(
+            case,
+            Scenario::AdminStop | Scenario::StarterStop | Scenario::ParticipantStop
+        ),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    assert!(
+        continue_ask(
+            &state,
+            &install,
+            &message,
+            sender,
+            sender_link,
+            id,
+            "chat:second",
+            "second",
+            true,
+            &HomePick::default()
+        )
+        .await
+        .context("send participant turn")?
+    );
+    let question = |session: &str, name: &str| {
+        let mut delivery = harness
+            .events(session)
+            .into_iter()
+            .rev()
+            .find(|e| e["type"] == "message.received")
+            .unwrap()["meta"]["deliveryIds"]
+            .clone();
+        if case == Scenario::Ambiguous {
+            delivery
+                .as_array_mut()
+                .unwrap()
+                .push(json!("eve:browser:eve:op:unmatched"));
+        }
+        harness.emit(session,json!({"type":"input.requested","meta":{"id":name,"deliveryIds":delivery},"data":{"requests":[{"requestId":name,"kind":"question","prompt":"Which color?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":name,"input":{}}}]}}));
+    };
+    assert!(next_event(&state).await?);
+    let queued = || {
+        sqlx::query_scalar::<_, String>("SELECT state FROM chat_events WHERE event_id='queued'")
+            .fetch_one(&pool)
+    };
+    assert_eq!(queued().await?, "queued");
+    question(&session, "color");
+    let history = crate::integrations::conversations::history_as(&state, actor, id).await?;
+    assert!(
+        history["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["type"] == "input.requested")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM intelligence_native_inputs")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    if matches!(case, Scenario::Mismatch | Scenario::Ambiguous) {
+        if case == Scenario::Mismatch {
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{event,user}',to_jsonb('U_MEMBER'::text)) WHERE event_id='second'").execute(&pool).await?;
+        }
+        assert!(next_answer(&state).await?);
+        let status: String = sqlx::query_scalar("SELECT state FROM chat_asks")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(status, "failed");
+        let posts = format!("{:?}", posted.lock().unwrap());
+        assert!(posts.contains("verify who should answer"));
+        assert!(!posts.contains("Which color?"));
+        return Ok(());
+    }
+    if matches!(
+        case,
+        Scenario::AdminStop | Scenario::StarterStop | Scenario::ParticipantStop
+    ) {
+        let who = if case == Scenario::ParticipantStop {
+            &second
+        } else {
+            &grant
+        };
+        if case == Scenario::StarterStop {
+            // Starting the conversation does not let a member stop a turn someone else sent.
+            sqlx::query("UPDATE authz_grants g SET role_id=r.id FROM authz_roles r WHERE r.org_id=g.org_id AND r.name='Contributor' AND g.org_id=$1 AND g.subject_id=$2")
+                .bind(org).bind(actor).execute(&pool).await?;
+            assert!(matches!(
+                state
+                    .authz
+                    .across_projects()
+                    .check(actor, org, org, "manage_org")
+                    .await,
+                Err(AppError::Forbidden)
+            ));
+            assert!(matches!(
+                run(&state, who, "chief.cancel", json!({"invocationId":id})).await,
+                Err(AppError::NotFound)
+            ));
+            assert!(!harness.running_turns.lock().unwrap().is_empty());
+            return Ok(());
+        }
+        let cancelled = run(&state, who, "chief.cancel", json!({"invocationId":id}))
+            .await
+            .context("stop the live turn")?;
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(harness.running_turns.lock().unwrap().is_empty());
+        assert!(next_answer(&state).await?);
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT next_attempt_at<=now() FROM chat_events WHERE event_id='queued'"
+            )
+            .fetch_one(&pool)
+            .await?
+        );
+        return Ok(());
+    }
+    if case == Scenario::Expire {
+        assert!(next_answer(&state).await?);
+        sqlx::query(
+            "UPDATE chat_asks SET started_at=now()-interval '25 hours',next_check_at=now()",
+        )
+        .execute(&pool)
+        .await?;
+        assert!(next_answer(&state).await?);
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT next_attempt_at<=now() FROM chat_events WHERE event_id='queued'"
+            )
+            .fetch_one(&pool)
+            .await?
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT state FROM chat_asks")
+                .fetch_one(&pool)
+                .await?,
+            "failed"
+        );
+        return Ok(());
+    }
+    if case == Scenario::Queue {
+        assert!(
+            next_answer(&state)
+                .await
+                .context("post the starter’s question")?
+        );
+        sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE event_id='queued'")
+            .execute(&pool)
+            .await?;
+        assert!(next_event(&state).await?);
+        assert_eq!(
+            queued().await?,
+            "queued",
+            "a waiting question must not consume an earlier mention"
+        );
+        // Taking part does not let a member stop a turn someone else sent.
+        let theirs = read_message(&install, &event(later, "1700.4", "Hello")).unwrap();
+        join(&pool, app, &theirs, other, "mention").await?;
+        assert!(matches!(
+            run(&state, &second, "chief.cancel", json!({"invocationId":id})).await,
+            Err(AppError::NotFound)
+        ));
+        assert_eq!(queued().await?, "queued");
+        return Ok(());
+    }
+    assert!(
+        next_answer(&state)
+            .await
+            .context("recover uncaptured question")?
+    );
+    let respondent:Uuid=sqlx::query_scalar("SELECT respondent_id FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='color'").bind(id).fetch_one(&pool).await?;
+    assert_eq!(respondent, other);
+    assert!(
+        posted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|fields| format!("{fields:?}").contains("Which color?"))
+    );
+    if case == Scenario::Repeat {
+        let fresh = run(
+            &state,
+            &second,
+            "chief.start",
+            json!({"idempotencyKey":"repeat","message":"Ask me a question"}),
+        )
+        .await?;
+        let fresh_id = Uuid::parse_str(fresh["invocationId"].as_str().unwrap())?;
+        assert_ne!(fresh_id, id);
+        let fresh_session: String =
+            sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
+                .bind(fresh_id)
+                .fetch_one(&pool)
+                .await?;
+        question(&fresh_session, "color");
+        run(&state,&second,"chief.update",json!({"invocationId":fresh_id,"responses":[{"requestId":"color","text":"green"}],"skipSummary":true})).await?;
+        let original_open:bool=sqlx::query_scalar("SELECT state='pending' AND reply_operation_id IS NULL FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='color'").bind(id).fetch_one(&pool).await?;
+        assert!(original_open);
+        return Ok(());
+    }
+    use sha2::{Digest, Sha256};
+    let mut browser = state.clone();
+    Arc::make_mut(&mut browser.config).smoke_token = Some("fixture".into());
+    let web = crate::intelligence::presentation::router().with_state(browser);
+    let session_cookie = "q".repeat(43);
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+                .bind(Uuid::new_v4()).bind(other).bind(hex::encode(Sha256::digest(session_cookie.as_bytes()))).execute(&pool).await?;
+    let origin = hex::encode(Sha256::digest("http://localhost"));
+    use tower::ServiceExt;
+    let response = web
+        .oneshot(
+            axum::http::Request::get(format!(
+                "/api/v1/intelligence/presentation?orgId={org}&conversationId={id}"
+            ))
+            .header(
+                "Cookie",
+                format!("studio-session-{}={session_cookie}", &origin[..12]),
+            )
+            .body(axum::body::Body::empty())?,
+        )
+        .await?;
+    assert_eq!(response.status(), 200);
+    let view: Value =
+        serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
+    assert_eq!(view["inputs"][0]["canReply"], true, "{view}");
+    let answer = |request: &str| json!({"invocationId":id,"responses":[{"requestId":request,"text":"green"}],"skipSummary":true});
+    assert!(
+        run(&state, &grant, "chief.update", answer("color"))
+            .await
+            .is_err()
+    );
+    assert_eq!(harness.messages.lock().unwrap().len(), 2);
+    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,'answer-color',$2,'queued')")
+                .bind(app).bind(event(speaker,"1700.6","green")).execute(&pool).await?;
+    assert!(
+        next_event(&state)
+            .await
+            .context("a new reply from the participant answers immediately")?
+    );
+    assert_eq!(queued().await?, "queued");
+    assert_eq!(harness.messages.lock().unwrap().len(), 3);
+    let signed = harness.signed.lock().unwrap().last().unwrap().clone();
+    assert_eq!(signed["actor_id"], json!(actor));
+    assert_eq!(signed["speaker_id"], json!(other));
+    harness.emit(
+        &session,
+        json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"color"}]}}),
+    );
+    question(&session, "shade");
+    let again = run(&state, &second, "chief.get", json!({"invocationId":id})).await?;
+    assert_eq!(again["status"], "input_required");
+    sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+        .bind(second_link)
+        .execute(&pool)
+        .await?;
+    assert!(
+        run(&state, &second, "chief.update", answer("shade"))
+            .await
+            .is_err()
+    );
+    assert_eq!(harness.messages.lock().unwrap().len(), 3);
+    sqlx::query("UPDATE chat_links SET revoked_at=NULL WHERE id=$1")
+        .bind(second_link)
+        .execute(&pool)
+        .await?;
+    run(&state, &second, "chief.update", answer("shade")).await?;
+    harness.emit(
+        &session,
+        json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"shade"}]}}),
+    );
+    harness.emit(
+        &session,
+        json!({"type":"message.completed","data":{"message":"Picked green"}}),
+    );
+    harness.emit(
+        &session,
+        json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+    );
+    sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+        .execute(&pool)
+        .await?;
+    assert!(next_answer(&state).await?);
+    assert!(next_event(&state).await?);
+    assert_eq!(queued().await?, "done");
+    assert!(!next_event(&state).await?);
+    let sent = harness.messages.lock().unwrap();
+    assert_eq!(sent.len(), 5, "two turns, two answers and one queued turn");
+    assert!(sent[4].to_string().contains("Run a later task"));
+    Ok(())
+}

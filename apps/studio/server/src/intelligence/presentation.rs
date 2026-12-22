@@ -72,7 +72,7 @@ async fn presentation(
             return Err(AppError::Forbidden);
         }
         context.project_id = context.project_id.or(conversation.project);
-        if conversation.reader {
+        if conversation.reader && !conversation.steers {
             // A reader sees the conversation but cannot answer its questions, and
             // its sources stay checked under the person who started it.
             vec![]

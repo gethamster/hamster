@@ -416,6 +416,7 @@ fn token_cache_key(token: &str) -> TokenKey {
 /// Invalidates cached channel info and membership lists for `conversation` (e.g. when Slack
 /// delivers a membership or channel-sharing change event).
 pub(crate) fn invalidate_channel_caches(conversation: &str) {
+    crate::integrations::conversations::readers::invalidate_channel(conversation);
     CHANNEL_INFO_CACHE.invalidate_where(|(_, ch)| ch == conversation);
     CONVERSATION_MEMBERS_CACHE.invalidate_where(|(_, ch, _)| ch == conversation);
     super::thread_list::invalidate_channel_notice_for_channel(conversation);

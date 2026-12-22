@@ -17,6 +17,7 @@ const session = {
 let deliveryId = '';
 let streamRes = null;
 let pendingInputs = [];
+let access = 'owner';
 let failNextInput = false;
 let nextMessageError = null;
 const sentMessages = [];
@@ -45,7 +46,7 @@ const server = await createServer({
           return json(res, { id: 'conv-1', orgId: 'org', projectId: 'project', scope: 'personal', title: 'New conversation', agentSessionId: null });
         }
         if (path === '/api/v1/conversations/conv-1' && req.method === 'GET') {
-          return json(res, { id: 'conv-1', orgId: 'org', projectId: 'project', scope: 'personal', title: 'test', agentSessionId: 'wrun_chief_1', events: [], pendingMessages: [] });
+          return json(res, { id: 'conv-1', orgId: 'org', projectId: 'project', scope: 'personal', access, postsToSlackThread: access !== 'owner', title: 'test', agentSessionId: 'wrun_chief_1', events: [], pendingMessages: [] });
         }
         if (path === '/api/v1/conversations/conv-1/messages' && req.method === 'POST') {
           let body = ''; for await (const chunk of req) body += chunk;
@@ -315,6 +316,9 @@ try {
   const freshMsg = sentMessages.find(m => m.text === 'Fresh message after discard');
   assert.notEqual(freshMsg.operationId, failedOpId, 'Discarded send is replaced with a fresh operationId.');
 
+  // Wait for the client to receive the send receipt before reloading the page.
+  await waitFor(async () => (await page2.evaluate(k => sessionStorage.getItem(k), opKey)) === null);
+
   // 9. HTTP model_request_too_large clears any pending operation and renders Start new conversation.
   nextMessageError = { status: 409, body: { code: 'model_request_too_large', error: 'This message and the conversation before it are too large for one model call.' } };
   await page2.reload();
@@ -325,6 +329,30 @@ try {
   assert.equal(await page2.evaluate(k => sessionStorage.getItem(k), opKey), null, 'model_request_too_large clears pending operation.');
   assert.equal(await composer2.getAttribute('readonly'), null, 'model_request_too_large leaves draft editable.');
   await page2.close();
+
+  // The same question belongs to a Slack participant. A read-only member has no controls.
+  const shared = await browser.newPage();
+  shared.on('pageerror', error => errors.push(error.message));
+  const prompt = 'Which color should I use?';
+  pendingInputs = [{ id: 'color', inputRequestId: 'color', kind: 'question', question: prompt, prompt,
+    options: [{ id: 'green', label: 'Green' }, { id: 'blue', label: 'Blue' }], allowFreeform: true, state: 'pending', canReply: true }];
+  access = 'reader';
+  await shared.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
+  await shared.getByText(/You can read this conversation because/).waitFor();
+  const green = shared.getByRole('radio', { name: /Green/ });
+  const stop = shared.getByRole('button', { name: 'Stop Chief' });
+  assert.equal(await green.count(), 0);
+  assert.equal(await stop.count(), 0);
+  access = 'participant';
+  await shared.reload();
+  await green.waitFor();
+  assert.equal(await stop.count(), 1);
+  const prior = submittedInputs.length;
+  await green.click();
+  await waitFor(() => submittedInputs.length === prior + 1);
+  assert.equal(submittedInputs.at(-1).inputRequestId, 'color');
+  assert.equal(submittedInputs.at(-1).value.optionId, 'green');
+  await shared.close();
 
   assert.deepEqual(errors, []);
   console.log('PASS Chief working indicator persists across unnamed session.started/turn.started, pauses on input.requested, and unifies single freeform answers into the bottom composer');

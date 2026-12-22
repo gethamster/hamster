@@ -295,6 +295,14 @@ async fn slack_thread(
     })
 }
 
+/// A Slack membership event invalidates steering along with the channel's member list.
+pub(crate) fn invalidate_channel(channel: &str) {
+    MEMBERSHIP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|(_, cached, _), _| cached != channel);
+}
+
 fn cached(key: &MembershipKey, within: Duration) -> Option<bool> {
     let answers = MEMBERSHIP
         .lock()

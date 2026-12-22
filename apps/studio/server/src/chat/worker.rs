@@ -547,7 +547,7 @@ pub(super) async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::p
              ORDER BY e.received_at,e.event_id
              FOR UPDATE OF e SKIP LOCKED LIMIT 1
          ) \
-         RETURNING install_id,event_id,envelope,attempts,received_at",
+         RETURNING install_id,event_id,envelope,attempts,received_at,failure_code",
     )
     .bind(FAST_ACTION_KINDS)
     .bind(FAST_EVENT_TYPES)
@@ -569,7 +569,7 @@ pub(super) async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::
              ORDER BY (coalesce(envelope->'event'->>'type','') = 'link_shared') ASC, received_at ASC \
              FOR UPDATE SKIP LOCKED LIMIT 1\
          ) \
-         RETURNING install_id,event_id,envelope,attempts,received_at",
+         RETURNING install_id,event_id,envelope,attempts,received_at,failure_code",
     )
     .bind(FAST_ACTION_KINDS)
     .bind(FAST_EVENT_TYPES)
@@ -1224,7 +1224,9 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
             "The event stopped processing too many times.".into(),
         ))
     } else {
-        act(state, install_id, &event_id, &envelope).await
+        let deferred =
+            row.get::<Option<String>, _>("failure_code").as_deref() == Some(DEFERRED_BUSY_CODE);
+        act(state, install_id, &event_id, &envelope, deferred).await
     };
     let starting = outcome
         .as_ref()
@@ -1580,6 +1582,7 @@ async fn act(
     install_id: Uuid,
     event_id: &str,
     envelope: &Value,
+    deferred: bool,
 ) -> AppResult<EventOutcome> {
     let Some(install) = install(state, install_id).await? else {
         return Ok(EventOutcome::Ignored);
@@ -1716,7 +1719,7 @@ async fn act(
     let Some(message) = read_message(&install, envelope) else {
         return Ok(EventOutcome::Ignored);
     };
-    route(state, &install, event_id, message).await
+    route_message(state, &install, event_id, message, deferred).await
 }
 
 /// The raw message an event carries. Only an explicit provider `@mention` sets `message.mention`;
@@ -1772,6 +1775,16 @@ async fn route(
     install: &Install,
     event_id: &str,
     message: Message,
+) -> AppResult<EventOutcome> {
+    route_message(state, install, event_id, message, false).await
+}
+
+async fn route_message(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: Message,
+    deferred: bool,
 ) -> AppResult<EventOutcome> {
     // A reply under a shared Alignment Channel decision card mirrors as a proposal comment
     // (`via: "slack"`), unless it explicitly @mentions the app (which routes to Chief with the
@@ -1892,6 +1905,16 @@ async fn route(
             .await?;
             (ask, None)
         };
+    // A turn queued before Chief asked a question cannot answer it. The five-second
+    // retry also comes through here, before either prompt matching or free-text answers.
+    if let Some(row) = &ask {
+        let status: String = row.get("state");
+        if (deferred && matches!(status.as_str(), "working" | "posting" | "waiting"))
+            || (status == "waiting" && message.mention && !row.get::<bool, _>("last_speaker"))
+        {
+            return Ok(EventOutcome::DeferredBusy);
+        }
+    }
     let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
     // A message that may call the app by name, where nothing else would answer it, gets one
     // private question instead of an answer.
@@ -4647,6 +4670,12 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
     };
     let (grant, result, user) = match read {
         Ok(read) => read,
+        Err((_, AppError::QuestionResponderUnavailable)) => {
+            ask.post_once(state, &install, ask.state, "failed",
+                "I couldn't show the question because I couldn't verify who should answer. Start a new conversation to try again.")
+                .await?;
+            return Ok(true);
+        }
         Err((
             stage,
             error @ (AppError::Unauthorized | AppError::Forbidden | AppError::NotFound),
@@ -6892,7 +6921,7 @@ impl Ask {
         let updated = sqlx::query("UPDATE chat_asks SET state=$5,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$6")
             .bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(to).bind(&self.event_id)
             .execute(&state.pool).await?.rows_affected() == 1;
-        if updated && matches!(to, "answered" | "failed" | "waiting") {
+        if updated && matches!(to, "answered" | "failed") {
             release_deferred_busy(&state.pool, self.install, &self.conversation, &self.thread)
                 .await;
         }
@@ -7125,7 +7154,7 @@ impl Ask {
                     share_nudges(state, install, &self.conversation, media).await;
                 }
             }
-            if updated && matches!(to, "answered" | "failed" | "waiting") {
+            if updated && matches!(to, "answered" | "failed") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
             }
             return Ok(Some(thread));

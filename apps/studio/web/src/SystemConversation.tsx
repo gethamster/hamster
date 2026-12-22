@@ -56,7 +56,7 @@ import { PRODUCT_NAME } from "./product-name.mjs";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
-// `access` "participant": a member who did not start it takes part in the Slack thread it came from. They message it too; each message acts with their own permissions. "reader": the starter added them, and they only read it. Only the starter answers Chief's questions and stops it.
+// `access` "participant": a member who did not start it takes part in the Slack thread it came from. They message it too; each message acts with their own permissions. "reader": the starter added them, and they only read it. Chief's questions belong to the person who sent the turn.
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;access?:"owner"|"participant"|"reader";agentSessionId?:string|null;title?:string;starterName?:string|null;said?:Said[];postsToSlackThread?:boolean;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
 export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowserOnly,browserOnlyBusy,active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,routeConversationId,onConversationChange,onConversationLoaded}:{firstRun?:FirstRunStatus;connectData:AgentConnectionsData|null;onSourceSaved:()=>void;onBrowserOnly:()=>void;browserOnlyBusy:boolean;active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;routeConversationId?:string|null;onConversationChange?:(id:string|null)=>void;onConversationLoaded?:(conversation:{orgId?:string;projectId?:string|null})=>void}) {
   const { session } = useAuth();
@@ -266,8 +266,9 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [dismissedQuestionSets,setDismissedQuestionSets]=useState<Record<string,boolean>>({});
   const [selectedQuestionSetKey,setSelectedQuestionSetKey]=useState<string|null>(null);
   useEffect(()=>{setDismissedQuestionSets({});setSelectedQuestionSetKey(null);},[conversationId]);
-  const pendingInputs=pendingInbox({inputs:intelligence.inputs}).inputs;
-  const openQuestionSets=questionSets(intelligence.inputs);
+  const inputs=readOnly?[]:intelligence.inputs;
+  const pendingInputs=pendingInbox({inputs}).inputs;
+  const openQuestionSets=questionSets(inputs);
   const flowQuestionSets=openQuestionSets.filter(shouldUseQuestionFlow);
   const activeQuestionSet=conversationId
     ? (selectedQuestionSetKey?flowQuestionSets.find(set=>set.key===selectedQuestionSetKey&&!dismissedQuestionSets[set.key]):undefined)
@@ -281,6 +282,8 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0});
   // A running ask: Chief is working on it or waits for an answer. Stop is offered for it.
   const askRunning=!!conversationId&&!sessionEnded&&(ownStatus.working||pendingInputs.length>0);
+  const canStopAsk=(!postsToSlack&&!participant)||said.at(-1)?.own||pendingInputs.some(input=>input.canReply)
+    ||session.organizations.some(org=>org.id===orgId&&org.canManageOrganization);
   function ownResponseWaiting():boolean {
     const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
     if(waitingForDelivery)return true;
@@ -900,7 +903,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label={`Reconnecting to ${PRODUCT_NAME}…`}/>}
           <IntelligenceInbox
             conversationId={conversationId||undefined}
-            inputs={participant?[]:intelligence.inputs}
+            inputs={inputs}
             inlineFreeform={!unifiedAnswerInput&&!activeQuestionSet}
             excludeInputIds={excludedInboxIds}
             onOpenQuestionFlow={flowQuestionSets.length>0?input=>{
@@ -919,7 +922,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
         </PageContent></div>
         {!accessError&&(!start||showGuide)&&<PageContent width="conversation" className="conversation-composer shrink-0">{readOnly
           ? <p role="status" className="m-0 text-sm text-muted-foreground">You can read this conversation because the person who started it added you. To ask Chief something, start your own conversation.</p>
-          : activeQuestionSet&&!participant
+          : activeQuestionSet
           ? <><div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div><AskQuestionsFlow
               key={activeQuestionSet.key}
               conversationId={conversationId!}
@@ -932,10 +935,10 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
                 setSelectedQuestionSetKey(prev=>prev===activeQuestionSet.key?null:prev);
               }}
             /></>
-          : unifiedAnswerInput&&!participant
+          : unifiedAnswerInput
           ? <><div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div><ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={()=>{intelligence.refresh();chief.invalidate();}}/></>
           : modelNotice||<>{postsToSlack&&<p role="note" className="m-0 mb-2 text-xs text-muted-foreground">Answers also post in the Slack thread this conversation came from.</p>}<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending}
-            stopAction={askRunning&&!participant?{disabled:stopping,onStop:()=>void stopAsk()}:undefined} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":hasPendingSend?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:hasPendingSend,onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} retryActions={!pending&&!responding&&hasPendingSend?{onRetry:()=>void send(),onDiscard:discardPendingSend}:undefined} onSubmit={()=>void send()}/></>
+            stopAction={askRunning&&canStopAsk?{disabled:stopping,onStop:()=>void stopAsk()}:undefined} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":hasPendingSend?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:hasPendingSend,onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} retryActions={!pending&&!responding&&hasPendingSend?{onRetry:()=>void send(),onDiscard:discardPendingSend}:undefined} onSubmit={()=>void send()}/></>
         }</PageContent>}
       </section>
     </Panel>

@@ -31,6 +31,35 @@ pub async fn capture_native_inputs(state:&AppState,context:&ExecutionContext,con
     capture_native_inputs_from_history(state,context,conversation,&history,true).await
 }
 
+/// The viewer has already passed conversations::load. Capture can run on someone
+/// else's read, so check the actual respondent independently in that case.
+async fn input_context(
+    state: &AppState,
+    actor: Uuid,
+    conversation: &conversations::Conversation,
+    participant: bool,
+) -> AppResult<ExecutionContext> {
+    let mut context = browser_context(
+        state,
+        actor,
+        conversation.org,
+        (!participant).then_some(conversation.thread.unwrap_or(conversation.id)),
+    )
+    .await?;
+    context.conversation_id = Some(conversation.id);
+    if participant {
+        crate::intelligence::participant_audience(
+            state,
+            &mut context,
+            conversation.id,
+            conversation.creator,
+            conversation.project,
+        )
+        .await?;
+    }
+    Ok(context)
+}
+
 /// Captures native inputs from an already-read `history` snapshot without contacting the harness.
 #[rustfmt::skip]
 async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionContext,conversation:&conversations::Conversation,history:&Value,flush_held:bool)->AppResult<()> {
@@ -56,7 +85,16 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
         let target=conversation.thread.unwrap_or(id);
         let private=routed.is_some();
-        let mut scoped=if private {routed::private_respondent_context(state,respondent,conversation).await?} else {browser_context(state,respondent,conversation.org,Some(target)).await?};
+        let mut scoped=if private {
+            routed::private_respondent_context(state,respondent,conversation).await?
+        } else {
+            let participant=conversation.thread.is_none() && respondent!=conversation.creator && super::runtime_limits::ordinary_question(conversation,&request);
+            if participant && !(context.actor_id==respondent && conversation.steers)
+                && conversations::readers::steers(state,respondent,conversation.org,id,conversation.project).await?.is_err() {
+                return Err(AppError::Forbidden);
+            }
+            input_context(state,respondent,conversation,participant).await?
+        };
         scoped.conversation_id=Some(id);
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
@@ -141,30 +179,58 @@ async fn native_respondent(state:&AppState,conversation:&conversations::Conversa
         return Ok(actor);
     }
     let ids:Vec<&str>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    if ids.is_empty() || ids.len()>100 {return Err(AppError::Unavailable("The native request has no exact human delivery binding.".into()));}
+    if ids.is_empty() || ids.len()>100 {return Err(AppError::QuestionResponderUnavailable);}
     let principal=crate::agent_access::local_principal().map_err(|_|AppError::Unavailable("The native question's exact human responder is unavailable.".into()))?;
     let mut actors=BTreeSet::new();
-    // A person's own message binds them. So does the message their MCP client sent to start
-    // their own ask: an `external_agent` message from the member who created an MCP
-    // invocation conversation. Agent text still never counts as the person elsewhere.
-    let messages=sqlx::query("SELECT o.actor_id,o.operation_id FROM backend_operations o WHERE o.org_id=$1 AND o.resource_id=$2 AND o.action='agent_message' AND (o.request->>'sourceKind'='human' OR (o.request->>'sourceKind'='external_agent' AND EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=o.resource_id AND c.org_id=o.org_id AND c.creator_id=o.actor_id AND c.creation_operation LIKE 'mcp-invocation-%'))) AND COALESCE(o.request->'provenance','null'::jsonb)='null'::jsonb AND o.state IN('dispatching','complete','unknown') ORDER BY o.updated_at DESC LIMIT 500").bind(conversation.org).bind(conversation.id).fetch_all(&state.pool).await?;
+    let mut unmatched:BTreeSet<&str>=ids.iter().copied().collect();
+    // A participant's agent message counts only with the completed receipt for the
+    // same Slack event, linked member, channel thread and session. Agent text alone
+    // never identifies a human. Use the existing receipt read for all three cases.
+    let messages=sqlx::query(
+        "SELECT o.actor_id,o.operation_id FROM backend_operations o
+         JOIN agent_conversations c ON c.id=o.resource_id AND c.org_id=o.org_id
+         WHERE o.org_id=$1 AND o.resource_id=$2 AND o.action='agent_message'
+           AND COALESCE(o.request->'provenance','null'::jsonb)='null'::jsonb
+           AND o.state IN('dispatching','complete','unknown')
+           AND (o.request->>'sourceKind'='human' OR
+             (o.request->>'sourceKind'='external_agent' AND c.creation_operation LIKE 'mcp-invocation-%'
+              AND (c.creator_id=o.actor_id OR
+                ($3 AND c.thread_id IS NULL AND NOT c.isolated AND o.state='complete'
+                 AND o.result->>'agentSessionId'=c.harness_session_id AND EXISTS(
+                   SELECT 1 FROM chat_ask_origins r
+                   JOIN chat_installs i ON i.id=r.install_id AND i.org_id=c.org_id AND i.provider='slack'
+                   JOIN chat_events e ON e.install_id=i.id AND e.event_id=o.request->'chat'->>'eventId'
+                   JOIN chat_ask_participants p ON p.install_id=i.id AND p.conversation_id=r.conversation_id
+                     AND p.thread_id=r.thread_id AND p.external_user_id=e.envelope->'event'->>'user'
+                   JOIN chat_links l ON l.install_id=i.id AND l.external_user_id=p.external_user_id AND l.actor_id=p.member_id
+                   JOIN chat_asks a ON a.install_id=i.id AND a.conversation_id=r.conversation_id AND a.thread_id=r.thread_id
+                     AND a.invocation_id=c.id AND a.link_id=l.id AND a.last_event_id=e.event_id
+                   WHERE r.agent_conversation_id=c.id AND p.member_id=o.actor_id AND l.revoked_at IS NULL
+                     AND e.envelope->'event'->>'channel'=r.conversation_id
+                     AND coalesce(e.envelope->'event'->>'thread_ts',e.envelope->'event'->>'ts')=r.thread_id
+                 )))))
+         ORDER BY o.updated_at DESC LIMIT 500")
+        .bind(conversation.org).bind(conversation.id).bind(super::runtime_limits::ordinary_question(conversation,request))
+        .fetch_all(&state.pool).await?;
     for message in messages {
         let actor:Uuid=message.get("actor_id");
-        let delivery=eve_delivery(&principal,conversation.org,conversation.id,conversation.session_actor(actor),&format!("{actor}:{}",message.get::<String,_>("operation_id")));
-        if ids.contains(&delivery.as_str()) {actors.insert(actor);}
+        let delivery=conversations::turns::message_delivery(&principal,conversation.org,conversation.id,conversation.session_actor(actor),actor,message.get("operation_id"));
+        if unmatched.remove(delivery.as_str()) {actors.insert(actor);}
     }
     let replies=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND reply_operation_id IS NOT NULL").bind(conversation.org).bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
     for reply in replies {
         let actor=crate::intelligence::outreach::recorded_reply_actor(&mut *state.pool.acquire().await?,&reply).await?;
-        let delivery=eve_delivery(&principal,conversation.org,conversation.id,actor,&format!("studio-input:{}",reply.get::<Uuid,_>("id")));
-        if ids.contains(&delivery.as_str()) {actors.insert(actor);}
+        let delivery=eve_delivery(&principal,conversation.org,conversation.id,conversation.session_actor(actor),&format!("studio-input:{}",reply.get::<Uuid,_>("id")));
+        if unmatched.remove(delivery.as_str()) {actors.insert(actor);}
     }
-    for delivery in ids {
-        let Some(delivery)=delivery.parse::<Uuid>().ok() else{continue};
+    for name in ids {
+        let Some(delivery)=name.parse::<Uuid>().ok() else{continue};
         let actor:Option<Uuid>=sqlx::query_scalar("SELECT (e.payload->>'actorId')::uuid FROM intelligence_events e WHERE e.id=$1 AND e.org_id=$2 AND e.direction='inbox' AND e.kind='channel.message' AND e.payload->>'conversationId'=$3").bind(delivery).bind(conversation.org).bind(conversation.id.to_string()).fetch_optional(&state.pool).await?;
-        if let Some(actor)=actor {actors.insert(actor);}
+        if let Some(actor)=actor {unmatched.remove(name);actors.insert(actor);}
     }
-    if actors.len()!=1 {return Err(AppError::Unavailable("The native question's exact human responder is unavailable.".into()));}
+    if actors.len()!=1 || (conversation.thread.is_none() && !actors.contains(&conversation.creator) && !unmatched.is_empty()) {
+        return Err(AppError::QuestionResponderUnavailable);
+    }
     Ok(*actors.first().unwrap())
 }
 
@@ -265,14 +331,7 @@ pub(super) async fn native_inputs(
     conversation: &conversations::Conversation,
 ) -> AppResult<Vec<Value>> {
     let id = conversation.id;
-    let mut context = browser_context(
-        state,
-        actor,
-        conversation.org,
-        conversation.thread.or(Some(id)),
-    )
-    .await?;
-    context.conversation_id = Some(id);
+    let context = input_context(state, actor, conversation, conversation.steers).await?;
     capture_native_inputs(state, &context, conversation).await?;
     if let Err(error) = questions::end_moot(&state.pool, conversation.org, actor).await {
         tracing::warn!(conversation=%id, %error, "moot questions not ended yet");
@@ -281,16 +340,26 @@ pub(super) async fn native_inputs(
     let rows=sqlx::query(&format!("SELECT * FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.org_id=$2 AND {} ORDER BY i.created_at DESC LIMIT 100",questions::open())).bind(id).bind(conversation.org).fetch_all(&state.pool).await?;
     let mut result = vec![];
     for row in rows {
-        if !visible(state, &context, row.get("target_id"), "read").await? {
+        let request: Value = row.get("native_request");
+        if conversation.reader {
+            if !conversation.steers
+                || actor != row.get::<Uuid, _>("respondent_id")
+                || !super::runtime_limits::ordinary_question(conversation, &request)
+            {
+                continue;
+            }
+        } else if !visible(state, &context, row.get("target_id"), "read").await? {
             continue;
         }
-        let request: Value = row.get("native_request");
         let sensitive = contains_private_fields(&request["action"]["input"]);
         let reason = if sensitive {
             Some("This action contains private fields and cannot be reviewed here.")
         } else {
             input_reason(state, &context, conversation, &row).await?
         };
+        if conversation.reader && reason.is_some() {
+            continue;
+        }
         // A question that can never be answered again ends, with its reason, instead of waiting.
         if request["kind"] == "question" && reason.is_some_and(source_gone) {
             questions::end(
@@ -371,19 +440,11 @@ async fn end_stale(state: &AppState, actor: Uuid, org: Uuid) -> AppResult<()> {
             Err(AppError::Forbidden | AppError::NotFound) => continue,
             Err(error) => return Err(error),
         };
-        let mut context = match browser_context(
-            state,
-            actor,
-            conversation.org,
-            conversation.thread.or(Some(id)),
-        )
-        .await
-        {
+        let context = match input_context(state, actor, &conversation, conversation.steers).await {
             Ok(context) => context,
             Err(AppError::Forbidden | AppError::NotFound) => continue,
             Err(error) => return Err(error),
         };
-        context.conversation_id = Some(id);
         // Only the session that asked can read the answer; a replaced session's question is the
         // session ending, which `questions::ENDED` reads from the session itself.
         if conversation.session.as_deref() != Some(row.get::<String, _>("session_id").as_str()) {
@@ -446,6 +507,18 @@ async fn input_reason_in_connection(
     if audience.is_empty() || audience.len() > 500 {
         return Ok(Some("The audience changed."));
     }
+    let participant = conversation.steers
+        && context.actor_id == row.get::<Uuid, _>("respondent_id")
+        && super::runtime_limits::ordinary_question(conversation, &row.get("native_request"));
+    if conversation.reader
+        && !participant
+        && !crate::intelligence::outreach::names_route(&row.get("native_request"))
+    {
+        return Ok(Some("You cannot reply to this question."));
+    }
+    if participant && audience != context.audience {
+        return Ok(Some("The audience changed."));
+    }
     // A live private teammate route stands in for its respondent's access to the conversation.
     // Rows that name no route skip the lookup.
     let private =
@@ -477,9 +550,16 @@ async fn input_reason_in_connection(
         return Ok(Some("The session or authority changed."));
     }
     for actor in audience.iter().filter(|_| !private) {
+        // The channel audience has project access, not individual grants on the
+        // starter's conversation. Recheck that access in the reply transaction.
+        let resource = if participant && *actor != conversation.creator {
+            conversation.project.ok_or(AppError::Forbidden)?
+        } else {
+            target
+        };
         match state
             .authz
-            .check_in_tx(conn, *actor, context.organization_id, target, "read")
+            .check_in_tx(conn, *actor, context.organization_id, resource, "read")
             .await
         {
             Ok(()) => {}
@@ -489,12 +569,19 @@ async fn input_reason_in_connection(
             Err(e) => return Err(e),
         }
     }
-    let version: Option<i64> =
-        sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2")
-            .bind(context.organization_id)
-            .bind(target)
-            .fetch_optional(&mut *conn)
-            .await?;
+    // Recheck the original link and the followed ask alongside the target version,
+    // including in the dispatch transaction. A new link cannot revive an old answer.
+    let version: Option<i64> = sqlx::query_scalar(
+        "SELECT version FROM resources WHERE org_id=$1 AND id=$2 AND (NOT $3 OR EXISTS(
+            SELECT 1 FROM chat_ask_origins r
+            JOIN chat_installs i ON i.id=r.install_id AND i.org_id=$1 AND i.revoked_at IS NULL
+            JOIN chat_asks a ON a.install_id=i.id AND a.conversation_id=r.conversation_id AND a.thread_id=r.thread_id
+            JOIN chat_links l ON l.install_id=i.id AND l.id=a.link_id AND l.actor_id=$4 AND l.revoked_at IS NULL
+            JOIN agent_connections g ON g.id=l.connection_id AND g.org_id=$1 AND g.actor_id=$4
+            WHERE r.agent_conversation_id=$2 AND a.invocation_id=$2 AND r.continued_elsewhere_at IS NULL
+              AND g.revoked_at IS NULL AND g.expires_at>now()))")
+        .bind(context.organization_id).bind(target).bind(participant).bind(context.actor_id)
+        .fetch_optional(&mut *conn).await?;
     if version != Some(row.get("target_version")) {
         return Ok(Some("The target changed."));
     }
@@ -517,7 +604,10 @@ async fn input_reason_in_connection(
     if row.get::<Uuid, _>("respondent_id") != context.actor_id {
         return Ok(Some("This question is assigned to another person."));
     }
-    for resource in [conversation.id, target].into_iter().filter(|_| !private) {
+    for resource in [conversation.id, target]
+        .into_iter()
+        .filter(|_| !private && !participant)
+    {
         match state
             .authz
             .check_in_tx(
@@ -699,14 +789,7 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
         return Err(AppError::AnswerSessionEnded);
     }
     let conversation = conversations::load(state, actor, id, "comment").await?;
-    let mut context = browser_context(
-        state,
-        actor,
-        conversation.org,
-        conversation.thread.or(Some(id)),
-    )
-    .await?;
-    context.conversation_id = Some(id);
+    let context = input_context(state, actor, &conversation, conversation.steers).await?;
     let readable = conversations::load(state, actor, id, "read").await?;
     capture_native_inputs(state, &context, &readable).await?;
     reply_in(state, &context, &conversation, input).await
@@ -1149,7 +1232,7 @@ async fn current_question_review(
         return Ok(false);
     }
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN organizations o ON o.id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.harness_session_id=$4 AND c.application_id='system-agent' AND c.application_revision IS NOT DISTINCT FROM $5 AND o.auth_revision=$6 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
-        .bind(conversation.id).bind(context.organization_id).bind(context.actor_id)
+        .bind(conversation.id).bind(context.organization_id).bind(context.initiating_actor_id)
         .bind(&conversation.session).bind(&conversation.application_revision)
         .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }
@@ -1178,14 +1261,7 @@ pub(crate) async fn channel_reply(
         return Err(AppError::AnswerSessionEnded);
     }
     let conversation = conversations::load(state, actor, id, "comment").await?;
-    let mut context = browser_context(
-        state,
-        actor,
-        conversation.org,
-        conversation.thread.or(Some(id)),
-    )
-    .await?;
-    context.conversation_id = Some(id);
+    let context = input_context(state, actor, &conversation, conversation.steers).await?;
     // Avoid a redundant transcripts::sync round-trip when the pending request was already
     // captured into Postgres (the common case for Slack/chat button clicks).
     let mut request: Option<Value> = sqlx::query_scalar(
@@ -1277,18 +1353,16 @@ pub(crate) async fn channel_requests(
     id: Uuid,
 ) -> AppResult<Vec<Value>> {
     let conversation = conversations::load(state, actor, id, "read").await?;
-    // Chief's questions are recorded under the conversation's own audience: a participant's
-    // read (`readers`, checked by the load above) records them as its starter would.
+    // The respondent may differ from the caller. Use their own permissions,
+    // outside the reader's connection, and retain the steering check from load.
     let starter = as_starter(state, &conversation);
     let recorder = starter.as_ref().unwrap_or(state);
-    let mut context = browser_context(
-        recorder,
-        conversation.session_actor(actor),
-        conversation.org,
-        conversation.thread.or(Some(id)),
-    )
-    .await?;
-    context.conversation_id = Some(id);
+    let viewer = if conversation.steers {
+        actor
+    } else {
+        conversation.session_actor(actor)
+    };
+    let context = input_context(recorder, viewer, &conversation, conversation.steers).await?;
     capture_native_inputs(recorder, &context, &conversation).await?;
     Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
@@ -1306,18 +1380,16 @@ pub(crate) async fn channel_requests_from_history(
     let Some(session) = conversation.session.as_deref() else {
         return Ok(Vec::new());
     };
-    // Chief's questions are recorded under the conversation's own audience: a participant's
-    // read (`readers`, checked by the load above) records them as its starter would.
+    // The respondent may differ from the caller. Use their own permissions,
+    // outside the reader's connection, and retain the steering check from load.
     let starter = as_starter(state, &conversation);
     let recorder = starter.as_ref().unwrap_or(state);
-    let mut context = browser_context(
-        recorder,
-        conversation.session_actor(actor),
-        conversation.org,
-        conversation.thread.or(Some(id)),
-    )
-    .await?;
-    context.conversation_id = Some(id);
+    let viewer = if conversation.steers {
+        actor
+    } else {
+        conversation.session_actor(actor)
+    };
+    let context = input_context(recorder, viewer, &conversation, conversation.steers).await?;
     capture_native_inputs_from_history(recorder, &context, &conversation, history, false).await?;
     Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(session).fetch_all(&state.pool).await?)

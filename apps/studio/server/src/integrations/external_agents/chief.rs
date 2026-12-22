@@ -152,10 +152,19 @@ pub(crate) async fn followed(
         .as_str()
         .and_then(|v| Uuid::parse_str(v).ok())
         .ok_or(AppError::NotFound)?;
-    let shared: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND org_id=$2 AND project_id=$3 AND creation_operation LIKE 'mcp-invocation-%' AND thread_id IS NULL AND NOT isolated)")
+    // A participant may also be a private teammate recipient. Keep those answers
+    // on the routed path even when this connection can follow the Slack ask.
+    let shared: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.project_id=$3
+           AND c.creation_operation LIKE 'mcp-invocation-%' AND c.thread_id IS NULL AND NOT c.isolated
+           AND NOT EXISTS(SELECT 1 FROM intelligence_native_inputs q JOIN jsonb_array_elements($4) response
+             ON response->>'requestId'=q.input_request_id
+             WHERE q.conversation_id=c.id AND q.session_id=c.harness_session_id
+               AND q.native_request->'action'->'input' ? 'teammateRouteId'))")
         .bind(id)
         .bind(grant.org_id)
         .bind(grant.project_id)
+        .bind(args.get("responses").filter(|r|r.is_array()))
         .fetch_one(&state.pool)
         .await?;
     if !shared {
@@ -180,8 +189,8 @@ pub(crate) async fn followed(
 /// The ask a cancel may stop, and the asker it is read and stopped as: the caller's own ask,
 /// or, for an admin of this instance, another member's ask in the connection's project.
 async fn cancellable(state: &AppState, grant: &Grant, args: &Value) -> AppResult<(Uuid, Grant)> {
-    match owned(state, grant, args).await {
-        Ok(id) => return Ok((id, grant.clone())),
+    match followed(state, grant, args).await {
+        Ok((id, _)) => return Ok((id, grant.clone())),
         Err(AppError::NotFound) => {}
         Err(error) => return Err(error),
     }
@@ -1351,6 +1360,8 @@ enum ReadMode {
     /// Interactive read (`read discovery/<id>`): copies fresh events from the active harness,
     /// falling back to stored records only while the workspace is starting or failed to start.
     Live,
+    /// Stop must remain available even if the question has no verifiable respondent.
+    Cancel,
     /// Background event sweep read (`events::sweep`): reads Studio's stored transcript without
     /// contacting the harness or bumping workspace activity.
     Stored,
@@ -1383,7 +1394,7 @@ async fn invocation_with(
             super::super::conversations::stored_history(state, grant.actor_id, id).await?,
             false,
         ),
-        ReadMode::Live => {
+        ReadMode::Live | ReadMode::Cancel => {
             match super::super::conversations::history_as(state, grant.actor_id, id).await {
                 Err(error)
                     if crate::team_work::workspace::is_starting(&error)
@@ -1448,7 +1459,7 @@ async fn invocation_with(
             )
             .await?
         }
-        ReadMode::Live if starting => {
+        ReadMode::Live | ReadMode::Cancel if starting => {
             // Before its first session an ask has no questions.
             match crate::intelligence::presentation::stored_channel_requests(
                 state,
@@ -1461,8 +1472,15 @@ async fn invocation_with(
                 requests => requests?,
             }
         }
-        ReadMode::Live => {
-            crate::intelligence::presentation::channel_requests(state, grant.actor_id, id).await?
+        ReadMode::Live | ReadMode::Cancel => {
+            match crate::intelligence::presentation::channel_requests(state, grant.actor_id, id)
+                .await
+            {
+                Err(AppError::QuestionResponderUnavailable) if mode == ReadMode::Cancel => {
+                    Vec::new()
+                }
+                requests => requests?,
+            }
         }
     };
     crate::intelligence::outreach::question_delivery(state, grant.actor_id, id, &mut requests)
@@ -2049,10 +2067,10 @@ pub(super) async fn execute(
             .await
         }
         "chief.update" => {
-            let owner_answers = answers(args, None)?;
-            match owned(state, grant, args).await {
-                Ok(id) => {
-                    for (request, answer, operation) in &owner_answers {
+            match followed(state, grant, args).await {
+                Ok((id, participant)) => {
+                    let responses = answers(args, participant.then_some(id))?;
+                    for (request, answer, operation) in &responses {
                         crate::intelligence::presentation::channel_reply(
                             state,
                             grant.actor_id,
@@ -2955,6 +2973,7 @@ mod tests {
     #[test]
     fn asks_find_their_turn_by_order_when_the_agent_mints_delivery_ids() {
         let delivery = |operation: &str| liveness::Delivery {
+            actor: Uuid::nil(),
             operation: operation.into(),
             state: "complete".into(),
             at: chrono::Utc::now(),
@@ -3022,6 +3041,7 @@ mod tests {
     #[test]
     fn a_read_reaches_back_to_the_asks_turn() {
         let delivery = |eve: &str| liveness::Delivery {
+            actor: Uuid::nil(),
             operation: eve.into(),
             state: "complete".into(),
             at: chrono::Utc::now(),
