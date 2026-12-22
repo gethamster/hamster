@@ -783,7 +783,7 @@ pub(crate) async fn submit(
         return Ok(true);
     }
     if let Some(message) = word(&event["receipt"]) {
-        telemetry_setup::settle(state, install, event_id).await;
+        let message = &telemetry_setup::finish(state, install, event_id, message).await?;
         if let (Some(channel), Some(thread_ts)) = (
             word(&event["receiptTarget"]["channel"]),
             word(&event["receiptTarget"]["threadTs"]),

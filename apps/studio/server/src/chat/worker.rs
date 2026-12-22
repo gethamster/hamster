@@ -30,7 +30,7 @@ use crate::integrations::conversations::MESSAGE_MAX;
 
 /// How many times an event is tried before it is marked failed. A claim counts as a try, so
 /// an event that stops the process each time also ends here.
-const MAX_ATTEMPTS: i64 = 5;
+pub(in crate::chat) const MAX_ATTEMPTS: i64 = 5;
 /// How many times a button click retries while Chief's workspace is cold-starting (at 2s each,
 /// ~90 seconds total) before restoring the buttons and telling the person.
 const MAX_STARTING_ATTEMPTS: i64 = 45;
@@ -1263,6 +1263,16 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     if let Err(error) = &outcome {
         tracing::warn!(%install_id, %event_id, attempts, starting, %error, "chat event not handled");
     }
+    // A telemetry setup form that ends without a reply still gives its card the buttons back,
+    // before the event is final: nothing takes it up again after that.
+    if matches!(next, "failed" | "ignored")
+        && envelope["kind"] == super::slack::views::DECIDE
+        && let Ok(Some(install)) = install(state, install_id).await
+        && let Err(error) =
+            super::slack::views::telemetry_setup::settle(state, &install, &event_id).await
+    {
+        tracing::warn!(%install_id, %event_id, %error, "slack telemetry setup card not settled");
+    }
     sqlx::query(
         "UPDATE chat_events \
          SET state=$3, \
@@ -1280,13 +1290,6 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     .bind(decrement_attempt)
     .execute(&state.pool)
     .await?;
-    // A telemetry setup form that ends without a reply still gives its card the buttons back.
-    if matches!(next, "failed" | "ignored")
-        && envelope["kind"] == super::slack::views::DECIDE
-        && let Ok(Some(install)) = install(state, install_id).await
-    {
-        super::slack::views::telemetry_setup::settle(state, &install, &event_id).await;
-    }
     let mut click_notified = false;
     if next == "failed"
         && let Some(click) = AskClick::of(&envelope)

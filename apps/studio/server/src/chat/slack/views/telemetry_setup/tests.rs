@@ -938,9 +938,22 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         assert!(replies()[0].contains("Two steps left"));
         assert_eq!(added(), 1);
 
-        // Another form from that card adds nothing and leaves the card, also once the first
-        // event is deleted.
-        sqlx::query("DELETE FROM chat_events").execute(&pool).await?;
+        // Not now from a client that still shows the buttons leaves that card, and works on
+        // another. The form carries the card it was opened from.
+        let loaded = crate::chat::install(&state, install).await?.expect("install");
+        let click = |card: &str| json!({"team":{"id":"T1"},"channel":{"id":"C1"},
+            "message":{"ts":card,"thread_ts":"1.1"},"actions":[{"value":project}]});
+        act(&state, &loaded, "U1", NOT_NOW, &click("2.0")).await?;
+        assert!(edits().is_empty());
+        act(&state, &loaded, "U1", NOT_NOW, &click("2.5")).await?;
+        assert!(edits()[0].contains("Not now. Ask me again"));
+        let person = member(&state, install, "U1", "T1").await?;
+        let view = form(&state, &loaded, "U1", &person, &click("2.0")).await?;
+        let metadata: Value =
+            serde_json::from_str(view["private_metadata"].as_str().expect("metadata"))?;
+        assert_eq!(metadata["request"]["TelemetrySetUp"]["card"], "2.0");
+
+        // Another form from that card adds nothing and leaves the card.
         submit("V2", Some("2.0"), owner.id).await?;
         run().await?;
         assert!(edits().is_empty());
@@ -974,7 +987,7 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         // The member loses access between two tries: no reply, but the buttons are back.
         submit("V7", Some("5.0"), Uuid::new_v4()).await?;
         sqlx::query("UPDATE chat_events SET envelope=envelope||$1 WHERE event_id='view:V7'")
-            .bind(json!({"telemetryCard":{"key":card_key("C1", "5.0"),"text":"Offer",
+            .bind(json!({"telemetryCard":{"text":"Offer",
                 "blocks":card(&facts(true, true)).1}}))
             .execute(&pool)
             .await?;
@@ -982,13 +995,76 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         let shown = edits();
         assert!(shown.len() == 1 && buttons(&shown[0]), "{shown:?}");
 
-        // Slack refuses every edit of the card: the setup still runs, once.
+        let again = async |view: &str| -> anyhow::Result<()> {
+            sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE event_id=$1 AND state='queued'")
+                .bind(format!("view:{view}"))
+                .execute(&pool)
+                .await?;
+            run().await
+        };
+        // Slack refuses every edit of the card: the setup runs once, and its one reply waits
+        // for the card.
         fixture.edits_refused.store(true, SeqCst);
         submit("V8", Some("6.0"), owner.id).await?;
         run().await?;
-        assert!(!worker::next_action(&state).await?, "no retry");
-        assert_eq!((added(), replies().len()), (1, 1));
+        assert_eq!((added(), replies().len()), (1, 0));
         fixture.edits_refused.store(false, SeqCst);
+        again("V8").await?;
+        assert!(edits()[0].contains("Set up by <@U1>"));
+        assert_eq!((added(), replies().len()), (0, 1));
+
+        // The same after a failure: the button is back before the reply names it.
+        fixture.signals_down.store(true, SeqCst);
+        fixture.edits_refused.store(true, SeqCst);
+        submit("V10", Some("7.0"), owner.id).await?;
+        run().await?;
+        assert!(replies().is_empty());
+        fixture.edits_refused.store(false, SeqCst);
+        again("V10").await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && buttons(&shown[0]), "{shown:?}");
+        let sent = replies();
+        assert!(sent.len() == 1 && sent[0].contains(PRESS_AGAIN), "{sent:?}");
+
+        // Still refused on the last try: the reply comes without naming the button.
+        fixture.edits_refused.store(true, SeqCst);
+        submit("V11", Some("7.5"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET attempts=$1 WHERE event_id='view:V11'")
+            .bind(worker::MAX_ATTEMPTS - 1)
+            .execute(&pool)
+            .await?;
+        run().await?;
+        let sent = replies();
+        assert!(
+            sent.len() == 1 && sent[0].contains("Ask me again") && !sent[0].contains(PRESS_AGAIN),
+            "{sent:?}"
+        );
+        fixture.edits_refused.store(false, SeqCst);
+        fixture.signals_down.store(false, SeqCst);
+        assert_eq!(added(), 0);
+
+        // An older Studio, which takes no card, added the application and stopped before the
+        // reply: neither another form from the card nor the retry adds a second one.
+        submit("V12", Some("8.0"), owner.id).await?;
+        run().await?;
+        assert_eq!((added(), edits().len(), replies().len()), (1, 2, 1));
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM telemetry_setups WHERE operation=$1")
+            .bind(format!("slack-telemetry:{install}:view:V12"))
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(kept, 1, "the operation older versions use");
+        sqlx::query("UPDATE chat_events SET envelope=envelope-'telemetryCard'-'receipt'-'receiptTarget' WHERE event_id='view:V12'")
+            .execute(&pool)
+            .await?;
+        submit("V13", Some("8.0"), owner.id).await?;
+        run().await?;
+        assert!(replies()[0].contains("already submitted the form from this card"));
+        sqlx::query("UPDATE chat_events SET state='queued' WHERE event_id='view:V12'")
+            .execute(&pool)
+            .await?;
+        again("V12").await?;
+        assert!(edits().last().is_some_and(|edit| edit.contains("Set up by <@U1>")));
+        assert_eq!((added(), replies().len()), (0, 1));
 
         // A form opened before forms carried the card.
         submit("V9", None, owner.id).await?;
