@@ -52,6 +52,10 @@ pub(crate) struct GuideFacts {
     pub offer_thread: bool,
     pub repository: Option<String>,
     pub audience_can_read: bool,
+    /// Who a production incident DMs now, by name, when the audience can read the project.
+    pub incident_dms: Vec<String>,
+    /// The private channel a production incident is posted in, when one is chosen and live.
+    pub incident_channel: Option<String>,
 }
 
 impl GuideFacts {
@@ -208,12 +212,20 @@ async fn gather(
         offer_thread: false,
         repository: None,
         audience_can_read,
+        incident_dms: vec![],
+        incident_channel: None,
     };
     if facts.actionable() {
         facts.can_add = can_manage;
         facts.who_can_add = admin_names(&state.pool, org, project).await;
         facts.repository = connected_repository(&state.pool, org, project).await?;
         facts.offer_thread = facts.repository.is_some();
+        facts.incident_dms =
+            crate::chat::incident_notice::recipient_names(&state.pool, org, project).await?;
+        facts.incident_channel = crate::chat::incident_notice::channel(&state.pool, project)
+            .await?
+            .live()
+            .map(|(_, c)| c.name.unwrap_or_else(|| "a private channel".into()));
     }
     Ok(facts)
 }
@@ -522,8 +534,11 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}\n\n   After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
         facts.grpc_endpoint
     );
-    let incident_step = format!(
-        "Hamster opens an incident when errors repeat. Today nobody is messaged about it; you see it on {signals}."
+    let incident_step = crate::chat::incident_notice::guide_line(
+        &facts.incident_dms,
+        facts.incident_channel.as_deref(),
+        telemetry,
+        &signals,
     );
     let mut steps = vec![first_step.clone(), env_step.clone(), incident_step.clone()];
     let mut answer = format!("{summary}\n1. {first_step}\n2. {env_step}\n3. {incident_step}");
@@ -607,6 +622,8 @@ mod tests {
             offer_thread: true,
             repository: Some("gethamster/foundry".into()),
             audience_can_read: audience,
+            incident_dms: vec![],
+            incident_channel: None,
         }
     }
 

@@ -29,6 +29,7 @@ static OTLP_HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::
 pub(crate) mod application;
 mod browse;
 pub(crate) mod host;
+mod incident_destinations;
 mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
@@ -67,6 +68,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::signal_discovery::router())
         .merge(browse::router())
         .merge(setups::router())
+        .merge(incident_destinations::router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/telemetry",
             get(list).post(create),

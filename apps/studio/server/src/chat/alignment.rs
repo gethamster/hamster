@@ -1493,13 +1493,13 @@ async fn channel_health_cached(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum AudienceVerdict {
+pub(crate) enum AudienceVerdict {
     Allow,
     Stopped(thread_list::ChannelStop),
     Refused(&'static str),
 }
 
-async fn check_post_audience(
+pub(crate) async fn check_post_audience(
     state: &AppState,
     install: &Install,
     org_id: Uuid,

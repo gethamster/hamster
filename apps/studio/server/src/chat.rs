@@ -60,6 +60,7 @@ pub mod command;
 pub mod comment_receipt;
 pub mod decision_view;
 pub mod feedback;
+pub mod incident_notice;
 pub mod ingress;
 pub mod link;
 pub mod media;
@@ -547,16 +548,14 @@ impl Provider {
         prompt: Uuid,
         options: &[Value],
         card: Option<(&Value, &str)>,
-    ) -> AppResult<()> {
+    ) -> AppResult<bool> {
         match self {
             Provider::Slack => {
                 let blocks = card
                     .map(|(card, link)| slack::prompt_card_blocks(card, prompt, options, link))
                     .filter(|blocks| !blocks.is_empty())
                     .unwrap_or_else(|| slack::prompt_blocks(section, prompt, options));
-                slack::api::update_blocks(&install.token, conversation, ts, text, blocks)
-                    .await
-                    .map(drop)
+                slack::api::update_blocks(&install.token, conversation, ts, text, blocks).await
             }
         }
     }

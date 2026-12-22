@@ -5709,7 +5709,7 @@ pub(super) fn validate_channel_id(raw: Option<&str>) -> AppResult<Option<String>
     }
 }
 
-pub(super) async fn validate_slack_list_channel(
+pub(crate) async fn validate_slack_list_channel(
     pool: &PgPool,
     install: &super::Install,
     channel_id: &str,
