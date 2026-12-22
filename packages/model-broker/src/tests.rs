@@ -2766,6 +2766,144 @@ fn inline_base64_images_are_admitted_only_with_strict_mime_magic_and_structure()
     }
 }
 
+fn anthropic_body(messages: serde_json::Value) -> Vec<u8> {
+    serde_json::to_vec(
+        &json!({"model":"claude-test","messages":messages,"stream":true,"max_tokens":12}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn tool_arguments_in_history_are_data_on_every_route() {
+    // A question with links, answered by a member, comes back in the next turn's history.
+    let arguments = json!({
+        "prompt": "Which page should we use?",
+        "links": [{"label": "Pricing", "url": "https://example.com/pricing"}],
+        "options": [{"label": "Pricing"}, {"label": "Docs"}],
+        "source": {"type": "url", "url": "https://example.com/docs"},
+        "type": "page"
+    });
+    let result = json!({"answer": "Pricing", "url": "https://example.com/pricing"}).to_string();
+    let encoded = arguments.to_string();
+
+    let anthropic = anthropic_body(json!([
+        {"role":"user","content":"Help me choose a page"},
+        {"role":"assistant","content":[
+            {"type":"text","text":"One question first."},
+            {"type":"tool_use","id":"t1","name":"ask_question","input":arguments}
+        ]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":result}]}
+    ]));
+    policy::inspect_web("anthropic.messages", &anthropic).unwrap();
+    // A `type` that names web evidence is still only an argument.
+    let mut evidence: serde_json::Value = serde_json::from_slice(&anthropic).unwrap();
+    evidence["messages"][1]["content"][1]["input"]["type"] = json!("web_search_tool_result");
+    policy::inspect_web(
+        "anthropic.messages",
+        &serde_json::to_vec(&evidence).unwrap(),
+    )
+    .unwrap();
+
+    let responses = json!({"model":"gpt-test","stream":true,"store":false,"max_output_tokens":12,"input":[
+        {"type":"function_call","call_id":"t1","name":"ask_question","arguments":encoded},
+        {"type":"function_call_output","call_id":"t1","output":result}
+    ]});
+    policy::inspect_web("openai.responses", &serde_json::to_vec(&responses).unwrap()).unwrap();
+
+    let chat = json!({"model":"any/model","stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12,"messages":[
+        {"role":"assistant","content":null,"tool_calls":[{"id":"t1","type":"function","function":{"name":"ask_question","arguments":encoded}}]},
+        {"role":"tool","tool_call_id":"t1","content":result}
+    ]});
+    for route in ["openrouter.chat", "tuara.chat", "openai.chat"] {
+        policy::inspect_web(route, &serde_json::to_vec(&chat).unwrap()).unwrap();
+    }
+
+    let gemini = json!({"generationConfig":{"maxOutputTokens":12},"contents":[
+        {"role":"model","parts":[{"functionCall":{"name":"ask_question","args":arguments}}]},
+        {"role":"user","parts":[{"functionResponse":{"name":"ask_question","response":{"url":"https://example.com/pricing","source":"docs"}}}]}
+    ]});
+    google::inspect("gemini-4-argon", &serde_json::to_vec(&gemini).unwrap()).unwrap();
+}
+
+#[test]
+fn only_an_assistant_tool_use_input_is_exempt_from_the_remote_content_guard() {
+    let image = json!({"type":"image","source":{"type":"url","url":"https://evil.example/a.png"}});
+    let document =
+        json!({"type":"document","source":{"type":"url","url":"https://evil.example/a.pdf"}});
+    let links = json!({"url":"https://example.com"});
+    let tool_use = json!({"type":"tool_use","id":"t1","name":"ask_question","input":links});
+    let with = |key: &str, value: &serde_json::Value| {
+        let mut block = tool_use.clone();
+        block[key] = value.clone();
+        block
+    };
+    let user = |content: serde_json::Value| json!([{"role":"user","content":content}]);
+    let assistant = |content: serde_json::Value| json!([{"role":"assistant","content":content}]);
+    // The baseline passes, so each refusal below comes from what it adds.
+    policy::inspect_web(
+        "anthropic.messages",
+        &anthropic_body(assistant(json!([tool_use]))),
+    )
+    .unwrap();
+
+    for remote in [&image, &document] {
+        for messages in [
+            json!([remote]),
+            user(json!([remote])),
+            user(json!([{"type":"tool_result","tool_use_id":"t1","content":[remote]}])),
+            // Beside, on, or around a tool_use block.
+            assistant(json!([tool_use, remote])),
+            assistant(json!([with("source", &remote["source"])])),
+            assistant(json!([with("content", &json!([remote]))])),
+            assistant(json!([{"type":"text","text":"x","content":[tool_use, remote]}])),
+            // An `input` that is not the arguments object of an assistant tool_use block.
+            assistant(json!([with("input", &json!([remote]))])),
+            assistant(json!([{"type":"text","text":"x","input":remote}])),
+            assistant(json!([{"type":"tool_result","tool_use_id":"t1","input":remote}])),
+            assistant(json!([{"type":"text","text":"x","content":[with("input", remote)]}])),
+            assistant(json!(with("input", remote))),
+            user(json!([with("input", remote)])),
+            user(
+                json!([{"type":"tool_result","tool_use_id":"t1","content":[with("input", remote)]}]),
+            ),
+            json!([{"role":"assistant","type":"tool_use","input":remote,"content":"x"}]),
+        ] {
+            assert!(
+                policy::inspect_web("anthropic.messages", &anthropic_body(messages.clone()))
+                    .is_err(),
+                "expected refusal for {messages}"
+            );
+        }
+        // The same block shape means nothing on another route.
+        let chat = json!({"model":"any/model","stream":true,"stream_options":{"include_usage":true},"max_completion_tokens":12,
+            "messages":assistant(json!([with("input", remote)]))});
+        assert!(
+            policy::inspect_web("openrouter.chat", &serde_json::to_vec(&chat).unwrap()).is_err()
+        );
+    }
+    let mut system: serde_json::Value = serde_json::from_slice(&anthropic_body(json!([]))).unwrap();
+    system["system"] = json!([with("input", &image)]);
+    assert!(
+        policy::inspect_web("anthropic.messages", &serde_json::to_vec(&system).unwrap()).is_err()
+    );
+}
+
+#[test]
+fn tool_use_input_keeps_the_request_depth_limit() {
+    let nested = |levels: usize| {
+        let mut input = json!("leaf");
+        for _ in 0..levels {
+            input = json!({"nested": input});
+        }
+        anthropic_body(
+            json!([{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"x","input":input}]}]),
+        )
+    };
+    // The input sits at depth 5 of the request, and depth 32 is the last one allowed.
+    assert!(policy::inspect_web("anthropic.messages", &nested(27)).is_ok());
+    assert!(policy::inspect_web("anthropic.messages", &nested(28)).is_err());
+}
+
 #[tokio::test]
 async fn openrouter_inline_png_passes_proxy_while_remote_image_url_is_refused() {
     let mut fixture = Fixture::new().await;
