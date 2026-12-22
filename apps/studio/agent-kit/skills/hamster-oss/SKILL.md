@@ -37,7 +37,7 @@ product Hamster OSS, or "your Hamster instance". Follow the instance MCP's own r
 
 **Before recording a decision, ask what teammates still have to choose.** Could
 they reasonably pick either option under the existing rules? If a rule already
-settles it, do not publish or revise shared knowledge for that fix. For example,
+settles it, keep the fix out of proposals, notes and lessons. For example,
 changing the rollback policy is a team choice. Updating a failing test to list
 one migration under that policy belongs in the change description or a code
 comment. Even when asked to record it, if you cannot edit either, give suggested
@@ -398,7 +398,7 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   Publish the [proposal](references/notes.md#decision) with the thread. Use at most three
   short Markdown paragraphs for a teammate who missed the thread, even on revisions.
   Start with one or two sentences about the problem. Name the feature or migration and
-  what it does. Preserve uncertainty. Explain the choice, why it beats the alternatives
+  what it does. Preserve uncertainty. Explain just this choice, why it beats the alternatives
   and what changes for people if accepted. For team-wide decisions, omit `deciders` and
   do not loop `shares` over the whole team. Open proposals route automatically to the
   organization or project Slack Alignment channel when configured. Only name specific

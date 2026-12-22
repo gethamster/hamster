@@ -99,7 +99,9 @@ Use up to three short Markdown paragraphs without extra sections or lists, even 
 revision. Write for someone who has never seen the thread. Explain unfamiliar terms.
 Keep risks distinct from observed facts in both body and rationale. Preserve “may”
 when the source gives no frequency. Ask about gaps that affect the choice. Keep
-the reasoning in the body. Omit details unrelated to the options.
+the reasoning in the body. Keep to one choice. If a source also mentions a test
+fix or a rule that applies whichever option wins, omit it from the proposal.
+Never ask for approval of a fix alongside the product choice.
 
 - **Path:** `decisions/<short-slug>.md`; key `decision-<short-slug>`.
 
@@ -125,6 +127,17 @@ happens if we leave things as they are.>
 
 <Who will notice a difference if the team accepts this, and what changes for them?>
 ```
+
+Example body for a proposal to delay notifications during quiet hours
+
+> Project alerts reach everyone as soon as a task changes. A teammate working
+> late can wake people in another time zone.
+>
+> Hold routine alerts during each recipient’s quiet hours. Sending everything
+> immediately risks waking people. Muting everything could hide an urgent page.
+>
+> If accepted, teammates get routine updates in the morning. Urgent pages
+> still reach them right away.
 
 For team-wide decisions, omit `deciders` (leaving the proposal open to all approvers) and
 do not loop `shares` over the whole team — it routes automatically to the organization or
