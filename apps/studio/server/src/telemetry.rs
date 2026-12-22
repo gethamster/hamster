@@ -379,13 +379,7 @@ async fn ingest(
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
     let forwarded_headers = [header::CONTENT_TYPE, header::RETRY_AFTER]
         .into_iter()
-        .filter_map(|key| {
-            upstream
-                .headers()
-                .get(&key)
-                .cloned()
-                .map(|value| (key, value))
-        })
+        .filter_map(|key| upstream.headers().get(&key).cloned().map(|value| (key, value)))
         .collect::<HeaderMap>();
     let mut upstream = upstream;
     let mut body = Vec::new();
@@ -543,25 +537,33 @@ pub(crate) async fn incident_error_mute(
     org: Uuid,
     project: Uuid,
     record: &Value,
-) -> AppResult<Value> {
+) -> AppResult<(Value, bool)> {
     if record["scope"] != "product" || record["kind"] != "service.error_log" {
-        return Ok(Value::Null);
+        return Ok((Value::Null, false));
     }
     let (tenant, backend) = scope(state, actor, org, project, false).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
-    let result = match client
+    let result = client
         .signals_error_mutes(&backend, &tenant, reqwest::Method::GET, None)
-        .await
-    {
+        .await;
+    incident_mute_status(project, record, result)
+}
+
+fn incident_mute_status(
+    project: Uuid,
+    record: &Value,
+    result: AppResult<Value>,
+) -> AppResult<(Value, bool)> {
+    let result = match result {
         Ok(result) => result,
-        Err(AppError::NotFound) => return Ok(Value::Null),
+        Err(AppError::NotFound) => return Ok((Value::Null, false)),
         Err(error @ AppError::Unavailable(_)) => {
             tracing::warn!(%error, %project, "Incident error mute unavailable");
-            return Ok(Value::Null);
+            return Ok((Value::Null, true));
         }
         Err(error) => return Err(error),
     };
-    Ok(result["items"]
+    let mute = result["items"]
         .as_array()
         .and_then(|items| {
             items
@@ -569,7 +571,32 @@ pub(crate) async fn incident_error_mute(
                 .find(|item| item["issue_id"] == record["issue_id"])
         })
         .cloned()
-        .unwrap_or(Value::Null))
+        .unwrap_or(Value::Null);
+    Ok((mute, false))
+}
+
+#[cfg(test)]
+#[test]
+fn incident_mute_lookup_distinguishes_unavailable_from_unmuted() {
+    let project = Uuid::new_v4();
+    let record = json!({"issue_id": "test-issue"});
+    assert_eq!(
+        incident_mute_status(project, &record, Ok(json!({"items": []}))).unwrap(),
+        (Value::Null, false),
+    );
+    assert_eq!(
+        incident_mute_status(project, &record, Err(AppError::NotFound)).unwrap(),
+        (Value::Null, false),
+    );
+    assert_eq!(
+        incident_mute_status(
+            project,
+            &record,
+            Err(AppError::Unavailable("Signals unavailable".into())),
+        )
+        .unwrap(),
+        (Value::Null, true),
+    );
 }
 
 fn required_mute_reason(reason: Option<&str>) -> AppResult<&str> {

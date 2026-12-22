@@ -222,8 +222,13 @@ pub(super) async fn execute(
             let incident = id("incidentId")?;
             let record = telemetry::read_incident(state, actor, org, project, incident).await?;
             let work = telemetry::work_for(state, actor, org, project, incident, &record).await?;
-            let mute = telemetry::incident_error_mute(state, actor, org, project, &record).await?;
-            Ok(json!({ "incident": record, "work": work, "error_mute": mute }))
+            let (mute, unavailable) =
+                telemetry::incident_error_mute(state, actor, org, project, &record).await?;
+            let mut result = json!({ "incident": record, "work": work, "error_mute": mute });
+            if unavailable {
+                result["error_mute_unavailable"] = json!(true);
+            }
+            Ok(result)
         }
         CLOSE => {
             let incident = id("incidentId")?;
