@@ -218,14 +218,16 @@ async fn conversation_offer(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let conversation =
-        crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
+    use crate::integrations::conversations::{authorized, load_without_activity, transcripts};
+    authorized(&state, user.user_id, id, "comment").await?;
     // The page hears of a failure seconds before the timer stores it, so store it now. That
-    // also queues the admins' DM, so this answer can already name them.
-    if let Err(error) =
-        crate::integrations::conversations::transcripts::sync(&state, &conversation, user.user_id)
-            .await
-    {
+    // also queues the admins' DM, so this answer can already name them. The copy needs the
+    // conversation's own route: another agent's 404 would end a healthy session.
+    let copied = async {
+        let conversation = load_without_activity(&state, user.user_id, id, "comment").await?;
+        transcripts::sync(&state, &conversation, user.user_id).await
+    };
+    if let Err(error) = copied.await {
         tracing::info!(%error, conversation = %id, "latest events not copied; answering from the stored ones");
     }
     let Some(reason) = latest_failure(&state.pool, id).await? else {
