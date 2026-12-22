@@ -16,20 +16,6 @@ fn platform_label(wire: Wire) -> &'static str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{Wire, platform_label};
-
-    #[test]
-    fn platform_labels_stay_on_todays_names() {
-        assert_eq!(platform_label(Wire::OpenRouter), "Platform OpenRouter");
-        assert_eq!(platform_label(Wire::OpenAiResponses), "Platform OpenAI");
-        assert_eq!(platform_label(Wire::Vertex), "Google Agent Platform");
-        assert_eq!(platform_label(Wire::Anthropic), "Platform Claude");
-        assert_eq!(platform_label(Wire::Tuara), "Platform Claude");
-    }
-}
-
 /// The id of the platform connection Studio adds from its configured binding. A hosted
 /// production or release-test tenant's broker entry names the same id at revision 1,
 /// computed from the same values, so neither side has to tell the other. The formula is
@@ -285,4 +271,18 @@ pub(super) async fn valid(
     }
     authorized(state, conn, &row).await?;
     Ok(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Wire, platform_label};
+
+    #[test]
+    fn platform_labels_stay_on_todays_names() {
+        assert_eq!(platform_label(Wire::OpenRouter), "Platform OpenRouter");
+        assert_eq!(platform_label(Wire::OpenAiResponses), "Platform OpenAI");
+        assert_eq!(platform_label(Wire::Vertex), "Google Agent Platform");
+        assert_eq!(platform_label(Wire::Anthropic), "Platform Claude");
+        assert_eq!(platform_label(Wire::Tuara), "Platform Claude");
+    }
 }
