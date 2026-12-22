@@ -674,13 +674,12 @@ impl Provider {
         conversation: &str,
         ts: &str,
         questions: &[slack::SetQuestionOutcome<'_>],
-        by_user: Option<&str>,
         at: Option<i64>,
         link: &str,
     ) -> AppResult<()> {
         match self {
             Provider::Slack => {
-                let (text, blocks) = slack::prompt_set_outcome_blocks(questions, by_user, at, link);
+                let (text, blocks) = slack::prompt_set_outcome_blocks(questions, at, link);
                 slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
                     .await
                     .map(drop)

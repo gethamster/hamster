@@ -106,19 +106,49 @@ pub(crate) async fn cancel(
     }
     // The current ask's own cancellation is authoritative, regardless of the key.
     // A key used for an earlier ask must not prevent cancelling this one.
-    let current = invocation(state, asker, id, None).await?;
+    let current = invocation_with(state, asker, id, None, ReadMode::Cancel).await?;
     if !matches!(
         current["status"].as_str(),
         Some("working" | "input_required")
     ) {
         return Ok(current);
     }
+    // Serialize the delivery we authorize, the harness stop and its question
+    // endings with conversation sends. A queued follow-up cannot start between them.
+    let mut guard = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("agent-send:{id}"))
+        .execute(&mut *guard)
+        .await?;
     let deliveries = liveness::deliveries(state, id).await?;
     let Some(ask) = deliveries.ask(None).cloned() else {
         return Ok(current);
     };
+    // The conversation owner need not be the person who sent this turn.
+    if ask.actor != by {
+        state
+            .authz
+            .across_projects()
+            .check(by, asker.org_id, asker.org_id, "manage_org")
+            .await
+            .map_err(|error| match error {
+                AppError::Forbidden => AppError::NotFound,
+                other => other,
+            })?;
+    }
     let stop = match ask.state.as_str() {
-        "pending" if ask.queued => withdraw(state, asker, id, &ask.operation).await?,
+        "pending" if ask.queued => {
+            withdraw(
+                state,
+                &Grant {
+                    actor_id: ask.actor,
+                    ..asker.clone()
+                },
+                id,
+                &ask.operation,
+            )
+            .await?
+        }
         "complete" => {
             crate::integrations::conversations::stop_turn(state, asker.actor_id, id).await?;
             "sent"
@@ -139,8 +169,9 @@ pub(crate) async fn cancel(
         .execute(&state.pool)
         .await?;
     end_questions(&state.pool, id).await?;
+    guard.commit().await?;
     tracing::info!(target: "studio::chief", conversation_id=%id, ask=%ask.operation, stop, by_asker=(by == asker.actor_id), "Discovery ask cancelled");
-    invocation(state, asker, id, None).await
+    invocation_with(state, asker, id, None, ReadMode::Cancel).await
 }
 
 /// Withdraws an ask still queued for a starting workspace, so the dispatcher never sends it.
@@ -170,7 +201,7 @@ async fn withdraw(
 
 /// Ends the conversation's open questions: the ask they belong to was cancelled.
 async fn end_questions(pool: &sqlx::PgPool, id: Uuid) -> AppResult<()> {
-    let open: Vec<String> = sqlx::query_scalar(&format!("SELECT DISTINCT i.input_request_id FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.state='pending' AND i.reply_operation_id IS NULL AND {}", questions::open()))
+    let open: Vec<String> = sqlx::query_scalar(&format!("SELECT DISTINCT i.input_request_id FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=(SELECT harness_session_id FROM agent_conversations WHERE id=$1) AND i.state='pending' AND i.reply_operation_id IS NULL AND {}", questions::open()))
         .bind(id)
         .fetch_all(pool)
         .await?;

@@ -116,18 +116,31 @@ pub(super) async fn is_held(state: &AppState, row: &PgRow) -> AppResult<bool> {
 pub(super) struct Batch {
     pub responses: Vec<Value>,
     pub ids: Vec<Uuid>,
+    /// Chief's own questions answered by someone other than their turn's sender: who, and the
+    /// question.
+    pub answered: Vec<(Uuid, Value)>,
     pub asker_grant: Option<Option<Uuid>>,
 }
 
 pub(super) async fn held_batch(
     state: &AppState,
     tx: &mut sqlx::PgConnection,
+    conversation: &conversations::Conversation,
     row: &PgRow,
     response: &Value,
 ) -> AppResult<Batch> {
+    let by_another = |row: &PgRow| -> Option<(Uuid, Value)> {
+        let request: Value = row.get("native_request");
+        let by = row
+            .get::<Option<Uuid>, _>("replied_by")
+            .filter(|by| *by != row.get::<Uuid, _>("respondent_id"))?;
+        super::super::runtime_limits::ordinary_question(conversation, &request)
+            .then_some((by, request))
+    };
     let mut batch = Batch {
         responses: vec![response.clone()],
         ids: vec![row.get("id")],
+        answered: by_another(row).into_iter().collect(),
         asker_grant: outreach::private_asker_grant(tx, &row.get("native_request")).await?,
     };
     for sibling in siblings(tx, row).await? {
@@ -147,6 +160,7 @@ pub(super) async fn held_batch(
             &value,
         )?);
         batch.ids.push(id);
+        batch.answered.extend(by_another(&sibling));
     }
     Ok(batch)
 }
@@ -174,8 +188,28 @@ pub(super) async fn flush_held(
             continue;
         }
         let replier: Uuid = row.get("replied_by");
+        let ordinary = super::super::runtime_limits::ordinary_question(
+            conversation,
+            &row.get("native_request"),
+        );
+        let mut held = conversation.clone();
+        held.reader = false;
+        held.steers = false;
         let mut context = if replier == creator {
             browser_context(state, replier, conversation.org, Some(conversation.id)).await?
+        } else if ordinary && conversation.thread.is_none() {
+            // Another member of the shared conversation answered Chief's own question.
+            held.reader = true;
+            held.steers = conversations::readers::steers(
+                state,
+                replier,
+                conversation.org,
+                conversation.id,
+                conversation.project,
+            )
+            .await?
+            .is_ok();
+            input_context(state, replier, conversation, true).await?
         } else {
             private_respondent_context(state, replier, conversation).await?
         };
@@ -187,7 +221,7 @@ pub(super) async fn flush_held(
         )?;
         let operation: String = row.get("reply_operation_id");
         if let Err(error) =
-            dispatch_reply(state, &context, conversation, &row, &operation, &response).await
+            dispatch_reply(state, &context, &held, &row, &operation, &response).await
         {
             tracing::warn!(input = %row.get::<Uuid, _>("id"), %error, "held teammate answer not sent");
         }

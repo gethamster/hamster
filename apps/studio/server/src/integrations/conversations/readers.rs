@@ -75,8 +75,10 @@ pub(crate) enum Refusal {
     NotLinked,
     /// They are not a member of the Slack channel or group conversation.
     NotInChannel,
-    /// Slack did not confirm the channel's members (an error, or too many to list).
+    /// Slack did not confirm the channel's members (an error).
     ChannelUnverified,
+    /// The channel has more than [`MAX_CHANNEL_MEMBERS`], so its members are never listed.
+    ChannelTooLarge,
     /// The starter continued the conversation outside Slack.
     ContinuedOutsideSlack,
 }
@@ -90,7 +92,7 @@ impl Refusal {
             Self::ChatAppRemoved => "chat_app_removed",
             Self::NotLinked => "slack_not_linked",
             Self::NotInChannel => "not_in_slack_channel",
-            Self::ChannelUnverified => "slack_channel_unverified",
+            Self::ChannelUnverified | Self::ChannelTooLarge => "slack_channel_unverified",
             Self::ContinuedOutsideSlack => "continued_outside_slack",
         }
     }
@@ -113,7 +115,7 @@ impl Refusal {
             Self::NotInChannel => {
                 "They are not in the Slack channel or group conversation this conversation came from."
             }
-            Self::ChannelUnverified => {
+            Self::ChannelUnverified | Self::ChannelTooLarge => {
                 "Slack did not confirm the channel's members (the channel is too large or Slack did not answer), so Hamster keeps the conversation closed."
             }
             Self::ContinuedOutsideSlack => {
@@ -280,7 +282,7 @@ async fn slack_thread(
                     remember(key.clone(), member);
                     Some(member)
                 }
-                Ok(None) => None,
+                Ok(None) => return Ok(Err(Refusal::ChannelTooLarge)),
                 Err(error) => {
                     tracing::info!(%error, conversation = %id, "Slack channel members unknown; using the last answer if recent");
                     cached(&key, stale)
@@ -293,6 +295,14 @@ async fn slack_thread(
         Some(false) => Err(Refusal::NotInChannel),
         None => Err(Refusal::ChannelUnverified),
     })
+}
+
+/// A Slack membership event invalidates steering along with the channel's member list.
+pub(crate) fn invalidate_channel(channel: &str) {
+    MEMBERSHIP
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|(_, cached, _), _| cached != channel);
 }
 
 fn cached(key: &MembershipKey, within: Duration) -> Option<bool> {
