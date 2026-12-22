@@ -141,7 +141,7 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
     }
     const more = page.getByRole("button", { name: "Load more", exact: true });
     const emptyMessage = view === "errors"
-      ? "No errors from Hamster itself. For your app’s failures, check Traces or Incidents."
+      ? "No matching errors from Hamster itself. For your app’s failures, check Traces or Incidents."
       : `No matching ${view}.`;
     const empty = page.getByText(emptyMessage, { exact: true });
     if (outcome === "failure") {
