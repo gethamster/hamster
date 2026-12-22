@@ -7,6 +7,7 @@
 //! [`Tenant::start`] turns a binding into the running tenant, taking its limits and
 //! outboxes from the broker's [`Runtime`].
 use crate::{
+    contract::Route,
     outbox::{Outbox, Settled},
     reload::Runtime,
 };
@@ -274,7 +275,7 @@ pub(crate) struct ConnectionBinding {
     pub platform_funded: bool,
     pub id: Uuid,
     pub revision: u64,
-    pub route: &'static str,
+    pub route: Route,
     pub models: Vec<String>,
     pub endpoint: String,
     pub source: SourceBinding,
@@ -439,13 +440,6 @@ impl Config {
                         .all(|m| !m.is_empty() && m.len() <= 256),
                 "invalid model allowlist"
             );
-            let platform_funded = connection.openrouter
-                || connection.google.is_some()
-                || connection.bedrock.is_some()
-                || connection
-                    .federation
-                    .as_ref()
-                    .is_some_and(|f| matches!(f.owner, Owner::Platform));
             if connection.openrouter {
                 ensure!(
                     connection.federation.is_none()
@@ -456,22 +450,25 @@ impl Config {
                     "invalid platform OpenRouter binding"
                 );
             }
-            let (route, endpoint, source) = match (
+            // Each source says here who pays for its calls: `true` is the platform.
+            let (route, endpoint, platform_funded, source) = match (
                 connection.federation,
                 connection.google,
                 connection.bedrock,
                 connection.endpoint,
             ) {
                 (None, None, None, None) if connection.openrouter => (
-                    "openrouter.chat",
+                    Route::OpenRouter,
                     crate::proxy::OPENROUTER.to_owned(),
+                    true,
                     SourceBinding::OpenRouter,
                 ),
                 (None, None, Some(bedrock), None) => {
                     let endpoint = bedrock.endpoint()?;
                     (
-                        "anthropic.messages",
+                        Route::Anthropic,
                         endpoint,
+                        true,
                         SourceBinding::Bedrock(bedrock),
                     )
                 }
@@ -491,18 +488,23 @@ impl Config {
                         ),
                     }
                     let (route, endpoint) = match federation.provider {
-                        system_model_federation::Provider::OpenAi { .. } => {
-                            ("openai.responses", "https://api.openai.com/v1/responses")
-                        }
-                        system_model_federation::Provider::Anthropic { .. } => (
-                            "anthropic.messages",
-                            "https://api.anthropic.com/v1/messages",
+                        system_model_federation::Provider::OpenAi { .. } => (
+                            Route::OpenAiResponses,
+                            "https://api.openai.com/v1/responses",
                         ),
+                        system_model_federation::Provider::Anthropic { .. } => {
+                            (Route::Anthropic, "https://api.anthropic.com/v1/messages")
+                        }
+                    };
+                    let platform_funded = match federation.owner {
+                        Owner::Platform => true,
+                        Owner::Tenant(_) => false,
                     };
                     let impersonate = (!same_identity).then(|| federation.google_email.clone());
                     (
                         route,
                         endpoint.to_owned(),
+                        platform_funded,
                         SourceBinding::Federated {
                             config: federation,
                             impersonate,
@@ -519,8 +521,9 @@ impl Config {
                         crate::google::validate_model(model)?;
                     }
                     (
-                        crate::google::ROUTE,
+                        Route::Google,
                         endpoint,
+                        true,
                         SourceBinding::Google {
                             email: self.google_email.clone(),
                         },
@@ -530,7 +533,7 @@ impl Config {
                     let route = endpoint.transport.route();
                     let target = crate::endpoints::target(
                         &endpoint.base_url,
-                        route,
+                        route.as_str(),
                         self.allow_loopback_endpoints,
                     )?;
                     let key = authority(authorities, &endpoint.api_key_file)?.trim();
@@ -543,6 +546,7 @@ impl Config {
                     (
                         route,
                         target,
+                        false,
                         SourceBinding::Endpoint {
                             key: Zeroizing::new(key.to_owned()),
                             allow_loopback: self.allow_loopback_endpoints,
@@ -751,19 +755,14 @@ pub(crate) struct Tenant {
 }
 impl Tenant {
     /// Sharing the session authority for OpenRouter must not change legacy Bedrock billing.
-    pub fn billing_enabled(&self, route: &str) -> bool {
-        let shared = self.binding.shared_billing_dir.is_some();
+    pub fn billing_enabled(&self, route: Route) -> bool {
         match route {
-            "openrouter.chat" => true,
-            "tuara.chat" | "openai.chat" | "openai.responses" | "anthropic.messages"
-            | "google.vertex.chat" => !shared,
-            other => {
-                tracing::warn!(
-                    route = other,
-                    "unknown billing route; keeping today's shared-directory rule"
-                );
-                !shared
-            }
+            Route::OpenRouter => true,
+            Route::Tuara
+            | Route::OpenAiChat
+            | Route::OpenAiResponses
+            | Route::Anthropic
+            | Route::Google => self.binding.shared_billing_dir.is_none(),
         }
     }
     /// Runs `binding`: new clients and credential sources, with the limits and outboxes
@@ -810,7 +809,7 @@ impl Tenant {
         &self,
         connection_id: Uuid,
         revision: u64,
-        route: &str,
+        route: Route,
         model: &str,
     ) -> Option<Connection> {
         self.binding

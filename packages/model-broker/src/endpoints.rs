@@ -81,10 +81,10 @@ pub(crate) async fn models(
         .map_err(|_| StatusCode::BAD_GATEWAY)
 }
 impl Transport {
-    pub(crate) fn route(self) -> &'static str {
+    pub(crate) fn route(self) -> crate::contract::Route {
         match self {
-            Self::Chat => "openai.chat",
-            Self::Responses => "openai.responses",
+            Self::Chat => crate::contract::Route::OpenAiChat,
+            Self::Responses => crate::contract::Route::OpenAiResponses,
         }
     }
 }

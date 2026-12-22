@@ -1,6 +1,6 @@
 use crate::{
     config::Tenant,
-    contract::{Completion, Lease, Outcome},
+    contract::{Completion, Lease, Outcome, Route},
     proxy,
 };
 use bytes::Bytes;
@@ -34,10 +34,12 @@ pub(crate) fn watch(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn relay(
     response: reqwest::Response,
     tenant: Arc<Tenant>,
     lease: Lease,
+    route: Route,
     cancel: CancellationToken,
     watchdog: JoinHandle<()>,
     capacity: OwnedSemaphorePermit,
@@ -79,7 +81,7 @@ pub(crate) fn relay(
                 ended_by = "the broker stopped it: output byte reservation exceeded";
                 break Outcome::Failed;
             }
-            if usage.push(&chunk, &lease.provider).is_err() {
+            if usage.push(&chunk, route).is_err() {
                 failure_code = "stream_decode";
                 ended_by = "the broker stopped it: it could not read a provider event";
                 break Outcome::Failed;
@@ -215,7 +217,7 @@ impl Usage {
             .then(|| Some((self.input?, self.output?)))
             .flatten()
     }
-    pub fn push(&mut self, bytes: &[u8], provider: &str) -> anyhow::Result<()> {
+    pub fn push(&mut self, bytes: &[u8], route: Route) -> anyhow::Result<()> {
         for byte in bytes {
             self.pending.push(*byte);
             anyhow::ensure!(self.pending.len() <= 256 * 1024, "oversized event");
@@ -227,21 +229,15 @@ impl Usage {
                     .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
                     .collect::<Vec<_>>()
                     .join("\n");
-                match provider {
-                    "openrouter.chat" | "tuara.chat" | "openai.chat" => {
+                match route {
+                    Route::OpenRouter | Route::Tuara | Route::OpenAiChat => {
                         if data == "[DONE]" {
                             anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                             self.terminal = true;
                             continue;
                         }
                     }
-                    "openai.responses" | "anthropic.messages" | "google.vertex.chat" => {}
-                    other => {
-                        tracing::warn!(
-                            provider = other,
-                            "unknown usage provider; keeping today's generic stream parse"
-                        );
-                    }
+                    Route::OpenAiResponses | Route::Anthropic | Route::Google => {}
                 }
                 if data.is_empty() || data == "[DONE]" {
                     continue;
@@ -257,8 +253,8 @@ impl Usage {
                     .into_iter()
                     .find_map(|id| id.as_str().and_then(crate::upstream::valid_id));
                 }
-                match provider {
-                    "openrouter.chat" | "tuara.chat" | "openai.chat" => {
+                match route {
+                    Route::OpenRouter | Route::Tuara | Route::OpenAiChat => {
                         self.failed |= value.get("error").is_some_and(|error| !error.is_null());
                         self.first_content |= value["choices"].as_array().is_some_and(|items| {
                             items.iter().any(|item| {
@@ -278,8 +274,7 @@ impl Usage {
                             self.cost = usage["cost"].as_f64();
                         }
                     }
-                    "openai.responses" | "anthropic.messages" | "google.vertex.chat" => {}
-                    _ => {}
+                    Route::OpenAiResponses | Route::Anthropic | Route::Google => {}
                 }
                 self.first_content |= match value["type"].as_str() {
                     Some(
@@ -310,14 +305,12 @@ impl Usage {
                 };
                 // A null `error` is no failure, as in the native client: relayed as one, the
                 // body would end cleanly with nothing the client reads as an error.
-                match provider {
-                    "google.vertex.chat"
-                        if value.get("error").is_some_and(|error| !error.is_null()) =>
-                    {
+                match route {
+                    Route::Google if value.get("error").is_some_and(|error| !error.is_null()) => {
                         self.failed = true;
                         return Ok(());
                     }
-                    "google.vertex.chat" => {
+                    Route::Google => {
                         if let Some(usage) = value.get("usageMetadata") {
                             let count = |key: &str| usage[key].as_u64();
                             self.input = count("promptTokenCount").and_then(|n| {
@@ -357,14 +350,19 @@ impl Usage {
                             );
                         self.terminal |= finished || blocked;
                     }
-                    "openrouter.chat" | "tuara.chat" | "openai.chat" | "openai.responses"
-                    | "anthropic.messages" => {}
-                    _ => {}
+                    Route::OpenRouter
+                    | Route::Tuara
+                    | Route::OpenAiChat
+                    | Route::OpenAiResponses
+                    | Route::Anthropic => {}
                 }
-                match (provider, value["type"].as_str()) {
+                match (route, value["type"].as_str()) {
                     // An incomplete response (the output-token limit, a content filter) is
                     // still a finished, billed one with its own usage receipt.
-                    ("openai.responses", Some("response.completed" | "response.incomplete")) => {
+                    (
+                        Route::OpenAiResponses,
+                        Some("response.completed" | "response.incomplete"),
+                    ) => {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                         self.input = value["response"]["usage"]["input_tokens"].as_u64();
                         self.output = value["response"]["usage"]["output_tokens"].as_u64();
@@ -376,7 +374,7 @@ impl Usage {
                                 .as_u64();
                         self.terminal = true;
                     }
-                    ("anthropic.messages", Some("message_start")) => {
+                    (Route::Anthropic, Some("message_start")) => {
                         let usage = &value["message"]["usage"];
                         self.cache_read = usage["cache_read_input_tokens"].as_u64();
                         self.cache_write = usage["cache_creation_input_tokens"].as_u64();
@@ -393,31 +391,34 @@ impl Usage {
                                 )
                             });
                     }
-                    ("anthropic.messages", Some("message_delta")) => {
+                    (Route::Anthropic, Some("message_delta")) => {
                         self.output = value["usage"]["output_tokens"].as_u64()
                     }
-                    ("anthropic.messages", Some("message_stop")) => {
+                    (Route::Anthropic, Some("message_stop")) => {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                         self.terminal = true;
                     }
                     (
-                        "openrouter.chat" | "tuara.chat" | "openai.chat" | "openai.responses"
-                        | "anthropic.messages" | "google.vertex.chat",
+                        Route::OpenRouter
+                        | Route::Tuara
+                        | Route::OpenAiChat
+                        | Route::OpenAiResponses
+                        | Route::Anthropic
+                        | Route::Google,
                         Some("error" | "response.failed"),
                     ) => {
                         self.failed = true;
                         return Ok(());
                     }
-                    (_, Some("error" | "response.failed")) => {
-                        self.failed = true;
-                        return Ok(());
-                    }
                     (
-                        "openrouter.chat" | "tuara.chat" | "openai.chat" | "openai.responses"
-                        | "anthropic.messages" | "google.vertex.chat",
+                        Route::OpenRouter
+                        | Route::Tuara
+                        | Route::OpenAiChat
+                        | Route::OpenAiResponses
+                        | Route::Anthropic
+                        | Route::Google,
                         _,
                     ) => {}
-                    _ => {}
                 }
             }
         }
@@ -427,7 +428,7 @@ impl Usage {
 
 #[cfg(test)]
 mod content_tests {
-    use super::Usage;
+    use super::{Route, Usage};
     #[test]
     fn reasoning_and_empty_deltas_do_not_start_visible_content() {
         let mut usage = Usage::default();
@@ -436,14 +437,11 @@ mod content_tests {
             r#"{"type":"content_block_delta","delta":{"type":"text_delta","text":""}}"#,
         ] {
             usage
-                .push(
-                    format!("data: {event}\n\n").as_bytes(),
-                    "anthropic.messages",
-                )
+                .push(format!("data: {event}\n\n").as_bytes(), Route::Anthropic)
                 .unwrap();
             assert!(!usage.first_content);
         }
-        usage.push(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n","anthropic.messages").unwrap();
+        usage.push(b"data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n",Route::Anthropic).unwrap();
         assert!(usage.first_content);
     }
     #[test]
@@ -454,7 +452,7 @@ mod content_tests {
             r#"{"id":"gen-other","choices":[{"delta":{"content":"b"}}]}"#,
         ] {
             usage
-                .push(format!("data: {event}\n\n").as_bytes(), "openrouter.chat")
+                .push(format!("data: {event}\n\n").as_bytes(), Route::OpenRouter)
                 .unwrap();
         }
         assert_eq!(usage.id.as_deref(), Some("gen-1764710887-AbC"));
@@ -464,7 +462,7 @@ mod content_tests {
                 br#"data: {"type":"message_start","message":{"id":"msg_01X","usage":{"input_tokens":1}}}
 
 "#,
-                "anthropic.messages",
+                Route::Anthropic,
             )
             .unwrap();
         assert_eq!(usage.id.as_deref(), Some("msg_01X"));
