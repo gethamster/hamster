@@ -126,7 +126,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const loading = configured && !data && !error;
   const hasProduction = active.some(item => isProductionEnvironment(item.environment));
   const incidents = useIncidentDestinations(base, configured && hasProduction);
-  return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={busy || loading}>
+  return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
       options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
