@@ -39,6 +39,56 @@ fn redact_json_strings(value: &mut Value) {
     }
 }
 
+/// Leaves out text blocks that hold no words: Slack refuses a whole view for one empty text.
+pub(crate) fn drop_empty_text(view: &mut Value) {
+    fn blank(text: &Value) -> bool {
+        text["text"].as_str().is_some_and(|s| s.trim().is_empty())
+    }
+    let Some(blocks) = view.get_mut("blocks").and_then(Value::as_array_mut) else {
+        return;
+    };
+    blocks.retain_mut(|block| {
+        if block["type"] == "context"
+            && let Some(elements) = block.get_mut("elements").and_then(Value::as_array_mut)
+        {
+            elements.retain(|element| !blank(element));
+            return !elements.is_empty();
+        }
+        !blank(&block["text"])
+    });
+}
+
+/// The block and the element inside it that a refusal names, from Slack's JSON pointer
+/// (`/view/blocks/4/elements/0/text`).
+fn refused_at(answer: &Value) -> (Option<u64>, Option<u64>) {
+    let pointer = answer["response_metadata"]["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .find_map(|message| message.split_once("/blocks/"))
+        .map_or("", |(_, rest)| rest);
+    let mut parts = pointer.split(['/', ']']);
+    let block = parts.next().and_then(|n| n.parse().ok());
+    let element = (parts.next() == Some("elements"))
+        .then(|| parts.next()?.parse().ok())
+        .flatten();
+    (block, element)
+}
+
+/// Logs why Slack refused a view: its error code and the block it names. Slack's own message
+/// is left out, because it can quote the view's text.
+pub(crate) fn log_view_refusal(method: &str, answer: &Value) {
+    let (block, element) = refused_at(answer);
+    tracing::warn!(
+        error_code = answer["error"].as_str().unwrap_or("unknown"),
+        method,
+        block,
+        element,
+        "Slack refused a view"
+    );
+}
+
 fn bounded(text: &str) -> String {
     if text.chars().count() <= MAX_TEXT {
         return text.to_owned();
@@ -685,6 +735,7 @@ pub(crate) async fn views_update_with_hash(
 
 async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<Option<Value>> {
     redact_json_strings(&mut body);
+    drop_empty_text(&mut body["view"]);
     let sent = HTTP
         .post(format!("{}/{method}", base()))
         .bearer_auth(token)
@@ -711,6 +762,10 @@ async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult
         return Ok(Some(answer));
     }
     let code = answer["error"].as_str().unwrap_or("unknown");
+    if matches!(code, "invalid_arguments" | "invalid_blocks") {
+        log_view_refusal(method, &answer);
+        return Ok(None);
+    }
     if matches!(
         code,
         "expired_trigger_id"
@@ -718,8 +773,6 @@ async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult
             | "not_found"
             | "view_not_found"
             | "hash_conflict"
-            | "invalid_arguments"
-            | "invalid_blocks"
             | "missing_scope"
     ) {
         tracing::info!(
@@ -2068,6 +2121,17 @@ mod tests {
     type NamedUpload = (String, Option<String>, Option<String>, Vec<u8>);
     type RecordedCalls =
         std::sync::Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
+
+    #[test]
+    fn a_refusal_names_its_block_and_element() {
+        let at = |message: &str| refused_at(&json!({"response_metadata":{"messages":[message]}}));
+        assert_eq!(
+            at("[ERROR] too short [json-pointer:/view/blocks/4/elements/0/text]"),
+            (Some(4), Some(0))
+        );
+        assert_eq!(at("[json-pointer:/view/blocks/12]"), (Some(12), None));
+        assert_eq!(refused_at(&json!({"error":"view_too_large"})), (None, None));
+    }
 
     #[test]
     fn post_body_omits_reply_broadcast_and_sets_thread_ts_only_when_non_empty() {

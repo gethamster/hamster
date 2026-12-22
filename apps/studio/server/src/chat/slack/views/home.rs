@@ -37,6 +37,8 @@ pub(super) const PROFILE: &str = "hamster_profile";
 pub(super) const REFRESH: &str = "hamster_home_refresh";
 pub(super) use blocks::REVIEW;
 
+const TABS_BLOCK: &str = "hamster_home_tabs";
+
 /// Whether `key` is an action Home handles (some carry a suffix to stay unique in a block).
 pub(super) fn handles(key: &str) -> bool {
     matches!(
@@ -236,8 +238,23 @@ pub(super) async fn publish(
     Ok(())
 }
 
+/// What Home shows when Slack refuses it: the tabs, so the member can still move, and why the
+/// list is missing. Without it the previous Home stays and looks current.
+fn refused_view(view: &Value) -> Value {
+    let tabs = view["blocks"].as_array().into_iter().flatten();
+    let mut blocks: Vec<Value> = tabs
+        .filter(|block| block["block_id"] == TABS_BLOCK)
+        .cloned()
+        .collect();
+    blocks.push(section(
+        "Slack can't show this list. Pick another tab, or choose Open Hamster in the menu above.",
+    ));
+    json!({"type":"home","blocks":blocks,
+        "private_metadata":view["private_metadata"].as_str().unwrap_or("")})
+}
+
 /// `views.publish`, waiting briefly for just-uploaded images to become usable. If Slack still
-/// refuses them, Home is published without images rather than not at all.
+/// refuses them, Home is published without images, then as [`refused_view`].
 /// Returns Slack's new `view.hash` when published, or `None` when a background redraw
 /// (`retry_on_hash_conflict = false`) aborts on `hash_conflict`.
 async fn send(
@@ -275,20 +292,17 @@ where
         if let Some(hash) = hash {
             body["hash"] = json!(hash);
         }
+        api::drop_empty_text(&mut body["view"]);
         body
     };
     let mut current_hash = hash.map(str::to_owned);
     let mut allow_retry = retry_on_hash_conflict;
-    let mut last = String::new();
+    let mut refusal = Value::Null;
     for attempt in 0..4u64 {
         let answer = request(body(&view, current_hash.as_deref())).await?;
         if answer["ok"] == true {
             return Ok(word(&answer["view"]["hash"]).map(str::to_owned));
         }
-        last = format!(
-            "{} {}",
-            answer["error"], answer["response_metadata"]["messages"]
-        );
         if answer["error"] == "hash_conflict" {
             if !allow_retry {
                 tracing::debug!(
@@ -303,6 +317,11 @@ where
             allow_retry = false;
             continue;
         }
+        let last = format!(
+            "{} {}",
+            answer["error"], answer["response_metadata"]["messages"]
+        );
+        refusal = answer;
         if !last.contains("slack_file")
             && !last.contains("invalid_blocks")
             && !last.contains("downloading image")
@@ -311,9 +330,14 @@ where
         }
         tokio::time::sleep(Duration::from_millis(700 * (attempt + 1))).await;
     }
-    tracing::warn!(reason = %cut(&last, 400), "Slack Home published without images");
+    api::log_view_refusal("views.publish", &refusal);
     images::forget(install_id);
-    let answer = request(body(&without_images(view), current_hash.as_deref())).await?;
+    let notice = refused_view(&view);
+    let mut answer = request(body(&without_images(view), current_hash.as_deref())).await?;
+    if answer["ok"] != true && answer["error"] != "hash_conflict" {
+        api::log_view_refusal("views.publish", &answer);
+        answer = request(body(&notice, current_hash.as_deref())).await?;
+    }
     if answer["ok"] != true {
         if answer["error"] == "hash_conflict" && !allow_retry {
             return Ok(None);
@@ -640,7 +664,7 @@ async fn revalidate_in_background(
         }
         Ok(None) => {}
         Err(error) => {
-            tracing::debug!(%error, "Slack Home SWR revalidation publish failed");
+            tracing::warn!(%error, "Slack Home SWR revalidation publish failed");
         }
     }
 }
@@ -755,7 +779,7 @@ fn compose(page: &Page<'_>) -> Value {
     }
     menu.push(json!({"text":plain("Open Hamster"),"value":"open:hamster","url":page.origin}));
     controls.push(json!({"type":"overflow","action_id":MENU,"options":menu}));
-    blocks.push(json!({"type":"actions","block_id":"hamster_home_tabs","elements":controls}));
+    blocks.push(json!({"type":"actions","block_id":TABS_BLOCK,"elements":controls}));
     // An org admin on an outdated managed install sees the update card under the tabs.
     if page.show_update_notice {
         blocks.extend(super::super::update_notice::home_blocks(
