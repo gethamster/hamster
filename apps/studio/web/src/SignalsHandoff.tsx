@@ -34,11 +34,11 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   });
   async function act(method: 'PUT' | 'DELETE', toastId: string, target = path, body?: object) {
     if (busy) return;
-    setBusy(true); setError('');
+    setBusy(true);
     try {
       await runAction(async () => {
         setHandoff(await request<Handoff>(target, body ? { method, body: JSON.stringify(body) } : { method }));
-      }, { toastId, onFormError: setError });
+      }, { toastId });
     } finally { setBusy(false); }
   }
   const member = handoff?.on && !handoff.operator ? handoff : null;
@@ -49,7 +49,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     ? <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(projectId)}/source`}>Source</a> : 'Source';
   const noRepository = <>Work won’t start until a repository is selected in {source}.</>;
   const state = !handoff ? '' : !handoff.on ? (handoff.canManage
-    ? 'Runs with your project access.'
+    ? 'Off. Runs with your project access.'
     : 'Off. Ask a member who manages this project’s access to turn this on.')
     : handoff.stopped === 'cursor' ? 'Signals no longer has the saved event. Incident hand-off will check open incidents and restart automatically.'
     : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project.'
@@ -58,8 +58,8 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     : handoff.active ? `Running as ${actor}.`
     : handoff.stopped === 'access' ? `Stopped: ${you ? 'you no longer have' : `${handoff.turnedOnBy.name} no longer has`} the access the hand-off needs in this project.`
     : `Stopped: ${you ? 'your' : `${handoff.turnedOnBy.name}’s`} Incident hand-off connection was revoked or has ended.`;
-  // Beside the switch: a manager turns a stopped hand-off on again, or runs it in place of another member.
-  const rerun = !member ? null : member.active ? (you ? null : 'Run as you') : (member.stopped === 'signals' || member.stopped === 'cursor') ? null : 'Turn on';
+  // Beside the switch: a manager restarts a stopped hand-off, or runs it in place of another member.
+  const rerun = !member ? null : member.active ? (you ? null : 'Run as you') : (member.stopped === 'signals' || member.stopped === 'cursor') ? null : 'Restart';
   return <SettingsSection label="Incident hand-off" aria-busy={busy || (!handoff && !error)}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!handoff && !error && <LoadingPulse label="Loading…" />}
@@ -78,7 +78,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
         {member.startWork && !member.canStartWork && 'On. '}
         {member.startWork
           ? (member.repository ? `When Chief recommends work and the issue’s thread has none, a delivery sandbox starts work there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.` : noRepository)
-          : member.canStartWork ? 'Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.'
+          : member.canStartWork ? 'Off. Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.'
           : 'Off. Chief analyzes incidents without starting work.'}
         {!member.canStartWork && (you
           ? ' You need permission to manage this project’s access to change this setting.'

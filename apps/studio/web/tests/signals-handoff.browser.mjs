@@ -55,7 +55,7 @@ try {
   // The analysis row names its outcome, state, who it runs as and its controls. It runs as the member who
   // turns it on, with nothing to pick.
   const off = await open({ on: false, canManage: true });
-  await off.section.getByText('Runs with your project access.', { exact: true }).waitFor();
+  await off.section.getByText('Off. Runs with your project access.', { exact: true }).waitFor();
   await off.section.getByText('Analyze new incidents', { exact: true }).waitFor();
   await off.section.getByText('When Signals opens an incident, Chief records its analysis on the issue’s thread.', { exact: true }).waitFor();
   assert.equal(await off.section.getByText('Hand-off', { exact: true }).count(), 0, 'The row names the outcome instead of repeating the section title');
@@ -69,7 +69,7 @@ try {
   assert.equal(await off.section.getByRole('button').count(), 0, 'Running as you, the switch is the only control');
   assert.equal(await off.section.getByRole('switch', { name: 'Analyze new incidents', exact: true }).isChecked(), true);
   await off.section.getByRole('switch', { name: 'Analyze new incidents', exact: true }).click();
-  await off.section.getByText('Runs with your project access.', { exact: true }).waitFor();
+  await off.section.getByText('Off. Runs with your project access.', { exact: true }).waitFor();
   assert.deepEqual(off.errors, []);
   await off.page.close();
 
@@ -100,12 +100,12 @@ try {
   await taking.page.close();
 
   const starting = await open({ ...on, startWork: false });
-  await starting.section.getByText('Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
+  await starting.section.getByText('Off. Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
   await starting.section.getByRole('switch', { name: 'Start work', exact: true }).click();
   await starting.section.getByText(/^When Chief recommends work .* as you\. It uses your edit and approve permission\./).waitFor();
   await capture(starting, 'analysis-and-work-on');
   await starting.section.getByRole('switch', { name: 'Start work', exact: true }).click();
-  await starting.section.getByText('Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
+  await starting.section.getByText('Off. Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
@@ -148,7 +148,7 @@ try {
 
   const recovering = await open({ ...on, active: false, stopped: 'cursor' });
   await recovering.section.getByText(/will check open incidents and restart automatically/).waitFor();
-  assert.equal(await recovering.section.getByRole('button', { name: 'Turn on', exact: true }).count(), 0);
+  assert.equal(await recovering.section.getByRole('button', { name: 'Restart', exact: true }).count(), 0);
   await capture(recovering, 'recovering');
   await recovering.page.close();
 
@@ -166,8 +166,8 @@ try {
     await stopped.section.getByText(why).waitFor();
     assert.equal(await stopped.section.getByText(/^Running/).count(), 0, 'A hand-off that cannot run is not shown as running');
     if (!handoff.operator) {
-      // A manager turns a stopped hand-off on again as themselves; a Signals outage is not theirs to fix.
-      assert.equal(await stopped.section.getByRole('button', { name: 'Turn on', exact: true }).count(), handoff.stopped === 'signals' ? 0 : 1, why.source);
+      // A manager restarts a stopped hand-off as themselves; a Signals outage is not theirs to fix.
+      assert.equal(await stopped.section.getByRole('button', { name: 'Restart', exact: true }).count(), handoff.stopped === 'signals' ? 0 : 1, why.source);
     }
     assert.deepEqual(stopped.errors, []);
     await stopped.page.close();

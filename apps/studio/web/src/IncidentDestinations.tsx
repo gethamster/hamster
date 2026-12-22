@@ -38,13 +38,15 @@ export function useIncidentDestinations(base: string, enabled: boolean) {
   return { state, setState, error, load, path };
 }
 
-/** The project's incident alert choices, opened from a production application's row. Closing it drops unsaved choices. */
-export function IncidentDestinationsForm({ state, path, onSaved, onRefresh, onCancel }: {
-  state: IncidentDestinations; path: string;
+/** The project's incident alert choices, opened from a production application's row. Closing it drops unsaved choices.
+ * The page owns `busy`, so it can keep this panel open until a save or refresh has answered. */
+export function IncidentDestinationsForm({ state, path, busy, setBusy, onSaved, onRefresh, onCancel }: {
+  state: IncidentDestinations; path: string; busy: boolean; setBusy: (busy: boolean) => void;
   onSaved: (next: IncidentDestinations) => void; onRefresh: () => Promise<string>; onCancel: () => void;
 }) {
-  const [choices, setChoices] = useState({ notifyAdmins: state.notifyAdmins, notifyAdders: state.notifyAdders, channel: state.channel });
-  const [busy, setBusy] = useState(false);
+  // Only what the person changed, so a refresh shows and a save keeps what someone else set meanwhile.
+  const [changes, setChanges] = useState<Partial<Pick<IncidentDestinations, 'notifyAdmins' | 'notifyAdders' | 'channel'>>>({});
+  const choices = { ...state, ...changes };
   const [failure, setFailure] = useState('');
   const selectId = useId();
   const listed = state.channels.some(channel => channel.id === choices.channel?.id);
@@ -52,7 +54,7 @@ export function IncidentDestinationsForm({ state, path, onSaved, onRefresh, onCa
   async function save() {
     setBusy(true); setFailure('');
     try {
-      const next = await request<IncidentDestinations>(path, { method: 'PUT', body: JSON.stringify({ ...choices, channel: choices.channel?.id ?? null }) });
+      const next = await request<IncidentDestinations>(path, { method: 'PUT', body: JSON.stringify({ notifyAdmins: choices.notifyAdmins, notifyAdders: choices.notifyAdders, channel: choices.channel?.id ?? null }) });
       onSaved(next);
     } catch (problem) { setFailure(userMessage(problem)); } finally { setBusy(false); }
   }
@@ -63,13 +65,13 @@ export function IncidentDestinationsForm({ state, path, onSaved, onRefresh, onCa
     {!state.slackConnected
       ? <p className="text-sm text-muted-foreground">Connect Slack in <a href={SLACK_SETTINGS_HASH} className="underline underline-offset-4">Settings → Organization → Agents</a></p>
       : <div className="grid gap-3">
-        <label className="flex items-center gap-2 text-sm"><Checkbox checked={choices.notifyAdmins} disabled={busy} onCheckedChange={value => setChoices({ ...choices, notifyAdmins: value })} />DM the instance admins</label>
-        <label className="flex items-center gap-2 text-sm"><Checkbox checked={choices.notifyAdders} disabled={busy} onCheckedChange={value => setChoices({ ...choices, notifyAdders: value })} />DM the person who added the application</label>
+        <label className="flex items-center gap-2 text-sm"><Checkbox checked={choices.notifyAdmins} disabled={busy} onCheckedChange={value => setChanges({ ...changes, notifyAdmins: value })} />DM the instance admins</label>
+        <label className="flex items-center gap-2 text-sm"><Checkbox checked={choices.notifyAdders} disabled={busy} onCheckedChange={value => setChanges({ ...changes, notifyAdders: value })} />DM the person who added the application</label>
         <div className="grid gap-1.5">
           <label htmlFor={selectId} className="text-sm">Channel</label>
           <div className="flex flex-wrap items-center gap-2">
             <NativeSelect id={selectId} value={choices.channel?.id ?? ''} disabled={busy}
-              onChange={event => setChoices({ ...choices, channel: options.find(channel => channel.id === event.target.value) ?? null })}>
+              onChange={event => setChanges({ ...changes, channel: options.find(channel => channel.id === event.target.value) ?? null })}>
               <option value="">No channel</option>
               {options.map(channel => <option key={channel.id} value={channel.id}>#{channel.name}</option>)}
             </NativeSelect>
@@ -83,7 +85,7 @@ export function IncidentDestinationsForm({ state, path, onSaved, onRefresh, onCa
     {failure && <p role="alert" className="text-sm text-destructive">{failure}</p>}
     <div className="flex flex-wrap gap-2">
       {state.slackConnected && <Button size="sm" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>}
-      <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>{state.slackConnected ? 'Cancel' : 'Close'}</Button>
     </div>
   </section>;
 }

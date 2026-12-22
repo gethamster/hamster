@@ -229,7 +229,7 @@ try{
   const telemetry=page.getByRole('region',{name:'Telemetry',exact:true});
   await telemetry.getByText('web',{exact:true}).waitFor();
   await capture('telemetry-populated');
-  await telemetry.getByRole('button',{name:'Revoke',exact:true}).click();
+  await telemetry.getByRole('button',{name:'Revoke web',exact:true}).click();
   await telemetry.getByRole('region',{name:'Revoke web',exact:true}).getByRole('button',{name:'Revoke',exact:true}).click();
   await toastWith(page,'This credential changed. Reload the page.').waitFor();
   assert.equal(await telemetry.getByRole('alert').count(),0,'a failed revoke is not an inline alert');

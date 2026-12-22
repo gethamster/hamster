@@ -71,6 +71,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const [adding, setAdding] = useState(false);
   // One panel is open at a time, so Edit alerts and Revoke never show together.
   const [panel, setPanel] = useState<{ id: string; task: 'alerts' | 'revoke' } | null>(null);
+  // The open panel stays while the alerts form waits for an answer, so a failed save still has a place to show.
+  const [alertsBusy, setAlertsBusy] = useState(false);
   const alertsTrigger = useRef<HTMLButtonElement>(null);
   const [revokedNotice, setRevokedNotice] = useState('');
   const section = useRef<HTMLElement>(null);
@@ -133,13 +135,13 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const toggle = (item: RecordRow, task: 'alerts' | 'revoke') => { setRevokedNotice(''); setPanel(isOpen(item, task) ? null : { id: item.id, task }); };
   function closeAlerts() {
     const trigger = alertsTrigger.current;
-    if (!trigger) return; // Already closed while the save ran.
-    flushSync(() => setPanel(null));
+    if (!trigger) return; // The row left while the save ran.
+    flushSync(() => { setAlertsBusy(false); setPanel(null); }); // A disabled button takes no focus.
     trigger.focus();
   }
   return <section ref={section} tabIndex={-1} className="grid min-w-0 gap-5 outline-none" aria-label="Telemetry" aria-busy={loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
-      ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
+      ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} disabled={alertsBusy} onChange={setFilterEnvironment}
       options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
     <div className="grid min-w-0 gap-5">
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
@@ -188,13 +190,13 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     {!alerts && incidents.error && <p role="alert" className="text-sm text-destructive">{incidents.error}</p>}
     {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{isProductionEnvironment(item.environment) && alerts && <>
         <span className="block text-muted-foreground">Incident alerts: {incidentAlertSummary(alerts)}</span>
-        {alerts.slackConnected && alerts.channelStopped && alerts.channel && <span role="alert" className="block text-destructive">Hamster is no longer in #{alerts.channel.name}. Add it back or choose another channel.</span>}
+        {alerts.slackConnected && alerts.channelStopped && alerts.channel && <span className="block text-destructive">Hamster is no longer in #{alerts.channel.name}. Add it back or choose another channel.</span>}
       </>}</>}
       actions={(canManageAccess || alerts?.canManage) && <>
-        {isProductionEnvironment(item.environment) && alerts?.canManage && <Button ref={isOpen(item, 'alerts') ? alertsTrigger : undefined} size="sm" variant="secondary" aria-expanded={isOpen(item, 'alerts')} onClick={() => toggle(item, 'alerts')}>Edit alerts</Button>}
-        {canManageAccess && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={isOpen(item, 'revoke')} onClick={() => toggle(item, 'revoke')}>Revoke</Button>}
+        {isProductionEnvironment(item.environment) && alerts?.canManage && <Button ref={isOpen(item, 'alerts') ? alertsTrigger : undefined} size="sm" variant="secondary" disabled={alertsBusy} aria-label={`Edit alerts for ${item.name ?? 'credential'}`} aria-expanded={isOpen(item, 'alerts')} onClick={() => toggle(item, 'alerts')}>Edit alerts</Button>}
+        {canManageAccess && <Button size="sm" variant="secondary" disabled={busy || alertsBusy || item.scope !== 'product'} aria-label={`Revoke ${item.name ?? 'credential'}`} aria-expanded={isOpen(item, 'revoke')} onClick={() => toggle(item, 'revoke')}>Revoke</Button>}
       </>}
-      panel={isOpen(item, 'alerts') && alerts?.canManage ? <IncidentDestinationsForm state={alerts} path={incidents.path} onRefresh={() => incidents.load(undefined, true)} onCancel={closeAlerts}
+      panel={isOpen(item, 'alerts') && alerts?.canManage ? <IncidentDestinationsForm state={alerts} path={incidents.path} busy={alertsBusy} setBusy={setAlertsBusy} onRefresh={() => incidents.load(undefined, true)} onCancel={closeAlerts}
         onSaved={next => { incidents.setState(next); closeAlerts(); }} /> : isOpen(item, 'revoke') && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
           const current = generation.current;
@@ -204,7 +206,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           const mark = (row: RecordRow) => row.id === item.id ? { ...row, revoked_at: new Date().toISOString() } : row;
           flushSync(() => {
             setData(previous => previous?.selection === selection ? { ...previous, items: previous.items.map(mark), confirmed: previous.confirmed.map(mark) } : previous);
-            setPanel(null);
+            setPanel(current => current?.id === item.id ? null : current);
             setRevokedNotice(`${item.name ?? 'Credential'} revoked.`);
           });
           // The focused button left with its row, and the reload can drop the Revoked list too, so the page takes the
