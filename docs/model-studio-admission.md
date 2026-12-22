@@ -200,9 +200,10 @@ not a thread's delivery conversation (it has no `team_work` row); or the path is
 the installation's model (Bedrock or OpenRouter) nor brokered Vertex (the native
 transport, or the hosted broker `STUDIO_MODEL_*` without an installation model). On
 the hosted transport the session always calls the installation's model, whatever model
-Settings choose for the thread. A call that is interrupted after the provider may have received it is sent again
-at most twice in a row, each time with a new reservation, because it may be paid for
-twice. Like every reservation, it is tied to the conversation's current harness session and the thread's
+Settings choose for the thread. A call that is interrupted after the provider may have
+received it is sent again at most twice in a row and ten times in one turn, each time
+with a new reservation, because it may be paid for twice.
+Like every reservation, it is tied to the conversation's current harness session and the thread's
 active binding, not to a running turn, so the coding process can reserve after the
 supervising turn has ended. A coding call charges its own budget:
 

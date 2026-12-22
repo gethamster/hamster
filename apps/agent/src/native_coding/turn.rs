@@ -25,6 +25,8 @@ const TRANSIENT_LIMIT: u32 = 6;
 /// Interrupted calls in a row that are sent again before the turn stops: each may be paid
 /// for twice.
 const INTERRUPTED_LIMIT: u32 = 2;
+/// Interrupted calls one turn sends again in all, answers between them or not.
+const INTERRUPTED_PER_TURN: u32 = 10;
 /// Text replies in a row cut off at the output limit before the turn stops.
 const CONTINUE_LIMIT: u32 = 5;
 const BUDGET_WAIT_FIRST: Duration = Duration::from_secs(15);
@@ -265,7 +267,10 @@ struct Turn {
     /// Text replies in a row that stopped at the output limit.
     continues: u32,
     transient: u32,
+    /// Interrupted calls in a row.
     interrupted: u32,
+    /// Interrupted calls in the whole turn: never reset.
+    interrupted_total: u32,
     budget: Backoff,
     /// Time waited for the budget since the last answer.
     budget_waited: Duration,
@@ -283,6 +288,7 @@ impl Turn {
             continues: 0,
             transient: 0,
             interrupted: 0,
+            interrupted_total: 0,
             budget: Backoff::new(BUDGET_WAIT_FIRST, BUDGET_WAIT_MAX),
             budget_waited: Duration::ZERO,
             retry: Backoff::new(TRANSIENT_WAIT_FIRST, TRANSIENT_WAIT_MAX),
@@ -427,7 +433,10 @@ impl<H: Hosted> Session<'_, H> {
             Failure::Transient(why) => self.retry(turn, &why).await,
             Failure::Interrupted(why) => {
                 turn.interrupted += 1;
-                if turn.interrupted > INTERRUPTED_LIMIT {
+                turn.interrupted_total += 1;
+                if turn.interrupted > INTERRUPTED_LIMIT
+                    || turn.interrupted_total > INTERRUPTED_PER_TURN
+                {
                     return no_answer(&why);
                 }
                 self.retry(turn, &why).await

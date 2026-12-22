@@ -996,6 +996,36 @@ async fn an_interrupted_call_is_sent_again_at_most_twice() {
     assert_eq!(hosted.sent(), 3);
 }
 
+/// Answers between interruptions do not lift the turn's own limit.
+#[tokio::test(start_paused = true)]
+async fn a_turn_sends_at_most_ten_interrupted_calls_again() {
+    let answers = |cuts: usize| {
+        (0..cuts)
+            .flat_map(|cut| {
+                let step = call(&format!("c{cut}"), "read_file", json!({"path":"absent"}));
+                [
+                    Err(Failure::Interrupted("cut".into())),
+                    reply(vec![step], FinishReason::Stop),
+                ]
+            })
+            .chain([text("Done.")])
+            .collect()
+    };
+    let place = Place::new();
+    let hosted = Scripted::new(answers(10));
+    assert_eq!(
+        place.run(&hosted, false, "Task.").await,
+        Outcome::Done("Done.".into())
+    );
+    let place = Place::new();
+    let hosted = Scripted::new(answers(11));
+    let Outcome::Failed(why) = place.run(&hosted, false, "Task.").await else {
+        panic!("the eleventh interruption ends the turn");
+    };
+    assert!(why.contains("did not answer"), "{why}");
+    assert_eq!(hosted.sent(), 21);
+}
+
 #[tokio::test]
 async fn an_empty_reply_is_asked_again_and_never_saved() {
     let place = Place::new();
