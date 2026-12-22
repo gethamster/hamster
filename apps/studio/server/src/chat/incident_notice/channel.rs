@@ -455,7 +455,8 @@ pub(crate) async fn prune(pool: &PgPool) -> AppResult<u64> {
 }
 
 /// Hamster can no longer post in the channel: mark it on the setting, and when nobody gets a DM
-/// about incidents either, tell the admins who read the project once.
+/// about incidents either, or a route tells only the channel, tell the admins who read the
+/// project once.
 async fn stopped(
     state: &AppState,
     install: &Install,
@@ -477,10 +478,10 @@ async fn stopped(
     .await?;
     let Some(at) = at else { return Ok(()) };
     tracing::info!(%project, channel, reason = stop.reason.key(), "incident channel stopped");
-    if !super::recipients(&state.pool, org, project)
-        .await?
-        .is_empty()
-    {
+    let routes = super::routes::load(&state.pool, project).await?;
+    let only_here = routes.iter().any(|r| r.channel && r.people.is_empty());
+    let recipients = super::recipients(&state.pool, org, project).await?;
+    if !only_here && !recipients.is_empty() {
         return Ok(());
     }
     let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1")
@@ -494,8 +495,13 @@ async fn stopped(
         .as_deref()
         .map(|n| code(&format!("#{n}")))
         .unwrap_or_else(|| "its incident channel".into());
+    let missed = if only_here {
+        "nobody is told about some of them"
+    } else {
+        "nobody is told about them"
+    };
     let title = format!(
-        "Hamster can no longer post incidents for {} in {name}, so nobody is told about them. Add Hamster back or choose another channel.",
+        "Hamster can no longer post incidents for {} in {name}, so {missed}. Add Hamster back or choose another channel.",
         code(&project_name)
     );
     let detail = json!({

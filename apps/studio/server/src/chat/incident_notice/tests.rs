@@ -6,11 +6,53 @@ mod delivery;
 
 #[test]
 fn only_product_production_incidents_count() {
-    assert!(is_production("product", "production"));
-    assert!(is_production("product", " Prod "));
-    assert!(!is_production("product", "staging"));
-    assert!(!is_production("product", "development"));
-    assert!(!is_production("platform", "production"));
+    assert!(is_production(Source::Shared, "product", "production"));
+    assert!(is_production(Source::Shared, "product", " Prod "));
+    assert!(!is_production(Source::Shared, "product", "staging"));
+    assert!(!is_production(Source::Shared, "product", "development"));
+    assert!(!is_production(Source::Shared, "platform", "production"));
+}
+
+#[test]
+fn a_projects_own_signals_also_counts_system_incidents() {
+    assert!(is_production(Source::Own, "system", "production"));
+    assert!(is_production(Source::Own, "product", "prod"));
+    assert!(!is_production(Source::Shared, "system", "production"));
+    assert!(!is_production(Source::Own, "system", "staging"));
+    assert!(!is_production(Source::Own, "inference", "production"));
+}
+
+#[test]
+fn an_error_type_reads_as_words_in_a_project_with_its_own_signals() {
+    let failed = |error_type: &str| {
+        json!({"service": "jobs", "kind": "service.error",
+        "evidence": {"product": {"errors": [{"error_type": error_type, "message": "secret row 42"}]}}})
+    };
+    let own = |error_type: &str| what_failed(Source::Own, &failed(error_type));
+    assert_eq!(
+        own("workspace_setup_failed"),
+        "Workspace setup failed in `jobs` (production)"
+    );
+    assert_eq!(
+        own("storage_reading_overdue"),
+        "Storage reading overdue in `jobs` (production)"
+    );
+    // Any other form stays a name in a code span, and shared Signals keeps its text.
+    assert_eq!(
+        own("<!channel> now_failed"),
+        "`<!channel> now_failed` in `jobs` (production)"
+    );
+    assert_eq!(own("KeyError"), "`KeyError` in `jobs` (production)");
+    assert_eq!(
+        what_failed(Source::Shared, &failed("workspace_setup_failed")),
+        "`workspace_setup_failed` in `jobs` (production)"
+    );
+    // An older Signals names no error type.
+    let unnamed = json!({"service": "jobs", "kind": "service.error"});
+    assert_eq!(
+        what_failed(Source::Own, &unnamed),
+        "Errors in `jobs` (production)"
+    );
 }
 
 #[test]
@@ -18,16 +60,16 @@ fn the_card_names_what_failed_without_messages_or_traces() {
     let http = json!({"service": "checkout", "kind": "service.http_5xx",
         "evidence": {"product": {"route": "/pay", "errors": [{"error_type": "Timeout", "trace_id": "abc123"}]}}});
     assert_eq!(
-        what_failed(&http),
+        what_failed(Source::Shared, &http),
         "HTTP 5xx on `/pay` in `checkout` (production)"
     );
     let log = json!({"service": "api", "kind": "service.error_log",
         "evidence": {"product": {"route": "worker", "errors": [{"error_type": "KeyError", "message": "secret row 42"}]}}});
-    let text = what_failed(&log);
+    let text = what_failed(Source::Shared, &log);
     assert_eq!(text, "`KeyError` in `api` (production)");
     assert!(!text.contains("secret"));
     let long = json!({"service": "x".repeat(300), "kind": "service.http_5xx", "evidence": {"product": {"route": "/r"}}});
-    assert!(what_failed(&long).chars().count() < 140);
+    assert!(what_failed(Source::Shared, &long).chars().count() < 140);
 }
 
 #[test]
@@ -201,16 +243,16 @@ async fn postgres_production_incidents_dm_each_chosen_person_once() -> anyhow::R
         link(&pool, app, "UREVOKED", &revoked).await?;
 
         let first = Uuid::new_v4();
-        notify(&state, org, project, &incident(first, "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(first, "production")).await?;
         // The same incident read again (a second pass or a second pod) is not told again.
-        notify(&state, org, project, &incident(first, "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(first, "production")).await?;
         // Admin who is also an adder: one DM. No DM without read, without a link, or for dev.
         assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 1), ("UOWNER".into(), 1)]);
 
         // A second incident within ten minutes updates the same DM with the count, also after
         // the DM was posted: the row holds more incidents than its message shows.
         sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1.1' WHERE kind='notice'").execute(&pool).await?;
-        notify(&state, org, project, &incident(Uuid::new_v4(), "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(Uuid::new_v4(), "production")).await?;
         assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 2), ("UOWNER".into(), 2)]);
         let due: Vec<(String, Value)> = sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE kind='notice'").fetch_all(&pool).await?;
         for (state, detail) in due {
@@ -224,16 +266,16 @@ async fn postgres_production_incidents_dm_each_chosen_person_once() -> anyhow::R
         assert_eq!(names, ["Decider", "Editor"]);
 
         // Not production: nothing.
-        notify(&state, org, project, &incident(Uuid::new_v4(), "staging")).await?;
+        notify(&state, org, project, Source::Shared, &incident(Uuid::new_v4(), "staging")).await?;
         let mut platform = incident(Uuid::new_v4(), "production");
         platform["scope"] = json!("platform");
-        notify(&state, org, project, &platform).await?;
+        notify(&state, org, project, Source::Shared, &platform).await?;
         // An opened incident that already recovered is still told (the reader skips recovery
         // events; it does not judge the status).
         let mut recovered = incident(Uuid::new_v4(), "production");
         recovered["status"] = json!("recovered");
         sqlx::query("UPDATE chat_prompts SET created_at=now()-interval '11 minutes'").execute(&pool).await?;
-        notify(&state, org, project, &recovered).await?;
+        notify(&state, org, project, Source::Shared, &recovered).await?;
         assert_eq!(
             notices(&pool).await?,
             [("UEDITOR".into(), 2), ("UEDITOR".into(), 1), ("UOWNER".into(), 2), ("UOWNER".into(), 1)]
@@ -255,7 +297,7 @@ async fn postgres_production_incidents_dm_each_chosen_person_once() -> anyhow::R
         sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1").bind(project).execute(&pool).await?;
         assert!(!may_dm(&pool, app, "UOWNER", project).await?);
         let before = notices(&pool).await?.len();
-        notify(&state, org, project, &incident(Uuid::new_v4(), "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(Uuid::new_v4(), "production")).await?;
         assert_eq!(notices(&pool).await?.len(), before);
         Ok(())
     })
@@ -280,8 +322,8 @@ async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> an
                 .await
         };
         let first = Uuid::new_v4();
-        notify(&state, org, project, &incident(first, "production")).await?;
-        notify(&state, org, project, &incident(first, "prod")).await?;
+        notify(&state, org, project, Source::Shared, &incident(first, "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(first, "prod")).await?;
         assert_eq!(rows().await?, [(first.to_string(), "open".into())]);
         // Stored facts are the cleaned summary only.
         let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_channel_posts").fetch_one(&pool).await?;
@@ -290,7 +332,7 @@ async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> an
         // Once posted, a second incident in the bucket joins it and marks it for a count update.
         sqlx::query("UPDATE chat_channel_posts SET state='posted',message_ts='1.1'").execute(&pool).await?;
         let second = Uuid::new_v4();
-        notify(&state, org, project, &incident(second, "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(second, "production")).await?;
         assert_eq!(rows().await?, [(first.to_string(), "posted".into()), (second.to_string(), "joined".into())]);
         let size: Value = sqlx::query_scalar("SELECT detail->'size' FROM chat_channel_posts WHERE target_id=$1")
             .bind(first).fetch_one(&pool).await?;
@@ -302,10 +344,10 @@ async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> an
         // A stopped channel gets nothing more.
         sqlx::query("UPDATE chat_project_channels SET stopped_at=now()").execute(&pool).await?;
         assert!(channel(&pool, project).await?.live().is_none());
-        notify(&state, org, project, &incident(Uuid::new_v4(), "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(Uuid::new_v4(), "production")).await?;
         // Development incidents never post.
         sqlx::query("UPDATE chat_project_channels SET stopped_at=NULL").execute(&pool).await?;
-        notify(&state, org, project, &incident(Uuid::new_v4(), "development")).await?;
+        notify(&state, org, project, Source::Shared, &incident(Uuid::new_v4(), "development")).await?;
         assert_eq!(rows().await?.len(), 2);
         // Old rows are pruned, a waiting one too.
         sqlx::query("UPDATE chat_channel_posts SET created_at=now()-interval '31 days',state=CASE WHEN target_id=$1 THEN 'open' ELSE state END").bind(first).execute(&pool).await?;
@@ -357,9 +399,53 @@ async fn postgres_the_hand_off_notice_is_skipped_only_for_people_told() -> anyho
             .bind(Uuid::new_v4()).bind(org).bind(project).bind(told).bind(thread).execute(&pool).await?;
         let event = json!({"name": "thread.updated", "data": {"change": "started", "threadId": thread}});
         assert!(!already_told(&pool, app, "UOWNER", &event).await?);
-        notify(&state, org, project, &incident(told, "production")).await?;
+        notify(&state, org, project, Source::Shared, &incident(told, "production")).await?;
         assert!(already_told(&pool, app, "UOWNER", &event).await?);
         assert!(!already_told(&pool, app, "UOTHER", &event).await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_route_replaces_the_usual_destinations_for_its_service() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_notice_routes", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        // Both would be told without a route: an admin, and a member who added the application.
+        let (owner, editor) = events::decider_and_editor(&state).await?;
+        let (org, project) = (owner.org_id, owner.project_id);
+        let app = install(&pool, org, project).await?;
+        link(&pool, app, "UOWNER", &owner).await?;
+        link(&pool, app, "UEDITOR", &editor).await?;
+        application(&pool, project, &editor, "production", false).await?;
+        sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C1','ops')")
+            .bind(app).bind(project).execute(&pool).await?;
+        let route = |people: &[Uuid]| json!([{"service": "checkout", "people": people, "channel": false}]);
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,routes) VALUES($1,$2)")
+            .bind(project).bind(route(&[editor.actor_id])).execute(&pool).await?;
+        let posts = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_channel_posts").fetch_one(&pool).await
+        };
+        notify(&state, org, project, Source::Shared, &incident(Uuid::new_v4(), "production")).await?;
+        assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 1)]);
+        assert_eq!(posts().await?, 0);
+
+        // Another service keeps the usual destinations, in a message of its own.
+        let mut other = incident(Uuid::new_v4(), "production");
+        other["service"] = json!("search");
+        notify(&state, org, project, Source::Shared, &other).await?;
+        assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 1), ("UEDITOR".into(), 1), ("UOWNER".into(), 1)]);
+        assert_eq!(posts().await?, 1);
+
+        // Just before it is sent, the route is read again: whoever left it gets nothing, an admin too.
+        let sent = json!({"incidents": ["1"], "routed": ["checkout"]});
+        assert!(still_told(&pool, app, "UEDITOR", project, &sent).await?);
+        assert!(!still_told(&pool, app, "UOWNER", project, &sent).await?);
+        sqlx::query("UPDATE telemetry_incident_destinations SET routes=$2 WHERE project_id=$1")
+            .bind(project).bind(route(&[owner.actor_id])).execute(&pool).await?;
+        assert!(!still_told(&pool, app, "UEDITOR", project, &sent).await?);
+        assert!(still_told(&pool, app, "UOWNER", project, &sent).await?);
         Ok(())
     })
     .await

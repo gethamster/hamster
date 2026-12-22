@@ -261,6 +261,7 @@ impl World {
             &self.state,
             self.owner.org_id,
             self.owner.project_id,
+            Source::Shared,
             &incident(id, environment),
         )
         .await?;
@@ -371,6 +372,116 @@ async fn postgres_a_repository_project_without_a_stored_scope_is_told() -> anyho
             notices(&pool).await?,
             [("UEDITOR".into(), 3), ("UOWNER".into(), 3)]
         );
+        Ok(())
+    })
+    .await
+}
+
+/// A platform job's failure as Signals reports it, with text no message may show.
+fn job_failure(id: Uuid, scope: &str, service: &str, error_type: &str) -> Value {
+    json!({"id": id.to_string(), "scope": scope, "environment": "production", "status": "open",
+        "tenant_id": TENANT, "project_id": BACKEND, "service": service, "kind": "service.error",
+        "opened_at": "2026-12-22T10:00:00Z", "message": "secret text", "summary": "secret text",
+        "evidence": {"product": {"errors": [{"error_type": error_type, "message": "secret text",
+            "stacktrace": "secret text"}]}}})
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_project_with_its_own_signals_tells_only_its_routes() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    studio_db::test_util::isolated("incident_own_signals", |pool| async move {
+        let world = world(&pool).await?;
+        let (org, project) = (world.owner.org_id, world.owner.project_id);
+        let signals = std::env::var("STUDIO_SIGNALS_URL")?;
+        // SAFETY: as in Stub::start.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+                json!({BACKEND: {"organizationId": org, "tenantId": TENANT,
+                    "repo": "/repositories/app.git", "signalsToken": "fixture-operator",
+                    "signalsConnection": {"studioProjectId": project, "url": signals, "token": "fixture-own"}}})
+                .to_string(),
+            );
+        }
+        sqlx::query("UPDATE projects SET backend_tenant_id=$2,backend_project_id=$3 WHERE id=$1")
+            .bind(project)
+            .bind(TENANT)
+            .bind(BACKEND)
+            .execute(&pool)
+            .await?;
+        // Neither of them could be reached: one has no Slack account, one cannot read the project.
+        let stranger = outsider(&pool, &world.owner).await?;
+        link(&pool, world.app, "USTRANGER", &stranger).await?;
+        let unlinked = outsider(&pool, &world.owner).await?;
+        let route = |service: &str, channel: bool| {
+            json!({"service": service, "channel": channel, "people":
+                [world.owner.actor_id, world.editor.actor_id, stranger.actor_id, unlinked.actor_id]})
+        };
+        // The usual destinations keep their defaults: with its own Signals only a route tells anyone.
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,routes) VALUES($1,$2)")
+            .bind(project)
+            .bind(json!([route("setup-jobs", true), route("billing-jobs", false)]))
+            .execute(&pool)
+            .await?;
+        // The next pass is a restarted server's: it knows only what the database holds.
+        let pass = || async {
+            sqlx::query("UPDATE signals_event_cursors SET claimed_until=NULL")
+                .execute(&pool)
+                .await?;
+            incident_reader::pass(&world.state).await?;
+            world.work().await?;
+            anyhow::Ok(())
+        };
+        let posts = |conversation: &str| world.stub.sent("chat.postMessage", conversation).len();
+        let everywhere = || ["DOWNER", "DEDITOR", "DSTRANGER", "C1"].map(posts);
+
+        // Turned on while an incident is open: it is not told, then or later.
+        let failure = |scope, service, error_type| job_failure(Uuid::new_v4(), scope, service, error_type);
+        world.stub.opens(failure("system", "setup-jobs", "workspace_setup_failed"));
+        pass().await?;
+        pass().await?;
+        assert_eq!(everywhere(), [0; 4]);
+
+        // One message for each person who can be reached, and one post in the channel.
+        world.stub.opens(failure("system", "setup-jobs", "workspace_setup_failed"));
+        pass().await?;
+        assert_eq!(everywhere(), [1, 1, 0, 1]);
+        pass().await?;
+        // The pass stopped after telling them and before it saved how far it read.
+        let first = world.stub.events.lock().unwrap()[0].0.to_string();
+        sqlx::query("UPDATE signals_event_cursors SET cursor=$1")
+            .bind(first)
+            .execute(&pool)
+            .await?;
+        pass().await?;
+        assert_eq!(everywhere(), [1, 1, 0, 1], "told again");
+        for conversation in ["DOWNER", "DEDITOR", "C1"] {
+            let shown = world.stub.shown(conversation);
+            assert!(!shown.contains("secret"), "{conversation}: {shown}");
+        }
+        assert!(
+            world.stub.shown("DOWNER").contains("Workspace setup failed in `setup-jobs` (production)"),
+            "{}",
+            world.stub.shown("DOWNER")
+        );
+
+        // Past the storm window, a route without the channel posts only to its people. What opened
+        // while no server ran is told too.
+        sqlx::query("UPDATE chat_prompts SET created_at=created_at-interval '1 hour',detail=jsonb_set(detail,'{postedAt}',to_jsonb(now()-interval '1 hour'))")
+            .execute(&pool)
+            .await?;
+        world.stub.opens(failure("system", "billing-jobs", "billing_step_failed"));
+        pass().await?;
+        assert_eq!(everywhere(), [2, 2, 0, 1]);
+        assert!(world.stub.shown("DEDITOR").contains("Billing step failed in `billing-jobs`"));
+
+        // Model incidents, and services no route names, tell nobody.
+        world.stub.opens(failure("inference", "setup-jobs", "timeout"));
+        world.stub.opens(failure("system", "other-jobs", "workspace_setup_failed"));
+        pass().await?;
+        assert_eq!(everywhere(), [2, 2, 0, 1]);
+        assert_eq!(world.stub.shown("DOWNER").matches("production incidents opened").count(), 0);
         Ok(())
     })
     .await
@@ -578,7 +689,7 @@ fn names_that_slack_would_link_stay_plain_text() {
         "*x*",
     ] {
         let incident = json!({"service": name, "kind": "service.http_5xx", "evidence": {"product": {"route": name}}});
-        let what = what_failed(&incident);
+        let what = what_failed(Source::Shared, &incident);
         let shown = name.replace('`', "ˋ");
         assert_eq!(
             what,

@@ -7,6 +7,9 @@
 //! [`STORM_MINUTES`] joins the person's open notice and updates it in place with the count, so a
 //! bad deploy does not use up their hourly prompt limit. Channel posts use the same bucket
 //! (`channel.rs`). Nothing is sent on recovery: only `signal.incident.opened.v1` calls [`notify`].
+//!
+//! A route (`routes.rs`) replaces these destinations for one service. In a project with its own
+//! Signals connection only routes tell anyone.
 
 use crate::{
     AppState,
@@ -19,6 +22,7 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 mod channel;
+pub(crate) mod routes;
 pub(crate) use channel::{post_channel_next, prune};
 
 /// One DM, and one channel post, per project per this many minutes; later incidents in the
@@ -31,9 +35,20 @@ pub(crate) const KEEP_DAYS: i32 = 30;
 /// Customer-written values (service, route, error type) are cleaned and cut to this length.
 const VALUE_MAX: usize = 80;
 
-/// The one production rule: a product incident whose environment is `production` or `prod`.
-pub(crate) fn is_production(scope: &str, environment: &str) -> bool {
-    scope == "product" && production_environment(environment)
+/// Where a project's incidents come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Source {
+    /// The instance's Signals, shared by its projects.
+    Shared,
+    /// The project's own Signals connection.
+    Own,
+}
+
+/// The one production rule: an incident whose environment is `production` or `prod`, in scope
+/// `product`, or `system` when the project has its own Signals connection.
+pub(crate) fn is_production(source: Source, scope: &str, environment: &str) -> bool {
+    let told = scope == "product" || (source == Source::Own && scope == "system");
+    told && production_environment(environment)
 }
 
 pub(crate) fn production_environment(environment: &str) -> bool {
@@ -55,17 +70,39 @@ fn code(name: &str) -> String {
     format!("`{}`", name.trim().replace('`', "ˋ"))
 }
 
+/// `workspace_setup_failed` as "Workspace setup failed"; `None` for a name of any other form.
+fn in_words(error_type: &str) -> Option<String> {
+    let name = error_type.trim();
+    let plain = name.contains('_')
+        && name.len() <= VALUE_MAX
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && sanitize_error(name, VALUE_MAX * 4) == name;
+    plain.then(|| {
+        let words = name.split('_').filter(|word| !word.is_empty());
+        let words = words.collect::<Vec<_>>().join(" ");
+        words[..1].to_ascii_uppercase() + &words[1..]
+    })
+}
+
 /// What failed, from the incident's own evidence: `HTTP 5xx on <route>` or the first error type,
-/// each customer-written value in a code span.
+/// each customer-written value in a code span. In a project with its own Signals connection an
+/// error type such as `workspace_setup_failed` reads "Workspace setup failed".
 /// Never the error message, stack trace, log body or trace id.
-pub(crate) fn what_failed(incident: &Value) -> String {
+pub(crate) fn what_failed(source: Source, incident: &Value) -> String {
     let service = cleaned(incident["service"].as_str()).unwrap_or_else(|| "a service".into());
     let product = &incident["evidence"]["product"];
     let route = cleaned(product["route"].as_str());
     let error_type = product["errors"].as_array().and_then(|errors| {
         errors
             .iter()
-            .find_map(|e| cleaned(e["error_type"].as_str()))
+            .filter_map(|e| e["error_type"].as_str())
+            .find_map(|name| {
+                let words = (source == Source::Own).then(|| in_words(name)).flatten();
+                words.or_else(|| cleaned(Some(name)))
+            })
     });
     let what = match (incident["kind"].as_str(), route, error_type) {
         (Some("service.http_5xx"), Some(route), _) => format!("HTTP 5xx on {route}"),
@@ -133,7 +170,8 @@ pub(crate) async fn channel(pool: &PgPool, project: Uuid) -> AppResult<ChosenCha
 
 /// Who gets a DM now, one Slack user per member (their newest live link): still an active
 /// reader of the live project, with a live link and agent connection, DMs not turned off, and
-/// for one of `{REASON}`. `$3`/`$4` narrow it to one Slack user at post time.
+/// for one of `{REASON}`. `$3`/`$4` narrow it to one Slack user at post time; `$5` is the
+/// services [`ROUTED`] looks up.
 const RECIPIENTS: &str = "SELECT DISTINCT ON (l.actor_id) l.install_id,l.external_user_id,l.actor_id \
      FROM chat_installs i \
      JOIN chat_links l ON l.install_id=i.id AND l.revoked_at IS NULL \
@@ -155,6 +193,10 @@ const CHOSEN: &str = "(COALESCE(d.notify_admins,true) AND {ADMIN}) \
        WHERE a.project_id=p.id AND a.created_by=l.actor_id AND a.revoked_at IS NULL \
          AND lower(btrim(a.environment)) IN ('production','prod')))";
 
+/// Told about an incident that a route sent: named in the route of one of the services `$5`.
+const ROUTED: &str = "EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(d.routes,'[]'::jsonb)) r \
+     WHERE r->>'service'=ANY($5::text[]) AND r->'people' ? l.actor_id::text)";
+
 /// Told that the incident channel stopped, whatever the boxes say.
 const ADMIN: &str =
     "authz_permission_valid(i.org_id,l.actor_id,i.org_id,'manage_org',false,ARRAY[]::uuid[])";
@@ -172,7 +214,7 @@ pub(crate) async fn recipients(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Vec<(Uuid, String, Uuid)>> {
-    people(pool, org, project, CHOSEN).await
+    people(pool, org, project, CHOSEN, &[]).await
 }
 
 /// The admins who may read the project: whom to tell that its incident channel stopped.
@@ -181,7 +223,7 @@ async fn reading_admins(
     org: Uuid,
     project: Uuid,
 ) -> AppResult<Vec<(Uuid, String, Uuid)>> {
-    people(pool, org, project, ADMIN).await
+    people(pool, org, project, ADMIN, &[]).await
 }
 
 async fn people(
@@ -189,12 +231,14 @@ async fn people(
     org: Uuid,
     project: Uuid,
     reason: &str,
+    services: &[String],
 ) -> AppResult<Vec<(Uuid, String, Uuid)>> {
     Ok(sqlx::query_as(&recipients_sql(reason))
         .bind(org)
         .bind(project)
         .bind(None::<Uuid>)
         .bind(None::<String>)
+        .bind(services)
         .fetch_all(pool)
         .await?)
 }
@@ -207,7 +251,10 @@ pub(crate) async fn still_told(
     project: Uuid,
     detail: &Value,
 ) -> AppResult<bool> {
-    let reason = if detail.get("incidents").is_some() {
+    let services = routed(detail);
+    let reason = if services.is_some() {
+        ROUTED
+    } else if detail.get("incidents").is_some() {
         CHOSEN
     } else if detail["channelStopped"] == true {
         ADMIN
@@ -219,14 +266,29 @@ pub(crate) async fn still_told(
         .fetch_optional(pool)
         .await?;
     let Some(org) = org else { return Ok(false) };
-    Ok(sqlx::query(&recipients_sql(reason))
+    let told = sqlx::query(&recipients_sql(reason))
         .bind(org)
         .bind(project)
         .bind(Some(install))
         .bind(Some(user))
+        .bind(services.as_deref().unwrap_or_default())
         .fetch_optional(pool)
         .await?
-        .is_some())
+        .is_some();
+    if let Some(services) = services.filter(|_| !told) {
+        tracing::warn!(%project, slack_user = user, ?services,
+            "an incident route skipped a person: they left the route, lost access or turned messages off before it was sent");
+    }
+    Ok(told)
+}
+
+/// The services whose routes sent this notice; `None` for a notice no route sent.
+fn routed(detail: &Value) -> Option<Vec<String>> {
+    let services = detail["routed"].as_array()?;
+    let names = services
+        .iter()
+        .filter_map(|s| s.as_str().map(str::to_owned));
+    Some(names.collect())
 }
 
 /// A `thread.updated` "started" event for the hand-off thread of an incident this person already
@@ -280,6 +342,7 @@ pub(crate) async fn recipient_names(
     .await?)
 }
 
+#[derive(Debug, Clone)]
 pub(crate) struct Facts {
     incident: Uuid,
     project_name: String,
@@ -343,16 +406,27 @@ pub(crate) fn held(detail: &Value) -> Option<i64> {
     detail["incidents"].as_array().map(|ids| ids.len() as i64)
 }
 
-/// Tells each chosen destination about one opened production incident, once.
+/// Tells each chosen destination about one opened production incident, once. The route of the
+/// incident's service decides when there is one. Without one, a project on shared Signals tells
+/// its usual destinations and a project with its own Signals connection tells nobody.
 pub(crate) async fn notify(
     state: &AppState,
     org: Uuid,
     project: Uuid,
+    source: Source,
     incident: &Value,
 ) -> AppResult<()> {
     let scope = incident["scope"].as_str().unwrap_or_default();
     let environment = incident["environment"].as_str().unwrap_or_default();
-    if !is_production(scope, environment) {
+    if !is_production(source, scope, environment) {
+        return Ok(());
+    }
+    let service = incident["service"].as_str().unwrap_or_default().trim();
+    let route = routes::load(&state.pool, project)
+        .await?
+        .into_iter()
+        .find(|route| route.service == service);
+    if route.is_none() && source == Source::Own {
         return Ok(());
     }
     let Some(incident_id) = incident["id"]
@@ -374,16 +448,41 @@ pub(crate) async fn notify(
     let facts = Facts {
         incident: incident_id,
         project_name,
-        what: what_failed(incident),
+        what: what_failed(source, incident),
         opened_at: opened_at(incident),
     };
     let origin = state.config.origin().trim_end_matches('/').to_owned();
     let mut queued = false;
-    for (install, user, _) in recipients(&state.pool, org, project).await? {
-        queued |= dm(&state.pool, &origin, install, &user, project, &facts).await?;
+    let told = match &route {
+        Some(route) => {
+            let services = [route.service.clone()];
+            let told = people(&state.pool, org, project, ROUTED, &services).await?;
+            let reached = told.iter().map(|(_, _, member)| *member).collect();
+            routes::log_skipped(&state.pool, org, project, route, &reached).await?;
+            told
+        }
+        None => recipients(&state.pool, org, project).await?,
+    };
+    let routed = route.as_ref().map(|route| route.service.as_str());
+    for (install, user, _) in told {
+        queued |= dm(
+            &state.pool,
+            &origin,
+            install,
+            &user,
+            project,
+            &facts,
+            routed,
+        )
+        .await?;
     }
-    if let Some((install, channel)) = channel(&state.pool, project).await?.live() {
-        queued |= channel::queue(&state.pool, install, &channel.id, project, &facts).await?;
+    if route.as_ref().is_none_or(|route| route.channel) {
+        if let Some((install, channel)) = channel(&state.pool, project).await?.live() {
+            queued |= channel::queue(&state.pool, install, &channel.id, project, &facts).await?;
+        } else if let Some(route) = &route {
+            tracing::warn!(%project, service = %route.service,
+                "an incident route has no incident channel to post in");
+        }
     }
     if queued {
         super::worker::wake_prompts();
@@ -392,6 +491,8 @@ pub(crate) async fn notify(
 }
 
 /// Queues or updates one person's DM. True when something new waits to be posted or refreshed.
+/// Routed incidents and the others never share a message: each is checked again by its own rule
+/// before it is sent.
 async fn dm(
     pool: &PgPool,
     origin: &str,
@@ -399,6 +500,7 @@ async fn dm(
     user: &str,
     project: Uuid,
     facts: &Facts,
+    route: Option<&str>,
 ) -> AppResult<bool> {
     let id = facts.incident.to_string();
     let mut tx = pool.begin().await?;
@@ -425,7 +527,7 @@ async fn dm(
     let open: Option<(Uuid, Value)> = sqlx::query_as(
         "SELECT id,detail FROM chat_prompts \
          WHERE install_id=$1 AND external_user_id=$2 AND kind='notice' AND target_id=$3 AND detail ? 'incidents' \
-           AND state='open' AND NOT detail ? 'quiet' \
+           AND state='open' AND NOT detail ? 'quiet' AND (detail ? 'routed')=$5 \
            AND (message_ts IS NULL OR COALESCE((detail->>'postedAt')::timestamptz,created_at)>now()-make_interval(mins=>$4)) \
          ORDER BY created_at DESC LIMIT 1",
     )
@@ -433,6 +535,7 @@ async fn dm(
     .bind(user)
     .bind(project)
     .bind(STORM_MINUTES)
+    .bind(route.is_some())
     .fetch_optional(&mut *tx)
     .await?;
     if let Some((prompt, detail)) = open {
@@ -445,7 +548,14 @@ async fn dm(
             })
             .unwrap_or_default();
         incidents.push(id);
-        let next = dm_detail(origin, project, facts, &incidents);
+        let mut next = dm_detail(origin, project, facts, &incidents);
+        if let Some(service) = route {
+            let mut services = routed(&detail).unwrap_or_default();
+            if !services.iter().any(|known| known == service) {
+                services.push(service.to_owned());
+            }
+            next["routed"] = json!(services);
+        }
         // More incidents than `detail.count` make a posted notice due for an edit. `attempts` and
         // `updated_at` stay: they time the next try, and hold off a second server during an edit.
         sqlx::query(
@@ -459,11 +569,15 @@ async fn dm(
         return Ok(true);
     }
     tx.commit().await?;
+    let mut detail = dm_detail(origin, project, facts, &[id.clone()]);
+    if let Some(service) = route {
+        detail["routed"] = json!([service]);
+    }
     let item = super::prompts::Item {
         kind: "notice",
         target: project,
         request: format!("incident:{id}"),
-        detail: dm_detail(origin, project, facts, &[id]),
+        detail,
     };
     super::prompts::insert(pool, install, user, &item).await?;
     Ok(true)

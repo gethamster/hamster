@@ -3,12 +3,22 @@
 //! The DM choices need `manage_access` on the project. A channel also needs the chooser to be an
 //! org admin, or to be in that private channel themselves, so nobody sends incident cards to a
 //! channel they cannot see. Only private channels Hamster is already in are offered.
+//!
+//! `routes` choose who hears about one service's incidents instead. A save without `routes` keeps
+//! them; `[]` removes them.
 
 use crate::{
     AppState,
     auth::CurrentUser,
-    chat::{self, incident_notice},
+    chat::{
+        self,
+        incident_notice::{
+            self,
+            routes::{self, Route},
+        },
+    },
     error::{AppError, AppResult},
+    integrations::clients::Clients,
 };
 use axum::{
     Json, Router,
@@ -19,6 +29,8 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sqlx::types::Json as Stored;
+use std::collections::HashMap;
 use uuid::Uuid;
 
 /// Channels checked for the chooser's membership, when they are not an org admin.
@@ -38,6 +50,7 @@ struct Save {
     notify_admins: bool,
     notify_adders: bool,
     channel: Option<String>,
+    routes: Option<Vec<Route>>,
 }
 
 fn private(value: Value) -> Response {
@@ -111,6 +124,45 @@ async fn choosable(
     Ok(mine)
 }
 
+/// Whether the project has its own Signals connection, where only routes tell anyone.
+async fn only_routes(state: &AppState, org: Uuid, project: Uuid) -> bool {
+    let scope = crate::integrations::telemetry_scope(&state.pool, org, project).await;
+    let Ok((tenant, backend)) = scope else {
+        return false;
+    };
+    Clients::configured(org)
+        .and_then(|client| {
+            let client = client.within_signals_project(project);
+            client.uses_private_signals(&backend, &tenant)
+        })
+        .unwrap_or(false)
+}
+
+/// The routes with each person's name.
+async fn shown_routes(state: &AppState, project: Uuid) -> AppResult<Vec<Value>> {
+    let routes = routes::load(&state.pool, project).await?;
+    let people: Vec<Uuid> = routes.iter().flat_map(|r| r.people.clone()).collect();
+    let names: HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id,COALESCE(NULLIF(btrim(name),''),'a teammate') FROM users WHERE id=ANY($1)",
+    )
+    .bind(&people)
+    .fetch_all(&state.pool)
+    .await?
+    .into_iter()
+    .collect();
+    let person = |id: &Uuid| json!({"id": id, "name": names.get(id).map_or("a former member", String::as_str)});
+    Ok(routes
+        .iter()
+        .map(|route| {
+            json!({
+                "service": route.service,
+                "people": route.people.iter().map(person).collect::<Vec<_>>(),
+                "channel": route.channel,
+            })
+        })
+        .collect())
+}
+
 /// `refresh` asks Slack for the channels again instead of using the list read lately.
 async fn view(
     state: &AppState,
@@ -122,6 +174,7 @@ async fn view(
     state.authz.check(actor, org, project, "read").await?;
     let choices = incident_notice::dm_choices(&state.pool, project).await?;
     let chosen = incident_notice::channel(&state.pool, project).await?.0;
+    let routes = shown_routes(state, project).await?;
     let can_manage = allowed(state, actor, org, project, "manage_access").await;
     let install = slack_install(state, org).await?;
     let (channels, channels_error) = match (&install, can_manage) {
@@ -151,6 +204,8 @@ async fn view(
         "notifyAdders": choices.adders,
         "channel": channel,
         "channelStopped": chosen.as_ref().is_some_and(|c| c.stopped),
+        "routes": routes,
+        "onlyRoutes": only_routes(state, org, project).await,
         "canManage": can_manage,
         "slackConnected": install.is_some(),
         "channels": channels.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),
@@ -224,17 +279,27 @@ async fn store(
         }
         (Some(id), _) => Some(check_channel(&state, actor, org, &id).await?),
     };
+    let routes = input.routes.map(routes::checked).transpose()?;
+    if let Some(routes) = &routes {
+        routes::check_people(&state.pool, org, project, routes).await?;
+        if chosen.is_none() && routes.iter().any(|route| route.channel) {
+            return Err(AppError::Invalid(
+                "Choose the incident channel first: a route posts in it.".into(),
+            ));
+        }
+    }
     let mut tx = state.pool.begin().await?;
     sqlx::query(
-        "INSERT INTO telemetry_incident_destinations(project_id,notify_admins,notify_adders,updated_by,updated_at) \
-         VALUES($1,$2,$3,$4,now()) \
+        "INSERT INTO telemetry_incident_destinations(project_id,notify_admins,notify_adders,updated_by,routes,updated_at) \
+         VALUES($1,$2,$3,$4,COALESCE($5,'[]'::jsonb),now()) \
          ON CONFLICT (project_id) DO UPDATE SET notify_admins=EXCLUDED.notify_admins,notify_adders=EXCLUDED.notify_adders, \
-           updated_by=EXCLUDED.updated_by,updated_at=now()",
+           routes=COALESCE($5,telemetry_incident_destinations.routes),updated_by=EXCLUDED.updated_by,updated_at=now()",
     )
     .bind(project)
     .bind(input.notify_admins)
     .bind(input.notify_adders)
     .bind(actor)
+    .bind(routes.as_ref().map(Stored))
     .execute(&mut *tx)
     .await?;
     // One incident channel per project: drop any other install's row, then save the choice.
@@ -277,7 +342,7 @@ async fn store(
         chat::alignment::invalidate_health_cache_for_install(*install);
     }
     tracing::info!(%project, %actor, admins = input.notify_admins, adders = input.notify_adders,
-        channel = chosen.is_some(), "incident destinations saved");
+        channel = chosen.is_some(), routes = routes.as_ref().map(Vec::len), "incident destinations saved");
     view(&state, actor, org, project, false).await
 }
 
@@ -338,7 +403,7 @@ mod tests {
             assert_eq!(shown["slackConnected"], false);
             assert_eq!(shown["channel"], Value::Null);
             // Without manage_access the change is refused and nothing is stored.
-            let off = || Save { notify_admins: false, notify_adders: false, channel: None };
+            let off = || Save { notify_admins: false, notify_adders: false, channel: None, routes: None };
             assert!(store(&state, editor.actor_id, org, project, off()).await.is_err());
             let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM telemetry_incident_destinations").fetch_one(&pool).await?;
             assert_eq!(rows, 0);
@@ -365,7 +430,7 @@ mod tests {
                 .bind(Uuid::new_v4()).bind(org).bind(steward).bind(role).execute(&pool).await?;
             for actor in [editor.actor_id, steward] {
                 for channel in [None, Some("C1"), Some("C2")] {
-                    let save = Save { notify_admins: true, notify_adders: true, channel: channel.map(str::to_owned) };
+                    let save = Save { notify_admins: true, notify_adders: true, channel: channel.map(str::to_owned), routes: None };
                     assert!(matches!(store(&state, actor, org, project, save).await, Err(AppError::Forbidden)), "{channel:?}");
                 }
             }
@@ -375,8 +440,22 @@ mod tests {
             .fetch_one(&pool).await?;
             assert_eq!(kept, (Some("C1".into()), false));
             sqlx::query("UPDATE chat_installs SET revoked_at=now()").execute(&pool).await?;
+            // Routes: a save without them keeps them, and `[]` removes them.
+            let routed = |routes: Option<Vec<Route>>| Save { notify_admins: false, notify_adders: false, channel: None, routes };
+            let route = |person: Uuid, channel: bool| Some(vec![Route { service: "jobs".into(), people: vec![person], channel }]);
+            let saved = store(&state, owner.actor_id, org, project, routed(route(editor.actor_id, false))).await?;
+            let shown = json!([{"service": "jobs", "people": [{"id": editor.actor_id, "name": "Editor"}], "channel": false}]);
+            assert_eq!(saved["routes"], shown);
+            assert_eq!(store(&state, owner.actor_id, org, project, routed(None)).await?["routes"], shown);
+            assert!(matches!(store(&state, editor.actor_id, org, project, routed(Some(vec![]))).await, Err(AppError::Forbidden)));
+            // Refused: someone who cannot read the project, and a post with no channel chosen.
+            for refused in [route(steward, false), route(editor.actor_id, true)] {
+                assert!(matches!(store(&state, owner.actor_id, org, project, routed(refused)).await, Err(AppError::Invalid(_))));
+            }
+            assert_eq!(view(&state, editor.actor_id, org, project, false).await?["routes"], shown);
+            assert_eq!(store(&state, owner.actor_id, org, project, routed(Some(vec![]))).await?["routes"], json!([]));
             // A channel needs Slack.
-            let channel = Save { notify_admins: true, notify_adders: true, channel: Some("C1".into()) };
+            let channel = Save { notify_admins: true, notify_adders: true, channel: Some("C1".into()), routes: None };
             assert!(matches!(store(&state, owner.actor_id, org, project, channel).await, Err(AppError::Invalid(_))));
             Ok(())
         })
