@@ -2070,6 +2070,19 @@ pub(super) async fn execute(
             match followed(state, grant, args).await {
                 Ok((id, participant)) => {
                     let responses = answers(args, participant.then_some(id))?;
+                    if responses.len() > 1 {
+                        let given: Vec<(&str, &str)> = responses
+                            .iter()
+                            .map(|(request, answer, _)| (request.as_str(), answer.as_str()))
+                            .collect();
+                        crate::intelligence::presentation::check_typed(
+                            state,
+                            grant.actor_id,
+                            id,
+                            &given,
+                        )
+                        .await?;
+                    }
                     for (request, answer, operation) in &responses {
                         crate::intelligence::presentation::channel_reply(
                             state,

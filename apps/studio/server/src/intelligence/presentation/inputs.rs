@@ -68,10 +68,14 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
     let Some(session)=conversation.session.as_deref() else{return Ok(())};
     let events=history["events"].as_array().ok_or(AppError::Unavailable("Native input history is unavailable.".into()))?;
     let (pending,resolved)=reduce_inputs(events)?;
+    // A question whose sender cannot be confirmed holds back only itself. Its reason is returned
+    // when no other question is open, so a person waiting for it is told.
+    let (mut unconfirmed,mut open)=(None,false);
     for (request_id,request) in pending {
-        let original:Option<Value>=sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(&request_id).fetch_optional(&state.pool).await?;
-        if let Some(original)=original {
+        let original:Option<(Value,bool)>=sqlx::query_as("SELECT native_request,state='pending' AND reply_operation_id IS NULL FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(&request_id).fetch_optional(&state.pool).await?;
+        if let Some((original,unanswered))=original {
             if original!=request {return Err(AppError::Conflict("A native request identity changed its question.".into()));}
+            open|=unanswered;
             continue;
         }
         let event=native_request_event(events,&request_id)?;
@@ -80,7 +84,10 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
             Err(AppError::Forbidden|AppError::NotFound|AppError::Unavailable(_)|AppError::Conflict(_)) if crate::intelligence::outreach::names_private_route(&mut *state.pool.acquire().await?,&request).await? => continue,
             routed=>routed?,
         };
-        let respondent=match &routed {Some(routed)=>routed.actor_id,None=>native_respondent(state,conversation,events,&request_id,&request).await?};
+        let respondent=match &routed {Some(routed)=>routed.actor_id,None=>match native_respondent(state,conversation,events,&request_id,&request).await {
+            Err(error @ AppError::QuestionResponderUnavailable)=>{unconfirmed.get_or_insert(error);continue}
+            respondent=>respondent?,
+        }};
         let event_id=event["meta"]["id"].as_str().filter(|id|!id.is_empty()&&id.len()<=256).ok_or(AppError::Unavailable("The native request has no durable event identity.".into()))?;
         let deliveries:Vec<String>=event["meta"]["deliveryIds"].as_array().into_iter().flatten().filter_map(|value|value.as_str().map(str::to_owned)).collect();
         let target=conversation.thread.unwrap_or(id);
@@ -92,12 +99,20 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
             if participant && !(context.actor_id==respondent && conversation.steers) {
                 match conversations::readers::steers(state,respondent,conversation.org,id,conversation.project).await? {
                     Ok(())=>{}
-                    Err(conversations::readers::Refusal::ChannelUnverified)=>return Err(AppError::Unavailable("Slack channel members are unavailable.".into())),
-                    Err(_)=>return Err(AppError::QuestionResponderUnavailable),
+                    Err(refusal)=>{
+                        tracing::info!(conversation=%id,refusal=refusal.code(),"question skipped: its sender is not confirmed");
+                        // Slack failed: the next read tries this question again, before any is given up.
+                        if refusal==conversations::readers::Refusal::ChannelUnverified {
+                            unconfirmed=Some(AppError::Unavailable("Slack channel members are unavailable.".into()));
+                        } else {
+                            unconfirmed.get_or_insert(AppError::QuestionResponderUnavailable);
+                        }
+                        continue
+                    }
                 }
             }
             match input_context(state,respondent,conversation,participant).await {
-                Err(AppError::Forbidden|AppError::NotFound) if participant=>return Err(AppError::QuestionResponderUnavailable),
+                Err(AppError::Forbidden|AppError::NotFound) if participant=>{unconfirmed.get_or_insert(AppError::QuestionResponderUnavailable);continue}
                 context=>context?,
             }
         };
@@ -121,6 +136,7 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
             sqlx::query("INSERT INTO conversation_question_endings(conversation_id,input_request_id,reason) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(id).bind(&request_id).bind(questions::Ending::SourceGone.code()).execute(&mut *tx).await?;
         }
         tx.commit().await?;
+        open|=!drifted;
     }
     for request_id in resolved {
         sqlx::query("UPDATE intelligence_native_inputs SET state='resolved' WHERE conversation_id=$1 AND session_id=$2 AND input_request_id=$3").bind(id).bind(session).bind(request_id).execute(&state.pool).await?;
@@ -129,7 +145,10 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
     if flush_held && let Err(error)=routed::flush_held(state,conversation).await {
         tracing::warn!(conversation=%id,%error,"held teammate answers not sent yet");
     }
-    Ok(())
+    match unconfirmed {
+        Some(error) if !open=>Err(error),
+        _=>Ok(())
+    }
 }
 
 /// Eve's server-issued delivery ID binds exact native events to authenticated local
@@ -406,7 +425,16 @@ pub(super) async fn native_inputs(
             request["action"].clone()
         };
         let held = routed::is_held(state, &row).await?;
-        result.push(json!({"id":row.get::<Uuid,_>("id"),"conversationId":id,"sessionId":row.get::<String,_>("session_id"),"inputEventId":row.get::<String,_>("input_event_id"),"inputRequestId":row.get::<String,_>("input_request_id"),"respondentId":row.get::<Uuid,_>("respondent_id"),"targetId":row.get::<Uuid,_>("target_id"),"targetVersion":row.get::<i64,_>("target_version"),"audience":row.get::<Vec<Uuid>,_>("audience"),"policyRevision":row.get::<i64,_>("policy_revision"),"expiresAt":null,"title":request["prompt"],"prompt":request["prompt"],"question":request["prompt"].as_str().map(summary::question_line),"details":request["prompt"].as_str().and_then(|prompt|summary::question_details(prompt,request["action"]["input"]["context"].as_str())),"links":summary::waiting_question(&json!({"links":request["action"]["input"]["links"]}))["links"],"kind":request["kind"],"display":request["display"],"options":request["options"],"allowFreeform":request["allowFreeform"],"action":action,"schema":response_schema(&request),"state":row.get::<String,_>("state"),"operationId":row.get::<Option<String>,_>("reply_operation_id"),"held":held,"canReply":reason.is_none()||retrying,"unavailableReason":if retrying{None}else{reason}}));
+        // A person who may only pick an option is offered the options alone.
+        let mut tx = state.pool.begin().await?;
+        let untyped = typed_refusal(state, &mut tx, actor, conversation, &row).await?;
+        tx.commit().await?;
+        let (freeform, reason) = match untyped {
+            None => (request["allowFreeform"].clone(), reason),
+            Some(ASK_AN_EDITOR) => (json!(false), reason.or(untyped)),
+            Some(_) => (json!(false), reason),
+        };
+        result.push(json!({"id":row.get::<Uuid,_>("id"),"conversationId":id,"sessionId":row.get::<String,_>("session_id"),"inputEventId":row.get::<String,_>("input_event_id"),"inputRequestId":row.get::<String,_>("input_request_id"),"respondentId":row.get::<Uuid,_>("respondent_id"),"targetId":row.get::<Uuid,_>("target_id"),"targetVersion":row.get::<i64,_>("target_version"),"audience":row.get::<Vec<Uuid>,_>("audience"),"policyRevision":row.get::<i64,_>("policy_revision"),"expiresAt":null,"title":request["prompt"],"prompt":request["prompt"],"question":request["prompt"].as_str().map(summary::question_line),"details":request["prompt"].as_str().and_then(|prompt|summary::question_details(prompt,request["action"]["input"]["context"].as_str())),"links":summary::waiting_question(&json!({"links":request["action"]["input"]["links"]}))["links"],"kind":request["kind"],"display":request["display"],"options":request["options"],"allowFreeform":freeform,"action":action,"schema":response_schema(&request),"state":row.get::<String,_>("state"),"operationId":row.get::<Option<String>,_>("reply_operation_id"),"held":held,"canReply":reason.is_none()||retrying,"unavailableReason":if retrying{None}else{reason}}));
     }
     Ok(result)
 }
@@ -664,6 +692,45 @@ pub(crate) const SENDER_GONE: &str = "The person who asked no longer has access 
 /// How a late answer's refusal starts; the name of the person who answered follows.
 pub(crate) const ANSWERED_BY: &str = "This was already answered by ";
 
+/// Why a person who may only read the project cannot answer in their own words.
+pub(crate) const CHOOSE_OR_ASK: &str = "You can choose one of the options, or ask someone with edit access to this project to answer in their own words.";
+pub(crate) const ASK_AN_EDITOR: &str =
+    "Ask someone with edit access to this project to answer this question.";
+
+/// Why `actor` may not answer the question `row` in their own words. The words go into
+/// a turn that acts with its sender's rights, so anyone else who types them needs the right to
+/// start work in the project; an option Chief offered needs only the right to answer.
+async fn typed_refusal(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    conversation: &conversations::Conversation,
+    row: &PgRow,
+) -> AppResult<Option<&'static str>> {
+    let request: Value = row.get("native_request");
+    if row.get::<Uuid, _>("respondent_id") == actor
+        || !super::runtime_limits::ordinary_question(conversation, &request)
+    {
+        return Ok(None);
+    }
+    let resource = conversation.project.unwrap_or_else(|| row.get("target_id"));
+    match state
+        .authz
+        .check_in_tx(conn, actor, conversation.org, resource, "execute")
+        .await
+    {
+        Ok(()) => Ok(None),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(Some(
+            if request["options"].as_array().is_some_and(|o| !o.is_empty()) {
+                CHOOSE_OR_ASK
+            } else {
+                ASK_AN_EDITOR
+            },
+        )),
+        Err(error) => Err(error),
+    }
+}
+
 /// The refusal of `actor`'s answer to a question that already has one.
 async fn already_answered(pool: &sqlx::PgPool, input: Uuid, actor: Uuid) -> AppResult<AppError> {
     let (by, name): (Option<Uuid>, Option<String>) = sqlx::query_as(
@@ -867,10 +934,9 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     let context = input_context(state, actor, &conversation, conversation.steers).await?;
     let readable = conversations::load(state, actor, id, "read").await?;
     capture_native_inputs(state, &context, &readable).await?;
-    let request = input.input_request_id.clone();
     let receipt = reply_in(state, &context, &conversation, input).await?;
     // The question's Slack card shows the answer and who gave it, as after a click there.
-    if let Err(error) = crate::chat::prompts::answered_outside_slack(state, id, &request).await {
+    if let Err(error) = crate::chat::prompts::answered_outside_slack(state, id).await {
         tracing::warn!(conversation=%id, %error, "Slack question card not updated");
     }
     Ok(receipt)
@@ -914,6 +980,9 @@ async fn reply_in(
                     "Slack channel members are unavailable.".into(),
                 ));
             }
+            Err(conversations::readers::Refusal::ChannelTooLarge) => {
+                return Err(AppError::Conflict("This channel has too many members for Hamster to confirm that the person who asked is still in it. Send a new message to ask again.".into()));
+            }
             Err(_) => return Err(AppError::Conflict(SENDER_GONE.into())),
         }
     }
@@ -933,6 +1002,14 @@ async fn reply_in(
         return Err(AppError::Conflict(
             "The native input is no longer pending.".into(),
         ));
+    }
+    if response["text"].is_string() {
+        let mut tx = state.pool.begin().await?;
+        let refusal = typed_refusal(state, &mut tx, actor, conversation, &row).await?;
+        tx.commit().await?;
+        if let Some(refusal) = refusal {
+            return Err(AppError::Invalid(refusal.into()));
+        }
     }
     let payload = json!({"inputRequestId":input.input_request_id,"value":input.value,"sessionId":conversation.session});
     let lease = match operations::begin(
@@ -1227,6 +1304,14 @@ async fn dispatch_reply_with(
     {
         return Err(DispatchFailure::pre(AppError::Conflict(reason.into())));
     }
+    if response["text"].is_string()
+        && let Some(refusal) =
+            typed_refusal(state, &mut tx, context.actor_id, conversation, &current)
+                .await
+                .map_err(DispatchFailure::pre)?
+    {
+        return Err(DispatchFailure::pre(AppError::Invalid(refusal.into())));
+    }
     let session = conversation.session.as_deref().ok_or_else(|| {
         DispatchFailure::pre(AppError::Conflict(
             "The native session is unavailable.".into(),
@@ -1253,7 +1338,7 @@ async fn dispatch_reply_with(
     let execution_actor = continuation
         .as_ref()
         .map_or(sender, |identity| identity.actor_id);
-    let batch = routed::held_batch(state, &mut tx, row, response)
+    let batch = routed::held_batch(state, &mut tx, conversation, &current, response)
         .await
         .map_err(DispatchFailure::pre)?;
     // In a batch with a private teammate route, every answer resumes the asker's session with
@@ -1273,7 +1358,14 @@ async fn dispatch_reply_with(
                 .ok_or_else(|| DispatchFailure::pre(AppError::Conflict(SENDER_GONE.into())))?,
         ),
     };
+    let answered_by = answered_by(&mut tx, sender, &batch.answered)
+        .await
+        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
     let (responses, sent) = (batch.responses, batch.ids);
+    let mut body = json!({"deliveryId":delivery,"inputResponses":responses});
+    if let Some(answered_by) = answered_by {
+        body["context"] = json!([answered_by]);
+    }
     // Persisted question reads deliberately omit the runtime route. Resolve it only
     // for an actual dispatch, after completed receipts have already returned.
     let destination = match destination {
@@ -1291,22 +1383,19 @@ async fn dispatch_reply_with(
             external_grant,
         )
         .map_err(DispatchFailure::pre)?;
-    let receipt = json_response(
-        request
-            .json(&json!({"deliveryId":delivery,"inputResponses":responses}))
-            .send()
-            .await,
-    )
-    .await
-    .map_err(|error| {
-        DispatchFailure::post(match error {
-            // The asker's conversation continues: an ordinary message opens a new session seeded
-            // with the transcript. A teammate cannot send into the asker's private session, so
-            // they keep the refusal as it is.
-            AppError::AgentSessionEnded if continuation.is_none() => AppError::AnswerSessionEnded,
-            error => error,
-        })
-    })?;
+    let receipt = json_response(request.json(&body).send().await)
+        .await
+        .map_err(|error| {
+            DispatchFailure::post(match error {
+                // The asker's conversation continues: an ordinary message opens a new session seeded
+                // with the transcript. A teammate cannot send into the asker's private session, so
+                // they keep the refusal as it is.
+                AppError::AgentSessionEnded if continuation.is_none() => {
+                    AppError::AnswerSessionEnded
+                }
+                error => error,
+            })
+        })?;
     if receipt["sessionId"].as_str() != Some(session) {
         return Err(DispatchFailure::post(AppError::Unavailable(
             "The harness did not confirm the owning input session.".into(),
@@ -1323,6 +1412,40 @@ async fn dispatch_reply_with(
     Ok(
         json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
     )
+}
+
+/// What Chief is told about the people behind `answers`, `(who answered, the question)`, when
+/// they are not `sender`, the person whose turn the answers continue.
+async fn answered_by(
+    conn: &mut sqlx::PgConnection,
+    sender: Uuid,
+    answers: &[(Uuid, Value)],
+) -> Result<Option<String>, sqlx::Error> {
+    if answers.is_empty() {
+        return Ok(None);
+    }
+    let mut people: Vec<Uuid> = answers.iter().map(|(by, _)| *by).collect();
+    people.push(sender);
+    let names: BTreeMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id,coalesce(name,'') FROM users WHERE id=ANY($1)",
+    )
+    .bind(&people)
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .collect();
+    let name = |id: &Uuid| names.get(id).cloned().unwrap_or_default();
+    let answers: Vec<(String, String)> = answers
+        .iter()
+        .map(|(by, request)| {
+            let question = request["prompt"].as_str().unwrap_or_default();
+            (summary::question_line(question), name(by))
+        })
+        .collect();
+    Ok(conversations::host_context::answered_by(
+        &answers,
+        &name(&sender),
+    ))
 }
 
 #[path = "routed.rs"]
@@ -1363,6 +1486,38 @@ mod ended_session_answer_smoke;
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;
+
+/// Refuses `answers`, `(request, answer)` to questions of one conversation, when `actor` may not
+/// give one of them in their own words, so none of them is recorded.
+pub(crate) async fn check_typed(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    answers: &[(&str, &str)],
+) -> AppResult<()> {
+    let conversation = conversations::authorized(state, actor, id, "comment").await?;
+    let mut tx = state.pool.begin().await?;
+    for (request, answer) in answers {
+        let row = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE org_id=$1 AND conversation_id=$2 AND session_id=$3 AND input_request_id=$4 AND reply_operation_id IS NULL")
+            .bind(conversation.org).bind(id).bind(&conversation.session).bind(request)
+            .fetch_optional(&mut *tx).await?;
+        let Some(row) = row.filter(|row| !offers(&row.get("native_request"), answer)) else {
+            continue;
+        };
+        if let Some(refusal) = typed_refusal(state, &mut tx, actor, &conversation, &row).await? {
+            return Err(AppError::Invalid(refusal.into()));
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Whether `answer` is the id of an option `request` offers.
+fn offers(request: &Value, answer: &str) -> bool {
+    request["options"]
+        .as_array()
+        .is_some_and(|options| options.iter().any(|o| o["id"] == answer))
+}
 
 /// Authorized channels may answer questions and exact ordinary runtime budget prompts.
 /// Product approvals retain their separate approval path.
@@ -1416,10 +1571,7 @@ pub(crate) async fn channel_reply(
     if !question && !budget {
         return Err(AppError::Forbidden);
     }
-    let value = if request["options"]
-        .as_array()
-        .is_some_and(|options| options.iter().any(|o| o["id"] == answer))
-    {
+    let value = if offers(&request, answer) {
         json!({"optionId":answer})
     } else {
         json!({"text":answer})

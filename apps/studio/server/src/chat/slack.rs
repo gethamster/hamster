@@ -2805,6 +2805,8 @@ pub(crate) struct SetQuestion<'a> {
 pub(crate) struct SetQuestionOutcome<'a> {
     pub question: &'a str,
     pub answer: Option<&'a str>,
+    /// Who answered it, as the card names them.
+    pub by: Option<String>,
 }
 
 /// Whether `options` can be rendered as a Slack `radio_buttons` element for `prompt`.
@@ -2984,7 +2986,6 @@ pub(crate) fn prompt_set_progress_blocks(
 /// answered-elsewhere summary).
 pub(crate) fn prompt_set_outcome_blocks(
     questions: &[SetQuestionOutcome<'_>],
-    by_user: Option<&str>,
     at: Option<i64>,
     link: &str,
 ) -> (String, Vec<Value>) {
@@ -3006,9 +3007,19 @@ pub(crate) fn prompt_set_outcome_blocks(
     } else {
         format!("<{link}|{PRODUCT_NAME}>")
     };
-    let footer = match by_user {
-        Some(user) => format!(":white_check_mark: Answered by <@{user}>{when}{open}"),
-        None => format!(":white_check_mark: Answered in {supabuild}{when}"),
+    let mut people: Vec<&str> = Vec::new();
+    for by in questions.iter().filter_map(|q| q.by.as_deref()) {
+        if !people.contains(&by) {
+            people.push(by);
+        }
+    }
+    let footer = if people.is_empty() {
+        format!(":white_check_mark: Answered in {supabuild}{when}")
+    } else {
+        format!(
+            ":white_check_mark: Answered by {}{when}{open}",
+            people.join(", ")
+        )
     };
     let mut blocks = vec![
         json!({"type": "divider"}),
@@ -3026,8 +3037,13 @@ pub(crate) fn prompt_set_outcome_blocks(
             .answer
             .map(|a| cut(a.trim(), 200))
             .unwrap_or_else(|| "Answered".to_owned());
+        // Questions of one card can be answered by different people.
+        let by = match &q.by {
+            Some(by) if people.len() > 1 => format!(" · {by}"),
+            _ => String::new(),
+        };
         summary_lines.push(format!(
-            "*{}. {}*\n→ *{}*",
+            "*{}. {}*\n→ *{}*{by}",
             idx + 1,
             escaped(&q_cut),
             escaped(&ans_display)
@@ -5695,13 +5711,14 @@ mod tests {
                 SetQuestionOutcome {
                     question: "Which queue?",
                     answer: Some("Option A"),
+                    by: Some("<@U123>".into()),
                 },
                 SetQuestionOutcome {
                     question: "Which region?",
                     answer: Some("Option X"),
+                    by: Some("<@U123>".into()),
                 },
             ],
-            Some("U123"),
             Some(1_795_653_908),
             "",
         );

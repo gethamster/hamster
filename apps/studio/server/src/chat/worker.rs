@@ -3451,7 +3451,7 @@ async fn thread_ask(
         CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(e.envelope->'event'->>'ts','double precision') THEN to_timestamp((e.envelope->'event'->>'ts')::double precision) ELSE coalesce(e.received_at,now()) END AS at) sent
         LEFT JOIN LATERAL (
           SELECT n.created_at,n.replied_at,n.replied_by,n.state='pending' AND n.reply_operation_id IS NULL AS open,
-            CASE WHEN pg_input_is_valid(p.detail->>'cardTs','double precision') THEN to_timestamp((p.detail->>'cardTs')::double precision) END AS shown_at
+            CASE WHEN pg_input_is_valid(coalesce(p.detail->>'cardTs',p.detail->>'textTs'),'double precision') THEN to_timestamp(coalesce(p.detail->>'cardTs',p.detail->>'textTs')::double precision) END AS shown_at
           FROM intelligence_native_inputs n
           LEFT JOIN chat_prompts p ON p.install_id=a.install_id AND p.kind='discovery_input' AND p.target_id=n.conversation_id AND p.request_id=n.input_request_id AND p.conversation_id=a.conversation_id AND p.message_ts=a.thread_id
           WHERE n.conversation_id=a.invocation_id AND n.native_request->>'kind'='question' AND n.native_request->'action'->>'toolName'='ask_question'
@@ -3895,6 +3895,12 @@ async fn answer_waiting_ask(
             let note = match refused {
                 AppError::Conflict(note)
                     if note.starts_with(crate::intelligence::presentation::ANSWERED_BY) =>
+                {
+                    note
+                }
+                AppError::Invalid(note)
+                    if note == crate::intelligence::presentation::CHOOSE_OR_ASK
+                        || note == crate::intelligence::presentation::ASK_AN_EDITOR =>
                 {
                     note
                 }
@@ -5116,7 +5122,10 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 match asked {
                     super::prompts::Asked::Card | super::prompts::Asked::Settled => {}
                     super::prompts::Asked::Text(text) => {
+                        let at = chrono::Utc::now();
                         ask.post_once(state, &install, "working", "waiting", &text)
+                            .await?;
+                        super::prompts::shown_as_text(&state.pool, ask.install, invocation, at)
                             .await?;
                     }
                     super::prompts::Asked::NotSingle => {
@@ -9992,7 +10001,11 @@ pub(in crate::chat) mod tests {
                             Json(json!({"ok": true}))
                         }
                         "chat.postMessage" => {
-                            let text = parsed["text"].as_str().unwrap_or_default().to_owned();
+                            let text = url::form_urlencoded::parse(body.as_bytes())
+                                .find(|(key, _)| key == "markdown_text")
+                                .expect("channel reply")
+                                .1
+                                .into_owned();
                             posts_c.lock().expect("lock").push(text);
                             Json(json!({"ok": true, "ts": "1.2"}))
                         }
@@ -10045,7 +10058,7 @@ pub(in crate::chat) mod tests {
                 managed: true,
             };
 
-            // Case A: ChannelAccessDenied -> Stage 1 sets "is thinking…", early exit clears it with "".
+            // Case A: NoReadableProject -> Stage 1 sets "is thinking…", early exit clears it with "".
             let msg = crate::chat::Message {
                 user: "U1".into(),
                 conversation: "C_DENIED".into(),
@@ -10063,9 +10076,10 @@ pub(in crate::chat) mod tests {
                 &["is thinking…", ""],
                 "early exit must clear ephemeral working status"
             );
-            assert!(
-                public_posts.lock().expect("lock").is_empty(),
-                "early exit must not post public fallback reply"
+            // Project routing responds in the thread. Only the access notice may be posted.
+            assert_eq!(
+                std::mem::take(&mut *public_posts.lock().expect("lock")),
+                ["You do not have access to any active project in Hamster. Ask an admin of this instance for access."]
             );
 
             // Case B: Existing ask in 'working' state -> hoisted fast-reject skips Stage 1 status

@@ -116,18 +116,31 @@ pub(super) async fn is_held(state: &AppState, row: &PgRow) -> AppResult<bool> {
 pub(super) struct Batch {
     pub responses: Vec<Value>,
     pub ids: Vec<Uuid>,
+    /// Chief's own questions answered by someone other than their turn's sender: who, and the
+    /// question.
+    pub answered: Vec<(Uuid, Value)>,
     pub asker_grant: Option<Option<Uuid>>,
 }
 
 pub(super) async fn held_batch(
     state: &AppState,
     tx: &mut sqlx::PgConnection,
+    conversation: &conversations::Conversation,
     row: &PgRow,
     response: &Value,
 ) -> AppResult<Batch> {
+    let by_another = |row: &PgRow| -> Option<(Uuid, Value)> {
+        let request: Value = row.get("native_request");
+        let by = row
+            .get::<Option<Uuid>, _>("replied_by")
+            .filter(|by| *by != row.get::<Uuid, _>("respondent_id"))?;
+        super::super::runtime_limits::ordinary_question(conversation, &request)
+            .then_some((by, request))
+    };
     let mut batch = Batch {
         responses: vec![response.clone()],
         ids: vec![row.get("id")],
+        answered: by_another(row).into_iter().collect(),
         asker_grant: outreach::private_asker_grant(tx, &row.get("native_request")).await?,
     };
     for sibling in siblings(tx, row).await? {
@@ -147,6 +160,7 @@ pub(super) async fn held_batch(
             &value,
         )?);
         batch.ids.push(id);
+        batch.answered.extend(by_another(&sibling));
     }
     Ok(batch)
 }

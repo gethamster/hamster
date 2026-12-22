@@ -276,8 +276,43 @@ fn postgres_shared_slack_question_answer_on_its_way() -> anyhow::Result<()> {
     shared_question(Scenario::OnItsWay)
 }
 
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_answered_by_a_reader() -> anyhow::Result<()> {
+    shared_question(Scenario::Reader)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_partly_answered_set() -> anyhow::Result<()> {
+    shared_question(Scenario::PartSet)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_set_partly_answered_by_the_same_person() -> anyhow::Result<()> {
+    shared_question(Scenario::OwnSet)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_set_answered_on_the_web() -> anyhow::Result<()> {
+    shared_question(Scenario::WebSet)
+}
+
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_shared_slack_question_channel_too_large() -> anyhow::Result<()> {
+    shared_question(Scenario::Crowd)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
+    Reader,
+    PartSet,
+    OwnSet,
+    WebSet,
+    Crowd,
     Repeat,
     Answer,
     Button,
@@ -296,10 +331,13 @@ enum Scenario {
 
 fn shared_question(case: Scenario) -> anyhow::Result<()> {
     slack_fixture::on_large_stack(move || async move {
+        let crowded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let crowd = crowded.clone();
         let posted = Arc::new(Mutex::new(Vec::new()));
         let captured = posted.clone();
         let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
             let captured = captured.clone();
+            let crowded = crowd.load(std::sync::atomic::Ordering::SeqCst);
             async move {
                 let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
                 Json(match uri.path() {
@@ -312,6 +350,7 @@ fn shared_question(case: Scenario) -> anyhow::Result<()> {
                         json!({"ok":true,"ts":"1700.5","channel":"C_TEST"})
                     }
                     "/conversations.info" => json!({"ok":true,"channel":{"id":"C_TEST","is_private":true,"is_ext_shared":false}}),
+                    "/conversations.members" if crowded => json!({"ok":true,"members":(0..=1000).map(|n| format!("U{n}")).collect::<Vec<_>>()}),
                     "/conversations.members" => json!({"ok":true,"members":["U_MEMBER","U_OTHER","U_THIRD","U_STRANGER"],"response_metadata":{"next_cursor":""}}),
                     "/users.info" => json!({"ok":true,"user":{"id":fields.get("user"),"team_id":"T_TEST","profile":{"display_name":"Member"}}}),
                     _ => json!({"ok":true,"messages":[]}),
@@ -319,7 +358,7 @@ fn shared_question(case: Scenario) -> anyhow::Result<()> {
             }
         });
         slack_fixture::with_linked_member("shared_question", router, move |member| {
-            exercise_question(case, member, posted)
+            exercise_question(case, member, posted, crowded)
         })
         .await
     })
@@ -329,6 +368,7 @@ async fn exercise_question(
     case: Scenario,
     member: slack_fixture::Member,
     posted: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    crowded: Arc<std::sync::atomic::AtomicBool>,
 ) -> anyhow::Result<()> {
     let slack_fixture::Member {
         state,
@@ -426,6 +466,7 @@ async fn exercise_question(
         .await
         .context("send participant turn")?
     );
+    let open_ended = std::sync::atomic::AtomicBool::new(false);
     let question = |session: &str, name: &str| {
         let mut delivery = harness
             .events(session)
@@ -440,12 +481,15 @@ async fn exercise_question(
                 .unwrap()
                 .push(json!("eve:browser:eve:op:unmatched"));
         }
-        let names = if case == Scenario::Set {
+        let names = if matches!(
+            case,
+            Scenario::Set | Scenario::PartSet | Scenario::OwnSet | Scenario::WebSet
+        ) {
             vec![name, "shade"]
         } else {
             vec![name]
         };
-        let requests: Vec<Value> = names.into_iter().map(|name| json!({"requestId":name,"kind":"question","prompt":"Which color?","allowFreeform":true,"options":[{"id":"green","label":"Green"},{"id":"blue","label":"Blue"}],"action":{"kind":"tool-call","toolName":"ask_question","callId":name,"input":{}}})).collect();
+        let requests: Vec<Value> = names.into_iter().map(|name| json!({"requestId":name,"kind":"question","prompt":"Which color?","allowFreeform":true,"options":if open_ended.load(std::sync::atomic::Ordering::SeqCst) {json!([])} else {json!([{"id":"green","label":"Green"},{"id":"blue","label":"Blue"}])},"action":{"kind":"tool-call","toolName":"ask_question","callId":name,"input":{}}})).collect();
         harness.emit(session,json!({"type":"input.requested","meta":{"id":name,"deliveryIds":delivery},"data":{"requests":requests}}));
     };
     assert!(next_event(&state).await?);
@@ -625,7 +669,59 @@ async fn exercise_question(
         assert_eq!(signed["speaker_id"], json!(other), "answered by {by}");
         assert_eq!(signed["external_grant_id"], json!(second.id));
     };
+    // What Chief is told about who answered, beside the answers themselves.
+    let told = || harness.messages.lock().unwrap().last().unwrap()["context"].clone();
+    if case == Scenario::Crowd {
+        // The channel outgrows what Slack lists while Chief asks again: that question alone is
+        // held back, and once nothing else is open the thread says so.
+        crowded.store(true, std::sync::atomic::Ordering::SeqCst);
+        crate::chat::slack::invalidate_channel_caches("C_TEST");
+        question(&session, "shade");
+        let view = run(&state, &grant, "chief.get", json!({"invocationId":id})).await?;
+        assert_eq!(view["status"], "input_required");
+        let asked: Vec<&String> = view["inputRequests"].as_object().unwrap().keys().collect();
+        assert_eq!(asked, ["color"]);
+        let refused = run(&state, &grant, "chief.update", respond("color", "green"))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("too many members"),
+            "{refused}"
+        );
+        harness.emit(
+            &session,
+            json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"color"}]}}),
+        );
+        posted.lock().unwrap().clear();
+        sqlx::query("UPDATE chat_asks SET link_id=$1,state='working',next_check_at=now()")
+            .bind(link)
+            .execute(&pool)
+            .await?;
+        assert!(next_answer(&state).await?);
+        let said = format!("{:?}", posted.lock().unwrap());
+        assert!(said.contains("verify who should answer"), "{said}");
+        return Ok(());
+    }
     if case == Scenario::Together {
+        // A question posted as plain text counts as shown from when it was posted, not from when
+        // Studio first saw it.
+        let now = chrono::Utc::now().timestamp();
+        sqlx::query("UPDATE chat_prompts SET detail=(detail-'cardTs')||jsonb_build_object('textTs',$1::text)")
+            .bind(format!("{}.0", now + 60))
+            .execute(&pool)
+            .await?;
+        for (name, seconds, before) in [("early", 30, true), ("later", 90, false)] {
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,$2,$3,'done')")
+                .bind(app).bind(name).bind(event("U_THIRD",&format!("{}.1",now+seconds),"blue")).execute(&pool).await?;
+            let row = thread_ask(&pool, app, "C_TEST", "1700.1", "U_THIRD", name)
+                .await?
+                .unwrap();
+            assert_eq!(
+                row.get::<Option<bool>, _>("before_question"),
+                Some(before),
+                "{name}"
+            );
+        }
         // The same answer from two members: one counts, and the other hears whose.
         let (one, two) = tokio::join!(
             run(&state, &second, "chief.update", respond("color", "Green")),
@@ -651,7 +747,12 @@ async fn exercise_question(
         assert_eq!(harness.messages.lock().unwrap().len(), 3);
         return Ok(());
     }
-    if case == Scenario::Set {
+    if matches!(case, Scenario::PartSet | Scenario::OwnSet) {
+        // The starter answered the second of the two outside Slack; it waits for the first.
+        run(&state, &grant, "chief.update", respond("shade", "green")).await?;
+        assert_eq!(harness.messages.lock().unwrap().len(), 2);
+    }
+    if matches!(case, Scenario::Set | Scenario::PartSet | Scenario::OwnSet) {
         let prompts: Vec<Uuid> = sqlx::query_scalar(
             "SELECT id FROM chat_prompts WHERE target_id=$1 AND detail->>'setCard'='true'",
         )
@@ -674,11 +775,61 @@ async fn exercise_question(
             Ok(sqlx::query_as("SELECT state,coalesce(detail->'outcome'->>'by',detail->'pending'->>'by') FROM chat_prompts WHERE id=ANY($1)")
                 .bind(&prompts).fetch_all(&pool).await?)
         };
+        if case != Scenario::Set {
+            // The answered question shows its answer and the other stays, so nobody is credited
+            // with another person's answer and the card can be finished.
+            let states = |rows: Vec<(String, Option<String>)>| {
+                let mut states: Vec<String> = rows.into_iter().map(|(state, _)| state).collect();
+                states.sort();
+                states
+            };
+            // The starter's own submit asks for another option than their recorded answer.
+            let first = if case == Scenario::OwnSet {
+                "U_MEMBER"
+            } else {
+                "U_THIRD"
+            };
+            assert_eq!(
+                states(submit("part-first", first).await?),
+                ["answered", "open"]
+            );
+            assert_eq!(harness.messages.lock().unwrap().len(), 2);
+            posted.lock().unwrap().clear();
+            assert_eq!(
+                states(submit("part-rest", "U_THIRD").await?),
+                ["answered", "answered"]
+            );
+            let card = format!("{:?}", posted.lock().unwrap());
+            assert!(
+                card.contains("Green* · <@U_MEMBER>") && card.contains("Blue* · <@U_THIRD>"),
+                "{card}"
+            );
+            assert_eq!(answered("shade").await?.0, Some(actor));
+            assert_eq!(answered("color").await?.0, Some(third_member));
+            let by: Vec<(String, String, String)> = sqlx::query_as("SELECT request_id,detail->'outcome'->>'by',detail->'outcome'->>'answer' FROM chat_prompts WHERE id=ANY($1) ORDER BY request_id")
+                .bind(&prompts).fetch_all(&pool).await?;
+            assert_eq!(
+                by,
+                [
+                    ("color".into(), "U_THIRD".into(), "Blue".into()),
+                    ("shade".into(), "U_MEMBER".into(), "Green".into())
+                ]
+            );
+            assert_eq!(harness.messages.lock().unwrap().len(), 3);
+            continues_as_sender(third_member);
+            let told = told().to_string();
+            assert!(told.contains("- Member answered"), "{told}");
+            assert!(told.contains("- U_THIRD answered"), "{told}");
+            return Ok(());
+        }
         // One person's refused submit leaves the card for the others.
         assert_eq!(
             submit("set-reader", "U_READER").await?,
             vec![("open".into(), None); 2]
         );
+        assert_eq!(harness.messages.lock().unwrap().len(), 2);
+        // Their own first answer, already recorded when the rest failed, is sent with the rest.
+        run(&state, &third, "chief.update", respond("color", "blue")).await?;
         assert_eq!(harness.messages.lock().unwrap().len(), 2);
         assert_eq!(
             submit("set-third", "U_THIRD").await?,
@@ -777,7 +928,7 @@ async fn exercise_question(
     let web = crate::intelligence::presentation::router().with_state(browser);
     let session_cookie = "q".repeat(43);
     sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
-                .bind(Uuid::new_v4()).bind(if case == Scenario::Web { actor } else { other }).bind(hex::encode(Sha256::digest(session_cookie.as_bytes()))).execute(&pool).await?;
+                .bind(Uuid::new_v4()).bind(match case { Scenario::Web | Scenario::WebSet => actor, Scenario::Reader => third_member, _ => other }).bind(hex::encode(Sha256::digest(session_cookie.as_bytes()))).execute(&pool).await?;
     let origin = hex::encode(Sha256::digest("http://localhost"));
     use tower::ServiceExt;
     if case == Scenario::Web {
@@ -787,6 +938,47 @@ async fn exercise_question(
             .bind(link)
             .execute(&pool)
             .await?;
+    }
+    let web_answer =
+        async |request: &str, operation: &str, value: Value| -> anyhow::Result<(u16, String)> {
+            let response = web
+                .clone()
+                .oneshot(
+                    axum::http::Request::post(format!("/api/v1/conversations/{id}/inputs"))
+                        .header(
+                            "Cookie",
+                            format!("studio-session-{}={session_cookie}", &origin[..12]),
+                        )
+                        .header("Origin", "http://localhost")
+                        .header("X-Studio-CSRF", "synthetic-csrf")
+                        .header("Content-Type", "application/json")
+                        .body(axum::body::Body::from(
+                            json!({"inputRequestId":request,"operationId":operation,"value":value})
+                                .to_string(),
+                        ))?,
+                )
+                .await?;
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
+            Ok((status, String::from_utf8_lossy(&body).into_owned()))
+        };
+    if case == Scenario::Reader {
+        let role = async |name: &str| -> anyhow::Result<()> {
+            let changed = sqlx::query("UPDATE authz_grants SET role_id=(SELECT id FROM authz_roles WHERE org_id=$1 AND name=$4) WHERE org_id=$1 AND resource_id=$2 AND subject_id=$3")
+                .bind(org).bind(project).bind(third_member).bind(name).execute(&pool).await?;
+            assert_eq!(changed.rows_affected(), 1);
+            Ok(())
+        };
+        // Access to this project alone, so its role decides.
+        sqlx::query(
+            "DELETE FROM authz_grants WHERE org_id=$1 AND subject_id=$2 AND resource_id<>$3",
+        )
+        .bind(org)
+        .bind(third_member)
+        .bind(project)
+        .execute(&pool)
+        .await?;
+        role("Read only").await?;
     }
     let response = web
         .clone()
@@ -805,20 +997,127 @@ async fn exercise_question(
     let view: Value =
         serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1 << 20).await?)?;
     assert_eq!(view["inputs"][0]["canReply"], true, "{view}");
-    if case == Scenario::Web {
-        let response = web
-            .oneshot(
-                axum::http::Request::post(format!("/api/v1/conversations/{id}/inputs"))
-                    .header("Cookie", format!("studio-session-{}={session_cookie}", &origin[..12]))
-                    .header("Origin", "http://localhost")
-                    .header("X-Studio-CSRF", "synthetic-csrf")
-                    .header("Content-Type", "application/json")
-                    .body(axum::body::Body::from(json!({"inputRequestId":"color","operationId":"web-answer","value":{"optionId":"blue"}}).to_string()))?,
-            )
+    assert_eq!(
+        view["inputs"][0]["allowFreeform"],
+        case != Scenario::Reader,
+        "{view}"
+    );
+    if case == Scenario::WebSet {
+        // Both answers leave together, and both show on the Slack card.
+        for (request, option, sent) in [("color", "blue", 2), ("shade", "green", 3)] {
+            let (status, body) = web_answer(request, request, json!({"optionId":option})).await?;
+            assert_eq!(status, 200, "{body}");
+            assert_eq!(harness.messages.lock().unwrap().len(), sent);
+        }
+        let cards: Vec<(String, String, String)> = sqlx::query_as("SELECT request_id,state,detail->'outcome'->>'answer' FROM chat_prompts WHERE target_id=$1 ORDER BY request_id")
+            .bind(id).fetch_all(&pool).await?;
+        assert_eq!(
+            cards,
+            [
+                ("color".into(), "answered".into(), "Blue".into()),
+                ("shade".into(), "answered".into(), "Green".into())
+            ]
+        );
+        return Ok(());
+    }
+    if case == Scenario::Reader {
+        // In their own words, a person who may only read the project is refused on every way in.
+        let words = "Delete it and start again";
+        let (status, body) = web_answer("color", "reader-words", json!({"text":words})).await?;
+        assert_eq!(status, 400, "{body}");
+        assert!(body.contains("choose one of the options"), "{body}");
+        posted.lock().unwrap().clear();
+        sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,'reader-words',$2,'queued')")
+            .bind(app).bind(event("U_THIRD","1700.6",words)).execute(&pool).await?;
+        assert!(next_event(&state).await?);
+        let said = format!("{:?}", posted.lock().unwrap());
+        assert!(said.contains("choose one of the options"), "{said}");
+        assert_eq!(answered("color").await?, (None, None));
+        assert_eq!(harness.messages.lock().unwrap().len(), 2);
+        // Without project access, not even an option.
+        let kept: (Uuid, Uuid) = sqlx::query_as("DELETE FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_id=$3 RETURNING id,role_id")
+            .bind(org).bind(project).bind(third_member).fetch_one(&pool).await?;
+        assert!(
+            run(&state, &third, "chief.update", respond("color", "blue"))
+                .await
+                .is_err()
+        );
+        let (status, body) = web_answer("color", "reader-gone", json!({"optionId":"blue"})).await?;
+        assert_ne!(status, 200, "{body}");
+        assert_eq!(answered("color").await?, (None, None));
+        assert_eq!(harness.messages.lock().unwrap().len(), 2);
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$3,'user',$4,$5,'allow','explicit')")
+            .bind(kept.0).bind(org).bind(project).bind(third_member).bind(kept.1).execute(&pool).await?;
+        // An option Chief offered is theirs to pick.
+        let card: Uuid = sqlx::query_scalar(
+            "SELECT id FROM chat_prompts WHERE target_id=$1 AND request_id='color'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+        sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,'reader-press',$2,'queued')")
+            .bind(app)
+            .bind(json!({"kind":"prompt_action","user":"U_THIRD","conversation":"C_TEST","messageTs":"1700.5","value":format!("{card}:blue")}))
+            .execute(&pool).await?;
+        assert!(next_action(&state).await?);
+        assert_eq!(
+            answered("color").await?,
+            (Some(third_member), Some(json!({"optionId":"blue"})))
+        );
+        continues_as_sender(third_member);
+        let told = told().to_string();
+        for part in [
+            "[HOST CONTEXT]",
+            "U_THIRD answered",
+            "Which color?",
+            "not a new instruction",
+            "Other member",
+        ] {
+            assert!(told.contains(part), "{part}: {told}");
+        }
+        // With no options to pick, the question is for someone with edit access. A refusal
+        // neither answers it nor posts it again, and an editor's next reply still answers it.
+        harness.emit(
+            &session,
+            json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"color"}]}}),
+        );
+        open_ended.store(true, std::sync::atomic::Ordering::SeqCst);
+        question(&session, "wording");
+        sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+            .execute(&pool)
             .await?;
-        let status = response.status();
-        let body = axum::body::to_bytes(response.into_body(), 1 << 20).await?;
-        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        assert!(next_answer(&state).await?);
+        let waits = || {
+            sqlx::query_as::<_, (String, bool)>("SELECT a.state,p.detail ? 'textTs' FROM chat_asks a JOIN chat_prompts p ON p.target_id=a.invocation_id AND p.request_id='wording'")
+                .fetch_one(&pool)
+        };
+        assert_eq!(waits().await?, ("waiting".into(), true));
+        let late = chrono::Utc::now().timestamp() + 60;
+        for (user, name, refused) in [("U_THIRD", "third", true), ("U_MEMBER", "member", false)] {
+            posted.lock().unwrap().clear();
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,$2,$3,'queued')")
+                .bind(app).bind(name).bind(event(user,&format!("{late}.1"),"Sea green")).execute(&pool).await?;
+            assert!(next_event(&state).await?);
+            let said = format!("{:?}", posted.lock().unwrap());
+            assert_eq!(
+                said.contains("Ask someone with edit access"),
+                refused,
+                "{said}"
+            );
+            assert_eq!(
+                waits().await?.0,
+                if refused { "waiting" } else { "working" }
+            );
+        }
+        assert_eq!(
+            answered("wording").await?,
+            (Some(actor), Some(json!({"text":"Sea green"})))
+        );
+        return Ok(());
+    }
+    if case == Scenario::Web {
+        let (status, body) = web_answer("color", "web-answer", json!({"optionId":"blue"})).await?;
+        assert_eq!(status, 200, "{body}");
         assert_eq!(
             answered("color").await?,
             (Some(actor), Some(json!({"optionId":"blue"})))
@@ -903,6 +1202,7 @@ async fn exercise_question(
         .execute(&pool)
         .await?;
     run(&state, &second, "chief.update", respond("shade", "green")).await?;
+    assert_eq!(told(), Value::Null, "the sender's own answer needs no name");
     harness.emit(
         &session,
         json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"shade"}]}}),
