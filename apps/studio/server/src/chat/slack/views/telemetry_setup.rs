@@ -17,6 +17,8 @@ pub(crate) use watch::run as watch;
 
 pub(crate) const SET_UP: &str = "hamster_telemetry_set_up";
 pub(crate) const NOT_NOW: &str = "hamster_telemetry_not_now";
+/// In a failure's reply, only while the card has its buttons ([`finish`]).
+const PRESS_AGAIN: &str = "Press the button again";
 /// What a member who is not a project admin sees, only them, when they press Not now.
 pub(crate) const NOT_NOW_REFUSED: &str =
     "Only a project admin can dismiss this offer. It stays for them.";
@@ -341,6 +343,7 @@ pub(super) async fn form(
             request: Request::TelemetrySetUp {
                 project,
                 source: clicked_thread(raw),
+                card: word(&raw["message"]["ts"]).map(str::to_owned),
             },
         },
         "Set up error telemetry",
@@ -395,6 +398,212 @@ pub(super) fn fields(values: &Value) -> Fields {
     }))
 }
 
+/// The setup a submitted form makes. Every version of Studio must build the same one, or a form
+/// retried during a deploy adds a second application.
+fn operation(install: Uuid, event_id: &str) -> String {
+    format!("slack-telemetry:{install}:{event_id}")
+}
+
+/// Whether another form from the same card added an application or is adding one now. A form that
+/// ended without an application does not count, so the card can be used again after a failure.
+/// Finished forms are deleted after three days; by then their card has no buttons.
+async fn card_taken(
+    db: impl sqlx::PgExecutor<'_>,
+    install: Uuid,
+    event_id: &str,
+    channel: &str,
+    card: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_events e WHERE e.install_id=$1 AND e.event_id<>$2 \
+             AND e.envelope#>>'{form,request,TelemetrySetUp,source,0}'=$3 \
+             AND e.envelope#>>'{form,request,TelemetrySetUp,card}'=$4 \
+             AND ((e.state IN ('queued','processing') AND e.envelope ? 'telemetryCard' \
+                   AND NOT e.envelope ? 'receipt') \
+               OR EXISTS(SELECT 1 FROM telemetry_setups s \
+                   WHERE s.operation='slack-telemetry:'||e.install_id||':'||e.event_id)))",
+    )
+    .bind(install)
+    .bind(event_id)
+    .bind(channel)
+    .bind(card)
+    .fetch_one(db)
+    .await?)
+}
+
+/// One edit of the card. A slow Slack counts as refused for now, so nobody waits on it.
+async fn edit_card(
+    install: &Install,
+    channel: &str,
+    card: &str,
+    text: &str,
+    blocks: Vec<Value>,
+) -> api::Edit {
+    let edit = api::edit_blocks(&install.token, channel, card, text, blocks);
+    let edit = tokio::time::timeout(std::time::Duration::from_secs(5), edit)
+        .await
+        .unwrap_or(api::Edit::Later);
+    if edit != api::Edit::Done {
+        tracing::warn!(?edit, install = %install.id, "slack telemetry setup card not updated");
+    }
+    edit
+}
+
+/// Takes the card for this form and shows `line` in place of its buttons. False when another
+/// form has it. The card as it was stays on the queued event, for [`settle`] to put back.
+async fn take_card(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    grant: &Grant,
+    (channel, card): (&str, &str),
+    line: &str,
+) -> AppResult<bool> {
+    let offered = json!({"projectId": grant.project_id});
+    let (text, blocks) = match reply_card(state, install, grant, channel, &offered).await {
+        Ok((text, blocks, _)) => (text, blocks),
+        // Without its offer the card stays as it is; the setup goes on.
+        Err(error) => {
+            tracing::warn!(%error, install = %install.id, "slack telemetry setup card not read");
+            (String::new(), vec![])
+        }
+    };
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("telemetry-card:{channel}:{card}"))
+        .execute(&mut *tx)
+        .await?;
+    if card_taken(&mut *tx, install.id, event_id, channel, card).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "UPDATE chat_events SET envelope=envelope||jsonb_build_object('telemetryCard',$3::jsonb) \
+         WHERE install_id=$1 AND event_id=$2 AND NOT envelope ? 'telemetryCard'",
+    )
+    .bind(install.id)
+    .bind(event_id)
+    .bind(json!({"text": text, "blocks": blocks}))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if !blocks.is_empty() {
+        let (text, blocks) = with_line(&text, &blocks, line);
+        edit_card(install, channel, card, &text, blocks).await;
+    }
+    Ok(true)
+}
+
+/// The offer with one quiet line in place of the buttons and the lines under them.
+fn with_line(offer: &str, blocks: &[Value], line: &str) -> (String, Vec<Value>) {
+    let mut kept: Vec<Value> = blocks.first().cloned().into_iter().collect();
+    kept.push(json!({"type":"context","elements":[{"type":"mrkdwn","text":cut(line, 2900)}]}));
+    (format!("{offer} {line}"), kept)
+}
+
+/// The reply to send for a form whose receipt is saved, once its card shows how it ended. While
+/// Slack refuses that edit this is an error, so the event is retried and the reply waits for the
+/// card. On the last try, or when the card can't be edited, the reply no longer names a button
+/// that is not there.
+pub(crate) async fn finish(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: &str,
+) -> AppResult<String> {
+    match settle(state, install, event_id).await? {
+        api::Edit::Done => return Ok(message.to_owned()),
+        api::Edit::Never(_) => {}
+        api::Edit::Later => {
+            let last: bool = sqlx::query_scalar(
+                "SELECT attempts>=$3 FROM chat_events WHERE install_id=$1 AND event_id=$2",
+            )
+            .bind(install.id)
+            .bind(event_id)
+            .bind(worker::MAX_ATTEMPTS)
+            .fetch_one(&state.pool)
+            .await?;
+            if !last {
+                return Err(AppError::Unavailable(
+                    "Slack did not update the telemetry setup card.".into(),
+                ));
+            }
+        }
+    }
+    Ok(message.replace(PRESS_AGAIN, "Ask me again"))
+}
+
+/// Shows on the card how its submitted form ended: who set up what, or the buttons again. `Done`
+/// also for a form that did not take its card, and `Never` when another form has it by now.
+pub(crate) async fn settle(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+) -> AppResult<api::Edit> {
+    let envelope: Option<Value> = sqlx::query_scalar(
+        "SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2 AND envelope ? 'telemetryCard'",
+    )
+    .bind(install.id)
+    .bind(event_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(envelope) = envelope else {
+        return Ok(api::Edit::Done);
+    };
+    let form: Form =
+        serde_json::from_value(envelope["form"].clone()).map_err(anyhow::Error::from)?;
+    let Request::TelemetrySetUp {
+        source: Some((channel, _)),
+        card: Some(card),
+        ..
+    } = form.request
+    else {
+        return Ok(api::Edit::Done);
+    };
+    let offer = envelope["telemetryCard"]["text"]
+        .as_str()
+        .unwrap_or_default();
+    let Some(blocks) = envelope["telemetryCard"]["blocks"]
+        .as_array()
+        .filter(|blocks| !blocks.is_empty())
+    else {
+        return Ok(api::Edit::Done);
+    };
+    let (text, blocks) = match setups::by_operation(state, &operation(install.id, event_id)).await?
+    {
+        Some(setup) => {
+            let (url, label) = match setup.thread {
+                Some(thread) => (
+                    crate::chat::thread_list::thread_url_for_origin(state.config.origin(), thread),
+                    "Open the thread",
+                ),
+                None => (
+                    telemetry::telemetry_link(state, setup.project),
+                    "Settings → Telemetry",
+                ),
+            };
+            let line = format!(
+                "Set up by <@{}>: {} ({}). <{url}|{label}>",
+                form.user,
+                crate::chat::slack::escaped(&setup.name),
+                setup.environment,
+            );
+            with_line(offer, blocks, &line)
+        }
+        // Someone used the card again meanwhile: it shows their setup.
+        None if card_taken(&state.pool, install.id, event_id, &channel, &card).await? => {
+            return Ok(api::Edit::Never("card used again".into()));
+        }
+        None => (offer.to_owned(), blocks.clone()),
+    };
+    match edit_card(install, &channel, &card, &text, blocks.clone()).await {
+        api::Edit::Later => {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            Ok(edit_card(install, &channel, &card, &text, blocks).await)
+        }
+        edit => Ok(edit),
+    }
+}
+
 /// Adds the application as the linked member, after proving their Slack membership and their
 /// `manage_access` again. Replies in the Slack thread the card was in.
 pub(super) async fn submit(
@@ -403,6 +612,7 @@ pub(super) async fn submit(
     event_id: &str,
     grant: &Grant,
     source: Option<(String, String)>,
+    card: Option<&str>,
     fields: &Value,
 ) -> AppResult<bool> {
     let (org, project, actor) = (grant.org_id, grant.project_id, grant.actor_id);
@@ -414,6 +624,7 @@ pub(super) async fn submit(
         let (channel, thread_ts) = (channel.clone(), thread_ts.clone());
         async move {
             save_receipt(state, install, event_id, &message, &channel, &thread_ts).await?;
+            let message = finish(state, install, event_id, &message).await?;
             api::post(&install.token, &channel, Some(&thread_ts), &message).await?;
             Ok::<bool, AppError>(true)
         }
@@ -440,16 +651,30 @@ pub(super) async fn submit(
     let chosen = match word(&fields["repository"]) {
         Some(repo) => match repositories.into_iter().find(|r| r.full_name == repo) {
             Some(found) => Some(found),
-            None => return reply(
-                "That repository is no longer connected to this project. Press the button again."
-                    .into(),
-            )
-            .await,
+            None => {
+                return reply(format!(
+                    "That repository is no longer connected to this project. {PRESS_AGAIN}."
+                ))
+                .await;
+            }
         },
         None => None,
     };
     let repository = chosen.as_ref().map(|repo| repo.full_name.clone());
     let label = chosen.map(|repo| repo.label);
+    if let Some(card) = card {
+        let line = format!(
+            "Setting up {} ({environment})...",
+            crate::chat::slack::escaped(&name)
+        );
+        if !take_card(state, install, event_id, grant, (&channel, card), &line).await? {
+            return reply(format!(
+                "Someone already submitted the form from this card, so {PRODUCT_NAME} added nothing this time. To add another application, ask me again or use [Settings → Telemetry]({}).",
+                telemetry::telemetry_link(state, project)
+            ))
+            .await;
+        }
+    }
     let host = match &repository {
         Some(repo) => detect_host(state, org, project, repo).await,
         None => None,
@@ -462,7 +687,7 @@ pub(super) async fn submit(
     let added = setups::add(
         state,
         NewSetup {
-            operation: format!("slack-telemetry:{}:{event_id}", install.id),
+            operation: operation(install.id, event_id),
             org,
             project,
             actor,
@@ -482,7 +707,7 @@ pub(super) async fn submit(
         Err(AppError::Conflict(message) | AppError::Unavailable(message)) => {
             tracing::warn!(%project, %message, "Slack telemetry setup not added");
             return reply(format!(
-                "{PRODUCT_NAME} could not add the application: {message} Press the button again, or add it in [Settings → Telemetry]({}).",
+                "{PRODUCT_NAME} could not add the application: {message} {PRESS_AGAIN}, or add it in [Settings → Telemetry]({}).",
                 telemetry::telemetry_link(state, project)
             ))
             .await;
@@ -790,9 +1015,13 @@ pub(super) async fn act(
             )
             .await;
         }
+        // Someone submitted its form: the card shows that setup.
+        if card_taken(&state.pool, install.id, "", &channel, &message_ts).await? {
+            return Ok(());
+        }
         let text = "Not now. Ask me again any time to set up error telemetry.";
         let blocks = vec![json!({"type":"context","elements":[{"type":"plain_text","text":text}]})];
-        api::update_blocks(&install.token, &channel, &message_ts, text, blocks).await?;
+        edit_card(install, &channel, &message_ts, text, blocks).await;
         return Ok(());
     }
     let setup_id = id(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
