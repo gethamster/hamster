@@ -28,54 +28,63 @@ fn validate_router_key(key: Option<&str>, name: &str) -> ModelAuthResult<()> {
 }
 
 /// Install before Adam's normal entry point. The deployment retains an installed broker.
-#[allow(clippy::disallowed_methods)] // Process bootstrap, before the runtime starts.
+/// Names every provider, so a new one states here how its calls get their credential.
 pub fn install_from_env() -> ModelAuthResult<()> {
+    use crate::execution::ModelProvider;
     let config = crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?;
-    let provider = config.provider;
     crate::model_broker::configure().map_err(ModelAuthError::message)?;
-    if provider == crate::execution::ModelProvider::Bedrock {
-        return crate::model_broker::install_bedrock().map_err(ModelAuthError::message);
-    }
-    if provider == crate::execution::ModelProvider::Vertex {
-        return crate::vertex::install().map_err(|_| ModelAuthError::message(
+    let federation = || crate::model_access_federation::install().map_err(ModelAuthError::message);
+    match config.provider {
+        ModelProvider::Bedrock => {
+            crate::model_broker::install_bedrock().map_err(ModelAuthError::message)
+        }
+        ModelProvider::Vertex => crate::vertex::install().map_err(|_| ModelAuthError::message(
             "Native Vertex requires its attached service account and bounded model configuration."
-        ));
-    }
-    crate::model_access_federation::install().map_err(ModelAuthError::message)?;
-    let key_name = match provider {
-        crate::execution::ModelProvider::OpenRouter => Some(crate::execution::OPENROUTER_KEY_ENV),
-        crate::execution::ModelProvider::Tuara => Some(crate::execution::TUARA_KEY_ENV),
-        _ => None,
-    };
-    if let Some(key_name) = key_name {
-        if crate::model_broker::enabled() {
-            if provider == crate::execution::ModelProvider::OpenRouter
-                && config.model_id == "particle-ai/particle-1"
-            {
+        )),
+        // Without a federation Adam reads the provider's own key.
+        ModelProvider::Anthropic | ModelProvider::OpenAi => federation(),
+        ModelProvider::OpenRouter => {
+            federation()?;
+            if crate::model_broker::enabled() && config.model_id == "particle-ai/particle-1" {
                 adam::model::resolve::install_host_model_factory(Some(Arc::new(
                     crate::model_selection::attached_model,
                 )));
                 return Ok(());
             }
-            return Err(ModelAuthError::message(
-                "This router model requires an attached provider outside hosted broker mode.",
-            ));
+            check_router_access(crate::execution::OPENROUTER_KEY_ENV)
         }
-        // Absent access must not prevent Settings from selecting another provider.
-        // Explicit malformed access still fails closed before serving requests.
-        let key = match crate::integration_config::var(key_name) {
-            Ok(key) => Some(key),
-            Err(std::env::VarError::NotPresent) => None,
-            Err(std::env::VarError::NotUnicode(_)) => {
-                return Err(ModelAuthError::message(format!("Invalid {key_name}.")));
-            }
-        };
-        return validate_router_key(key.as_deref(), key_name);
+        ModelProvider::Tuara => {
+            federation()?;
+            check_router_access(crate::execution::TUARA_KEY_ENV)
+        }
+        ModelProvider::ChatGpt => {
+            federation()?;
+            install_borrowed_chatgpt()
+        }
     }
-    if provider != crate::execution::ModelProvider::ChatGpt {
-        return Ok(());
+}
+
+fn check_router_access(key_name: &str) -> ModelAuthResult<()> {
+    if crate::model_broker::enabled() {
+        return Err(ModelAuthError::message(
+            "This router model requires an attached provider outside hosted broker mode.",
+        ));
     }
+    // Absent access must not prevent Settings from selecting another provider.
+    // Explicit malformed access still fails closed before serving requests.
+    let key = match crate::integration_config::var(key_name) {
+        Ok(key) => Some(key),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(ModelAuthError::message(format!("Invalid {key_name}.")));
+        }
+    };
+    validate_router_key(key.as_deref(), key_name)
+}
+
+#[allow(clippy::disallowed_methods)] // Process bootstrap, before the runtime starts.
+fn install_borrowed_chatgpt() -> ModelAuthResult<()> {
     // A development broker precedes the installed source; do not accidentally change owners.
     if std::env::var("EVE_DEV").ok().as_deref() == Some("1") {
         return Err(ModelAuthError::message(

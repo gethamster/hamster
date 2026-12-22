@@ -5,6 +5,7 @@ use std::sync::Arc;
 use adam::{
     AgentDefinition, Export, Limit, Limits, ModelOptions, PromptCacheTtl, SessionUsageLimit,
 };
+use anyhow::Context as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExecutionProfile {
@@ -12,28 +13,55 @@ pub enum ExecutionProfile {
     Local,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ModelProvider {
-    Anthropic,
-    OpenAi,
-    ChatGpt,
-    OpenRouter,
-    Tuara,
-    Vertex,
-    Bedrock,
+/// The enum, [`ModelProvider::ALL`] and the names come from one list, so a provider cannot be
+/// missing from the checks that run over `ALL`.
+macro_rules! model_providers {
+    ($($variant:ident = $name:literal),+ $(,)?) => {
+        /// The installation's model provider.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ModelProvider {
+            $($variant),+
+        }
+
+        impl ModelProvider {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+
+            /// The provider name Studio and the packaged environment use.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name),+
+                }
+            }
+        }
+    };
+}
+
+model_providers! {
+    Anthropic = "anthropic",
+    OpenAi = "openai",
+    ChatGpt = "chatgpt",
+    OpenRouter = "openrouter",
+    Tuara = "tuara",
+    Vertex = "vertex",
+    Bedrock = "bedrock",
 }
 
 impl ModelProvider {
-    /// The provider name Studio and the packaged environment use.
-    pub fn name(self) -> &'static str {
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|provider| provider.name() == name)
+    }
+
+    fn default_model(self) -> &'static str {
         match self {
-            Self::Anthropic => "anthropic",
-            Self::OpenAi => "openai",
-            Self::ChatGpt => "chatgpt",
-            Self::OpenRouter => "openrouter",
-            Self::Tuara => "tuara",
-            Self::Vertex => "vertex",
-            Self::Bedrock => "bedrock",
+            Self::Anthropic => "claude-sonnet-5",
+            Self::OpenAi | Self::ChatGpt => "gpt-6.1-sol",
+            Self::OpenRouter => OPENROUTER_DEFAULT_MODEL,
+            Self::Tuara => TUARA_DEFAULT_MODEL,
+            Self::Vertex => VERTEX_MODEL,
+            Self::Bedrock => "us.anthropic.claude-sonnet-5-5",
         }
     }
 }
@@ -61,19 +89,10 @@ impl ExecutionConfig {
             "local" => ExecutionProfile::Local,
             _ => anyhow::bail!("SYSTEM_AGENT_PROFILE must be studio or local"),
         };
-        let (provider, default_model) = match provider {
-            "anthropic" => (ModelProvider::Anthropic, "claude-sonnet-5"),
-            "openai" => (ModelProvider::OpenAi, "gpt-6.1-sol"),
-            "chatgpt" => (ModelProvider::ChatGpt, "gpt-6.1-sol"),
-            "openrouter" => (ModelProvider::OpenRouter, OPENROUTER_DEFAULT_MODEL),
-            "tuara" => (ModelProvider::Tuara, TUARA_DEFAULT_MODEL),
-            "vertex" => (ModelProvider::Vertex, VERTEX_MODEL),
-            "bedrock" => (ModelProvider::Bedrock, "us.anthropic.claude-sonnet-5-5"),
-            _ => anyhow::bail!(
-                "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, openrouter, tuara, vertex, or bedrock"
-            ),
-        };
-        let model_id = model_id.unwrap_or(default_model);
+        let provider = ModelProvider::named(provider).context(
+            "SYSTEM_AGENT_MODEL_PROVIDER must be anthropic, openai, chatgpt, openrouter, tuara, vertex, or bedrock",
+        )?;
+        let model_id = model_id.unwrap_or(provider.default_model());
         anyhow::ensure!(
             provider != ModelProvider::Vertex || VERTEX_MODELS.contains(&model_id),
             "Choose Gemini 4 Hydrogen, Carbon, or Argon for Vertex."

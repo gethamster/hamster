@@ -29,13 +29,15 @@
 //! So every tool call runs at most once.
 mod events;
 mod history;
-mod hosted;
+pub(crate) mod hosted;
 mod tools;
 mod transcript;
 mod turn;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use turn::tests_support;
 
 use anyhow::{Context, bail, ensure};
 use serde_json::Value;
@@ -181,8 +183,8 @@ async fn run(arguments: Arguments, events: events::Events) -> i32 {
             events.failed(
                 Some(&arguments.session),
                 "The built-in coding session could not reach this thread's model (the Discovery \
-                 model). Connect a coding subscription in Studio Settings, or ask an organization \
-                 admin to check the Discovery model in Studio Settings.",
+                 model). Connect a coding subscription in Settings → Personal → Inference, or ask an \
+                 organization admin to check the Discovery model in Settings → Instance → Inference → Models.",
             );
             return 1;
         }

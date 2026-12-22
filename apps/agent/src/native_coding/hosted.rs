@@ -3,6 +3,7 @@
 //! hosted model through OpenShell's Vertex provider; or the thread's Delivery model with the
 //! credential the sandbox holds for it.
 use crate::client::StudioClient;
+use crate::execution::ModelProvider;
 use crate::model_broker::{self, CodingFailure};
 use adam::model::{GenerateResult, ModelError, ModelRequest, SharedModel};
 use anyhow::{Context, ensure};
@@ -29,7 +30,7 @@ pub(crate) enum Failure {
 
 pub(crate) const NO_CREDIT: &str = "The organization has no hosted model credit left, so the \
     built-in coding session stopped. Ask an organization admin to add credit, or connect a \
-    coding subscription in Studio Settings.";
+    coding subscription in Settings → Personal → Inference.";
 /// Studio takes a coding session's calls only while it is the conversation's current
 /// session on the thread's active sandbox.
 pub(crate) const REPLACED: &str = "Studio no longer takes this built-in coding session's \
@@ -120,61 +121,92 @@ pub(crate) fn classify(error: ModelError) -> Failure {
 }
 
 const REFUSED: &str = "The model refused the built-in coding session's request, so the \
-    session stopped. Start a new round of delivery, or connect a coding subscription in Studio \
-    Settings";
+    session stopped. Start a new round of delivery, or connect a coding subscription in \
+    Settings → Personal → Inference";
+
+/// How the relay sends a coding session's calls to a provider's hosted model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Adapter {
+    Gemini,
+    AnthropicMessages,
+    OpenRouterChat,
+}
+
+/// The adapter of the installation's model provider on the relay, or why the built-in coding
+/// session cannot run there. The member reads the reason before a session starts. Studio
+/// admits `class: "coding"` for these three providers only.
+pub(crate) fn adapter(provider: ModelProvider) -> Result<Adapter, &'static str> {
+    match provider {
+        ModelProvider::Vertex => Ok(Adapter::Gemini),
+        ModelProvider::Bedrock => Ok(Adapter::AnthropicMessages),
+        ModelProvider::OpenRouter => Ok(Adapter::OpenRouterChat),
+        ModelProvider::Anthropic => Err(
+            "This installation uses Anthropic for its models. The built-in coding session cannot use Anthropic on this installation.",
+        ),
+        ModelProvider::OpenAi => Err(
+            "This installation uses OpenAI for its models. The built-in coding session cannot use OpenAI on this installation.",
+        ),
+        ModelProvider::ChatGpt => Err(
+            "This installation uses ChatGPT for its models. The built-in coding session cannot use ChatGPT on this installation.",
+        ),
+        ModelProvider::Tuara => Err(
+            "This installation uses Tuara for its models. The built-in coding session cannot use Tuara on this installation.",
+        ),
+    }
+}
+
+/// [`adapter`] of the provider the environment names.
+pub(crate) fn named_adapter(provider: Option<&str>) -> Result<Adapter, &'static str> {
+    provider
+        .and_then(ModelProvider::named)
+        .ok_or("This installation names no model provider that the built-in coding session knows.")
+        .and_then(adapter)
+}
 
 /// The configured hosted model through the relay, as the supervisor's own calls go.
-pub(crate) struct Relay {
-    config: &'static model_broker::Config,
+pub(crate) struct Relay<'a> {
+    config: &'a model_broker::Config,
     client: StudioClient,
     model: SharedModel,
 }
 
-impl Relay {
+impl<'a> Relay<'a> {
     /// The relay this sandbox serves, the model the supervisor runs on, and a Studio client
     /// for the turn's `scope`. Fails when this process may not send hosted calls.
     pub(crate) fn from_environment(scope: Option<&Value>) -> anyhow::Result<Self> {
         model_broker::configure().map_err(anyhow::Error::msg)?;
         let config = model_broker::relay_config()
             .context("This sandbox does not send hosted model calls through its relay")?;
-        let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").unwrap_or_default();
-        ensure!(
-            matches!(provider.as_str(), "vertex" | "bedrock" | "openrouter"),
-            "The built-in coding session requires the configured hosted model"
-        );
+        let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").ok();
+        let adapter = named_adapter(provider.as_deref()).map_err(anyhow::Error::msg)?;
         let model_id =
             std::env::var("SYSTEM_AGENT_MODEL_ID").context("No hosted model is named")?;
         let client =
             StudioClient::for_coding_session(scope.context("The coding session has no scope")?)?;
-        Ok(Self::new(config, client, &model_id, &provider))
+        Ok(Self::new(config, client, &model_id, adapter))
     }
 
     pub(crate) fn new(
-        config: &'static model_broker::Config,
+        config: &'a model_broker::Config,
         client: StudioClient,
         model: &str,
-        provider: &str,
+        adapter: Adapter,
     ) -> Self {
+        let auth = model_broker::descriptor_auth();
         // A descriptor only: each call builds its remote with the call's permit.
-        let model: SharedModel = if provider == "openrouter" {
-            Arc::new(
-                adam::model::providers::OpenAiChatModel::new(
-                    model,
-                    model_broker::descriptor_auth(),
-                )
-                .with_base_url(adam::model::resolve::OPENROUTER_BASE_URL)
-                .with_provider("openrouter.chat", "openrouter"),
-            )
-        } else if provider == "bedrock" {
-            Arc::new(adam::model::providers::AnthropicModel::new(
-                model,
-                model_broker::descriptor_auth(),
-            ))
-        } else {
-            Arc::new(
-                adam::model::providers::GoogleModel::new(model, model_broker::descriptor_auth())
+        let model: SharedModel = match adapter {
+            Adapter::OpenRouterChat => Arc::new(
+                adam::model::providers::OpenAiChatModel::new(model, auth)
+                    .with_base_url(adam::model::resolve::OPENROUTER_BASE_URL)
+                    .with_provider("openrouter.chat", "openrouter"),
+            ),
+            Adapter::AnthropicMessages => {
+                Arc::new(adam::model::providers::AnthropicModel::new(model, auth))
+            }
+            Adapter::Gemini => Arc::new(
+                adam::model::providers::GoogleModel::new(model, auth)
                     .with_vertex_base_url(format!("{}/google/v1", config.url)),
-            )
+            ),
         };
         Self {
             config,
@@ -279,7 +311,7 @@ impl Hosted for Gateway {
 }
 
 #[async_trait::async_trait]
-impl Hosted for Relay {
+impl Hosted for Relay<'_> {
     fn model(&self) -> &str {
         self.model.model_id()
     }

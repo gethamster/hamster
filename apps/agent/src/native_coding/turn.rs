@@ -50,13 +50,13 @@ const CUT_OFF: &str = "Your last reply was empty, was cut off at the output limi
 const CUT_OFF_REPEATED: &str = "The hosted model's replies were cut off or empty several times \
     in a row, so the built-in coding session stopped. Start a new round with a smaller task.";
 const FILTERED: &str = "The hosted model's safety filter stopped its reply, so the built-in \
-    coding session stopped. Rephrase the task, or connect a coding subscription in Studio \
-    Settings.";
+    coding session stopped. Rephrase the task, or connect a coding subscription in \
+    Settings → Personal → Inference.";
 const BUDGET_WAITING: &str =
     "The hosted model budget for coding is used for now. The session waits for it and continues.";
 const BUDGET_USED: &str = "The hosted model budget for coding stayed used up for two hours, so \
     the built-in coding session stopped. Ask an organization admin to raise the budget, or \
-    connect a coding subscription in Studio Settings, then start a new round of delivery.";
+    connect a coding subscription in Settings → Personal → Inference, then start a new round of delivery.";
 const CONTINUE: &str = "Your reply was cut off. Continue where it stopped.";
 const INTERRUPTED: &str = "This tool call was interrupted when the session stopped, so its \
     effect is unknown. Check the files or state it changes before you run it again.";
