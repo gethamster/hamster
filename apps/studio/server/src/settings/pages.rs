@@ -3639,7 +3639,6 @@ fn secret(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
 
     /// A route that answers every request with 401, as an identity route does when the
