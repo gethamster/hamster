@@ -22,7 +22,7 @@ import { runAction } from './run-action';
 import { GitHubIntake } from './GitHubIntake';
 import { SignalsHandoff } from './SignalsHandoff';
 import { TelemetryKeys } from './TelemetryKeys';
-import { IncidentDestinationsSection, INCIDENT_SECTION_ID, useIncidentDestinations } from './IncidentDestinations';
+import { IncidentDestinationsForm, useIncidentDestinations } from './IncidentDestinations';
 import { incidentAlertSummary, isProductionEnvironment } from './incident-destinations.mjs';
 
 export { isProductionEnvironment };
@@ -69,7 +69,9 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const [refused, setRefused] = useState(false);
   const errorId = useId();
   const [adding, setAdding] = useState(false);
-  const [revoking, setRevoking] = useState<string | null>(null);
+  // One panel is open at a time, so Edit alerts and Revoke never show together.
+  const [panel, setPanel] = useState<{ id: string; task: 'alerts' | 'revoke' } | null>(null);
+  const alertsTrigger = useRef<HTMLButtonElement>(null);
   const [revokedNotice, setRevokedNotice] = useState('');
   const revokedTrigger = useRef<HTMLButtonElement>(null);
   const operation = useRef(crypto.randomUUID());
@@ -126,6 +128,15 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const loading = configured && !data && !error;
   const hasProduction = active.some(item => isProductionEnvironment(item.environment));
   const incidents = useIncidentDestinations(base, configured && hasProduction);
+  const alerts = incidents.state;
+  const isOpen = (item: RecordRow, task: 'alerts' | 'revoke') => panel?.id === item.id && panel.task === task;
+  const toggle = (item: RecordRow, task: 'alerts' | 'revoke') => { setRevokedNotice(''); setPanel(isOpen(item, task) ? null : { id: item.id, task }); };
+  function closeAlerts() {
+    const trigger = alertsTrigger.current;
+    if (!trigger) return; // Already closed while the save ran.
+    flushSync(() => setPanel(null));
+    trigger.focus();
+  }
   return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
@@ -174,9 +185,17 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       </div>
     </div>}
     {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !active.length ? <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry. Add an application and send telemetry; “Last received” confirms it arrived. Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching active applications" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
-    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{isProductionEnvironment(item.environment) && incidents.state && <span className="block text-muted-foreground">Incident alerts: <a href={`#${INCIDENT_SECTION_ID}`} className="underline underline-offset-4" onClick={event => { event.preventDefault(); document.getElementById(INCIDENT_SECTION_ID)?.scrollIntoView({ block: 'center' }); }}>{incidentAlertSummary(incidents.state)}</a></span>}</>}
-      actions={canManageAccess && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => { setRevokedNotice(''); setRevoking(revoking === item.id ? null : item.id); }}>Revoke</Button>}
-      panel={revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
+    {!alerts && incidents.error && <p role="alert" className="text-sm text-destructive">{incidents.error}</p>}
+    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{isProductionEnvironment(item.environment) && alerts && <>
+        <span className="block text-muted-foreground">Incident alerts: {incidentAlertSummary(alerts)}</span>
+        {alerts.slackConnected && alerts.channelStopped && alerts.channel && <span role="alert" className="block text-destructive">Hamster is no longer in #{alerts.channel.name}. Add it back or choose another channel.</span>}
+      </>}</>}
+      actions={(canManageAccess || alerts?.canManage) && <>
+        {isProductionEnvironment(item.environment) && alerts?.canManage && <Button ref={isOpen(item, 'alerts') ? alertsTrigger : undefined} size="sm" variant="secondary" aria-expanded={isOpen(item, 'alerts')} onClick={() => toggle(item, 'alerts')}>Edit alerts</Button>}
+        {canManageAccess && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={isOpen(item, 'revoke')} onClick={() => toggle(item, 'revoke')}>Revoke</Button>}
+      </>}
+      panel={isOpen(item, 'alerts') && alerts?.canManage ? <IncidentDestinationsForm state={alerts} path={incidents.path} onRefresh={() => incidents.load(undefined, true)} onCancel={closeAlerts}
+        onSaved={next => { incidents.setState(next); closeAlerts(); }} /> : isOpen(item, 'revoke') && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
           const current = generation.current;
           await post(`${base}/${item.id}/revoke`, { operationId: crypto.randomUUID() });
@@ -185,17 +204,16 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           const mark = (row: RecordRow) => row.id === item.id ? { ...row, revoked_at: new Date().toISOString() } : row;
           flushSync(() => {
             setData(previous => previous?.selection === selection ? { ...previous, items: previous.items.map(mark), confirmed: previous.confirmed.map(mark) } : previous);
-            setRevoking(null);
+            setPanel(null);
             setRevokedNotice(`${item.name ?? 'Credential'} revoked. It is now in the Revoked list.`);
           });
           // The focused button left with its row. Focus the person moved elsewhere stays there.
           if (document.activeElement === document.body) revokedTrigger.current?.focus();
           await reload();
-        }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
+        }, 'telemetry:revoke')} onCancel={() => setPanel(null)} />} />)}</DividedList>}
     {revoked.length > 0 && <EvidenceDisclosure label={`Revoked (${revoked.length})`} triggerRef={revokedTrigger}>
       <DividedList card>{revoked.map(item => <DetailRow key={item.id} title={item.name} meta={`${item.environment} · Revoked`} />)}</DividedList>
     </EvidenceDisclosure>}
-    {configured && hasProduction && <IncidentDestinationsSection state={incidents.state} error={incidents.error} path={incidents.path} onChange={incidents.setState} onRefresh={() => incidents.load(undefined, true)} />}
     {configured && <SignalsHandoff key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />}
     <GitHubIntake key={`github:${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />
     </div>

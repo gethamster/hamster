@@ -92,19 +92,48 @@ try {
 
   const production = { ...credential, environment: 'production' };
   // Refresh asks Slack again, so a channel Hamster was just invited to is listed.
-  const alerts = await open(true, [production], undefined, { slackConnected: true, channels: [{ id: 'C1', name: 'ops' }] });
+  const setting = { slackConnected: true, channels: [{ id: 'C1', name: 'ops' }] };
+  const alerts = await open(true, [production, { ...production, id: 'credential-3', name: 'api' }, { ...credential, id: 'credential-4', name: 'dev' }], undefined, setting);
+  const edit = alerts.telemetry.getByRole('button', { name: 'Edit alerts', exact: true });
+  await edit.first().waitFor();
+  assert.equal(await edit.count(), 2, 'Only production applications offer Edit alerts');
+  await edit.first().click();
   const section = alerts.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
   const asked = alerts.page.waitForRequest('**/telemetry/incident-destinations?refresh=true');
   await section.getByRole('button', { name: 'Refresh', exact: true }).click();
   await asked;
   if (process.env.INCIDENT_ALERTS_SCREENSHOT) await alerts.page.screenshot({ path: process.env.INCIDENT_ALERTS_SCREENSHOT });
+  const admins = section.getByRole('checkbox', { name: 'DM the instance admins', exact: true });
+  const focused = () => alerts.page.evaluate(() => document.activeElement?.textContent);
+  // One panel at a time, and Cancel drops the unsaved choice.
+  await admins.click();
+  await alerts.telemetry.getByRole('button', { name: 'Revoke', exact: true }).first().click();
+  assert.equal(await section.count(), 0, 'Revoke closes Edit alerts');
+  await edit.first().click();
+  assert.equal(await alerts.telemetry.getByRole('region', { name: 'Revoke web', exact: true }).count(), 0, 'Edit alerts closes Revoke');
+  await admins.click();
+  await section.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await focused(), 'Edit alerts', 'Cancel returns the focus');
+  await edit.first().click();
+  assert.equal(await admins.isChecked(), true, 'Cancel drops unsaved changes');
+  // Refresh lists new channels and keeps unsaved choices; Save updates every production row.
+  await alerts.page.route('**/telemetry/incident-destinations*', route => {
+    const body = route.request().method() === 'PUT' ? route.request().postDataJSON() : { notifyAdmins: true, notifyAdders: true };
+    return reply(route, { channelStopped: false, canManage: true, channelsError: null, ...setting, ...body, channel: body.channel ? { id: 'C1', name: 'ops' } : null });
+  });
+  await admins.click();
+  await section.getByLabel('Channel', { exact: true }).selectOption('C1');
+  await section.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await section.getByRole('button', { name: 'Save', exact: true }).click();
+  await section.waitFor({ state: 'detached' });
+  assert.equal(await alerts.telemetry.getByText('Incident alerts: adder by DM, #ops', { exact: true }).count(), 2);
+  assert.equal(await focused(), 'Edit alerts', 'Save returns the focus');
   assert.deepEqual(alerts.errors, []);
   await alerts.page.close();
-  const reader = await open(false, [production], undefined, { slackConnected: true, channel: { id: 'C1', name: 'ops' } });
-  const locked = reader.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
-  await locked.getByText('Only a project admin can change this.', { exact: true }).waitFor();
-  assert.equal(await locked.getByLabel('Channel', { exact: true }).isDisabled(), true);
-  assert.equal(await locked.getByRole('button', { name: 'Save', exact: true }).count(), 0);
+  const reader = await open(false, [production], undefined, { slackConnected: true, channel: { id: 'C1', name: 'ops' }, channelStopped: true });
+  await reader.telemetry.getByText('Incident alerts: admins and adder by DM, #ops', { exact: true }).waitFor();
+  await reader.telemetry.getByText('Hamster is no longer in #ops. Add it back or choose another channel.', { exact: true }).waitFor();
+  assert.equal(await reader.telemetry.getByRole('button', { name: 'Edit alerts', exact: true }).count(), 0, 'Only a project admin edits alerts');
   await reader.page.close();
   const { page, telemetry, errors } = await open(true, [production]);
   await telemetry.getByText('web', { exact: true }).waitFor();
