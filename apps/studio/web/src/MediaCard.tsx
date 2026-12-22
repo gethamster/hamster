@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Camera, Images } from "lucide-react";
 import { ImageLightbox } from "./components/ImageLightbox";
-import { videoPreviewSrc, type MediaCardModel, type MediaTileImage } from "./media-card.mjs";
+import { PreviewVideo } from "./components/PreviewVideo";
+import type { MediaCardModel, MediaTileImage } from "./media-card.mjs";
 import { cn } from "cn";
 import { TimelineRow } from "./components/TimelineRail";
 import { HtmlFrame } from "./components/HtmlFrame";
@@ -29,11 +30,9 @@ function countLabel(tiles: MediaTileImage[]) {
 /** An item on a line of its own: a video plays in place, a chart, table or prototype runs in place. */
 const ownLine = (tile: MediaTileImage) => tile.kind === "video" || tile.kind === "html";
 
-/** A video in place: shows its uploaded poster, or seeks to the first frame (`#t=0.001`) with `preload="metadata"`
- * so browsers display a preview before playback. */
+/** A video in place, with a picture before it plays. */
 function VideoTile({ tile }: { tile: MediaTileImage }) {
-  return <video className={cn(FRAME, "h-auto max-h-100")} src={videoPreviewSrc(tile.src, tile.poster)} poster={tile.poster} controls preload="metadata" playsInline
-    aria-label={tile.name} />;
+  return <PreviewVideo className={cn(FRAME, "h-auto max-h-100")} src={tile.src} poster={tile.poster} controls aria-label={tile.name} />;
 }
 
 /** A tile's frame: the capture edge to edge in a hairline border. */
