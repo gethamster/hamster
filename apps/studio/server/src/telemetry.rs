@@ -87,6 +87,10 @@ pub fn router() -> Router<AppState> {
             post(close_incident),
         )
         .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/error-mutes",
+            get(error_mutes).post(mute_error).delete(unmute_error),
+        )
+        .route(
             "/otlp/v1/{signal}",
             post(ingest).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
         )
@@ -480,6 +484,207 @@ async fn close_incident(
         )
         .await?,
     ))
+}
+
+async fn error_mutes(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(&state, user.user_id, org, project, false).await?;
+    let client = Clients::configured(org)?.within_signals_project(project);
+    let mut result = match client
+        .signals_error_mutes(&backend, &tenant, reqwest::Method::GET, None)
+        .await
+    {
+        Ok(value) => value,
+        Err(AppError::NotFound) => return Ok(private(json!({"supported":false}))),
+        Err(error) => return Err(error),
+    };
+    error_mute_names(&state, org, &mut result).await?;
+    result["supported"] = json!(true);
+    result["canManage"] = json!(
+        state
+            .authz
+            .check(user.user_id, org, project, "manage_access")
+            .await
+            .is_ok()
+    );
+    Ok(private(result))
+}
+
+async fn error_mute_names(state: &AppState, org: Uuid, value: &mut Value) -> AppResult<()> {
+    let Some(items) = value["items"].as_array_mut() else {
+        return Ok(());
+    };
+    let ids: Vec<Uuid> = items
+        .iter()
+        .filter_map(|item| item["muted_by"].as_str()?.parse().ok())
+        .collect();
+    let names: std::collections::HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT u.id, u.name FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND u.id=ANY($2)",
+    ).bind(org).bind(ids).fetch_all(&state.pool).await.map_err(anyhow::Error::from)?.into_iter().collect();
+    for item in items {
+        let name = item["muted_by"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .and_then(|id| names.get(&id));
+        item["muted_by_name"] = json!(name);
+    }
+    Ok(())
+}
+
+pub(crate) async fn incident_error_mute(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    record: &Value,
+) -> AppResult<(Value, bool)> {
+    if record["scope"] != "product" || record["kind"] != "service.error_log" {
+        return Ok((Value::Null, false));
+    }
+    let (tenant, backend) = scope(state, actor, org, project, false).await?;
+    let client = Clients::configured(org)?.within_signals_project(project);
+    let result = client
+        .signals_error_mutes(&backend, &tenant, reqwest::Method::GET, None)
+        .await;
+    incident_mute_status(project, record, result)
+}
+
+fn incident_mute_status(
+    project: Uuid,
+    record: &Value,
+    result: AppResult<Value>,
+) -> AppResult<(Value, bool)> {
+    let result = match result {
+        Ok(result) => result,
+        Err(AppError::NotFound) => return Ok((Value::Null, false)),
+        Err(error @ AppError::Unavailable(_)) => {
+            tracing::warn!(%error, %project, "Incident error mute unavailable");
+            return Ok((Value::Null, true));
+        }
+        Err(error) => return Err(error),
+    };
+    let mute = result["items"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["issue_id"] == record["issue_id"])
+        })
+        .cloned()
+        .unwrap_or(Value::Null);
+    Ok((mute, false))
+}
+
+#[cfg(test)]
+#[test]
+fn incident_mute_lookup_distinguishes_unavailable_from_unmuted() {
+    let project = Uuid::new_v4();
+    let record = json!({"issue_id": "test-issue"});
+    assert_eq!(
+        incident_mute_status(project, &record, Ok(json!({"items": []}))).unwrap(),
+        (Value::Null, false),
+    );
+    assert_eq!(
+        incident_mute_status(project, &record, Err(AppError::NotFound)).unwrap(),
+        (Value::Null, false),
+    );
+    assert_eq!(
+        incident_mute_status(
+            project,
+            &record,
+            Err(AppError::Unavailable("Signals unavailable".into())),
+        )
+        .unwrap(),
+        (Value::Null, true),
+    );
+}
+
+fn required_mute_reason(reason: Option<&str>) -> AppResult<&str> {
+    reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty() && reason.len() <= 1024)
+        .ok_or_else(|| AppError::Invalid("Enter a reason for muting this error.".into()))
+}
+
+#[cfg(test)]
+#[test]
+fn error_mute_requires_a_reason() {
+    assert_eq!(
+        required_mute_reason(Some(" Known issue ")).unwrap(),
+        "Known issue"
+    );
+    assert!(required_mute_reason(Some(" ")).is_err());
+    assert!(required_mute_reason(None).is_err());
+    assert!(required_mute_reason(Some(&"x".repeat(1025))).is_err());
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ErrorMuteChange {
+    incident_id: Uuid,
+    days: Option<u8>,
+    reason: Option<String>,
+}
+
+async fn mute_error(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(change): Json<ErrorMuteChange>,
+) -> AppResult<Response> {
+    change_error_mute(&state, user.user_id, org, project, change, false).await
+}
+
+async fn unmute_error(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(change): Json<ErrorMuteChange>,
+) -> AppResult<Response> {
+    change_error_mute(&state, user.user_id, org, project, change, true).await
+}
+
+async fn change_error_mute(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    change: ErrorMuteChange,
+    end: bool,
+) -> AppResult<Response> {
+    let (tenant, backend) = scope(state, actor, org, project, true).await?;
+    let days = change.days.unwrap_or(7);
+    if !end && !matches!(days, 1 | 7 | 30) {
+        return Err(AppError::Invalid("Choose 1, 7, or 30 days.".into()));
+    }
+    let method = if end {
+        reqwest::Method::DELETE
+    } else {
+        reqwest::Method::POST
+    };
+    let reason = if end {
+        ""
+    } else {
+        required_mute_reason(change.reason.as_deref())?
+    };
+    let mut result = Clients::configured(org)?
+        .within_signals_project(project)
+        .signals_error_mutes(
+            &backend,
+            &tenant,
+            method,
+            Some(&json!({
+                "incident_id": change.incident_id, "actor": actor, "reason": reason, "days": days,
+            })),
+        )
+        .await?;
+    error_mute_names(state, org, &mut result).await?;
+    result["supported"] = json!(true);
+    result["canManage"] = json!(true);
+    Ok(private(result))
 }
 
 /// Starts Studio's own OTLP export when the standard OpenTelemetry variables configure it.

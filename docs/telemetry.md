@@ -81,7 +81,7 @@ least 5% and at least two report 5xx, or all of them do. Signals waits at least
 five minutes after each minute ends to give slow requests time to finish and export.
 An app that catches an error and returns HTTP 200 does not count as an HTTP
 failure. Signals reads qualifying error logs separately; a trace exporter
-alone does not send those logs.
+alone does not send those logs. Muting an error log does not mute a failing HTTP route.
 
 Set `http.route` to a stable route template, such as `/orders/{id}`, so requests
 to different orders count toward the same route. To give the error a name,
