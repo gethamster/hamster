@@ -97,6 +97,12 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/incidents/{incident}/work", Parity::Mcp(&[INCIDENT])),
     ("/incidents/{incident}/close", Parity::Mcp(&[CLOSE])),
     (
+        "/error-mutes",
+        Parity::Excluded(
+            "mute actions are available on the incident page; agents read mute status on the incident",
+        ),
+    ),
+    (
         "/github",
         Parity::Excluded(
             "a project manager enables GitHub intake in Settings under their own identity",
@@ -216,7 +222,8 @@ pub(super) async fn execute(
             let incident = id("incidentId")?;
             let record = telemetry::read_incident(state, actor, org, project, incident).await?;
             let work = telemetry::work_for(state, actor, org, project, incident, &record).await?;
-            Ok(json!({ "incident": record, "work": work }))
+            let mute = telemetry::incident_error_mute(state, actor, org, project, &record).await?;
+            Ok(json!({ "incident": record, "work": work, "error_mute": mute }))
         }
         CLOSE => {
             let incident = id("incidentId")?;

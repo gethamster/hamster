@@ -127,7 +127,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
         {lastFailure && <div><dt>Last failure</dt><dd><SignalTime value={lastFailure} /></dd></div>}
         {observations[0] && <div><dt>Latest observation</dt><dd><span>{observations[0].failed ? "Failed" : "Successful"}</span><SignalTime value={observations[0].observed_at} /></dd></div>}
       </dl>
-      {incident && item.scope === "product" && item.kind === "service.error_log" && item.id && item.affected_id &&
+      {incident && item.scope === "product" && item.kind === "service.error_log" && item.id && item.issue_id &&
         <IncidentErrorMute key={item.id} base={base} incident={item} />}
       {canClose && !closing && <Button variant="outline" className="self-start" onClick={() => setClosing(true)}>Close incident</Button>}
       {canClose && closing && <form className="signal-close-form" onSubmit={event => { event.preventDefault(); void closeIncident(); }}>

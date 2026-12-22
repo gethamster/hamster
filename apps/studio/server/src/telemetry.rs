@@ -34,11 +34,11 @@ mod setup_guide;
 mod signal_releases;
 pub(crate) mod trace_snapshot;
 
+#[cfg(test)]
+pub(crate) use setup_guide::{GuideFacts, SetupState, receipt as guide_receipt};
 pub(crate) use setup_guide::{
     KnownCredentials, contains_token_key, not_configured_message, setup_guide, setup_guide_with,
 };
-#[cfg(test)]
-pub(crate) use setup_guide::{GuideFacts, SetupState, receipt as guide_receipt};
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
@@ -401,7 +401,13 @@ async fn ingest(
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
     let forwarded_headers = [header::CONTENT_TYPE, header::RETRY_AFTER]
         .into_iter()
-        .filter_map(|key| upstream.headers().get(&key).cloned().map(|value| (key, value)))
+        .filter_map(|key| {
+            upstream
+                .headers()
+                .get(&key)
+                .cloned()
+                .map(|value| (key, value))
+        })
         .collect::<HeaderMap>();
     let mut upstream = upstream;
     let mut body = Vec::new();
@@ -520,6 +526,7 @@ async fn error_mutes(
         Err(AppError::NotFound) => return Ok(private(json!({"supported":false}))),
         Err(error) => return Err(error),
     };
+    error_mute_names(&state, org, &mut result).await?;
     result["supported"] = json!(true);
     result["canManage"] = json!(
         state
@@ -529,6 +536,77 @@ async fn error_mutes(
             .is_ok()
     );
     Ok(private(result))
+}
+
+async fn error_mute_names(state: &AppState, org: Uuid, value: &mut Value) -> AppResult<()> {
+    let Some(items) = value["items"].as_array_mut() else {
+        return Ok(());
+    };
+    let ids: Vec<Uuid> = items
+        .iter()
+        .filter_map(|item| item["muted_by"].as_str()?.parse().ok())
+        .collect();
+    let names: std::collections::HashMap<Uuid, String> = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT u.id, u.name FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND u.id=ANY($2)",
+    ).bind(org).bind(ids).fetch_all(&state.pool).await.map_err(anyhow::Error::from)?.into_iter().collect();
+    for item in items {
+        let name = item["muted_by"]
+            .as_str()
+            .and_then(|id| id.parse::<Uuid>().ok())
+            .and_then(|id| names.get(&id));
+        item["muted_by_name"] = json!(name);
+    }
+    Ok(())
+}
+
+pub(crate) async fn incident_error_mute(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    record: &Value,
+) -> AppResult<Value> {
+    if record["scope"] != "product" || record["kind"] != "service.error_log" {
+        return Ok(Value::Null);
+    }
+    let (tenant, backend) = scope(state, actor, org, project, false).await?;
+    let client = Clients::configured(org)?.within_signals_project(project);
+    let result = match client
+        .signals_error_mutes(&backend, &tenant, reqwest::Method::GET, None)
+        .await
+    {
+        Ok(result) => result,
+        Err(AppError::NotFound | AppError::Unavailable(_)) => return Ok(Value::Null),
+        Err(error) => return Err(error),
+    };
+    Ok(result["items"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["issue_id"] == record["issue_id"])
+        })
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+fn required_mute_reason(reason: Option<&str>) -> AppResult<&str> {
+    reason
+        .map(str::trim)
+        .filter(|reason| !reason.is_empty() && reason.len() <= 1024)
+        .ok_or_else(|| AppError::Invalid("Enter a reason for muting this error.".into()))
+}
+
+#[cfg(test)]
+#[test]
+fn error_mute_requires_a_reason() {
+    assert_eq!(
+        required_mute_reason(Some(" Known issue ")).unwrap(),
+        "Known issue"
+    );
+    assert!(required_mute_reason(Some(" ")).is_err());
+    assert!(required_mute_reason(None).is_err());
+    assert!(required_mute_reason(Some(&"x".repeat(1025))).is_err());
 }
 
 #[derive(Deserialize)]
@@ -570,15 +648,16 @@ async fn change_error_mute(
     if !end && !matches!(days, 1 | 7 | 30) {
         return Err(AppError::Invalid("Choose 1, 7, or 30 days.".into()));
     }
-    let (method, default_reason) = if end {
-        (reqwest::Method::DELETE, "Ended manually")
+    let method = if end {
+        reqwest::Method::DELETE
     } else {
-        (reqwest::Method::POST, "Muted manually")
+        reqwest::Method::POST
     };
-    let reason = change.reason.as_deref().map(str::trim).unwrap_or(default_reason);
-    if reason.is_empty() || reason.len() > 1024 {
-        return Err(AppError::Invalid("Enter a reason of 1 to 1024 bytes.".into()));
-    }
+    let reason = if end {
+        ""
+    } else {
+        required_mute_reason(change.reason.as_deref())?
+    };
     let mut result = Clients::configured(org)?
         .within_signals_project(project)
         .signals_error_mutes(
@@ -590,6 +669,7 @@ async fn change_error_mute(
             })),
         )
         .await?;
+    error_mute_names(&state, org, &mut result).await?;
     result["supported"] = json!(true);
     result["canManage"] = json!(true);
     Ok(private(result))

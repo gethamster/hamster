@@ -256,19 +256,19 @@ async function incidentClose(width, manager, status) {
 }
 
 async function errorMute(width, manager = true) {
-  const entry = { incident_id: "open", scope: "product", service: "queue", affected_id: "db", error_type: "DbTimeout", muted_until: new Date(now + 7 * 24 * hour).toISOString() };
+  const entry = { issue_id: "db", reason: "Known issue", muted_by_name: "Viewer", muted_until: new Date(now + 7 * 24 * hour).toISOString() };
   let items = manager ? [] : [entry];
   let unavailable = false;
   let writes = 0;
   const page = await fixture(width, { manager });
   await page.route(url => url.pathname === base && url.searchParams.get("view") === "incidents", route =>
-    body(route, { items: [{ ...incidents[0], scope: "product", service: "queue", kind: "service.error_log", affected_id: "db" }] }));
+    body(route, { items: [{ ...incidents[0], scope: "product", service: "queue", kind: "service.error_log", issue_id: "db" }] }));
   await page.route(url => url.pathname === `${base}/error-mutes`, route => {
     const method = route.request().method();
     if (method !== "GET") {
       writes++;
       if (unavailable) return body(route, { error: "Signals is unavailable." }, 503);
-      if (method === "POST") assert.deepEqual(route.request().postDataJSON(), { incidentId: "open", days: 7 });
+      if (method === "POST") assert.deepEqual(route.request().postDataJSON(), { incidentId: "open", days: 7, reason: "Known issue" });
       items = method === "POST" ? [entry] : [];
     }
     return body(route, { supported: true, canManage: manager, items });
@@ -276,7 +276,7 @@ async function errorMute(width, manager = true) {
   try {
     await page.goto(`${origin}#signals&view=incidents&signal=open`);
     const mute = page.getByRole("button", { name: "Mute this error", exact: true });
-    const end = page.getByRole("button", { name: "End mute", exact: true });
+    const end = page.getByRole("button", { name: "Unmute", exact: true });
     if (!manager) {
       await page.getByText("Muted until", { exact: false }).waitFor();
       assert.equal(await mute.count() + await end.count(), 0);
@@ -285,7 +285,8 @@ async function errorMute(width, manager = true) {
     }
     await mute.click();
     assert.equal(await page.getByRole("button", { name: "7 days", exact: true }).getAttribute("aria-pressed"), "true");
-    await mute.click();
+    await page.getByLabel("Reason", { exact: true }).fill("Known issue");
+    await page.getByRole("button", { name: "Mute", exact: true }).click();
     await end.waitFor();
     await page.getByRole("button", { name: "Close incident", exact: true }).waitFor();
     unavailable = true;

@@ -3,7 +3,7 @@ export type LegacySignalView = "issues" | "incidents" | "inference";
 export type SignalView = SignalTab | LegacySignalView;
 
 export type SignalRecord = {
-  id?: string; issue_id?: string; affected_id?: string; name?: string; service?: string; model?: string;
+  id?: string; issue_id?: string; name?: string; service?: string; model?: string;
   provider?: string; kind?: string; summary?: string; environment?: string; scope?: string;
   status?: string; outcome?: string; timestamp?: string; last_seen_at?: string;
   opened_at?: string; last_failure_at?: string; recovered_at?: string; closed_at?: string; closure_reason?: string;
