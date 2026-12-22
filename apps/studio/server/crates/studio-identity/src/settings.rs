@@ -277,9 +277,7 @@ impl Definition {
             | Availability::Changeable { value }
             | Availability::NeedsPerson { value, .. } => value,
         };
-        if matches!(kind, ValueKind::Secret)
-            && !matches!(value, SafeValue::SecretPresence { .. })
-        {
+        if matches!(kind, ValueKind::Secret) && !matches!(value, SafeValue::SecretPresence { .. }) {
             return Err(AppError::Internal(anyhow::anyhow!(
                 "Secret setting returned something other than presence"
             )));
