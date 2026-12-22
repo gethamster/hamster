@@ -393,6 +393,7 @@ async fn serve() -> anyhow::Result<()> {
         background_state.clone(),
     ));
     let signals_discovery = crate::signal_discovery::start(state.clone())?;
+    let incident_notices = crate::signal_discovery::incident_reader::start(state.clone());
     let alerts = crate::alerts::start(state.clone());
     let workspace_state = state.clone();
     let workspace_sweep = tokio::spawn(async move {
@@ -554,6 +555,7 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(worker) = signals_discovery {
         worker.abort();
     }
+    incident_notices.abort();
     workspace_sweep.abort();
     owner_move.abort();
     event_sweep.abort();

@@ -20,6 +20,10 @@ import { runAction } from './run-action';
 import { GitHubIntake } from './GitHubIntake';
 import { SignalsHandoff } from './SignalsHandoff';
 import { TelemetryKeys } from './TelemetryKeys';
+import { IncidentDestinationsSection, INCIDENT_SECTION_ID, useIncidentDestinations } from './IncidentDestinations';
+import { incidentAlertSummary, isProductionEnvironment } from './incident-destinations.mjs';
+
+export { isProductionEnvironment };
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
 type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string; envLines?: string[] };
@@ -113,6 +117,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const environments = [...new Set([...filterEnvironment, ...items.map(item => item.environment).filter((value): value is string => Boolean(value))])];
   const noMatches = items.length > 0 && visible.length === 0;
   const loading = configured && !data && !error;
+  const hasProduction = items.some(item => !item.revoked_at && isProductionEnvironment(item.environment));
+  const incidents = useIncidentDestinations(base, configured && hasProduction);
   return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={busy || loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
@@ -145,7 +151,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         await reload();
       }); }}>
         <Field label="Application name"><Input required autoFocus disabled={busy} maxLength={128} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
-        <Field label="Environment"><Input required disabled={busy} maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
+        <Field label="Environment"><Input required disabled={busy} maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /><p className="text-xs text-muted-foreground">Use <code>production</code> for live apps. Their incidents notify people.</p></Field>
         {formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>}
         <SettingsActions busy={busy} submitLabel="Create credential" busyLabel="Creating…" onCancel={() => { setAdding(false); setFormError(''); setUncertain(''); }} />
     </form>}
@@ -160,7 +166,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       </div>
     </div>}
     {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !items.length ? <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry. Add an application and send telemetry; “Last received” confirms it arrived. Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching application credentials" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
-    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}
+    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.revoked_at ? 'Revoked' : item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{!item.revoked_at && isProductionEnvironment(item.environment) && incidents.state && <span className="block text-muted-foreground">Incident alerts: <a href={`#${INCIDENT_SECTION_ID}`} className="underline underline-offset-4" onClick={event => { event.preventDefault(); document.getElementById(INCIDENT_SECTION_ID)?.scrollIntoView({ block: 'center' }); }}>{incidentAlertSummary(incidents.state)}</a></span>}</>}
       actions={canManageAccess && !item.revoked_at && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => setRevoking(revoking === item.id ? null : item.id)}>Revoke</Button>}
       panel={!item.revoked_at && revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
@@ -169,6 +175,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           setRevoking(null);
           await reload();
         }, 'telemetry:revoke')} onCancel={() => setRevoking(null)} />} />)}</DividedList>}
+    {configured && hasProduction && <IncidentDestinationsSection state={incidents.state} error={incidents.error} path={incidents.path} onChange={incidents.setState} onRefresh={() => incidents.load(undefined, true)} />}
     {configured && <SignalsHandoff key={`${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />}
     <GitHubIntake key={`github:${orgId}:${projectId}`} orgId={orgId} projectId={projectId} />
     </div>

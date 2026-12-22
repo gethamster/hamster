@@ -188,19 +188,19 @@ pub(super) async fn tick(
 }
 
 #[derive(Deserialize)]
-struct Page {
-    items: Vec<SignalEvent>,
-    next_cursor: String,
+pub(super) struct Page {
+    pub(super) items: Vec<SignalEvent>,
+    pub(super) next_cursor: String,
 }
 
 #[derive(Deserialize)]
-struct SignalEvent {
+pub(super) struct SignalEvent {
     event_id: Uuid,
     tenant_id: String,
     project_id: String,
-    event_type: String,
+    pub(super) event_type: String,
     occurred_at: DateTime<Utc>,
-    payload: Value,
+    pub(super) payload: Value,
 }
 
 async fn ingest_signals(
@@ -369,7 +369,7 @@ async fn recover_open_incidents(
     Ok(Page { items, next_cursor })
 }
 
-async fn event_page(
+pub(super) async fn event_page(
     client: &Clients,
     (tenant, backend): (&str, &str),
     cursor: &str,

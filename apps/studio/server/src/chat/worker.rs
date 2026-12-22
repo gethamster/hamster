@@ -304,6 +304,14 @@ fn spawn_alignment_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "alignment card post stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::incident_notice::post_channel_next(&step).await })
+                .await
+            {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "incident channel post pending"),
+                Err(error) => tracing::error!(%error, "incident channel post stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::alignment::refresh_next(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "alignment card refresh pending"),

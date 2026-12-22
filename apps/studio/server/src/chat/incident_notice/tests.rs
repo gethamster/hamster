@@ -1,0 +1,366 @@
+use super::*;
+use crate::agent_access::Grant;
+use crate::system_mcp::events::tests as events;
+
+mod delivery;
+
+#[test]
+fn only_product_production_incidents_count() {
+    assert!(is_production("product", "production"));
+    assert!(is_production("product", " Prod "));
+    assert!(!is_production("product", "staging"));
+    assert!(!is_production("product", "development"));
+    assert!(!is_production("platform", "production"));
+}
+
+#[test]
+fn the_card_names_what_failed_without_messages_or_traces() {
+    let http = json!({"service": "checkout", "kind": "service.http_5xx",
+        "evidence": {"product": {"route": "/pay", "errors": [{"error_type": "Timeout", "trace_id": "abc123"}]}}});
+    assert_eq!(
+        what_failed(&http),
+        "HTTP 5xx on `/pay` in `checkout` (production)"
+    );
+    let log = json!({"service": "api", "kind": "service.error_log",
+        "evidence": {"product": {"route": "worker", "errors": [{"error_type": "KeyError", "message": "secret row 42"}]}}});
+    let text = what_failed(&log);
+    assert_eq!(text, "`KeyError` in `api` (production)");
+    assert!(!text.contains("secret"));
+    let long = json!({"service": "x".repeat(300), "kind": "service.http_5xx", "evidence": {"product": {"route": "/r"}}});
+    assert!(what_failed(&long).chars().count() < 140);
+}
+
+#[test]
+fn the_guide_names_exactly_the_enabled_destinations() {
+    let settings = "[Settings → Telemetry](https://h/#settings/projects/p/telemetry)";
+    let signals = "[Signals](https://h/#signals)";
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let both = guide_line(&names(&["Ana", "Ben"]), Some("ops"), settings, signals);
+    assert!(
+        both.contains("I will DM Ana and Ben and post in #ops."),
+        "{both}"
+    );
+    let dm = guide_line(&names(&["Ana", "Ben", "Cy"]), None, settings, signals);
+    assert!(dm.contains("I will DM Ana, Ben and Cy."), "{dm}");
+    assert!(!dm.contains("post in"), "{dm}");
+    let channel = guide_line(&[], Some("ops"), settings, signals);
+    assert!(
+        channel.contains("I will post in #ops.") && !channel.contains("DM"),
+        "{channel}"
+    );
+    let nobody = guide_line(&[], None, settings, signals);
+    assert!(
+        nobody.contains("Nobody is told") && nobody.contains(signals),
+        "{nobody}"
+    );
+    for line in [both, dm, channel, nobody] {
+        assert!(line.contains(settings), "{line}");
+        assert!(!line.contains("Today nobody is messaged"));
+        assert!(!line.contains("Chief"));
+    }
+}
+
+#[test]
+fn the_card_links_settings_and_opens_the_incident() {
+    let project = Uuid::from_u128(1);
+    let facts = Facts {
+        incident: Uuid::from_u128(2),
+        project_name: "Shop".into(),
+        what: "HTTP 5xx on /pay in checkout (production)".into(),
+        opened_at: None,
+    };
+    let detail = dm_detail("https://h", project, &facts, &[facts.incident.to_string()]);
+    let blocks = crate::chat::slack::prompt_card_blocks(
+        &detail["card"],
+        Uuid::nil(),
+        &[],
+        detail["link"].as_str().unwrap(),
+    );
+    let text = serde_json::to_string(&blocks).unwrap();
+    assert!(text.contains("Open incident"), "{text}");
+    assert!(
+        text.contains(&format!(
+            "https://h/projects/{project}/incidents/{}",
+            facts.incident
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "<https://h/#settings/projects/{project}/telemetry|Settings → Telemetry>"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("Chief"));
+    let two = dm_detail("https://h", project, &facts, &["a".into(), "b".into()]);
+    assert!(
+        two["card"]["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("2 production incidents opened")
+    );
+    assert_eq!(two["card"]["open"], "Open incidents");
+}
+
+// --- database ---
+
+fn incident(id: Uuid, environment: &str) -> Value {
+    json!({"id": id.to_string(), "scope": "product", "environment": environment, "status": "open",
+        "service": "checkout", "kind": "service.http_5xx", "opened_at": "2026-12-22T10:00:00Z",
+        "evidence": {"product": {"route": "/pay"}}})
+}
+
+/// Whether an incident DM may go to this person now.
+async fn may_dm(pool: &PgPool, install: Uuid, user: &str, project: Uuid) -> AppResult<bool> {
+    still_told(pool, install, user, project, &json!({"incidents": []})).await
+}
+
+async fn install(pool: &PgPool, org: Uuid, project: Uuid) -> anyhow::Result<Uuid> {
+    let install = Uuid::new_v4();
+    sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
+        .bind(install).bind(org).bind(project).execute(pool).await?;
+    Ok(install)
+}
+
+async fn link(pool: &PgPool, install: Uuid, user: &str, grant: &Grant) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+        .bind(Uuid::new_v4()).bind(install).bind(user).bind(grant.actor_id).bind(grant.id).execute(pool).await?;
+    Ok(())
+}
+
+/// A member with a live connection and no role on the project.
+async fn outsider(pool: &PgPool, of: &Grant) -> anyhow::Result<Grant> {
+    let actor = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outsider')")
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(of.org_id)
+        .bind(actor)
+        .execute(pool)
+        .await?;
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Out',$5,now()+interval '1 hour')")
+        .bind(id).bind(actor).bind(of.org_id).bind(of.project_id).bind(Uuid::new_v4().to_string()).execute(pool).await?;
+    Ok(Grant {
+        id,
+        actor_id: actor,
+        org_id: of.org_id,
+        project_id: of.project_id,
+        client_id: "other".into(),
+    })
+}
+
+/// An application `who` created (the Set it up change owns `telemetry_applications`).
+async fn application(
+    pool: &PgPool,
+    project: Uuid,
+    who: &Grant,
+    environment: &str,
+    revoked: bool,
+) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO telemetry_applications(credential_id,project_id,environment,created_by,revoked_at) VALUES($1,$2,$3,$4,CASE WHEN $5 THEN now() END)")
+        .bind(Uuid::new_v4()).bind(project).bind(environment).bind(who.actor_id).bind(revoked).execute(pool).await?;
+    Ok(())
+}
+
+/// Notice rows by Slack user: (user, incidents told, state).
+async fn notices(pool: &PgPool) -> anyhow::Result<Vec<(String, i64)>> {
+    Ok(sqlx::query_as(
+        "SELECT external_user_id, jsonb_array_length(detail->'incidents')::bigint FROM chat_prompts \
+         WHERE kind='notice' AND detail ? 'incidents' ORDER BY external_user_id,created_at",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_production_incidents_dm_each_chosen_person_once() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_notice_dm", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        // Owner: org admin who also added the app. Editor: reads the project, added an app.
+        let (owner, editor) = events::decider_and_editor(&state).await?;
+        let (org, project) = (owner.org_id, owner.project_id);
+        let stranger = outsider(&pool, &owner).await?;
+        let unlinked = outsider(&pool, &owner).await?;
+        let app = install(&pool, org, project).await?;
+        link(&pool, app, "UOWNER", &owner).await?;
+        link(&pool, app, "UEDITOR", &editor).await?;
+        link(&pool, app, "USTRANGER", &stranger).await?;
+        for adder in [&owner, &editor, &stranger, &unlinked] {
+            application(&pool, project, adder, "production", false).await?;
+        }
+        // A development app's creator, and a revoked production app's creator, are not told.
+        let dev = outsider(&pool, &owner).await?;
+        application(&pool, project, &dev, "development", false).await?;
+        link(&pool, app, "UDEV", &dev).await?;
+        let revoked = outsider(&pool, &owner).await?;
+        application(&pool, project, &revoked, "Production", true).await?;
+        link(&pool, app, "UREVOKED", &revoked).await?;
+
+        let first = Uuid::new_v4();
+        notify(&state, org, project, &incident(first, "production")).await?;
+        // The same incident read again (a second pass or a second pod) is not told again.
+        notify(&state, org, project, &incident(first, "production")).await?;
+        // Admin who is also an adder: one DM. No DM without read, without a link, or for dev.
+        assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 1), ("UOWNER".into(), 1)]);
+
+        // A second incident within ten minutes updates the same DM with the count, also after
+        // the DM was posted: the row holds more incidents than its message shows.
+        sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1.1' WHERE kind='notice'").execute(&pool).await?;
+        notify(&state, org, project, &incident(Uuid::new_v4(), "production")).await?;
+        assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 2), ("UOWNER".into(), 2)]);
+        let due: Vec<(String, Value)> = sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE kind='notice'").fetch_all(&pool).await?;
+        for (state, detail) in due {
+            assert_eq!(state, "open");
+            assert_eq!((held(&detail), detail.get("count")), (Some(2), None));
+            assert!(detail["card"]["title"].as_str().unwrap().starts_with("2 production incidents opened"));
+        }
+        // The setup guide names exactly these people.
+        let mut names = recipient_names(&pool, org, project).await?;
+        names.sort();
+        assert_eq!(names, ["Decider", "Editor"]);
+
+        // Not production: nothing.
+        notify(&state, org, project, &incident(Uuid::new_v4(), "staging")).await?;
+        let mut platform = incident(Uuid::new_v4(), "production");
+        platform["scope"] = json!("platform");
+        notify(&state, org, project, &platform).await?;
+        // An opened incident that already recovered is still told (the reader skips recovery
+        // events; it does not judge the status).
+        let mut recovered = incident(Uuid::new_v4(), "production");
+        recovered["status"] = json!("recovered");
+        sqlx::query("UPDATE chat_prompts SET created_at=now()-interval '11 minutes'").execute(&pool).await?;
+        notify(&state, org, project, &recovered).await?;
+        assert_eq!(
+            notices(&pool).await?,
+            [("UEDITOR".into(), 2), ("UEDITOR".into(), 1), ("UOWNER".into(), 2), ("UOWNER".into(), 1)]
+        );
+
+        // Post time: the adder box off removes the editor, not the admin.
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,notify_adders) VALUES($1,false)")
+            .bind(project).execute(&pool).await?;
+        assert!(!may_dm(&pool, app, "UEDITOR", project).await?);
+        assert!(may_dm(&pool, app, "UOWNER", project).await?);
+        assert_eq!(recipient_names(&pool, org, project).await?, ["Decider"]);
+        // Admins off too: nobody.
+        sqlx::query("UPDATE telemetry_incident_destinations SET notify_admins=false WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        assert!(!may_dm(&pool, app, "UOWNER", project).await?);
+        // An archived project tells nobody.
+        sqlx::query("UPDATE telemetry_incident_destinations SET notify_admins=true WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1").bind(project).execute(&pool).await?;
+        assert!(!may_dm(&pool, app, "UOWNER", project).await?);
+        let before = notices(&pool).await?.len();
+        notify(&state, org, project, &incident(Uuid::new_v4(), "production")).await?;
+        assert_eq!(notices(&pool).await?.len(), before);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_notice_channel", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (owner, _) = events::decider_and_editor(&state).await?;
+        let (org, project) = (owner.org_id, owner.project_id);
+        let app = install(&pool, org, project).await?;
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,notify_admins,notify_adders) VALUES($1,false,false)")
+            .bind(project).execute(&pool).await?;
+        sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C1','ops')")
+            .bind(app).bind(project).execute(&pool).await?;
+        let rows = || async {
+            sqlx::query_as::<_, (String, String)>("SELECT target_id::text,state FROM chat_channel_posts ORDER BY created_at")
+                .fetch_all(&pool)
+                .await
+        };
+        let first = Uuid::new_v4();
+        notify(&state, org, project, &incident(first, "production")).await?;
+        notify(&state, org, project, &incident(first, "prod")).await?;
+        assert_eq!(rows().await?, [(first.to_string(), "open".into())]);
+        // Stored facts are the cleaned summary only.
+        let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_channel_posts").fetch_one(&pool).await?;
+        assert_eq!(detail["what"], "HTTP 5xx on `/pay` in `checkout` (production)");
+        // A second incident in the bucket joins the first: one card, updated with the count.
+        // Once posted, a second incident in the bucket joins it and marks it for a count update.
+        sqlx::query("UPDATE chat_channel_posts SET state='posted',message_ts='1.1'").execute(&pool).await?;
+        let second = Uuid::new_v4();
+        notify(&state, org, project, &incident(second, "production")).await?;
+        assert_eq!(rows().await?, [(first.to_string(), "posted".into()), (second.to_string(), "joined".into())]);
+        let size: Value = sqlx::query_scalar("SELECT detail->'size' FROM chat_channel_posts WHERE target_id=$1")
+            .bind(first).fetch_one(&pool).await?;
+        assert_eq!(size, json!(2));
+        // The guide names the live channel, and not a stopped one.
+        assert_eq!(channel(&pool, project).await?.live().map(|(_, c)| c.name), Some(Some("ops".into())));
+        // No DMs: both boxes are off.
+        assert!(notices(&pool).await?.is_empty());
+        // A stopped channel gets nothing more.
+        sqlx::query("UPDATE chat_project_channels SET stopped_at=now()").execute(&pool).await?;
+        assert!(channel(&pool, project).await?.live().is_none());
+        notify(&state, org, project, &incident(Uuid::new_v4(), "production")).await?;
+        // Development incidents never post.
+        sqlx::query("UPDATE chat_project_channels SET stopped_at=NULL").execute(&pool).await?;
+        notify(&state, org, project, &incident(Uuid::new_v4(), "development")).await?;
+        assert_eq!(rows().await?.len(), 2);
+        // Old rows are pruned, a waiting one too.
+        sqlx::query("UPDATE chat_channel_posts SET created_at=now()-interval '31 days',state=CASE WHEN target_id=$1 THEN 'open' ELSE state END").bind(first).execute(&pool).await?;
+        assert_eq!(prune(&pool).await?, 2);
+        assert!(rows().await?.is_empty());
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn a_restricted_channel_card_names_nothing_but_the_link() {
+    let latest =
+        json!({"what": "HTTP 5xx on /pay in checkout (production)", "projectName": "Shop"});
+    let (project, incident) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let (card, text, link) = channel::card("https://h", project, incident, &latest, 1, true);
+    let shown = format!("{card}{text}");
+    assert!(
+        !shown.contains("/pay") && !shown.contains("checkout") && !shown.contains("Shop"),
+        "{shown}"
+    );
+    assert!(link.ends_with(&format!("/incidents/{incident}")));
+    let (card, _, link) = channel::card("https://h", project, incident, &latest, 3, false);
+    assert!(
+        card["title"]
+            .as_str()
+            .unwrap()
+            .starts_with("3 production incidents opened. Latest: HTTP 5xx")
+    );
+    assert_eq!(card["open"], "Open incidents");
+    assert!(!link.contains("/incidents/"));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_hand_off_notice_is_skipped_only_for_people_told() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_notice_handoff", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (owner, _) = events::decider_and_editor(&state).await?;
+        let (org, project) = (owner.org_id, owner.project_id);
+        let app = install(&pool, org, project).await?;
+        link(&pool, app, "UOWNER", &owner).await?;
+        let (told, thread) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$3,$3,'thread','{}',$4)")
+            .bind(thread).bind(org).bind(project).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Incident','Brief','building')")
+            .bind(thread).execute(&pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,incident_id,title,reference,thread_id) VALUES($1,$2,$3,'incident','incident',$4,'t','{}',$5)")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(told).bind(thread).execute(&pool).await?;
+        let event = json!({"name": "thread.updated", "data": {"change": "started", "threadId": thread}});
+        assert!(!already_told(&pool, app, "UOWNER", &event).await?);
+        notify(&state, org, project, &incident(told, "production")).await?;
+        assert!(already_told(&pool, app, "UOWNER", &event).await?);
+        assert!(!already_told(&pool, app, "UOTHER", &event).await?);
+        Ok(())
+    })
+    .await
+}
