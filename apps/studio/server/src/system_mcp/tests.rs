@@ -6790,6 +6790,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(status.as_u16(), 503, "Signals is not configured here, so the page shows the rest: {credentials}");
         signals["credentials"] = json!(null);
         signals["handoff"] = page(format!("{telemetry}/handoff")).await?;
+        signals["incidentDestinations"] = page(format!("{telemetry}/incident-destinations")).await?;
+        assert!(signals["incidentDestinations"]["routes"].is_array(), "{signals}");
         let mut access = page(format!("{admin}/access-options")).await?;
         access["access"] = page(format!("/api/v1/admin/organizations/{org}/resources/{project}/access")).await?;
         for (name, read) in [("delivery", &delivery), ("build", &build), ("source", &source), ("telemetry", &signals), ("access", &access)] {
