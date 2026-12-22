@@ -379,6 +379,31 @@ pub(crate) fn env_lines(endpoint: &str) -> Vec<String> {
     ]
 }
 
+/// The env lines as one copyable code block, with a blank line on each side. Not indented into
+/// its numbered step: Slack drops a code block inside a list item, and keeps the numbering
+/// around one outside it.
+pub(crate) fn env_block(lines: &[String]) -> String {
+    format!("\n\n```\n{}\n```\n\n", lines.join("\n"))
+}
+
+/// The answer when a card with its setup button follows it in Slack: the state, the button and
+/// one link to do it by hand. The setup reply then gives the variables, once, with real values.
+pub(crate) fn answer_above_card(guide: &Value, direct: bool) -> String {
+    let who = if direct {
+        "Use"
+    } else {
+        "A project admin can use"
+    };
+    format!(
+        "{}\n\nHamster can set it up from here. {who} the button below.\n\nTo do it by hand, open {}.",
+        guide["summary"].as_str().unwrap_or_default(),
+        md_link(
+            "Settings → Telemetry",
+            guide["link"].as_str().unwrap_or_default()
+        )
+    )
+}
+
 /// The receipt carries setup values only in the states where they apply: `envLines`
 /// and endpoints in the application states, `threadBrief` only with `offerThread`.
 pub(crate) fn receipt(facts: &GuideFacts) -> Value {
@@ -479,11 +504,7 @@ fn copy_for(facts: &GuideFacts) -> Copy {
 
 fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     let signals = md_link("Signals", &facts.signals_link);
-    let env_block = env_lines(&facts.endpoint)
-        .iter()
-        .map(|line| format!("`{line}`"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let env_block = env_block(&env_lines(&facts.endpoint));
     let permission_note = if facts.can_add {
         format!(
             "You can add an application in {telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
@@ -528,10 +549,12 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     let telemetry_page = md_link("Telemetry", &facts.link);
     let traces = md_link(
         "Traces",
-        &facts.signals_link.replacen("&view=incidents&", "&view=traces&", 1),
+        &facts
+            .signals_link
+            .replacen("&view=incidents&", "&view=traces&", 1),
     );
     let env_step = format!(
-        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):\n{env_block}\n\n   After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):{env_block}After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
         facts.grpc_endpoint
     );
     let incident_step = crate::chat::incident_notice::guide_line(
@@ -541,7 +564,7 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         &signals,
     );
     let mut steps = vec![first_step.clone(), env_step.clone(), incident_step.clone()];
-    let mut answer = format!("{summary}\n1. {first_step}\n2. {env_step}\n3. {incident_step}");
+    let mut answer = format!("{summary}\n1. {first_step}\n2. {env_step}\n\n3. {incident_step}");
     if facts.offer_thread {
         let repo = facts.repository.as_deref().unwrap_or("this repository");
         let offer = format!(
@@ -759,7 +782,9 @@ mod tests {
             "After deploying, make one request, wait a minute, reload [Telemetry]({LINK}) for Last received, then find the service or trace ID in [Traces]({traces}). If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings."
         );
         for text in [answer, slack] {
-            assert!(text.contains(&format!("`OTEL_SERVICE_NAME=<your app>`\n\n   {check}")));
+            assert!(text.contains(&format!(
+                "\n\n```\nOTEL_EXPORTER_OTLP_ENDPOINT=https://foundry.tryhamster.com/otlp\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>\nOTEL_SERVICE_NAME=<your app>\n```\n\n{check}\n\n3. "
+            )));
         }
         assert!(answer.contains(&format!(
             "Add an application in [Settings → Telemetry]({LINK})"
@@ -903,7 +928,7 @@ mod postgres_tests {
     }
 
     /// Keys only one surface carries: Chief's topic wrapper, and the MCP receipt's source list.
-    const CHIEF_ONLY: [&str; 4] = ["topic", "availableTopics", "title", "studioUrl"];
+    const CHIEF_ONLY: [&str; 5] = ["topic", "availableTopics", "title", "studioUrl", "setUp"];
     const MCP_ONLY: [&str; 5] = ["configured", "sources", "types", "items", "scopes"];
 
     fn urls(text: &str, open: &str, close: char) -> std::collections::BTreeSet<String> {
@@ -916,18 +941,25 @@ mod postgres_tests {
 
     /// The Slack answer (Chief's `workspace_setup_help`) and the MCP `read signals` answer
     /// for one asker carry the same facts and links; only one-surface keys may differ.
+    ///
+    /// One difference is on purpose: when a card with a setup button follows the Slack answer,
+    /// that answer is short, because the setup reply gives the variables with real values.
+    /// MCP has no card, so its answer stays full. Every other key is still the same.
     async fn assert_parity(
         state: &AppState,
         org: Uuid,
         project: Uuid,
         actor: Uuid,
     ) -> anyhow::Result<Value> {
+        use crate::chat::slack::views::telemetry_setup::Asker;
         let chief = crate::intelligence::workspace::setup_help::telemetry_help(
             state,
             actor,
             &[actor],
             org,
             project,
+            false,
+            None,
         )
         .await?;
         let grant = crate::agent_access::Grant {
@@ -966,6 +998,59 @@ mod postgres_tests {
             slack_urls, mcp_urls,
             "links differ for state {}",
             chief["state"]
+        );
+        for (direct, is_admin) in [(true, true), (true, false), (false, true), (false, false)] {
+            let asker = Asker { direct, is_admin };
+            let mut slack = crate::intelligence::workspace::setup_help::telemetry_help(
+                state,
+                actor,
+                &[actor],
+                org,
+                project,
+                false,
+                Some(asker),
+            )
+            .await?;
+            // `setUp` decides whether there is a card at all, `sees_set_up` whether it has the
+            // button. The answer is short only with both.
+            let short = slack["setUp"].is_object() && asker.sees_set_up();
+            assert_eq!(slack["answer"] != chief["answer"], short);
+            if short {
+                let answer = slack["answer"].as_str().unwrap_or_default();
+                assert!(
+                    answer.contains("Hamster can set it up from here."),
+                    "{answer}"
+                );
+                assert!(!answer.contains("OTEL_"), "{answer}");
+                assert_eq!(
+                    urls(answer, "](", ')'),
+                    [expected_link(project)].into(),
+                    "the way to do it by hand stays"
+                );
+                slack["answer"] = chief["answer"].clone();
+            }
+            assert_eq!(slack, chief, "only the answer is shorter");
+        }
+        // A guessed project has no card, so even an admin gets the full guide.
+        let guessed = crate::intelligence::workspace::setup_help::telemetry_help(
+            state,
+            actor,
+            &[actor],
+            org,
+            project,
+            true,
+            Some(Asker {
+                direct: true,
+                is_admin: true,
+            }),
+        )
+        .await?;
+        assert!(guessed["setUp"].is_null());
+        assert!(
+            guessed["answer"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with(chief["answer"].as_str().unwrap_or("no answer"))
         );
         Ok(chief)
     }

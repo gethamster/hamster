@@ -110,29 +110,29 @@ fn reply(host: Option<&Host>, github: bool) -> String {
 }
 
 #[test]
-fn the_reply_gives_one_step_on_the_hosts_page_with_links() {
+fn the_reply_gives_the_variables_once_in_one_block() {
     let text = reply(Some(&Host::Vercel), true);
     assert!(
         text.starts_with("Added *card-check* (production) to Payments."),
         "{text}"
     );
     assert!(
-        text.contains("card-check deploys on Vercel. One step left:"),
+        text.contains("card-check deploys on Vercel. Two steps left:"),
         "{text}"
     );
-    assert!(
-        text.contains("[Copy your sending key](https://h.example/#settings/projects/p/telemetry)")
-    );
+    assert!(text.contains("[Copy your token](https://h.example/#settings/projects/p/telemetry)"));
     assert!(
         text.contains("[Vercel → card-check → Environment Variables](https://vercel.com/d?to=")
     );
-    assert!(text.contains("`Authorization=Bearer%20<key>`"));
     assert!(text.contains("I'll reply here when the first batch arrives."));
 
     let generic = reply(None, true);
     assert!(generic.contains("Two steps left:"), "{generic}");
-    assert!(generic.contains("`OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<key>`"));
-    assert!(generic.contains("`OTEL_SERVICE_NAME=card-check`"));
+    let block = "\n\n```\nOTEL_EXPORTER_OTLP_ENDPOINT=https://h.example/otlp\nOTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf\nOTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20<your token>\nOTEL_SERVICE_NAME=card-check\n```\n\n";
+    for reply in [&text, &generic] {
+        assert!(reply.contains(block), "{reply}");
+        assert_eq!(reply.matches("OTEL_SERVICE_NAME").count(), 1, "{reply}");
+    }
 
     // Actions secrets on an Our Git repository has no page: the generic steps instead.
     assert!(reply(Some(&Host::GitHubActions), false).contains("Two steps left:"));
@@ -165,11 +165,11 @@ fn after_the_timeout_hamster_names_causes_and_offers_check_again_and_a_confirmed
         text.contains("No telemetry from *card-check* in 24 hours."),
         "{text}"
     );
-    assert!(text.contains("the key is not set in <https://vercel.com/d?to=x|Vercel → card-check → Environment Variables>"), "{text}");
+    assert!(text.contains("the token is not set in <https://vercel.com/d?to=x|Vercel → card-check → Environment Variables>"), "{text}");
     assert!(text.contains("<https://h.example/t|Settings → Telemetry>"));
     assert_eq!(actions(&blocks), [CHECK, REVOKE]);
     let revoke = &blocks[1]["elements"][1];
-    assert_eq!(revoke["confirm"]["confirm"]["text"], "Revoke key");
+    assert_eq!(revoke["confirm"]["confirm"]["text"], "Revoke token");
     assert_eq!(revoke["value"], setup_id_of(&blocks));
 }
 

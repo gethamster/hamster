@@ -56,6 +56,63 @@ pub(crate) struct CardFacts {
     pub other_projects: bool,
 }
 
+/// Who reads the answer the card goes under.
+#[derive(Clone, Copy)]
+pub(crate) struct Asker {
+    /// Only the asker reads this conversation.
+    pub direct: bool,
+    /// The asker may add an application.
+    pub is_admin: bool,
+}
+
+impl Asker {
+    /// Whether the card has its setup button. The one rule for the button and the short answer
+    /// above it (`setup_help::telemetry_help`), so nobody gets that answer without a button.
+    pub(crate) fn sees_set_up(self) -> bool {
+        !self.direct || self.is_admin
+    }
+}
+
+async fn is_project_admin(state: &AppState, actor: Uuid, org: Uuid, project: Uuid) -> bool {
+    state
+        .authz
+        .permissions(actor, org, project, &["manage_access"])
+        .await
+        .is_ok_and(|perms| perms.allows("manage_access"))
+}
+
+/// The Slack reader of this turn's answer, when Studio can post a card with buttons under it.
+/// `None` for a turn typed in Hamster or sent over MCP, also in a conversation from Slack:
+/// its latest message, not the conversation, says where the answer is read.
+pub(crate) async fn asker(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    project: Uuid,
+) -> AppResult<Option<Asker>> {
+    let place: Option<String> = sqlx::query_scalar(
+        "SELECT (SELECT o.request->'chat'->>'place' FROM backend_operations o \
+           WHERE o.org_id=$2 AND o.resource_id=$1 AND o.action='agent_message' \
+           ORDER BY o.created_at DESC LIMIT 1) \
+         WHERE EXISTS(SELECT 1 FROM chat_asks a JOIN chat_installs i ON i.id=a.install_id \
+           WHERE a.invocation_id=$1 AND i.revoked_at IS NULL AND i.app_version>=$3)",
+    )
+    .bind(context.conversation_id)
+    .bind(context.organization_id)
+    .bind(crate::chat::slack::MANIFEST_VERSION_ACTIONS)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    let direct = match place.as_deref() {
+        Some("direct") => true,
+        Some("channel" | "sync") => false,
+        _ => return Ok(None),
+    };
+    Ok(Some(Asker {
+        direct,
+        is_admin: is_project_admin(state, context.actor_id, context.organization_id, project).await,
+    }))
+}
+
 /// The card's text and blocks. The button names the project, so pressing it confirms the project.
 /// It is never shown to the one reader who cannot use it:
 /// a direct message to a member who is not an admin gets the admins' names only.
@@ -77,7 +134,11 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         vec![json!({"type":"section","text":{"type":"mrkdwn","text":cut(&offer, 2900)}})];
     let context =
         |text: &str| json!({"type":"context","elements":[{"type":"plain_text","text":text}]});
-    if facts.direct && !facts.asker_is_admin {
+    let asker = Asker {
+        direct: facts.direct,
+        is_admin: facts.asker_is_admin,
+    };
+    if !asker.sees_set_up() {
         blocks.push(context(&only_admins));
         return (format!("{offer} {only_admins}"), blocks);
     }
@@ -114,11 +175,7 @@ pub(crate) async fn reply_card(
     }
     let org = grant.org_id;
     let name = project_name(state, org, project).await.ok()??;
-    let asker_is_admin = state
-        .authz
-        .permissions(grant.actor_id, org, project, &["manage_access"])
-        .await
-        .is_ok_and(|perms| perms.allows("manage_access"));
+    let asker_is_admin = is_project_admin(state, grant.actor_id, org, project).await;
     let repository = telemetry::connected_repositories(&state.pool, org, project)
         .await
         .ok()?
@@ -167,7 +224,7 @@ pub(super) async fn form(
     }
     if !crate::variables::sealed::available() {
         return Ok(link_notice(&format!(
-            "{PRODUCT_NAME} cannot keep a new key safely on this installation yet. Add the application in <{}|Settings → Telemetry>.",
+            "{PRODUCT_NAME} cannot keep a new token safely on this installation yet. Add the application in <{}|Settings → Telemetry>.",
             telemetry::telemetry_link(state, project)
         )));
     }
@@ -219,7 +276,7 @@ pub(super) async fn form(
         ));
     }
     blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":format!(
-        "{PRODUCT_NAME} creates a sending key for this application. You see it in {PRODUCT_NAME}, never in Slack.")}]}));
+        "{PRODUCT_NAME} creates a token for this application. You see it in {PRODUCT_NAME}, never in Slack.")}]}));
     modal(
         Form {
             user: user.to_owned(),
@@ -589,8 +646,8 @@ pub(crate) struct ReplyFacts<'a> {
     pub endpoint: &'a str,
 }
 
-/// The reply after Set it up: what was added, the thread, and one step on the host's own page.
-/// It holds the placeholder `<key>`, never the key.
+/// The reply after Set it up: what was added, the thread, and where the variables go. It
+/// holds the placeholder `<your token>`, never the token.
 pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
     let mut lines = vec![format!(
         "Added *{}* ({}) to {}.{}",
@@ -604,10 +661,15 @@ pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
             .unwrap_or_default()
     )];
     let copy = format!(
-        "[Copy your sending key]({}) in {PRODUCT_NAME}. Only you can see it, for 24 hours.",
+        "[Copy your token]({}) in {PRODUCT_NAME}. Only you can see it, for 24 hours.",
         facts.key_link
     );
-    let header = "`OTEL_EXPORTER_OTLP_HEADERS` = `Authorization=Bearer%20<key>`";
+    let env = telemetry::env_block(
+        &telemetry::env_lines(facts.endpoint)
+            .into_iter()
+            .map(|line| line.replace("<your app>", facts.name))
+            .collect::<Vec<_>>(),
+    );
     let page = facts
         .host
         .zip(facts.repository)
@@ -615,38 +677,26 @@ pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
     match page {
         Some((host, (label, url))) => {
             lines.push(format!(
-                "{} deploys on {}. One step left:",
+                "{} deploys on {}. Two steps left:",
                 facts.name,
                 host.name()
             ));
             lines.push(format!("1. {copy}"));
-            lines.push(format!(
-                "2. Paste it in [{label}]({url}) as {header}, with `OTEL_EXPORTER_OTLP_ENDPOINT` = `{}` and `OTEL_SERVICE_NAME` = `{}`.",
-                facts.endpoint, facts.name
-            ));
+            lines.push(format!("2. Set these in [{label}]({url}):"));
         }
         None => {
             lines.push("Two steps left:".into());
             lines.push(format!("1. {copy}"));
-            let env = telemetry::env_lines(facts.endpoint)
-                .into_iter()
-                .map(|line| {
-                    format!(
-                        "`{}`",
-                        line.replace("<your token>", "<key>")
-                            .replace("<your app>", facts.name)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            lines.push(format!("2. Set these where your app runs:\n{env}"));
+            lines.push("2. Set these where your app runs:".into());
         }
     }
-    lines.push("I'll reply here when the first batch arrives.".into());
-    lines.join("\n")
+    format!(
+        "{}{env}I'll reply here when the first batch arrives.",
+        lines.join("\n")
+    )
 }
 
-/// Not now, Check again and Revoke key. Each runs as the clicker's linked member.
+/// Not now, Check again and Revoke token. Each runs as the clicker's linked member.
 pub(super) async fn act(
     state: &AppState,
     install: &Install,
@@ -733,7 +783,7 @@ pub(super) async fn act(
                 Ok(_) => {
                     setups::mark_revoked(state, setup.id).await?;
                     format!(
-                        "Revoked the key for *{}*. It no longer sends telemetry. [Settings → Telemetry]({link}) shows its applications.",
+                        "Revoked the token for *{}*. It no longer sends telemetry. [Settings → Telemetry]({link}) shows its applications.",
                         setup.name
                     )
                 }
@@ -741,7 +791,7 @@ pub(super) async fn act(
                     tracing::warn!(%error, setup = %setup.id, "telemetry setup key not revoked");
                     // The buttons stay: the operation is fixed, so pressing again is safe.
                     return tell(format!(
-                        "{PRODUCT_NAME} could not finish revoking the key. Press Revoke key again, or revoke it in [Settings → Telemetry]({link})."
+                        "{PRODUCT_NAME} could not finish revoking the token. Press Revoke token again, or revoke it in [Settings → Telemetry]({link})."
                     ))
                     .await;
                 }

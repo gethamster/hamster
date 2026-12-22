@@ -6,6 +6,7 @@
 //! instance's real validated origin and the caller's actual permissions.
 use crate::{
     AppState,
+    chat::slack::views::telemetry_setup::{self, Asker},
     error::{AppError, AppResult},
     intelligence::ExecutionContext,
     system_mcp::links::{self, ProjectSettingsPage, SettingsPage},
@@ -93,7 +94,7 @@ fn parse_topic(raw: Option<&str>) -> (Topic, Option<String>) {
         "source" | "github" | "git" | "repositories" | "repos" | "repo" => Topic::Source,
         // Alerts about the person's own app errors come from telemetry, not agent webhooks.
         "telemetry" | "otel" | "opentelemetry" | "signals" | "error_telemetry" | "alerts"
-        | "error_alerts" | "notify" => Topic::Telemetry,
+        | "error_alerts" => Topic::Telemetry,
         _ => return (Topic::Overview, Some(raw.to_owned())),
     };
     (topic, None)
@@ -113,12 +114,27 @@ pub async fn execute(
     if let (Topic::Telemetry, Some(project)) =
         (parse_topic(input.topic.as_deref()).0, context.project_id)
     {
+        let guess = match context.conversation_id {
+            Some(conversation) => {
+                crate::integrations::conversations::host_context::conversation_project_guess(
+                    &state.pool,
+                    context.organization_id,
+                    conversation,
+                    None,
+                )
+                .await?
+            }
+            None => false,
+        };
+        let asker = telemetry_setup::asker(state, context, project).await?;
         return telemetry_help(
             state,
             context.actor_id,
             &context.audience,
             context.organization_id,
             project,
+            guess,
+            asker,
         )
         .await;
     }
@@ -159,29 +175,27 @@ pub async fn execute(
 }
 
 /// The project's setup guide. Without a project, [`build_help`] answers (no new picker).
+/// `asker` is set only when Studio can post a card under this turn's answer.
 pub(crate) async fn telemetry_help(
     state: &AppState,
     actor: Uuid,
     audience: &[Uuid],
     org: Uuid,
     project: Uuid,
+    guess: bool,
+    asker: Option<Asker>,
 ) -> AppResult<Value> {
     let mut guide = crate::telemetry::setup_guide(state, actor, audience, org, project).await?;
     guide["topic"] = json!("telemetry");
     guide["availableTopics"] = json!(AVAILABLE_TOPICS);
-    let guess = match context.conversation_id {
-        Some(conversation) => {
-            crate::integrations::conversations::host_context::conversation_project_guess(
-                &state.pool,
-                context.organization_id,
-                conversation,
-                None,
-            )
-            .await?
-        }
-        None => false,
-    };
     offer_set_up(&mut guide, project, guess);
+    // The card's button leads to the variables, so the answer above it has none. No button,
+    // no short answer: the full guide stays.
+    if guide["setUp"].is_object()
+        && let Some(asker) = asker.filter(|asker| asker.sees_set_up())
+    {
+        guide["answer"] = json!(crate::telemetry::answer_above_card(&guide, asker.direct));
+    }
     Ok(guide)
 }
 
@@ -573,7 +587,7 @@ fn webhooks_help(origin: &str, project_id: Option<Uuid>) -> Value {
         let telemetry_url =
             links::project_settings(origin, project, ProjectSettingsPage::Telemetry);
         steps.push(format!(
-            "Want alerts when your app errors? {}",
+            "Want to see your app's errors in Hamster? {}",
             md_link("Set up telemetry", &telemetry_url)
         ));
         page_links.push(link_entry("Settings → Telemetry", telemetry_url, false));
@@ -1023,7 +1037,6 @@ mod tests {
             "alerts",
             "error_alerts",
             "error alerts",
-            "notify",
         ] {
             let (topic, unknown) = parse_topic(Some(alias));
             assert_eq!(topic, Topic::Telemetry, "{alias}");
@@ -1067,7 +1080,9 @@ mod tests {
             MemberPermissions::default(),
         )
         .unwrap();
-        let line = format!("Want alerts when your app errors? [Set up telemetry]({telemetry_url})");
+        let line = format!(
+            "Want to see your app's errors in Hamster? [Set up telemetry]({telemetry_url})"
+        );
         assert_eq!(
             help["steps"].as_array().unwrap().last().unwrap(),
             &json!(line)

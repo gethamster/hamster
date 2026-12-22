@@ -7,12 +7,15 @@ followed), on a slot whose Chief runs on a real model (Bedrock with AWS_PROFILE)
     .agents/skills/live-eval/scenarios/telemetry_phrasing.py [--only N[,N...]]
 
 For each telemetry phrasing:
-1. Chief calls workspace_setup_help with topic `telemetry` (read from the slot's stored
+1. Chief calls workspace_setup_help with a telemetry topic (read from the slot's stored
    transcript in its Postgres container, supabuild-dev-N-postgres, team schema).
 2. Its reply is the guide's `answer` word for word (MCP `read signals` gives the same
    guide for the same person), with no token value and no "SDK".
 Two negatives: a webhook request gets the Webhooks guide, and chatter starts no telemetry
 setup. Each ask calls the real model and takes about a minute; the run takes a few minutes.
+
+Known failure: these asks come over MCP, and Chief sometimes answers them as from "an external
+agent", without the guide. Until that is fixed the scenario stays red. Do not loosen it.
 """
 import json
 import os
@@ -38,6 +41,8 @@ TELEMETRY = [
 WEBHOOK = "set up a webhook for thread updates"
 CHATTER = "lol prod broke again"
 WEBHOOK_TOPICS = {"webhooks", "webhook", "notifications"}
+# The names Studio accepts for the telemetry guide (`parse_topic` in setup_help.rs).
+TELEMETRY_TOPICS = {"telemetry", "otel", "opentelemetry", "signals", "error_telemetry", "alerts", "error_alerts"}
 # A real bearer value, not the guide's `<your token>` placeholder.
 SECRET = re.compile(r"Bearer(%20|\s)+(?!<your token>)[A-Za-z0-9._~+/=-]{12,}")
 
@@ -98,11 +103,11 @@ for phrase, want, invocation in asks:
     reply = (done.get("result") or {}).get("text", "")
     time.sleep(2)  # the transcript copy lands with the read
     calls = setup_help_calls(invocation)
-    topics = [str(call.get("topic", "")).lower() for call in calls]
+    topics = [re.sub(r"[-\s]+", "_", str(call.get("topic", "")).strip().lower()) for call in calls]
     print(f"--- {phrase!r}: status={done.get('status')} topics={topics}")
     print("    reply:", normalize(reply)[:300])
     if want == "telemetry":
-        ev.expect("telemetry" in topics, f"{phrase}: workspace_setup_help topic telemetry", topics)
+        ev.expect(bool(TELEMETRY_TOPICS & set(topics)), f"{phrase}: workspace_setup_help topic telemetry", topics)
         ev.expect(normalize(reply) == expected, f"{phrase}: reply is the guide answer word for word",
                   {"reply": reply, "expected": guide.get("answer")})
         ev.expect(not SECRET.search(reply), f"{phrase}: no token value", reply)
@@ -110,7 +115,7 @@ for phrase, want, invocation in asks:
     elif want == "webhooks":
         ev.expect(bool(WEBHOOK_TOPICS & set(topics)), f"{phrase}: workspace_setup_help topic webhooks", topics)
         ev.expect("#settings/agents" in reply, f"{phrase}: reply links the Webhooks guide", reply)
-        ev.expect("telemetry" not in topics, f"{phrase}: not the telemetry guide", topics)
+        ev.expect(not TELEMETRY_TOPICS & set(topics), f"{phrase}: not the telemetry guide", topics)
     else:
-        ev.expect("telemetry" not in topics, f"{phrase}: no telemetry setup", topics)
+        ev.expect(not TELEMETRY_TOPICS & set(topics), f"{phrase}: no telemetry setup", topics)
         ev.expect(normalize(reply) != expected, f"{phrase}: reply is not the setup guide", reply)
