@@ -255,6 +255,17 @@ pub(crate) async fn export_mode(
                 .into(),
         ));
     };
+    let already: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM source_export_targets WHERE repository_id=$1 AND sync_mode='mirror_only')",
+    )
+    .bind(repository)
+    .fetch_one(&state.pool)
+    .await?;
+    if already {
+        return Err(AppError::Conflict(
+            "This export is already mirror_only.".into(),
+        ));
+    }
     export::set_mode_in(state, user(actor), org, project, repository, mode).await
 }
 

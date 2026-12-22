@@ -1869,7 +1869,7 @@ fn nobody_told(
     _: &Grant,
 ) -> Option<&'static str> {
     (fields["notifyAdmins"] != true && fields["notifyAdders"] != true && fields["channel"].is_null())
-        .then_some("This would leave nobody told when a production incident opens. The person can choose that on the Telemetry page, at the url its read gives.")
+        .then_some("This would leave nobody told when a production incident opens, so the person makes that change on the Telemetry page, at the url its read gives.")
 }
 
 /// Repositories whose export `shown` picks, while the page lists exports: the project's source

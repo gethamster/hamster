@@ -105,7 +105,9 @@ pub(super) async fn execute(
             let mut result =
                 agent::export_mode(state, grant.actor_id, grant.org_id, grant.project_id, mode)
                     .await?;
-            result["guidance"] = json!(MIRROR_ONLY);
+            result["guidance"] = json!(
+                "Sync mode is now mirror_only. Our Git owns the base branch; commits made on the other Git host pause the export until imported or force-synced."
+            );
             result["readAfter"] = json!({
                 "tool": "read",
                 "path": "source",
@@ -126,17 +128,15 @@ pub(super) async fn execute(
     }
 }
 
-const SAVED: &str = "The export is connected in mirror_only mode and its first push has started. Two-way sync is turned on by the person, in the Source settings. Do not repeat the access token in any message. Call read with readAfter.path: it waits up to 45 seconds and ends with the export's state.";
+const SAVED: &str = "The export is connected in mirror_only mode and its first push has started. Do not repeat the access token in any message. Call read with readAfter.path: it waits up to 45 seconds and ends with the export's state.";
 
 /// What the agent tells the person, and what it does next.
 fn connect_guidance(result: &Value) -> String {
     let host = result["host"].as_str().unwrap_or_default();
     format!(
-        "Nothing is connected yet. The repository on {host} must be empty: no README and no files. New exports start in mirror_only mode; the person can turn on two-way sync later in the Source settings. Send the person connectUrl first: they check that the host shown is {host}, paste an access token that can write repository contents and pull requests, and save. Then call read with readAfter.path: it waits up to 45 seconds and ends with the export's state. Say once that they can paste the token in this chat instead, and that it then stays in this chat's history, so a token for this one repository with a short expiry is best. Only if they paste it, call this path again with the token as body. Never put the token in a path or an address, and never repeat it."
+        "Nothing is connected yet. The repository on {host} must be empty: no README and no files. New exports start in mirror_only mode. Send the person connectUrl first: they check that the host shown is {host}, paste an access token that can write repository contents and pull requests, and save. Then call read with readAfter.path: it waits up to 45 seconds and ends with the export's state. Say once that they can paste the token in this chat instead, and that it then stays in this chat's history, so a token for this one repository with a short expiry is best. Only if they paste it, call this path again with the token as body. Never put the token in a path or an address, and never repeat it."
     )
 }
-
-const MIRROR_ONLY: &str = "Sync mode is now mirror_only. Our Git owns the base branch; commits made on the other Git host pause the export until imported or force-synced.";
 
 fn import_guidance(result: &Value) -> String {
     let outcome = result["import"]["outcome"].as_str().unwrap_or_default();
@@ -517,6 +517,7 @@ mod tests {
             sqlx::query("UPDATE our_git_repositories SET selected=false WHERE id=$1")
                 .bind(first).execute(&pool).await?;
             assert!(matches!(execute(&state, &admin, EXPORT_MODE, &two_way).await, Err(AppError::Invalid(_))));
+            assert!(matches!(execute(&state, &admin, EXPORT_MODE, &json!({"mode": "mirror_only"})).await, Err(AppError::Conflict(message)) if message.contains("already")));
             sqlx::query("UPDATE source_export_targets SET state='diverged',reason='remote_rewritten' WHERE repository_id=$1")
                 .bind(second).execute(&pool).await?;
             assert!(matches!(execute(&state, &admin, EXPORT_IMPORT, &no_args).await, Err(AppError::Conflict(message)) if message.contains("rewritten")));
