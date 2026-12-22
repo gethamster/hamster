@@ -190,7 +190,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
         )
     } else if flag == "omp" {
         format!(
-            "When mcp.json in the OMP agent folder (~/.omp/agent, or $PI_CODING_AGENT_DIR when set) has no server with {mcp_url}, add {{\"{server}\": {{\"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in with /mcp reauth {server} in a new OMP session. A server already set up for {mcp_url} under any other name stays as it is."
+            "When mcp.json in the OMP agent folder (~/.omp/agent, or $PI_CODING_AGENT_DIR when set) has no server with {mcp_url}, add {{\"{server}\": {{\"type\": \"http\", \"url\": \"{mcp_url}\"}}}} under mcpServers; the person then signs in with /mcp reauth {server} in a new OMP session. A server already set up for {mcp_url} under any other name stays as it is."
         )
     } else {
         let cmd = studio_core::agent_connect::claude_code_command(&server, mcp_url);

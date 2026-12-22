@@ -391,6 +391,7 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
     let claude_cmd = agent_connect::claude_code_command(&server, &mcp_url);
     let codex_cmd = agent_connect::codex_command(&server, &mcp_url);
     let config_entry = agent_connect::antigravity_config_entry(&server, &mcp_url);
+    let omp_entry = agent_connect::omp_config_entry(&server, &mcp_url);
 
     let (title, client_key, primary_step) = match client {
         Some(AgentClient::ClaudeCode) => (
@@ -433,14 +434,14 @@ fn agent_kit_help(origin: &str, client: Option<AgentClient>) -> Value {
             "Connect OMP",
             Some("omp"),
             format!(
-                "Add the MCP server `{server}` (`{mcp_url}`) to `mcpServers` in `mcp.json` in your OMP agent folder (`~/.omp/agent`, or `$PI_CODING_AGENT_DIR` when set): `{config_entry}`, or follow the {connect_guide_link}. Then start a new OMP session and run `/mcp reauth {server}` to sign in."
+                "Add the MCP server `{server}` (`{mcp_url}`) to `mcpServers` in `mcp.json` in your OMP agent folder (`~/.omp/agent`, or `$PI_CODING_AGENT_DIR` when set): `{omp_entry}`, or follow the {connect_guide_link}. Then start a new OMP session and run `/mcp reauth {server}` to sign in."
             ),
         ),
         None => (
             "Connect local coding agents (Claude Code, Codex, Cursor, Antigravity, Capy, OMP)",
             None,
             format!(
-                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity, Capy or OMP add `{config_entry}` to `mcpServers`; Capy then adds the Hamster OSS plugin from {}.",
+                "Add the MCP server `{server}` at `{mcp_url}` — for Claude Code run `{claude_cmd}`; for Codex run `{codex_cmd}`; for Cursor, Antigravity or Capy add `{config_entry}` to `mcpServers`; for OMP add `{omp_entry}`; Capy then adds the Hamster OSS plugin from {}.",
                 studio_core::agent_connect::CAPY_PLUGIN_REPOSITORY
             ),
         ),
@@ -815,6 +816,21 @@ mod tests {
         assert_eq!(unknown["requestedTopic"], "billing");
         assert!(unknown["note"].as_str().unwrap().contains("overview"));
         assert_no_secrets(&unknown);
+    }
+
+    #[test]
+    fn the_omp_server_entry_names_its_transport() {
+        for topic in ["omp", "agent_kit"] {
+            let result =
+                build_help(ORIGIN, None, Some(topic), MemberPermissions::default()).unwrap();
+            let step = result["steps"][1].as_str().unwrap();
+            assert!(
+                step.contains(
+                    r#"{"hamster-noodler":{"type":"http","url":"https://noodler.tryhamster.dev/mcp"}}"#
+                ),
+                "{topic}: {step}"
+            );
+        }
     }
 
     #[test]

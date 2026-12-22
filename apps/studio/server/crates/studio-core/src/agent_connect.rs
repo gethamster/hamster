@@ -36,9 +36,15 @@ pub fn codex_command(server: &str, mcp_url: &str) -> String {
     format!("codex mcp add {server} --url {mcp_url}")
 }
 
-/// Antigravity / Cursor / OMP `mcpServers` JSON entry.
+/// Antigravity / Cursor / Capy `mcpServers` JSON entry.
 pub fn antigravity_config_entry(server: &str, mcp_url: &str) -> String {
     serde_json::json!({ server: { "url": mcp_url } }).to_string()
+}
+
+/// OMP `mcpServers` JSON entry. Without `type`, OMP takes the server for a stdio one and
+/// `/mcp reauth` refuses to sign in.
+pub fn omp_config_entry(server: &str, mcp_url: &str) -> String {
+    serde_json::json!({ server: { "type": "http", "url": mcp_url } }).to_string()
 }
 
 /// Public unauthenticated markdown connect guide URL (`<origin>/connect.md`) derived from
@@ -313,7 +319,8 @@ fn client_section(ctx: &Ctx<'_>, client: &str) -> String {
             "### Capy\nAdd the MCP server: in Capy Settings, MCP & plugins, add a Streamable HTTP server named `{server}` with the URL `{mcp_url}` (or paste `{config_entry}` under Advanced), then click Connect and sign in.\n```bash\n{install}\n```\nAdd the plugin: in any Capy thread, add the Hamster OSS plugin from its repository `{CAPY_PLUGIN_REPOSITORY}`, then approve its hooks for this device in Settings, Devices, Plugin hooks. The plugin holds no instance: the install above tells it which one to use. Restart: start a new Capy thread.\n"
         ),
         "omp" => format!(
-            "### OMP\nMerge this entry into the `mcpServers` object in `mcp.json` in your OMP agent folder (`~/.omp/agent`, or `$PI_CODING_AGENT_DIR` when set; keep the other servers; do not overwrite the file):\n```json\n{config_entry}\n```\n```bash\n{install}\n```\nRestart: start a new OMP session and run `/mcp reauth {server}` there to sign in. The MCP tools, the `hamster-oss` skill and the hooks load together.\n"
+            "### OMP\nMerge this entry into the `mcpServers` object in `mcp.json` in your OMP agent folder (`~/.omp/agent`, or `$PI_CODING_AGENT_DIR` when set; keep the other servers; do not overwrite the file):\n```json\n{}\n```\n```bash\n{install}\n```\nRestart: start a new OMP session and run `/mcp reauth {server}` there to sign in. The MCP tools, the `hamster-oss` skill and the hooks load together.\n",
+            omp_config_entry(server, mcp_url)
         ),
         _ => format!(
             "### Claude Code\n```bash\n{}\n{install}\n```\nRestart: start a new Claude Code session and sign in to `{server}` from `/mcp` there. The MCP tools and the `hamster-oss` plugin load together.\n",
@@ -612,6 +619,12 @@ mod tests {
         assert!(
             md.contains(
                 "start a new OMP session and run `/mcp reauth hamster-acme` there to sign in"
+            ),
+            "{md}"
+        );
+        assert!(
+            md.contains(
+                r#"{"hamster-acme":{"type":"http","url":"https://acme.tryhamster.dev/mcp"}}"#
             ),
             "{md}"
         );

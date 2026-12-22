@@ -357,7 +357,7 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         ),
         (
             "omp",
-            r#"{\"hamster-acme\": {\"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
+            r#"{\"hamster-acme\": {\"type\": \"http\", \"url\": \"https://acme.tryhamster.dev/mcp\"}}"#,
         ),
     ] {
         let install = both["steps"][client]["install"].to_string();
