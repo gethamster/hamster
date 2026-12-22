@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 import { threadSnapshot } from './thread-activity-fixture.mjs';
 
 const webRoot = fileURLToPath(new URL('..', import.meta.url));
@@ -107,13 +107,26 @@ function json(res, body, status = 200) {
   res.end(JSON.stringify(body));
 }
 
-const apiPlugin = {
-  name: 'canonical-urls-fixture',
-  configureServer(vite) {
+let signedIn = true;
+let signInRequest;
+const serveFixture = vite => {
     vite.middlewares.use((req, res, next) => {
       const url = new URL(req.url, 'http://127.0.0.1');
       const p = url.pathname;
-      if (p === '/auth/session') return json(res, session);
+      if (p === '/auth/session') return signedIn ? json(res, session) : json(res, {}, 401);
+      if (p === '/auth/config') {
+        return json(res, { instance: { name: 'Hamster', origin: base }, methods: { password: true, passkey: false }, configured: true, mode: 'off', identityMode: 'local', loginToken: 'binding', setupAvailable: false, signupAvailable: false, providers: [], autoProvider: null });
+      }
+      if (p === '/auth/password' && req.method === 'POST') {
+        let body = '';
+        req.on('data', chunk => { body += chunk; });
+        req.on('end', () => {
+          signInRequest = JSON.parse(body);
+          signedIn = true;
+          json(res, { redirectUrl: base + signInRequest.returnPath });
+        });
+        return;
+      }
       if (!p.startsWith('/api/')) return next();
       if (p === '/api/v1/intelligence/presentation') {
         if (url.searchParams.get('conversationId') === inaccessibleConversationId || url.searchParams.get('conversation') === inaccessibleConversationId) {
@@ -147,17 +160,14 @@ const apiPlugin = {
       if (p.includes('/sources')) return json(res, { scopes: ['studio-server'], items: [] });
       return json(res, { items: [] });
     });
-  },
 };
+const apiPlugin = { name: 'canonical-urls-fixture', configureServer: serveFixture, configurePreviewServer: serveFixture };
 
-const server = await createServer({
-  root: webRoot,
-  configFile: resolve(webRoot, 'vite.config.ts'),
-  plugins: [apiPlugin],
-  server: { host: '127.0.0.1', port: 0, strictPort: false, proxy: {} },
-  logLevel: 'error',
-});
-await server.listen();
+// CANONICAL_URLS_DIST=1 runs the same checks on the built dist.
+const options = { host: '127.0.0.1', port: 0, strictPort: false, proxy: {} };
+const config = { root: webRoot, configFile: resolve(webRoot, 'vite.config.ts'), plugins: [apiPlugin], logLevel: 'error' };
+const server = process.env.CANONICAL_URLS_DIST ? await preview({ ...config, preview: options }) : await createServer({ ...config, server: options });
+await server.listen?.();
 const base = server.resolvedUrls.local[0].replace(/\/$/, '');
 
 // Also verify built dist/index.html uses root-absolute asset paths so nested canonical URLs load assets cleanly.
@@ -245,6 +255,69 @@ try {
   assert.equal(new URL(page.url()).hash, '#system');
   assert.equal(await page.locator('#system-message').isEnabled(), true);
   assert.equal(await page.locator('[role="alert"]').count(), 0);
+
+  // (e) A typed or copied /settings address opens Settings at its /#settings address
+  const address = () => page.url().slice(base.length);
+  const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
+  const opens = async (from, to, current) => {
+    // A blank page first: two addresses that differ only in their hash would not load again.
+    await page.goto('about:blank');
+    await page.goto(base + from, { waitUntil: 'networkidle' });
+    await dialog.waitFor();
+    if (current) await dialog.locator(`nav [aria-current="page"]`).getByText(current, { exact: true }).waitFor();
+    console.log(`${from} -> ${address()}`);
+    assert.equal(address(), to, from);
+  };
+  // The default and the unknown page are whatever the #settings links open.
+  const today = async from => {
+    await page.goto('about:blank');
+    await page.goto(base + from, { waitUntil: 'networkidle' });
+    await dialog.waitFor();
+    return address();
+  };
+  const defaultPage = await today('/#settings');
+  await opens('/settings', defaultPage);
+  if (process.env.CANONICAL_URLS_SCREENSHOT) await page.screenshot({ path: process.env.CANONICAL_URLS_SCREENSHOT });
+  await opens('/settings/', defaultPage);
+  await opens('/settings/no-such-page', await today('/#settings/no-such-page'));
+  await opens('/settings/profile', '/#settings/profile', 'Profile');
+  await opens('/settings/instance-inference?tab=models', '/#settings/instance-inference?tab=models', 'Inference');
+  // The dev server's StrictMode mounts Settings twice, which drops `?control=` from #settings links too.
+  const control = '/#settings/web-search?control=provider';
+  await opens('/settings/web-search?control=provider', process.env.CANONICAL_URLS_DIST ? control : await today(control), 'Web search');
+  await opens(`/settings/projects/${projectId}/telemetry`, `/#settings/projects/${projectId}/telemetry`, 'Telemetry');
+  await opens('/settings#settings/profile', '/#settings/profile', 'Profile');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(new URL(page.url()).pathname, '/');
+
+  // Settings over a thread keeps the thread's path; Back and close return to it
+  for (const leave of [() => page.goBack(), () => page.keyboard.press('Escape')]) {
+    await page.goto('about:blank');
+    await page.goto(`${base}/threads/${threadId}`, { waitUntil: 'networkidle' });
+    await page.evaluate(() => { window.location.hash = '#settings/profile'; });
+    await dialog.waitFor();
+    assert.equal(address(), `/threads/${threadId}#settings/profile`);
+    await leave();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.waitForURL(`${base}/threads/${threadId}`);
+    await page.getByText('Copy-pasting a Studio thread URL into Slack').waitFor();
+  }
+
+  // Signed out: sign-in returns to the Settings page the address named
+  signedIn = false;
+  failedAssets.length = 0;
+  await page.goto('about:blank');
+  await page.goto(`${base}/settings/instance-inference?tab=models`, { waitUntil: 'networkidle' });
+  await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+  await page.getByLabel('Password', { exact: true }).fill('Fixture-password-1!');
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await dialog.waitFor();
+  assert.equal(signInRequest.returnPath, '/#settings/instance-inference?tab=models');
+  assert.equal(address(), '/#settings/instance-inference?tab=models');
+  console.log(`signed out /settings/instance-inference?tab=models -> ${address()}`);
+  assert.deepEqual(failedAssets.filter(asset => !asset.endsWith('/auth/session')), []);
+  failedAssets.length = 0;
 
   assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
   assert.deepEqual(failedAssets, [], `Failed static asset loads: ${failedAssets.join('; ')}`);
