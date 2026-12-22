@@ -15,7 +15,7 @@ const now = Date.parse("2026-12-21T08:00:00Z");
 const minute = 60_000;
 const hour = 60 * minute;
 const timestamp = new Date(now - minute).toISOString();
-const labels = { traces: "Traces", metrics: "Metrics", errors: "Platform errors" };
+const labels = { traces: "Traces", metrics: "Metrics", errors: "Errors" };
 const entries = {
   traces: { trace_id: traceId, span_id: "2".repeat(16), operation: "POST /jobs", service: "queue", status: "error", duration_ms: 250, timestamp, scope: "product", environment: "qa" },
   metrics: { name: "queue.latency", type: "gauge", unit: "ms" },
@@ -136,11 +136,14 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
   try {
     await page.goto(`${origin}#signals&view=${view}`);
     if (view === "errors") {
-      await page.getByRole("table", { name: "Platform errors", exact: true }).waitFor();
-      await page.getByRole("textbox", { name: "Search platform errors" }).fill(outcome === "match" ? "renew lease" : "no match");
+      await page.getByRole("table", { name: "Errors", exact: true }).waitFor();
+      await page.getByRole("textbox", { name: "Search errors" }).fill(outcome === "match" ? "renew lease" : "no match");
     }
     const more = page.getByRole("button", { name: "Load more", exact: true });
-    const empty = page.getByText(`No matching ${view}.`, { exact: true });
+    const emptyMessage = view === "errors"
+      ? "No matching errors. For app failures, check Traces or Incidents."
+      : `No matching ${view}.`;
+    const empty = page.getByText(emptyMessage, { exact: true });
     if (outcome === "failure") {
       const retry = page.getByRole("button", { name: "Retry", exact: true });
       await retry.waitFor();
@@ -321,7 +324,7 @@ async function searchWithErrorOpen(width) {
     const selected = opened.getByRole("heading", { name: "Could not renew lease", exact: true });
     await selected.waitFor();
     assert.deepEqual(cursors, []);
-    await page.getByRole("textbox", { name: "Search platform errors" }).fill("timeout");
+    await page.getByRole("textbox", { name: "Search errors" }).fill("timeout");
     const result = page.getByRole("row", { name: /Billing timeout/ });
     const more = page.getByRole("button", { name: "Load more", exact: true });
     await page.getByRole("row", { name: /Could not renew lease/ }).waitFor({ state: "hidden" });

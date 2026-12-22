@@ -1,7 +1,7 @@
 {
   "id": "signals-access",
   "title": "An admin reads every Signals tab",
-  "story": "Lena is an admin of her Hamster OSS instance. She opens Signals in her project to see how its software is doing: traces, metrics, platform errors, incidents and alerts. Her project's Signals hold only its own Product telemetry, so the page offers only the sources it can read, and her bot explains that rule in plain words when it asks for another source.",
+  "story": "Lena is an admin of her Hamster OSS instance. She opens Signals in her project to see how its software is doing: traces, metrics, errors, incidents and alerts. Her project's Signals hold only its own Product telemetry, so the page offers only the sources it can read, and her bot explains that rule in plain words when it asks for another source.",
   "done": {
     "given": "Lena is an admin of a project whose Signals hold its Product telemetry",
     "when": "she opens each Signals tab, picks a source, and asks her bot for telemetry from another source",
@@ -16,11 +16,11 @@
       "who": "Lena",
       "screens": [
         {
-          "missing": "Signals shows Traces, Metrics, Platform errors, Incidents and Alerts for the project, with the last hour and All sources, to a member with read access."
+          "missing": "Signals shows Traces, Metrics, Errors, Incidents and Alerts for the project, with the last hour and All sources, to a member with read access."
         }
       ],
       "given": "Lena is an admin of a project whose Signals hold its Product telemetry",
-      "when": "she opens Traces, Metrics, Platform errors, Incidents and Alerts with the last hour and all sources",
+      "when": "she opens Traces, Metrics, Errors, Incidents and Alerts with the last hour and all sources",
       "then": "each tab shows the project's telemetry or says there is none yet",
       "falsifier": "A tab says “You do not have access to this action.” to an admin"
     },

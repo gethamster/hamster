@@ -29,7 +29,7 @@ import { runAction } from "./run-action";
 
 type Route = ReturnType<typeof signalsRoute> & Partial<Record<"project" | "start" | "end" | "scope" | "environment" | "span" | "service" | "aggregation" | "attribute" | "attribute_value" | "group_by", string>>;
 const tabs: { value: SignalTab; label: string }[] = [
-  { value: "traces", label: "Traces" }, { value: "metrics", label: "Metrics" }, { value: "errors", label: "Platform errors" }, { value: "incidents", label: "Incidents" }, { value: "alerts", label: "Alerts" },
+  { value: "traces", label: "Traces" }, { value: "metrics", label: "Metrics" }, { value: "errors", label: "Errors" }, { value: "incidents", label: "Incidents" }, { value: "alerts", label: "Alerts" },
 ];
 const ranges = [
   { value: "0.25", label: "Last 15 minutes" }, { value: "1", label: "Last hour" }, { value: "6", label: "Last 6 hours" },
@@ -247,7 +247,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const empty = unconfigured || (view === "traces" && traces.data && !traceItems.length ? "No matching traces."
     : view === "metrics" && metrics.data && !metrics.items.length ? "No matching metrics."
       : view === "incidents" && incidents.data && !visibleIncidents.length ? "No matching incidents."
-        : view === "errors" && errors.data && !visibleErrors.length ? "No matching errors." : undefined);
+        : view === "errors" && errors.data && !visibleErrors.length ? "No matching errors. For app failures, check Traces or Incidents." : undefined);
   const moreWithoutRows = (view === "traces" && traces.hasMore && !traceItems.length)
     || (view === "metrics" && metrics.hasMore && !metrics.items.length)
     || (view === "errors" && errors.hasMore && !visibleErrors.length);
@@ -271,7 +271,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
           : canOpenSuggestions && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}
         views={{ ariaLabel: "Signals views", value: view, items: tabs, onChange: nextView => navigate(nextView),
           toolbar: configured && view !== "alerts" && <ListToolbar
-              search={<SearchInput label={`Search ${view === "errors" ? "platform errors" : view}`}
+              search={<SearchInput label={`Search ${view}`}
                 value={rawQuery} onChange={value => setQueries(previous => ({ ...previous, [view]: value }))} inputProps={{ maxLength: 256 }} />}
               pickers={[
                 ...(view !== "incidents" ? [{ ariaLabel: "Time range", value: range, options: ranges, onChange: (value: string) => {

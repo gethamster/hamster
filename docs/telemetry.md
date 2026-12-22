@@ -91,11 +91,11 @@ OpenTelemetry resource, set `service.version` to label the release and
 recorded merge. If `source.revision` is missing or invalid, Signals uses a full
 lowercase commit hash from `service.version`.
 
-Signals has Traces, Metrics, Platform errors, Incidents, and Alerts tabs. Traces searches retained spans
+Signals has Traces, Metrics, Errors, Incidents, and Alerts tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
-Platform errors shows grouped platform diagnostics. For app failures, use Traces
-with Status set to Error, or Incidents for detected problems.
+Errors shows grouped platform diagnostics. For app failures, use Traces with
+Status set to Error, or Incidents for detected problems.
 Incidents links to evidence and the later Discovery thread for that issue.
 Alerts shows your alert rules for the current project.
 

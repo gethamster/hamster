@@ -190,7 +190,7 @@ try {
   await page.goto(`${origin}#signals`);
   const tabs = page.getByRole("tablist", { name: "Signals views" });
   await tabs.waitFor();
-  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Platform errors", "Incidents", "Alerts"]);
+  assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Errors", "Incidents", "Alerts"]);
   await tabs.getByRole("tab", { name: "Alerts", exact: true }).click();
   await page.getByText("No alerts configured", { exact: true }).waitFor();
   const addAlert = page.getByRole("button", { name: "Add alert", exact: true });
@@ -244,7 +244,7 @@ try {
   assert.equal(savedAlert.service, "queue");
   assert.equal(savedAlert.environment, "qa");
   assert.equal(await page.getByText("Other project alert", { exact: true }).count(), 0);
-  await tabs.getByRole("tab", { name: "Platform errors", exact: true }).click();
+  await tabs.getByRole("tab", { name: "Errors", exact: true }).click();
   await page.getByRole("button", { name: "Open mutation lock could not be renewed", exact: true }).click();
   await detailPanel.getByRole("button", { name: "Create alert", exact: true }).click();
   const errorForm = page.getByRole("form", { name: "Create alert", exact: true });
