@@ -227,12 +227,21 @@ impl Usage {
                     .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
                     .collect::<Vec<_>>()
                     .join("\n");
-                if data == "[DONE]"
-                    && matches!(provider, "openrouter.chat" | "tuara.chat" | "openai.chat")
-                {
-                    anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
-                    self.terminal = true;
-                    continue;
+                match provider {
+                    "openrouter.chat" | "tuara.chat" | "openai.chat" => {
+                        if data == "[DONE]" {
+                            anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
+                            self.terminal = true;
+                            continue;
+                        }
+                    }
+                    "openai.responses" | "anthropic.messages" | "google.vertex.chat" => {}
+                    other => {
+                        tracing::warn!(
+                            provider = other,
+                            "unknown usage provider; keeping today's generic stream parse"
+                        );
+                    }
                 }
                 if data.is_empty() || data == "[DONE]" {
                     continue;
@@ -248,24 +257,29 @@ impl Usage {
                     .into_iter()
                     .find_map(|id| id.as_str().and_then(crate::upstream::valid_id));
                 }
-                if matches!(provider, "openrouter.chat" | "tuara.chat" | "openai.chat") {
-                    self.failed |= value.get("error").is_some_and(|error| !error.is_null());
-                    self.first_content |= value["choices"].as_array().is_some_and(|items| {
-                        items.iter().any(|item| {
-                            item["delta"]["content"]
-                                .as_str()
-                                .is_some_and(|s| !s.is_empty())
-                                || item["delta"]["tool_calls"].is_array()
-                        })
-                    });
-                    if let Some(usage) = value.get("usage") {
-                        self.input = usage["prompt_tokens"].as_u64();
-                        self.output = usage["completion_tokens"].as_u64();
-                        self.cache_read = usage["prompt_tokens_details"]["cached_tokens"].as_u64();
-                        self.reasoning =
-                            usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
-                        self.cost = usage["cost"].as_f64();
+                match provider {
+                    "openrouter.chat" | "tuara.chat" | "openai.chat" => {
+                        self.failed |= value.get("error").is_some_and(|error| !error.is_null());
+                        self.first_content |= value["choices"].as_array().is_some_and(|items| {
+                            items.iter().any(|item| {
+                                item["delta"]["content"]
+                                    .as_str()
+                                    .is_some_and(|s| !s.is_empty())
+                                    || item["delta"]["tool_calls"].is_array()
+                            })
+                        });
+                        if let Some(usage) = value.get("usage") {
+                            self.input = usage["prompt_tokens"].as_u64();
+                            self.output = usage["completion_tokens"].as_u64();
+                            self.cache_read =
+                                usage["prompt_tokens_details"]["cached_tokens"].as_u64();
+                            self.reasoning =
+                                usage["completion_tokens_details"]["reasoning_tokens"].as_u64();
+                            self.cost = usage["cost"].as_f64();
+                        }
                     }
+                    "openai.responses" | "anthropic.messages" | "google.vertex.chat" => {}
+                    _ => {}
                 }
                 self.first_content |= match value["type"].as_str() {
                     Some(
@@ -296,52 +310,56 @@ impl Usage {
                 };
                 // A null `error` is no failure, as in the native client: relayed as one, the
                 // body would end cleanly with nothing the client reads as an error.
-                if provider == crate::google::ROUTE
-                    && value.get("error").is_some_and(|error| !error.is_null())
-                {
-                    self.failed = true;
-                    return Ok(());
-                }
-                if provider == crate::google::ROUTE {
-                    if let Some(usage) = value.get("usageMetadata") {
-                        let count = |key: &str| usage[key].as_u64();
-                        self.input = count("promptTokenCount").and_then(|n| {
-                            n.checked_add(count("toolUsePromptTokenCount").unwrap_or(0))
-                        });
-                        let thoughts = count("thoughtsTokenCount").unwrap_or(0);
-                        self.cache_read = count("cachedContentTokenCount");
-                        self.reasoning = count("thoughtsTokenCount");
-                        // Google leaves out `candidatesTokenCount` when it generated nothing
-                        // (a blocked prompt). Its own total then proves the count is zero;
-                        // without that proof there is no receipt.
-                        let candidates = count("candidatesTokenCount").or_else(|| {
-                            let counted = self.input?.checked_add(thoughts)?;
-                            (count("totalTokenCount")? == counted).then_some(0)
-                        });
-                        self.output = candidates.and_then(|n| n.checked_add(thoughts));
+                match provider {
+                    "google.vertex.chat"
+                        if value.get("error").is_some_and(|error| !error.is_null()) =>
+                    {
+                        self.failed = true;
+                        return Ok(());
                     }
-                    // Any non-empty finish reason ends this response, and so does a prompt
-                    // blocked before any candidate: the provider answered and billed it, so
-                    // it is a terminal receipt. That includes `CONTINUATION` (long decode):
-                    // Adam's client then asks for the rest with a second request on the same,
-                    // already spent permit; `google::inspect` admits no `continuationToken`, so
-                    // it refuses that with 400 before any claim, and the native client fails
-                    // the call as final. Only a non-null `error` (above) is a provider failure.
-                    let finished = value["candidates"].as_array().is_some_and(|candidates| {
-                        candidates.iter().any(|candidate| {
-                            candidate["finishReason"]
-                                .as_str()
-                                .is_some_and(|reason| !reason.is_empty())
-                        })
-                    });
-                    let blocked =
-                        value["candidates"]
+                    "google.vertex.chat" => {
+                        if let Some(usage) = value.get("usageMetadata") {
+                            let count = |key: &str| usage[key].as_u64();
+                            self.input = count("promptTokenCount").and_then(|n| {
+                                n.checked_add(count("toolUsePromptTokenCount").unwrap_or(0))
+                            });
+                            let thoughts = count("thoughtsTokenCount").unwrap_or(0);
+                            self.cache_read = count("cachedContentTokenCount");
+                            self.reasoning = count("thoughtsTokenCount");
+                            // Google leaves out `candidatesTokenCount` when it generated nothing
+                            // (a blocked prompt). Its own total then proves the count is zero;
+                            // without that proof there is no receipt.
+                            let candidates = count("candidatesTokenCount").or_else(|| {
+                                let counted = self.input?.checked_add(thoughts)?;
+                                (count("totalTokenCount")? == counted).then_some(0)
+                            });
+                            self.output = candidates.and_then(|n| n.checked_add(thoughts));
+                        }
+                        // Any non-empty finish reason ends this response, and so does a prompt
+                        // blocked before any candidate: the provider answered and billed it, so
+                        // it is a terminal receipt. That includes `CONTINUATION` (long decode):
+                        // Adam's client then asks for the rest with a second request on the same,
+                        // already spent permit; `google::inspect` admits no `continuationToken`, so
+                        // it refuses that with 400 before any claim, and the native client fails
+                        // the call as final. Only a non-null `error` (above) is a provider failure.
+                        let finished = value["candidates"].as_array().is_some_and(|candidates| {
+                            candidates.iter().any(|candidate| {
+                                candidate["finishReason"]
+                                    .as_str()
+                                    .is_some_and(|reason| !reason.is_empty())
+                            })
+                        });
+                        let blocked = value["candidates"]
                             .as_array()
                             .is_none_or(|candidates| candidates.is_empty())
                             && value["promptFeedback"]["blockReason"].as_str().is_some_and(
                                 |reason| !matches!(reason, "" | "BLOCK_REASON_UNSPECIFIED"),
                             );
-                    self.terminal |= finished || blocked;
+                        self.terminal |= finished || blocked;
+                    }
+                    "openrouter.chat" | "tuara.chat" | "openai.chat" | "openai.responses"
+                    | "anthropic.messages" => {}
+                    _ => {}
                 }
                 match (provider, value["type"].as_str()) {
                     // An incomplete response (the output-token limit, a content filter) is
@@ -382,10 +400,23 @@ impl Usage {
                         anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                         self.terminal = true;
                     }
+                    (
+                        "openrouter.chat" | "tuara.chat" | "openai.chat" | "openai.responses"
+                        | "anthropic.messages" | "google.vertex.chat",
+                        Some("error" | "response.failed"),
+                    ) => {
+                        self.failed = true;
+                        return Ok(());
+                    }
                     (_, Some("error" | "response.failed")) => {
                         self.failed = true;
                         return Ok(());
                     }
+                    (
+                        "openrouter.chat" | "tuara.chat" | "openai.chat" | "openai.responses"
+                        | "anthropic.messages" | "google.vertex.chat",
+                        _,
+                    ) => {}
                     _ => {}
                 }
             }

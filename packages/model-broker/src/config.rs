@@ -752,7 +752,19 @@ pub(crate) struct Tenant {
 impl Tenant {
     /// Sharing the session authority for OpenRouter must not change legacy Bedrock billing.
     pub fn billing_enabled(&self, route: &str) -> bool {
-        self.binding.shared_billing_dir.is_none() || route == "openrouter.chat"
+        let shared = self.binding.shared_billing_dir.is_some();
+        match route {
+            "openrouter.chat" => true,
+            "tuara.chat" | "openai.chat" | "openai.responses" | "anthropic.messages"
+            | "google.vertex.chat" => !shared,
+            other => {
+                tracing::warn!(
+                    route = other,
+                    "unknown billing route; keeping today's shared-directory rule"
+                );
+                !shared
+            }
+        }
     }
     /// Runs `binding`: new clients and credential sources, with the limits and outboxes
     /// the broker holds for its id and directories.
