@@ -909,7 +909,7 @@ pub(crate) use chief::{Continuing, ContinuingTimesForTest};
 pub(crate) use chief::{
     ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED, cancel_ask,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
-    sweep_discovery,
+    offered_setup, sweep_discovery,
 };
 #[cfg(test)]
 mod held_ask_smoke;

@@ -2555,6 +2555,7 @@ pub(super) async fn route_chief_turn(
             fallback: false,
             guess: !super::project_routing::names_clearly(&message.text, *id, &readable),
             redo: ask.is_some().then(|| name.clone()),
+            question: None,
         };
         (*id, home, Vec::new())
     } else if let Some(pinned) = pinned_project {
@@ -2594,6 +2595,7 @@ pub(super) async fn route_chief_turn(
                     fallback: matches!(reason, super::project_routing::RouteReason::Fallback),
                     guess,
                     redo: None,
+                    question: None,
                 },
                 choices,
             ),
@@ -2618,6 +2620,38 @@ pub(super) async fn route_chief_turn(
             }
         }
     };
+    let mut home = home;
+    if let Some(row) = &ask
+        && (home.guess || home.redo.is_some())
+        && let Some(question) = super::telemetry_guess::question(
+            state,
+            install,
+            active.org_id,
+            row.get("invocation_id"),
+            row.get("last_event_id"),
+        )
+        .await?
+    {
+        let readable =
+            super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
+                .await?;
+        if super::project_routing::bare_project_reply(&message.text, &readable)
+            .is_some_and(|idx| readable[idx].id == project)
+        {
+            home.fallback = false;
+            home.guess = false;
+            home.question = Some(question);
+        } else if home.redo.is_none()
+            && let Some(answer) = super::telemetry_guess::unknown_name(
+                &message.text,
+                &readable,
+                message.direct,
+            )
+        {
+            say(install, message, &answer).await?;
+            return Ok(false);
+        }
+    }
     let Some(grant) = grant_for_project(state, install, message, active, project).await? else {
         return Ok(false);
     };
@@ -2886,6 +2920,9 @@ fn mark_chat_home(chat: &mut Value, home: &HomePick) {
         if let Some(name) = &home.redo {
             object.insert("redoProject".into(), json!(name));
         }
+        if let Some(question) = &home.question {
+            object.insert(super::telemetry_guess::QUESTION.into(), json!(question));
+        }
     }
 }
 
@@ -2899,6 +2936,8 @@ struct HomePick {
     guess: bool,
     /// The project a reply chose: the thread's previous request runs again there.
     redo: Option<String>,
+    /// The telemetry question that reply repeats, answered by Studio's guide with no work started.
+    question: Option<String>,
 }
 
 /// The pick for a turn in a thread already on `pinned`. A guess stays one until a reply is only
@@ -2920,13 +2959,25 @@ async fn pinned_home(
         pinned,
         &format!("chat:{event_id}"),
     )?;
-    home.guess = crate::integrations::conversations::host_context::conversation_project_guess(
-        &state.pool,
-        active.org_id,
-        ask.get("invocation_id"),
-        Some(&turn),
-    )
-    .await?;
+    // The thread's own last turn: one direct message conversation holds several Slack threads.
+    let last: &str = ask.get("last_event_id");
+    let own = if last == event_id {
+        None
+    } else {
+        super::telemetry_guess::turn(state, active.org_id, ask.get("invocation_id"), last).await?
+    };
+    home.guess = match own.and_then(|chat| chat["projectGuess"].as_bool()) {
+        Some(guess) => guess,
+        None => {
+            crate::integrations::conversations::host_context::conversation_project_guess(
+                &state.pool,
+                active.org_id,
+                ask.get("invocation_id"),
+                Some(&turn),
+            )
+            .await?
+        }
+    };
     if !home.guess {
         return Ok(home);
     }
@@ -3122,7 +3173,8 @@ async fn prepare_chief_message(
             text.push_str(&attachments);
         }
     }
-    let chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
+    let mut chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
+    chat[super::telemetry_guess::EVENT] = json!(event_id);
     Ok(PreparedChief::Send {
         text,
         media_ids,
@@ -3564,6 +3616,7 @@ pub(crate) async fn carry_on(
         )
         .await?,
         redo: None,
+        question: None,
     };
     continue_ask(
         state, install, message, grant, link, invocation, &key, event_id, false, &home,
@@ -4478,9 +4531,29 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         Err((_, error)) => return Err(error),
     };
     let turn_started_at: chrono::DateTime<chrono::Utc> = row.get("started_at");
+    let mut result = result;
+    // A failure here leaves the model's answer as it is.
+    let settled = if result["status"] == "completed" {
+        super::telemetry_guess::settle(
+            state,
+            &install,
+            &grant,
+            &ask.conversation,
+            invocation,
+            last_event_id,
+            &mut result,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, %invocation, "telemetry answer for a guessed project not settled");
+            None
+        })
+    } else {
+        None
+    };
     let (project_cue, turn_prompt) =
         if matches!(result["status"].as_str(), Some("completed" | "failed")) {
-            let cue = super::project_routing::cited_project_cue_for_reply(
+            let mut cue = super::project_routing::cited_project_cue_for_reply(
                 state,
                 grant.actor_id,
                 grant.org_id,
@@ -4493,6 +4566,9 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             .await
             .ok()
             .unwrap_or_default();
+            if settled.is_some() {
+                cue.label = settled;
+            }
             let prompt = ask_prompt_text(state, &install, last_event_id).await;
             (cue, prompt)
         } else {
@@ -4816,7 +4892,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
 
 /// Best-effort lookup of the inbound user message text for the current turn from `chat_events`.
 /// Returns `None` if the event row was pruned or absent (never blocks posting the answer).
-async fn ask_prompt_text(state: &AppState, install: &Install, event_id: &str) -> Option<String> {
+pub(super) async fn ask_prompt_text(state: &AppState, install: &Install, event_id: &str) -> Option<String> {
     let envelope: Value =
         sqlx::query_scalar("SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2")
             .bind(install.id)
@@ -10720,6 +10796,137 @@ pub(in crate::chat) mod tests {
                     assert_eq!(help["note"].is_string(), guess, "{text}: {help}");
                 }
                 assert_eq!(conversations[0], conversations[3], "confirming keeps the conversation");
+                Ok(())
+            }).await
+        })
+    }
+
+    /// The Foundry fault: a guess answered without its correction line, then the reply
+    /// "Platform" opened a thread. The model here only echoes, so all of it is Studio's work.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_name_only_reply_repeats_the_telemetry_question() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("dm_repeat", api, move |member| async move {
+                const LINE: &str = "Wrong project? Reply with the right one.";
+                const QUESTION: &str = "What environment variables does my app need to send its errors to Hamster?";
+                let super::slack_fixture::Member { state, pool, harness, org, project: system, actor, install, .. } = member;
+                let mut platform = Uuid::nil();
+                for name in ["Platform", "Platform Operations", "Website", "Mobile", "Billing", "Search", "Docs", "Zephyr"] {
+                    let id = Uuid::new_v4();
+                    if name == "Platform" {
+                        platform = id;
+                    }
+                    let slug = name.to_lowercase().replace(' ', "-");
+                    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)").bind(id).bind(org).bind(name).bind(&slug).execute(&pool).await?;
+                    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(id).bind(org).bind(actor).execute(&pool).await?;
+                    sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'active',1)").bind(id).bind(org).execute(&pool).await?;
+                    sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) SELECT $1,$2,1,$4,$4,route_url FROM team_workspace_bindings WHERE project_id=$3").bind(Uuid::new_v4()).bind(id).bind(system).bind(&slug).execute(&pool).await?;
+                    let mut tx = pool.begin().await?;
+                    state.authz.grant_owner_in_tx(&mut tx, org, id, actor).await?;
+                    tx.commit().await?;
+                }
+                let mut sent = 0;
+                // Sends one message and returns the project that answered, the turn's chat
+                // facts and what Slack got.
+                let mut say = async |text: &str, thread: Option<&str>| -> anyhow::Result<(Uuid, Uuid, serde_json::Value, String)> {
+                    sent += 1;
+                    let (id, ts) = (format!("repeat-{sent}"), format!("1700.{sent}"));
+                    let event = dm_event(&id, "U_MEMBER", "D_TEST", &ts, thread, text);
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&id).bind(event).execute(&pool).await?;
+                    posts.lock().unwrap().clear();
+                    assert!(super::next_event(&state).await?);
+                    finish_open_asks(&state, &harness).await?;
+                    let (conversation, project): (Uuid, Uuid) = sqlx::query_as("SELECT c.id,c.project_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id=$1")
+                        .bind(thread.unwrap_or(&ts)).fetch_one(&pool).await?;
+                    let chat: serde_json::Value = sqlx::query_scalar("SELECT request->'chat' FROM backend_operations WHERE resource_id=$1 AND action='agent_message' ORDER BY created_at DESC LIMIT 1")
+                        .bind(conversation).fetch_one(&pool).await?;
+                    let shown = posts.lock().unwrap().join("\n");
+                    Ok((conversation, project, chat, shown))
+                };
+                let refuses_work = async |conversation: Uuid, project: Uuid| {
+                    let result = crate::intelligence::execute(
+                        &state,
+                        &crate::intelligence::ExecutionContext {
+                            organization_id: org,
+                            actor_id: actor,
+                            initiating_actor_id: actor,
+                            conversation_id: Some(conversation),
+                            audience: vec![actor],
+                            project_id: Some(project),
+                            resource_id: None,
+                            policy_revision: 1,
+                            external_grant_id: None,
+                            capabilities: vec![],
+                        },
+                        "workspace.create_thread",
+                        json!({"projectId": project}),
+                    )
+                    .await;
+                    format!("{:?}", result.err()).contains("start no work")
+                };
+
+                // A long older history in the one direct message conversation.
+                for n in 0..12 {
+                    say(&format!("in System, note {n}"), None).await?;
+                }
+                let root = "1700.13";
+                let (guessed_in, home, chat, shown) = say(QUESTION, None).await?;
+                assert_eq!((home, &chat["projectGuess"]), (system, &json!(true)), "{chat}");
+                assert!(shown.contains(&format!("Project: System. {LINE}")), "{shown}");
+
+                // Another thread of the same direct message comes in between.
+                let (between, _, _, _) = say("in System, another note", None).await?;
+                assert_eq!(between, guessed_in, "one conversation holds both threads");
+
+                // An ordinary reply to the guess goes to the model and starts nothing by itself.
+                for text in ["thanks", "Ok", "Why?", "Interesting", "What does the project Payroll need?"] {
+                    let (conversation, _, chat, shown) = say(text, Some(root)).await?;
+                    assert_eq!(conversation, guessed_in, "{text}");
+                    assert!(chat["telemetryQuestion"].is_null() && chat["redoProject"].is_null(), "{text}: {chat}");
+                    assert!(shown.contains("Echo:") && !shown.contains("I cannot find"), "{text}: {shown}");
+                }
+
+                // The question again, then the correction.
+                let (_, _, _, shown) = say(QUESTION, Some(root)).await?;
+                assert!(shown.contains(&format!("Project: System. {LINE}")), "{shown}");
+                let (_, _, _, shown) = say("I meant Zephyrus", Some(root)).await?;
+                assert!(shown.contains("I cannot find a project called Zephyrus"), "{shown}");
+                assert!(shown.contains("Platform Operations"), "{shown}");
+
+                let (conversation, home, chat, shown) = say("Platform", Some(root)).await?;
+                assert_eq!(home, platform);
+                assert_eq!(chat["telemetryQuestion"], QUESTION, "{chat}");
+                assert!(!shown.contains("Echo:"), "the guide replaces what the model wrote: {shown}");
+                assert!(shown.contains(&format!("settings/projects/{platform}/telemetry")), "{shown}");
+                assert!(shown.contains("Project: Platform") && !shown.contains(LINE), "{shown}");
+                assert!(refuses_work(conversation, platform).await);
+
+                // A second correction repeats the first question, and confirming a guess does too.
+                let (_, home, chat, _) = say("I meant System", Some(root)).await?;
+                assert_eq!((home, &chat["telemetryQuestion"]), (system, &json!(QUESTION)));
+
+                let (_, home, chat, _) = say("Platform please", Some(root)).await?;
+                assert_eq!((home, &chat["telemetryQuestion"]), (platform, &json!(QUESTION)));
+                let (_, home, _, _) = say("no, System", Some(root)).await?;
+                assert_eq!(home, system);
+
+                // A new request after that is an ordinary turn again.
+                let (conversation, home, chat, shown) = say("What changed this week?", Some(root)).await?;
+                assert_eq!(home, system);
+                assert!(chat["telemetryQuestion"].is_null(), "{chat}");
+                assert!(shown.contains("Echo:"), "{shown}");
+                assert!(!refuses_work(conversation, system).await);
+
+                // The same name after another question is not a telemetry reply.
+                let (_, _, chat, shown) = say("Tell me a story", None).await?;
+                assert!(!shown.contains(LINE), "{chat} {shown}");
+                let (_, _, chat, shown) = say("Platform", Some("1700.27")).await?;
+                assert!(chat["telemetryQuestion"].is_null(), "{chat}");
+                assert!(shown.contains("Echo:"), "{shown}");
                 Ok(())
             }).await
         })

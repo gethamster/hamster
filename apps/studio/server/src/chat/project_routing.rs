@@ -888,6 +888,12 @@ pub(crate) async fn resolve_for_message(
 /// "control, not Atlas" and "no, control" count too: each other part must be "no" or "not NAME".
 /// This is how a person corrects a wrong pick without a prompt.
 pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    // "Platform please" is the name too.
+    let polite = text.trim().trim_end_matches(['.', '!']).to_lowercase();
+    let text = polite
+        .strip_suffix("please")
+        .filter(|rest| rest.ends_with([' ', ',']))
+        .map_or(text, |rest| rest.trim_end_matches([' ', ',']));
     if let Some(idx) = bare_project_name(text, candidates) {
         return Some(idx);
     }

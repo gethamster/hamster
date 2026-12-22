@@ -1513,6 +1513,14 @@ async fn guard_fallback_home_write(
         return Ok(());
     };
     use crate::integrations::conversations::host_context;
+    if host_context::fallback_home_write_capability(capability)
+        && host_context::repeats_question(&state.pool, context.organization_id, conversation)
+            .await?
+    {
+        return Err(AppError::Invalid(
+            "This turn only repeats the member's earlier question for the project they named. Answer it and start no work.".into(),
+        ));
+    }
     if !host_context::fallback_home_guards_write(true, capability, args) {
         return Ok(());
     }
