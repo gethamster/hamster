@@ -9,7 +9,6 @@ pub(crate) enum ModelProvider {
     Tuara,
     OpenAi,
     Anthropic,
-    Bedrock,
     ChatGpt,
     Vertex,
     OpenAiCompatible,
@@ -21,7 +20,6 @@ impl ModelProvider {
             Self::Tuara => "tuara",
             Self::OpenAi => "openai",
             Self::Anthropic => "anthropic",
-            Self::Bedrock => "bedrock",
             Self::ChatGpt => "chatgpt",
             Self::Vertex => "vertex",
             Self::OpenAiCompatible => "openai-compatible",
@@ -76,7 +74,7 @@ impl Selection {
             ModelProvider::OpenRouter => Wire::OpenRouter,
             ModelProvider::Tuara => Wire::Tuara,
             ModelProvider::OpenAi => Wire::OpenAiResponses,
-            ModelProvider::Anthropic | ModelProvider::Bedrock => Wire::Anthropic,
+            ModelProvider::Anthropic => Wire::Anthropic,
             ModelProvider::ChatGpt => Wire::Codex,
             // The connection names its wire API; older connections default to Chat Completions.
             ModelProvider::OpenAiCompatible => match self.transport.as_deref() {

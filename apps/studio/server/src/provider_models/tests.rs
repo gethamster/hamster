@@ -77,10 +77,6 @@ fn wire_provider_names_every_saved_provider() {
         "anthropic.messages"
     );
     assert_eq!(
-        selection(ModelProvider::Bedrock, None).wire_provider(),
-        "anthropic.messages"
-    );
-    assert_eq!(
         selection(ModelProvider::ChatGpt, None).wire_provider(),
         "codex.responses"
     );
