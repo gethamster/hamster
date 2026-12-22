@@ -26,7 +26,7 @@ export function SignalErrors({ items, selected, onOpen }: {
   selected: string;
   onOpen: (item: SignalError) => void;
 }) {
-  return <Table surface="plain" className="signal-table" aria-label="Errors">
+  return <Table surface="plain" className="signal-table" aria-label="Platform errors">
     <TableHeader><TableRow><TableHead>Error</TableHead><TableHead>Count</TableHead><TableHead>Last seen</TableHead></TableRow></TableHeader>
     <TableBody>{items.map(item => <TableRow key={item.event_id} data-state={item.event_id === selected ? 'selected' : undefined} onClick={() => onOpen(item)}>
       <TableCell><SignalRowTitle title={item.message} detail={[item.component, item.environment].filter(Boolean).join(' · ')}
