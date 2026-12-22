@@ -95,27 +95,22 @@ async fn require_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
 }
 
 /// `create source/project`: an organization admin creates a project, and this connection
-/// covers it at once (`agent_access::cover_created`). A project that already has the name is
+/// covers it at once (`agent_access::cover_created`). An active project that already has the name is
 /// returned as it is: this connection covers it only if the person adds it in Studio, because
 /// an agent never widens its own connection to a project that already holds work.
 async fn create_project(state: &AppState, grant: &Grant, name: &str) -> AppResult<Value> {
-    let name = name.trim();
-    if name.is_empty() || name.len() > 200 {
-        return Err(AppError::Invalid(
-            "Enter a project name of at most 200 characters.".into(),
-        ));
-    }
+    let name = crate::authz::resource_name(name)?;
     require_admin(state, grant).await?;
-    let existing: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id,slug FROM projects WHERE org_id=$1 AND name=$2 ORDER BY id LIMIT 1",
+    let existing: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT id,slug,name FROM projects WHERE org_id=$1 AND lower(btrim(name))=lower($2) AND archived_at IS NULL ORDER BY id LIMIT 1",
     )
     .bind(grant.org_id)
     .bind(name)
     .fetch_optional(&state.pool)
     .await?;
-    if let Some((id, slug)) = existing {
+    if let Some((id, slug, name)) = existing {
         let covered = crate::agent_access::covers(&state.pool, grant.id, id).await?;
-        return Ok(project_receipt(state, id, &slug, name, false, covered));
+        return Ok(project_receipt(state, id, &slug, &name, false, covered));
     }
     let mut tx = state.pool.begin().await?;
     let created = create_project_in_tx(

@@ -7453,6 +7453,101 @@ async fn postgres_organization_settings_bind_the_connections_organization() -> a
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_project_rename_keeps_its_slug_and_refuses_taken_names() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_rename", |pool| async move {
+        use crate::settings::tests::{browser_send, smoke_browser_session};
+        use events::tests::{member, state_for};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("rename-fixture".into());
+        let owner = member(&state, "Rename owner").await?;
+        let reader = viewer(&state, &owner, "Rename viewer").await?;
+        let (app, project) = (crate::router(state.clone()), owner.project_id);
+        let admin = format!("/api/v1/admin/organizations/{}/projects", owner.org_id);
+        let route = format!("{admin}/{project}");
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let reader_cookie = smoke_browser_session(&state, reader.actor_id).await?;
+        let send = |method: &'static str, path: String, cookie: String, body: Value| {
+            let (app, state) = (app.clone(), state.clone());
+            async move { browser_send(&app, &state, method, &path, &cookie, body).await }
+        };
+        let stored = || { let pool = pool.clone(); async move {
+            anyhow::Ok(sqlx::query_as::<_, (String, String, i64)>("SELECT p.name,p.slug,r.version FROM projects p JOIN resources r ON r.id=p.id WHERE p.id=$1").bind(project).fetch_one(&pool).await?)
+        } };
+        let before = stored().await?;
+        for name in ["Taken", "Old"] {
+            let (status, made) = send("POST", admin.clone(), cookie.clone(), json!({"name": name})).await?;
+            assert_eq!(status.as_u16(), 200, "{made}");
+        }
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE org_id=$1 AND name='Old'").bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("UPDATE projects SET slug='plain-slug' WHERE org_id=$1 AND name='Taken'").bind(owner.org_id).execute(&pool).await?;
+
+        // Creating and renaming refuse the same names.
+        for name in [" tAKEN ", "Plain-Slug"] {
+            let (status, refused) = send("POST", admin.clone(), cookie.clone(), json!({"name": name})).await?;
+            assert_eq!(status.as_u16(), 400, "{name}: {refused}");
+        }
+        let version = before.2;
+        for (who, name, sent, code) in [
+            (&reader_cookie, "Renamed".to_owned(), version, 403),
+            (&cookie, "  ".into(), version, 400),
+            (&cookie, "a".repeat(201), version, 400),
+            (&cookie, " tAKEN ".into(), version, 400),
+            (&cookie, "Plain-Slug".into(), version, 400),
+            (&cookie, "Renamed".into(), version + 1, 409),
+        ] {
+            let (status, refused) = send("PUT", route.clone(), who.clone(), json!({"name": name, "expectedVersion": sent})).await?;
+            assert_eq!(status.as_u16(), code, "{name:?} {sent}: {refused}");
+        }
+        assert_eq!(stored().await?, before);
+
+        // An archived project's name is free, and a project may change its own name's case.
+        for (offset, name) in [(0, " Old "), (1, "OLD")] {
+            let (status, renamed) = send("PUT", route.clone(), cookie.clone(), json!({"name": name, "expectedVersion": version + offset})).await?;
+            assert_eq!(status.as_u16(), 200, "{renamed}");
+            assert_eq!(stored().await?, (name.trim().to_owned(), before.1.clone(), version + offset + 1));
+        }
+
+        // An agent makes the same change from the Projects page's read.
+        const RENAME: &str = "settings/organization/projects/rename";
+        let agent = WebSearchAgent::new(&state, &owner);
+        // A connection that covers every project makes it; one that misses a project leaves it to the person.
+        let missing = agent.call("update", RENAME, Some(&json!({"resource": project, "name": "Agent name", "expectedVersion": version + 2}).to_string())).await?;
+        assert!(missing.get("error").is_some(), "{missing}");
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE org_id=$1 AND name='Taken'").bind(owner.org_id).execute(&pool).await?;
+        let page = agent.call("read", "settings/organization/projects", None).await?;
+        let shown = page["value"]["projects"].as_array().into_iter().flatten().find(|item| item["id"] == json!(project)).cloned().unwrap_or_default();
+        assert_eq!(shown["name"], "OLD", "{page}");
+        let form = |id: uuid::Uuid, name: &str, version: &Value| json!({"resource": id, "name": name, "expectedVersion": version}).to_string();
+        for (id, name, version, code) in [
+            (project, " ", &shown["version"], "invalid_input"),
+            (project, "Agent name", &json!(version), "conflict"),
+            (uuid::Uuid::new_v4(), "Agent name", &shown["version"], "conflict"),
+        ] {
+            let refused = agent.call("update", RENAME, Some(&form(id, name, version))).await?;
+            assert_eq!(refused["error"]["code"], code, "{name:?}: {refused}");
+        }
+        let sent = form(project, "Agent name", &shown["version"]);
+        let refused = WebSearchAgent::new(&state, &reader).call("update", RENAME, Some(&sent)).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!(stored().await?.0, "OLD");
+        let renamed = agent.call("update", RENAME, Some(&sent)).await?;
+        assert_eq!(renamed["changed"], true, "{renamed}");
+        assert!(renamed["answer"]["projects"].to_string().contains("Agent name"), "{renamed}");
+        assert_eq!(renamed["receipt"], json!({"previousName": "OLD", "name": "Agent name"}), "{renamed}");
+        assert!(renamed["url"].as_str().is_some_and(|url| url.contains(&format!("/#settings/projects/{project}/"))), "{renamed}");
+        let recorded: Value = sqlx::query_scalar("SELECT data FROM audit_events WHERE resource_id=$1 AND action='organization.rename' ORDER BY (data->>'version')::bigint DESC LIMIT 1").bind(project).fetch_one(&pool).await?;
+        assert_eq!((&recorded["previousName"], &recorded["name"]), (&json!("OLD"), &json!("Agent name")));
+        assert_eq!(stored().await?, ("Agent name".to_owned(), before.1, version + 3));
+
+        // Creating by a name in other letters returns the project that has it, as it is named.
+        let existing = agent.call("create", "source/project", Some("AGENT NAME")).await?;
+        assert_eq!((&existing["created"], &existing["name"], &existing["id"]), (&json!(false), &json!("Agent name"), &json!(project)), "{existing}");
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_organization_admin_settings_show_their_part_of_the_overview() -> anyhow::Result<()>
 {
     studio_db::test_util::isolated("mcp_organization_admin", |pool| async move {
@@ -7512,7 +7607,8 @@ async fn postgres_organization_admin_settings_show_their_part_of_the_overview() 
             }
             assert_eq!(entry["url"], format!("{}/#settings/{page}?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
             let changes = match page {
-                "activity" | "projects" => Value::Null,
+                "activity" => Value::Null,
+                "projects" => json!(["projects/rename"]),
                 "groups" => json!(["groups/add", "groups/add-member", "groups/remove-member"]),
                 _ => json!([format!("{page}/add")]),
             };

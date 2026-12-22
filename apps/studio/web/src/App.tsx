@@ -1059,10 +1059,13 @@ function SeededThreadDetail({ node, summary, nodes, onOpenThread }: {
   nodes: { id: string; title: string; parentId: string | null }[];
   onOpenThread: (id: string) => void;
 }) {
+  const { session } = useAuth();
+  // The session's name is current after a rename; the list summary may still hold the old one.
+  const project = session.projects.find(item => item.id === summary.projectId)?.name || summary.project;
   const status = summary.teamWork?.attention?.status;
   const statusLabel = status?.label || summary.stage || summary.state;
   const statusTone = SEEDED_TONES[status?.key ?? ""];
-  const meta = [summary.project, summary.creator].filter(Boolean).join(" · ");
+  const meta = [project, summary.creator].filter(Boolean).join(" · ");
   return (
     <article className="thread-detail flow-detail flex h-full min-h-0 flex-1 flex-col">
       <PageContent width="full" className="conversation-header shrink-0">
