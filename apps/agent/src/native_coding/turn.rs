@@ -22,6 +22,11 @@ const CALLS_PER_TURN: u32 = 250;
 const CUT_OFF_LIMIT: u32 = 3;
 /// Failed calls in a row that a later call may fix before the turn stops.
 const TRANSIENT_LIMIT: u32 = 6;
+/// Interrupted calls in a row that are sent again before the turn stops: each may be paid
+/// for twice.
+const INTERRUPTED_LIMIT: u32 = 2;
+/// Interrupted calls one turn sends again in all, answers between them or not.
+const INTERRUPTED_PER_TURN: u32 = 10;
 /// Text replies in a row cut off at the output limit before the turn stops.
 const CONTINUE_LIMIT: u32 = 5;
 const BUDGET_WAIT_FIRST: Duration = Duration::from_secs(15);
@@ -237,6 +242,22 @@ fn unusable(result: &GenerateResult) -> bool {
     invalid || !usable
 }
 
+/// Ends a turn whose calls kept failing.
+fn no_answer(why: &str) -> Next {
+    tracing::warn!(%why, "the hosted model kept failing");
+    // The last failure, in one line: an operator cannot read the sandbox's log.
+    let last: String = why
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    Next::End(Outcome::Failed(format!(
+        "The hosted model did not answer the built-in coding session. Try again in a few minutes. Last failure: {last}"
+    )))
+}
+
 /// Where a turn stands between model calls.
 struct Turn {
     transcript: Transcript,
@@ -246,6 +267,10 @@ struct Turn {
     /// Text replies in a row that stopped at the output limit.
     continues: u32,
     transient: u32,
+    /// Interrupted calls in a row.
+    interrupted: u32,
+    /// Interrupted calls in the whole turn: never reset.
+    interrupted_total: u32,
     budget: Backoff,
     /// Time waited for the budget since the last answer.
     budget_waited: Duration,
@@ -262,6 +287,8 @@ impl Turn {
             cut_offs: 0,
             continues: 0,
             transient: 0,
+            interrupted: 0,
+            interrupted_total: 0,
             budget: Backoff::new(BUDGET_WAIT_FIRST, BUDGET_WAIT_MAX),
             budget_waited: Duration::ZERO,
             retry: Backoff::new(TRANSIENT_WAIT_FIRST, TRANSIENT_WAIT_MAX),
@@ -291,6 +318,7 @@ impl Turn {
         self.budget_waited = Duration::ZERO;
         self.retry.reset();
         self.transient = 0;
+        self.interrupted = 0;
     }
 }
 
@@ -403,6 +431,16 @@ impl<H: Hosted> Session<'_, H> {
         match failure {
             Failure::Budget => self.wait_for_budget(turn).await,
             Failure::Transient(why) => self.retry(turn, &why).await,
+            Failure::Interrupted(why) => {
+                turn.interrupted += 1;
+                turn.interrupted_total += 1;
+                if turn.interrupted > INTERRUPTED_LIMIT
+                    || turn.interrupted_total > INTERRUPTED_PER_TURN
+                {
+                    return no_answer(&why);
+                }
+                self.retry(turn, &why).await
+            }
             // Trimmed harder once; a request that still does not fit ends the turn.
             Failure::TooLarge if turn.target > TARGET_BYTES / 4 => {
                 turn.target /= 4;
@@ -429,18 +467,7 @@ impl<H: Hosted> Session<'_, H> {
     async fn retry(&self, turn: &mut Turn, why: &str) -> Next {
         turn.transient += 1;
         if turn.transient > TRANSIENT_LIMIT {
-            tracing::warn!(%why, "the hosted model kept failing");
-            // The last failure, in one line: an operator cannot read the sandbox's log.
-            let last: String = why
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(300)
-                .collect();
-            return Next::End(Outcome::Failed(format!(
-                "The hosted model did not answer the built-in coding session. Try again in a few minutes. Last failure: {last}"
-            )));
+            return no_answer(why);
         }
         tracing::warn!(%why, "a coding model call failed; sending it again");
         self.paused(

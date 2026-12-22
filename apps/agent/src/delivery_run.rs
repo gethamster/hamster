@@ -1775,7 +1775,7 @@ async fn unusable<E: Effects>(
         )),
         None if native => Step::Done(failed(
             format!("{stopped} stopped again without finishing: {why}"),
-            "Record this with team_progress, tell the member with team_question why it stopped and that they can connect a coding subscription in Studio Settings, and end the turn. Do not take over the session's work.",
+            "Record this with team_progress, tell the member with team_question why it stopped, as the reason above says it, and that they can connect a coding subscription in Settings → Personal → Inference. Offer another try only when that reason says to try again, start the work again or start a new round. Then end the turn. Do not take over the session's work.",
         )),
         None => Step::Done(failed(
             format!("{stopped} stopped again without finishing: {why}"),

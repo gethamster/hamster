@@ -549,9 +549,13 @@ fn validate_receipt(receipt: &Receipt, call: &str, input: usize) -> ModelResult<
         || receipt.output_tokens == 0
         || receipt.output_tokens > 64_000
     {
-        return Err(budgets::error("Invalid hosted model reservation."));
+        return Err(invalid_receipt());
     }
     Ok(())
+}
+fn invalid_receipt() -> ModelError {
+    tracing::warn!("Studio's hosted model reservation is not valid");
+    budgets::error(budgets::RESERVATION_FAILED)
 }
 fn broker_unavailable() -> ModelError {
     budgets::error("Model broker is unavailable.")
@@ -999,14 +1003,19 @@ pub(crate) async fn coding_stream(
     request: &ModelRequest,
     bytes: &[u8],
 ) -> Result<ModelStream, CodingFailure> {
-    // Checked before a permit is reserved, as `stream` does.
+    // Checked before a permit is reserved, as `stream` does. One entry per hosted provider
+    // the session's `Relay` builds; `stream`'s other routes never reach it.
     if !matches!(
         model.provider(),
-        "google.vertex.chat" | "anthropic.messages"
+        "google.vertex.chat" | "anthropic.messages" | "openrouter.chat"
     ) || !request.headers.is_empty()
     {
+        tracing::warn!(
+            provider = model.provider(),
+            "the coding session sends configured hosted model calls only"
+        );
         return Err(CodingFailure::Failed(budgets::error(
-            "The built-in coding session sends configured hosted model calls only.",
+            budgets::RESERVATION_FAILED,
         )));
     }
     let scope = client.broker_scope();
@@ -1020,9 +1029,11 @@ pub(crate) async fn coding_stream(
     )
     .await
     .map_err(|attempt| match attempt {
-        // A rate limit, like an outage, ran nothing: the session waits and sends again.
-        Attempt::Unavailable(_) | Attempt::RateLimited { .. } | Attempt::Brief { .. } => {
-            CodingFailure::Unavailable
+        // An outage and a rate limit ran nothing: the session waits and sends again. A rate
+        // limit keeps its reason, so the person reads who limited the call.
+        Attempt::Unavailable(_) | Attempt::Brief { .. } => CodingFailure::Unavailable,
+        Attempt::RateLimited { limiter, asked, .. } => {
+            CodingFailure::Failed(crate::model_rate_limit::exhausted(limiter, asked))
         }
         Attempt::Failed(error) => CodingFailure::Failed(error),
     })
@@ -1097,8 +1108,8 @@ async fn reserve_and_send_with(
                 .map_err(coding_reservation_error)?
         }
     };
-    let receipt: Receipt = serde_json::from_value(reserved)
-        .map_err(|_| Attempt::Failed(budgets::error("Invalid hosted model reservation.")))?;
+    let receipt: Receipt =
+        serde_json::from_value(reserved).map_err(|_| Attempt::Failed(invalid_receipt()))?;
     validate_receipt(&receipt, &call, bytes.len()).map_err(Attempt::Failed)?;
     observation.admitted(&call);
     // Sending consumes the request, and a broker 503 sends again with a fresh permit, so

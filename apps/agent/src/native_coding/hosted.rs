@@ -16,6 +16,9 @@ pub(crate) enum Failure {
     Budget,
     /// The call did not start or did not finish; a later call can succeed.
     Transient(String),
+    /// The call broke off after the model may have received it, so a resend may pay for it
+    /// twice.
+    Interrupted(String),
     /// The request does not fit in one call.
     TooLarge,
     /// The turn cannot continue; the sentence tells the person why and what to do.
@@ -56,8 +59,8 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         {
             Failure::Budget
         }
-        // The provider or the team's broker share still limits calls after the relay's own
-        // wait: a throttle, which the session waits out like any other.
+        // The provider or the team's broker share limits calls: a throttle, which the session
+        // waits out like any other.
         ModelError::AdmissionRefused {
             reason, message, ..
         } if matches!(
@@ -90,6 +93,20 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         ModelError::Aborted => Failure::Stopped,
         // Throttles, overloads and transport failures (408, 429, 5xx, network).
         other if other.is_retryable() => Failure::Transient(other.to_string()),
+        ModelError::CallFailed {
+            effect: adam_protocol::FailureEffect::Unknown,
+            ..
+        } => Failure::Interrupted("The model call was interrupted before it finished.".into()),
+        // Hamster stopped the call before it reached the model: not the model's refusal. The
+        // message says why, and whether to try again.
+        ModelError::CallFailed {
+            effect: adam_protocol::FailureEffect::None,
+            message,
+            ..
+        } => {
+            tracing::warn!(%message, "Hamster did not send the coding session's model call");
+            Failure::End(message)
+        }
         // The same request fails the same way again: a bad history, a missing thought
         // signature, a model setting the provider does not take.
         other => {
@@ -285,7 +302,13 @@ impl Hosted for Relay {
                     ),
                     CodingFailure::Failed(error) => classify(error),
                 })?;
-        adam::model::collect_stream(stream).await.map_err(classify)
+        adam::model::collect_stream(stream)
+            .await
+            .map_err(|error| match error {
+                // Inside a stream, `Other` is only the provider's own error event.
+                ModelError::Other(message) => Failure::Interrupted(message),
+                error => classify(error),
+            })
     }
 }
 
