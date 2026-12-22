@@ -3030,6 +3030,12 @@ fn todays_broker_usage_charges_stay_on_their_provider() {
             "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":3}}\n\n",
             (2, 3),
         ),
+        // Google counts the prompt tokens of its own tool use apart; they are charged input.
+        (
+            "google.vertex.chat",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"toolUsePromptTokenCount\":4,\"candidatesTokenCount\":3}}\n\n",
+            (6, 3),
+        ),
     ];
     for (provider, stream, receipt) in cases {
         let mut usage = super::stream::Usage::default();

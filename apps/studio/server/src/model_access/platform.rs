@@ -63,7 +63,14 @@ impl Config {
         if self.router { "openrouter" } else { "bedrock" }
     }
     pub fn provider(&self) -> &'static str {
-        if self.router { ROUTER } else { PROVIDER }
+        self.wire().as_str()
+    }
+    pub(super) fn wire(&self) -> Wire {
+        if self.router {
+            Wire::OpenRouter
+        } else {
+            Wire::Anthropic
+        }
     }
     pub fn value(&self) -> Value {
         if self.router {
@@ -170,7 +177,7 @@ async fn policy(
     connections::ensure_platform(
         &mut tx,
         &cfg.admission.tenant,
-        cfg.provider(),
+        cfg.wire(),
         Some(cfg.value()),
         context.organization_id,
     )
