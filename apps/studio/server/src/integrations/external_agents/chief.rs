@@ -1042,20 +1042,25 @@ pub(crate) async fn observed_threads(
     Ok(started)
 }
 
-/// The project a completed turn's telemetry setup guide offered Set it up for, if any. Only
-/// the project id leaves the tool output; the Slack reply checks access itself.
+/// The project a completed turn's telemetry setup guide offered Set it up for, if any, and the
+/// full guide when the answer was short, for a Slack reply that cannot show the button. The
+/// Slack reply checks access itself.
 fn telemetry_setup(turn: &[Value]) -> Option<Value> {
     turn.iter()
         .filter(|event| event["type"] == "action.result")
         .map(|event| &event["data"]["result"])
         .filter(|result| result["isError"] != true)
-        .filter_map(|result| {
-            let output = &result["output"];
-            (output["topic"] == "telemetry").then(|| output["setUp"]["projectId"].as_str())?
+        .map(|result| &result["output"])
+        .filter(|output| output["topic"] == "telemetry")
+        .filter_map(|output| {
+            let project = Uuid::parse_str(output["setUp"]["projectId"].as_str()?).ok()?;
+            let mut setup = json!({ "projectId": project });
+            if let Some(guide) = crate::telemetry::full_answer_if_short(output) {
+                setup["guide"] = json!(guide);
+            }
+            Some(setup)
         })
-        .filter_map(|id| Uuid::parse_str(id).ok())
         .next_back()
-        .map(|project| json!({ "projectId": project }))
 }
 
 /// The latest inline card a completed turn's tool calls produced, mirroring the web app's

@@ -4614,28 +4614,15 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     tracing::warn!(%error, install = %install.id, "slack chief reply card not posted");
                 }
             }
-            // Set it up under a telemetry answer, built from what Studio reads now.
-            if buttons(&install)
-                && let Some((fallback_text, blocks)) =
-                    super::slack::views::telemetry_setup::reply_card(
-                        state,
-                        &install,
-                        &grant,
-                        &ask.conversation,
-                        &result,
-                    )
-                    .await
-                && let Err(error) = super::slack::api::post_in_thread(
-                    &install.token,
-                    &ask.conversation,
-                    &reply_thread,
-                    &fallback_text,
-                    blocks,
-                )
-                .await
-            {
-                tracing::warn!(%error, install = %install.id, "slack telemetry setup card not posted");
-            }
+            super::slack::views::telemetry_setup::post_card(
+                state,
+                &install,
+                &grant,
+                &ask.conversation,
+                &reply_thread,
+                &result,
+            )
+            .await;
         }
         Some("failed") => {
             remember_deliveries(state, &install, &ask, link, &result).await?;

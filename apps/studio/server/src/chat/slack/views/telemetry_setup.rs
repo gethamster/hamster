@@ -48,10 +48,7 @@ pub(crate) struct CardFacts {
     pub project_name: String,
     pub repository: Option<String>,
     pub admins: Vec<String>,
-    /// The asker may add an application.
-    pub asker_is_admin: bool,
-    /// Only the asker reads this conversation.
-    pub direct: bool,
+    pub asker: Asker,
     /// The asker can use another project, so the card says how to correct this one.
     pub other_projects: bool,
 }
@@ -63,13 +60,15 @@ pub(crate) struct Asker {
     pub direct: bool,
     /// The asker may add an application.
     pub is_admin: bool,
+    /// This installation can keep the new application's token, which the dialog needs.
+    pub keeps_tokens: bool,
 }
 
 impl Asker {
     /// Whether the card has its setup button. The one rule for the button and the short answer
     /// above it (`setup_help::telemetry_help`), so nobody gets that answer without a button.
     pub(crate) fn sees_set_up(self) -> bool {
-        !self.direct || self.is_admin
+        self.keeps_tokens && (!self.direct || self.is_admin)
     }
 }
 
@@ -110,6 +109,7 @@ pub(crate) async fn asker(
     Ok(Some(Asker {
         direct,
         is_admin: is_project_admin(state, context.actor_id, context.organization_id, project).await,
+        keeps_tokens: crate::variables::sealed::available(),
     }))
 }
 
@@ -134,11 +134,7 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         vec![json!({"type":"section","text":{"type":"mrkdwn","text":cut(&offer, 2900)}})];
     let context =
         |text: &str| json!({"type":"context","elements":[{"type":"plain_text","text":text}]});
-    let asker = Asker {
-        direct: facts.direct,
-        is_admin: facts.asker_is_admin,
-    };
-    if !asker.sees_set_up() {
+    if !facts.asker.sees_set_up() {
         blocks.push(context(&only_admins));
         return (format!("{offer} {only_admins}"), blocks);
     }
@@ -151,7 +147,7 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
         json!({"type":"actions","block_id":"telemetry_setup","elements":[
         set_up, button("Not now", NOT_NOW, &value)]}),
     );
-    if !(facts.direct && facts.asker_is_admin) {
+    if !(facts.asker.direct && facts.asker.is_admin) {
         blocks.push(context(&only_admins));
     }
     if facts.other_projects {
@@ -161,41 +157,100 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
 }
 
 /// The card for a completed Chief answer whose telemetry guide offered Set it up, built from
-/// what Studio reads now. `None` when the project no longer takes an application.
-pub(crate) async fn reply_card(
+/// what Studio reads now, and whether it has the setup button. An error says why there is none.
+async fn reply_card(
     state: &AppState,
     install: &Install,
     grant: &Grant,
     conversation: &str,
-    result: &Value,
-) -> Option<(String, Vec<Value>)> {
-    let project = id(&result["telemetrySetup"]["projectId"])?;
+    setup: &Value,
+) -> AppResult<(String, Vec<Value>, bool)> {
+    let no_card = |why: &str| AppError::Unavailable(why.into());
+    if install.app_version < crate::chat::slack::MANIFEST_VERSION_ACTIONS {
+        return Err(no_card("the installed Slack app has no buttons"));
+    }
+    let project = id(&setup["projectId"]).ok_or_else(|| no_card("the guide named no project"))?;
     if project != grant.project_id {
-        return None;
+        return Err(no_card("the conversation moved to another project"));
     }
     let org = grant.org_id;
-    let name = project_name(state, org, project).await.ok()??;
-    let asker_is_admin = is_project_admin(state, grant.actor_id, org, project).await;
-    let repository = telemetry::connected_repositories(&state.pool, org, project)
-        .await
-        .ok()?
-        .into_iter()
-        .next()
-        .map(|repo| repo.label);
-    let other_projects = readable_rows(state, grant.actor_id, org, None)
-        .await
-        .ok()?
-        .len()
-        > 1;
-    Some(card(&CardFacts {
-        project,
-        project_name: name,
-        repository,
-        admins: telemetry::admin_names(&state.pool, org, project).await,
-        asker_is_admin,
+    let asker = Asker {
         direct: install.provider.private_conversation(conversation),
-        other_projects,
-    }))
+        is_admin: is_project_admin(state, grant.actor_id, org, project).await,
+        keeps_tokens: crate::variables::sealed::available(),
+    };
+    if !asker.keeps_tokens {
+        return Err(no_card("this installation cannot keep a new token"));
+    }
+    let (text, blocks) = card(&CardFacts {
+        project,
+        project_name: project_name(state, org, project)
+            .await?
+            .ok_or(AppError::NotFound)?,
+        repository: telemetry::connected_repositories(&state.pool, org, project)
+            .await?
+            .into_iter()
+            .next()
+            .map(|repo| repo.label),
+        admins: telemetry::admin_names(&state.pool, org, project).await,
+        asker,
+        other_projects: readable_rows(state, grant.actor_id, org, None).await?.len() > 1,
+    });
+    Ok((text, blocks, asker.sees_set_up()))
+}
+
+/// Posts the card under a completed Chief answer whose telemetry guide offered Set it up.
+pub(crate) async fn post_card(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    thread: &str,
+    result: &Value,
+) {
+    let setup = &result["telemetrySetup"];
+    if setup.is_null() {
+        return;
+    }
+    let card = reply_card(state, install, grant, conversation, setup).await;
+    send_card(install, conversation, thread, card, setup["guide"].as_str()).await;
+}
+
+/// Posts `card`. `guide` is the full guide when the answer above was short: that answer points
+/// at the button, so without a button in the thread the full guide follows instead.
+async fn send_card(
+    install: &Install,
+    conversation: &str,
+    thread: &str,
+    card: AppResult<(String, Vec<Value>, bool)>,
+    guide: Option<&str>,
+) {
+    let button = match card {
+        Ok((text, blocks, button)) => {
+            match api::post_in_thread(&install.token, conversation, thread, &text, blocks).await {
+                Ok(()) => button,
+                Err(error) => {
+                    tracing::warn!(%error, install = %install.id, "slack telemetry setup card not posted");
+                    false
+                }
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, install = %install.id, "slack telemetry setup card not built");
+            false
+        }
+    };
+    if button {
+        return;
+    }
+    let Some(guide) = guide else { return };
+    let blocks =
+        crate::chat::slack::ask_reply_blocks(guide, &[], None, None, None).unwrap_or_default();
+    if let Err(error) =
+        api::post_in_thread(&install.token, conversation, thread, guide, blocks).await
+    {
+        tracing::warn!(%error, install = %install.id, "slack telemetry guide not posted in place of the card");
+    }
 }
 
 async fn project_name(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Option<String>> {

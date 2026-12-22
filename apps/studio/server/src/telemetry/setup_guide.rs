@@ -404,6 +404,27 @@ pub(crate) fn answer_above_card(guide: &Value, direct: bool) -> String {
     )
 }
 
+/// The full answer of a guide whose own answer is short, from the same summary and steps: what
+/// Slack gets when the card with the button does not reach it. `None` when it is not short.
+pub(crate) fn full_answer_if_short(guide: &Value) -> Option<String> {
+    let steps: Vec<String> = serde_json::from_value(guide["steps"].clone()).ok()?;
+    let full = numbered(guide["summary"].as_str()?, &steps);
+    (guide["answer"].as_str()? != full).then_some(full)
+}
+
+/// The summary, three numbered steps, then the thread offer when there is one.
+fn numbered(summary: &str, steps: &[String]) -> String {
+    let mut answer = summary.to_owned();
+    for (index, step) in steps.iter().enumerate() {
+        answer.push_str(&match index {
+            0 | 1 => format!("\n{}. {step}", index + 1),
+            2 => format!("\n\n3. {step}"),
+            _ => format!("\n\n{step}"),
+        });
+    }
+    answer
+}
+
 /// The receipt carries setup values only in the states where they apply: `envLines`
 /// and endpoints in the application states, `threadBrief` only with `offerThread`.
 pub(crate) fn receipt(facts: &GuideFacts) -> Value {
@@ -563,20 +584,18 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         telemetry,
         &signals,
     );
-    let mut steps = vec![first_step.clone(), env_step.clone(), incident_step.clone()];
-    let mut answer = format!("{summary}\n1. {first_step}\n2. {env_step}\n\n3. {incident_step}");
+    let mut steps = vec![first_step.clone(), env_step, incident_step];
     if facts.offer_thread {
         let repo = facts.repository.as_deref().unwrap_or("this repository");
         let offer = format!(
             "Want me to open a thread that adds OpenTelemetry to `{repo}`? It reads the endpoint and token from environment variables."
         );
-        answer.push_str(&format!("\n\n{offer}"));
         steps.push(offer);
     }
     Copy {
+        answer: numbered(&summary, &steps),
         summary,
         steps,
-        answer,
         permission_note,
         next_action: first_step,
     }
@@ -999,8 +1018,19 @@ mod postgres_tests {
             "links differ for state {}",
             chief["state"]
         );
-        for (direct, is_admin) in [(true, true), (true, false), (false, true), (false, false)] {
-            let asker = Asker { direct, is_admin };
+        for (direct, is_admin, keeps_tokens) in [
+            (true, true, true),
+            (true, false, true),
+            (false, true, true),
+            (false, false, true),
+            (true, true, false),
+            (false, true, false),
+        ] {
+            let asker = Asker {
+                direct,
+                is_admin,
+                keeps_tokens,
+            };
             let mut slack = crate::intelligence::workspace::setup_help::telemetry_help(
                 state,
                 actor,
@@ -1012,9 +1042,14 @@ mod postgres_tests {
             )
             .await?;
             // `setUp` decides whether there is a card at all, `sees_set_up` whether it has the
-            // button. The answer is short only with both.
-            let short = slack["setUp"].is_object() && asker.sees_set_up();
+            // button. The answer is short only with both, and only before the first application.
+            let short = chief["state"] == "no_application" && keeps_tokens && (!direct || is_admin);
             assert_eq!(slack["answer"] != chief["answer"], short);
+            assert_eq!(
+                full_answer_if_short(&slack),
+                short.then(|| chief["answer"].as_str().unwrap_or_default().to_owned()),
+                "the full guide is there when no button reaches Slack"
+            );
             if short {
                 let answer = slack["answer"].as_str().unwrap_or_default();
                 assert!(
@@ -1042,6 +1077,7 @@ mod postgres_tests {
             Some(Asker {
                 direct: true,
                 is_admin: true,
+                keeps_tokens: true,
             }),
         )
         .await?;

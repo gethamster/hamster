@@ -190,8 +190,10 @@ pub(crate) async fn telemetry_help(
     guide["availableTopics"] = json!(AVAILABLE_TOPICS);
     offer_set_up(&mut guide, project, guess);
     // The card's button leads to the variables, so the answer above it has none. No button,
-    // no short answer: the full guide stays.
+    // no short answer: the full guide stays. It also stays for a project that already has an
+    // application, whose reader is finishing or checking a setup, not starting one.
     if guide["setUp"].is_object()
+        && guide["state"] == "no_application"
         && let Some(asker) = asker.filter(|asker| asker.sees_set_up())
     {
         guide["answer"] = json!(crate::telemetry::answer_above_card(&guide, asker.direct));

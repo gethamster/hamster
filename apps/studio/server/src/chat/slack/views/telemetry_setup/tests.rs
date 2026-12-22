@@ -8,8 +8,11 @@ fn facts(direct: bool, admin: bool) -> CardFacts {
         project_name: "Payments".into(),
         repository: Some("acme/card-check".into()),
         admins: vec!["Maya Lee".into(), "Sam Ortiz".into()],
-        asker_is_admin: admin,
-        direct,
+        asker: Asker {
+            direct,
+            is_admin: admin,
+            keeps_tokens: true,
+        },
         other_projects: true,
     }
 }
@@ -45,6 +48,96 @@ fn a_non_admin_alone_sees_the_admins_and_no_admin_action() {
         !Value::Array(blocks)
             .to_string()
             .contains("Only a project admin")
+    );
+}
+
+#[test]
+fn no_button_and_no_short_answer_where_the_token_cannot_be_kept() {
+    for (direct, is_admin) in [(true, true), (false, true), (false, false)] {
+        let mut facts = facts(direct, is_admin);
+        assert!(facts.asker.sees_set_up());
+        facts.asker.keeps_tokens = false;
+        assert!(!facts.asker.sees_set_up());
+        assert!(actions(&card(&facts).1).is_empty());
+    }
+}
+
+/// The short answer points at the button. When the card is not built, or Slack refuses it, or
+/// it lost its button, the full guide follows in the same thread; otherwise it never does.
+#[tokio::test]
+async fn the_full_guide_follows_when_the_button_does_not_reach_slack() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    const GUIDE: &str = "The-full-guide";
+    let _lock = api::SLACK_API_URL_LOCK.lock().await;
+    let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+    let fixture = Wire::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let routes = axum::Router::new()
+        .fallback(wire)
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    // SAFETY: serialized by SLACK_API_URL_LOCK.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    let install = Install {
+        id: Uuid::nil(),
+        provider: crate::chat::Provider::Slack,
+        app_user_id: "UBOT".into(),
+        token: "xoxb-test".into(),
+        app_version: crate::chat::slack::MANIFEST_VERSION,
+        managed: true,
+    };
+    let built = |button| {
+        let (text, blocks) = card(&facts(true, button));
+        Ok((text, blocks, button))
+    };
+    let not_built = || Err(AppError::Unavailable("a read failed".into()));
+    let mut seen = vec![];
+    for (card, refused, guide) in [
+        (built(true), false, Some(GUIDE)),
+        (built(true), true, Some(GUIDE)),
+        (not_built(), false, Some(GUIDE)),
+        (built(false), false, Some(GUIDE)),
+        // The answer above was already the full guide.
+        (built(true), true, None),
+        (not_built(), false, None),
+    ] {
+        fixture.card_refused.store(refused, SeqCst);
+        send_card(&install, "C1", "1.1", card, guide).await;
+        let posted = std::mem::take(&mut *fixture.posted.lock().unwrap());
+        assert!(posted.iter().all(|body| body.contains("1.1")), "{posted:?}");
+        seen.push(
+            posted
+                .iter()
+                .map(|body| {
+                    if body.contains(GUIDE) {
+                        "guide"
+                    } else {
+                        "card"
+                    }
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    // SAFETY: as above.
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+            None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+        }
+    }
+    server.abort();
+    assert_eq!(
+        seen,
+        [
+            vec!["card"],
+            vec!["guide"],
+            vec!["guide"],
+            vec!["card", "guide"],
+            vec![],
+            vec![],
+        ]
     );
 }
 
@@ -435,6 +528,8 @@ struct Wire {
     /// None: Signals cannot be read. Some(""): nothing received yet.
     last_received: std::sync::Arc<std::sync::Mutex<Option<String>>>,
     slack_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Slack takes every message but the setup card.
+    card_refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
     posted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
@@ -457,7 +552,9 @@ async fn wire(
             None => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
         };
     }
-    if wire.slack_down.load(std::sync::atomic::Ordering::SeqCst) {
+    let refused = wire.card_refused.load(std::sync::atomic::Ordering::SeqCst)
+        && body.contains("telemetry_setup");
+    if refused || wire.slack_down.load(std::sync::atomic::Ordering::SeqCst) {
         return (
             StatusCode::OK,
             Json(json!({"ok":false,"error":"internal_error"})),

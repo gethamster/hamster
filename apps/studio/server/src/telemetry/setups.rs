@@ -120,7 +120,7 @@ pub(crate) async fn by_id(state: &AppState, id: Uuid) -> AppResult<Option<Setup>
 pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
     if !sealed::available() {
         return Err(AppError::Unavailable(
-            "This installation cannot keep a new key safely yet.".into(),
+            "This installation cannot keep a new token safely yet.".into(),
         ));
     }
     let (keys, _) = sealed::ready()?;
@@ -162,7 +162,7 @@ pub(crate) async fn add(state: &AppState, new: NewSetup) -> AppResult<Setup> {
         )
         .await?;
         return Err(AppError::Conflict(
-            "Hamster could not keep the new key, so it removed that application.".into(),
+            "Hamster could not keep the new token, so it removed that application.".into(),
         ));
     };
     let id = Uuid::new_v4();
