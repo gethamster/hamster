@@ -118,6 +118,7 @@ pub(crate) struct ServerState {
     input_frames: Arc<AtomicUsize>,
     pub(crate) header_hold: Arc<std::sync::Mutex<Option<HeaderHold>>>,
     pub(crate) admin_calls: Arc<std::sync::Mutex<Vec<String>>>,
+    pub(crate) stop_pending: Arc<AtomicBool>,
     pub(crate) retain_sandbox_on_delete: Arc<AtomicBool>,
     pub(crate) sandbox_list_delay: Arc<std::sync::Mutex<Option<Duration>>>,
     initial_policy: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
@@ -331,6 +332,7 @@ pub(crate) async fn fixture() -> Fixture {
         lookups: Default::default(),
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
+        stop_pending: Default::default(),
         sandboxes: Default::default(),
         sandbox_pages: Default::default(),
         workspaces: Default::default(),
@@ -1018,17 +1020,25 @@ async fn upstream(
             "StopSandbox" => {
                 let request = v::StopSandboxRequest::decode(&body[5..]).expect("stop");
                 let mut all = state.sandboxes.lock().await;
+                let workspace = selected_workspace(request.workspace_scope);
+                let key = format!("{}/{workspace}", gateway.0);
+                let selected = if all.contains_key(&key) {
+                    &key
+                } else {
+                    &workspace
+                };
                 let sandbox = all
-                    .get_mut(&selected_workspace(request.workspace_scope))
+                    .get_mut(selected)
                     .expect("workspace")
                     .iter_mut()
                     .find(|s| s.metadata.as_ref().is_some_and(|m| m.name == request.name))
                     .expect("sandbox");
                 let status = sandbox.status.as_mut().expect("status");
-                if status.phase == v::SandboxPhase::Starting as i32 {
-                    return grpc(Vec::new(), 9);
-                }
-                status.phase = v::SandboxPhase::Stopped as i32;
+                status.phase = if state.stop_pending.load(Ordering::SeqCst) {
+                    v::SandboxPhase::Stopping
+                } else {
+                    v::SandboxPhase::Stopped
+                } as i32;
                 grpc(
                     v::SandboxResponse {
                         sandbox: Some(sandbox.clone()),
@@ -1053,11 +1063,11 @@ async fn upstream(
                 if let Some(page) = page {
                     return grpc(page.encode_to_vec(), 0);
                 }
-                let sandboxes = state
-                    .sandboxes
-                    .lock()
-                    .await
-                    .get(&selected_workspace(request.workspace_scope))
+                let workspace = selected_workspace(request.workspace_scope);
+                let all = state.sandboxes.lock().await;
+                let sandboxes = all
+                    .get(&format!("{}/{workspace}", gateway.0))
+                    .or_else(|| all.get(&workspace))
                     .cloned()
                     .unwrap_or_default();
                 grpc(

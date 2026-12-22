@@ -40,19 +40,20 @@ pub(crate) async fn suspend(
     // Serialize gate changes with provisioning. A refused first stop must not
     // strand an otherwise running workspace with admission closed. Never reopen
     // a gate already closed by an earlier stop or a completed suspension.
-    let was_suspended = app.store.compute_suspended(&tenant).map_err(store_error)?;
+    let mut keep_closed = app.store.compute_suspended(&tenant).map_err(store_error)?;
     app.store
         .set_compute_suspended(&tenant, true)
         .map_err(store_error)?;
     let mut pending = None;
     for runtime in app.config.runtimes() {
-        match stop_runtime(&app, runtime, &binding.workspace_id).await {
+        match stop_runtime(&app, runtime, &binding.workspace_id, &mut keep_closed).await {
             Ok(true) => {}
             Ok(false) => {
                 pending.get_or_insert(runtime);
             }
             Err(error) => {
-                if !was_suspended && error.0 == StatusCode::CONFLICT {
+                // A 409 can confirm refusal before a stop. A 5xx leaves the outcome uncertain.
+                if !keep_closed && error.0 == StatusCode::CONFLICT {
                     app.store
                         .set_compute_suspended(&tenant, false)
                         .map_err(store_error)?;
@@ -62,7 +63,7 @@ pub(crate) async fn suspend(
         }
     }
     if let Some(runtime) = pending {
-        if !was_suspended {
+        if !keep_closed {
             app.store
                 .set_compute_suspended(&tenant, false)
                 .map_err(store_error)?;
@@ -76,6 +77,7 @@ async fn stop_runtime(
     app: &App,
     runtime: crate::runtime::Runtime,
     workspace: &str,
+    keep_closed: &mut bool,
 ) -> Result<bool, ApiError> {
     let mut stopped = true;
     let selected = app.for_runtime(runtime)?;
@@ -105,7 +107,10 @@ async fn stop_runtime(
             // Only an owned, observed transition is pending. A gateway
             // precondition alone can mean a permanent refusal.
             match sandbox.status.as_ref().map(SandboxStatus::phase) {
-                Some(SandboxPhase::Stopped) => continue,
+                Some(SandboxPhase::Stopped) => {
+                    *keep_closed = true;
+                    continue;
+                }
                 Some(
                     SandboxPhase::Provisioning | SandboxPhase::Starting | SandboxPhase::Deleting,
                 ) => {
@@ -114,15 +119,18 @@ async fn stop_runtime(
                 }
                 _ => {}
             }
+            let stop = request(
+                &selected,
+                StopSandboxRequest {
+                    workspace_scope: scope(workspace),
+                    name: meta.name,
+                    request_id: String::new(),
+                },
+            )?;
+            // This write may take effect even if a later page or runtime refuses.
+            *keep_closed = true;
             let result = client
-                .stop_sandbox(request(
-                    &selected,
-                    StopSandboxRequest {
-                        workspace_scope: scope(workspace),
-                        name: meta.name,
-                        request_id: String::new(),
-                    },
-                )?)
+                .stop_sandbox(stop)
                 .await
                 .map_err(crate::provision::remote)?
                 .into_inner();
@@ -329,5 +337,109 @@ mod suspension_tests {
             post(&f, &token, "suspend", StatusCode::OK).await["stopped"],
             true
         );
+    }
+
+    #[tokio::test]
+    async fn a_sent_stop_keeps_admission_closed_until_resume() {
+        for pending in [false, true] {
+            let (f, token) = setup().await;
+            f.state.sandboxes.lock().await.insert(
+                "docker/tenant-a".into(),
+                vec![sandbox("tenant-a", SandboxPhase::Ready)],
+            );
+            f.state
+                .stop_pending
+                .store(pending, std::sync::atomic::Ordering::SeqCst);
+            let body = post(
+                &f,
+                &token,
+                "suspend",
+                if pending {
+                    StatusCode::CONFLICT
+                } else {
+                    StatusCode::OK
+                },
+            )
+            .await;
+            if pending {
+                assert_eq!(body["error"]["code"], "workspace_stop_pending");
+                assert_eq!(body["error"]["runtime"], "docker");
+            } else {
+                assert_eq!(body["stopped"], true);
+            }
+            assert_eq!(
+                f.state.admin_calls.lock().expect("calls").as_slice(),
+                ["ListSandboxes", "StopSandbox", "ListSandboxes"]
+            );
+            assert!(f.app.store.compute_suspended("tenant-a").expect("gate"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_partial_stop_survives_a_conflict_on_the_next_runtime() {
+        for (phase, owner, code) in [
+            (SandboxPhase::Ready, "tenant-a", "workspace_stop_pending"),
+            (SandboxPhase::Ready, "other", "sandbox_ownership_mismatch"),
+            (SandboxPhase::Stopped, "other", "sandbox_ownership_mismatch"),
+        ] {
+            let (f, token) = setup().await;
+            let mut sandboxes = f.state.sandboxes.lock().await;
+            sandboxes.insert("docker/tenant-a".into(), vec![sandbox("tenant-a", phase)]);
+            sandboxes.insert(
+                "standard/tenant-a".into(),
+                vec![sandbox(owner, SandboxPhase::Starting)],
+            );
+            drop(sandboxes);
+            let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+            assert_eq!(body["error"]["code"], code);
+            assert_eq!(body["error"]["runtime"], "standard");
+            assert!(f.app.store.compute_suspended("tenant-a").expect("gate"));
+            assert_eq!(
+                f.state.sandboxes.lock().await["docker/tenant-a"][0]
+                    .status
+                    .as_ref()
+                    .expect("status")
+                    .phase(),
+                SandboxPhase::Stopped
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_gateway_conflict_after_dispatch_cannot_reopen_admission() {
+        let (f, token) = setup().await;
+        f.state.sandboxes.lock().await.insert(
+            "docker/tenant-a".into(),
+            vec![sandbox("tenant-a", SandboxPhase::Ready)],
+        );
+        f.state
+            .provider_refusals
+            .lock()
+            .expect("refusals")
+            .insert("docker/StopSandbox".into(), 9);
+        let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+        assert_eq!(body["error"]["code"], "workspace_conflict");
+        assert!(f.app.store.compute_suspended("tenant-a").expect("gate"));
+    }
+
+    #[tokio::test]
+    async fn only_a_definite_refusal_before_a_stop_reopens_admission() {
+        for (grpc, status, closed) in [
+            (9, StatusCode::CONFLICT, false),
+            (14, StatusCode::BAD_GATEWAY, true),
+        ] {
+            let (f, token) = setup().await;
+            f.state
+                .provider_refusals
+                .lock()
+                .expect("refusals")
+                .insert("docker/ListSandboxes".into(), grpc);
+            let body = post(&f, &token, "suspend", status).await;
+            assert_eq!(body["error"]["runtime"], "docker");
+            assert_eq!(
+                f.app.store.compute_suspended("tenant-a").expect("gate"),
+                closed
+            );
+        }
     }
 }
