@@ -956,15 +956,44 @@ fn a_model_error_is_retried_only_when_a_later_call_can_succeed() {
         }),
         Failure::Transient(_)
     ));
-    // Hamster's own check stopped the call: the model is not blamed and no retry is offered.
-    let Failure::End(why) = classify(crate::budgets::error("not sent")) else {
-        panic!("a call Hamster stopped ends the turn");
-    };
-    assert!(why.starts_with("Hamster could not start"), "{why}");
+    // The model may have the call: sent again, but not as often as one that did nothing.
+    assert!(matches!(
+        classify(ModelError::call_failed(
+            "cut",
+            adam_protocol::FailureEffect::Unknown,
+            true,
+            None
+        )),
+        Failure::Interrupted(_)
+    ));
     assert!(
-        !why.contains("refused") && !why.contains("new round"),
-        "{why}"
+        matches!(classify(ModelError::other("bad")), Failure::End(why) if why.contains("refused"))
     );
+    // Hamster stopped the call: its own reason and advice reach the person.
+    let own = crate::budgets::RESERVATION_FAILED;
+    assert_eq!(
+        classify(crate::budgets::error(own)),
+        Failure::End(own.into())
+    );
+}
+
+/// An interrupted call may be paid for twice, so it is sent again at most twice in a row.
+#[tokio::test(start_paused = true)]
+async fn an_interrupted_call_is_sent_again_at_most_twice() {
+    let cut = || Err(Failure::Interrupted("cut".into()));
+    let place = Place::new();
+    let hosted = Scripted::new(vec![cut(), cut(), text("Done.")]);
+    assert_eq!(
+        place.run(&hosted, false, "Task.").await,
+        Outcome::Done("Done.".into())
+    );
+    let place = Place::new();
+    let hosted = Scripted::new(vec![cut(), cut(), cut(), text("Done.")]);
+    let Outcome::Failed(why) = place.run(&hosted, false, "Task.").await else {
+        panic!("the third interruption ends the turn");
+    };
+    assert!(why.contains("did not answer"), "{why}");
+    assert_eq!(hosted.sent(), 3);
 }
 
 #[tokio::test]
@@ -1166,7 +1195,8 @@ async fn bedrock_relay_reserves_coding_and_streams_anthropic_messages() {
 }
 
 /// Particle-1, the hosted default, uses the same permit and coding-budget path on the
-/// broker's OpenRouter route. The tool call and its arguments arrive in pieces.
+/// broker's OpenRouter route. The tool call and its arguments arrive in pieces. An error
+/// inside the stream and an unknown outcome are interruptions, not the model's refusal.
 #[tokio::test]
 #[ignore = "mutates isolated process environment; run this HTTP smoke alone"]
 async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
@@ -1195,7 +1225,7 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
         "/internal/agent/conversations/.*/operations",
     ))
     .respond_with(Admission)
-    .expect(1)
+    .expect(3)
     .mount(&studio)
     .await;
     let events = [
@@ -1205,6 +1235,23 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
     ]
     .map(|event| format!("data: {event}\n\n"))
     .concat();
+    let interrupted = [
+        ResponseTemplate::new(200).set_body_raw(
+            "data: {\"id\":\"g\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hal\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"g\",\"error\":{\"code\":502,\"message\":\"Provider overloaded\"},\"choices\":[]}\n\n",
+            "text/event-stream",
+        ),
+        ResponseTemplate::new(502).set_body_json(
+            json!({"error":{"type":crate::model_broker::OUTCOME_UNKNOWN,"message":"unknown"}}),
+        ),
+    ];
+    for answer in interrupted {
+        Mock::given(path("/openrouter/v1/chat/completions"))
+            .respond_with(answer)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&broker)
+            .await;
+    }
     Mock::given(path("/openrouter/v1/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
@@ -1220,6 +1267,16 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
         String::new(),
     )));
     let relay = Relay::new(config, client, "particle-ai/particle-1", "openrouter");
+    for reason in ["Provider overloaded", "interrupted"] {
+        let failure = relay
+            .generate(ModelRequest::new(vec![ModelMessage::user_text("Task.")]))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&failure, Failure::Interrupted(why) if why.contains(reason)),
+            "{failure:?}"
+        );
+    }
     let result = relay
         .generate(ModelRequest::new(vec![ModelMessage::user_text("Task.")]))
         .await
@@ -1238,7 +1295,7 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
     assert_eq!(result.usage.input_tokens, 7);
     assert_eq!(result.usage.output_tokens, 3);
     let sent = broker.received_requests().await.unwrap();
-    let sent: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    let sent: Value = serde_json::from_slice(&sent[2].body).unwrap();
     assert_eq!(sent["model"], "particle-ai/particle-1");
     assert_eq!(sent["max_completion_tokens"], 512);
     assert_eq!(sent["stream_options"], json!({"include_usage":true}));

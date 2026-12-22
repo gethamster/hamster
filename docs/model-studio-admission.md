@@ -169,16 +169,21 @@ window.
 
 A delivery sandbox's built-in coding session (coding harness `native`) runs inside the
 agent on the hosted model. Studio sends `hostedCoding: true` in a thread's desired
-environment only when the off-switch is not set and model calls use the hosted transport
-with a Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`); otherwise it is `false`, and
-the agent does not start the built-in coding session.
+environment only when the off-switch is not set and the installation is one of these:
+
+- it has an installation model (Bedrock or OpenRouter) on the hosted transport;
+- it has a brokered Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`);
+- it has no hosted transport. The session then calls the thread's model with the
+  credential placed in the sandbox and reserves nothing in Studio.
+
+Otherwise it is `false`, and the agent does not start the built-in coding session.
 Studio sends the same value in a thread's activation, and the owner places it in the
 boot, so a coding call that comes before the first provider refresh sees it.
 
 The operator's off-switch is `STUDIO_HOSTED_CODING`. Absent, `1` or `true` is on; `0`
 or `false` is off; any other value stays on and Studio logs a warning. Off, every thread
 gets `hostedCoding: false` and Studio refuses `class: "coding"` (403) on every path,
-brokered Vertex included. A change applies at the next Studio start, and the
+the installation model included. A change applies at the next Studio start, and the
 `providerRevision` raise below carries it into running sandboxes. It is a temporary
 switch: remove it once the built-in coding session is proven on a hosted instance.
 Release setup for release-test tenants sets it from the optional `vertex.hosted_coding`
@@ -191,9 +196,13 @@ the value last sent).
 The coding session's `budget.reserve` carries `"class": "coding"`. Without `class`, a
 reservation is a conversation call, as before. Any other value is refused (403), and
 so is `class: "coding"` in three cases: the off-switch is set; the conversation is
-not a thread's delivery conversation (it has no `team_work` row); or the path is not
-brokered Vertex (the native transport, the non-Vertex hosted broker `STUDIO_MODEL_*`, or a
-Settings choice of another provider). Like every reservation, it is tied to the conversation's current harness session and the thread's
+not a thread's delivery conversation (it has no `team_work` row); or the path is neither
+the installation's model (Bedrock or OpenRouter) nor brokered Vertex (the native
+transport, or the hosted broker `STUDIO_MODEL_*` without an installation model). On
+the hosted transport the session always calls the installation's model, whatever model
+Settings choose for the thread. A call that is interrupted after the provider may have received it is sent again
+at most twice in a row, each time with a new reservation, because it may be paid for
+twice. Like every reservation, it is tied to the conversation's current harness session and the thread's
 active binding, not to a running turn, so the coding process can reserve after the
 supervising turn has ended. A coding call charges its own budget:
 

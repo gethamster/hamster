@@ -16,6 +16,9 @@ pub(crate) enum Failure {
     Budget,
     /// The call did not start or did not finish; a later call can succeed.
     Transient(String),
+    /// The call broke off after the model may have received it, so a resend may pay for it
+    /// twice.
+    Interrupted(String),
     /// The request does not fit in one call.
     TooLarge,
     /// The turn cannot continue; the sentence tells the person why and what to do.
@@ -90,15 +93,19 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         ModelError::Aborted => Failure::Stopped,
         // Throttles, overloads and transport failures (408, 429, 5xx, network).
         other if other.is_retryable() => Failure::Transient(other.to_string()),
-        // Hamster stopped the call before it reached the model: not the model's refusal, and
-        // nothing here says a new round would pass.
+        ModelError::CallFailed {
+            effect: adam_protocol::FailureEffect::Unknown,
+            ..
+        } => Failure::Interrupted("The model call was interrupted before it finished.".into()),
+        // Hamster stopped the call before it reached the model: not the model's refusal. The
+        // message says why, and whether to try again.
         ModelError::CallFailed {
             effect: adam_protocol::FailureEffect::None,
-            ref message,
+            message,
             ..
         } => {
             tracing::warn!(%message, "Hamster did not send the coding session's model call");
-            Failure::End(NOT_STARTED.into())
+            Failure::End(message)
         }
         // The same request fails the same way again: a bad history, a missing thought
         // signature, a model setting the provider does not take.
@@ -112,9 +119,6 @@ pub(crate) fn classify(error: ModelError) -> Failure {
     }
 }
 
-const NOT_STARTED: &str = "Hamster could not start the built-in coding session. Connect a coding \
-    subscription in Settings → Personal → Inference, or ask the people who run this Hamster \
-    installation.";
 const REFUSED: &str = "The model refused the built-in coding session's request, so the \
     session stopped. Start a new round of delivery, or connect a coding subscription in Studio \
     Settings";
@@ -298,7 +302,13 @@ impl Hosted for Relay {
                     ),
                     CodingFailure::Failed(error) => classify(error),
                 })?;
-        adam::model::collect_stream(stream).await.map_err(classify)
+        adam::model::collect_stream(stream)
+            .await
+            .map_err(|error| match error {
+                // Inside a stream, `Other` is only the provider's own error event.
+                ModelError::Other(message) => Failure::Interrupted(message),
+                error => classify(error),
+            })
     }
 }
 
