@@ -165,6 +165,11 @@ async fn telemetry_help(
     .await?;
     guide["topic"] = json!("telemetry");
     guide["availableTopics"] = json!(AVAILABLE_TOPICS);
+    // An application can be added here: a Slack reply offers Set it up under the answer.
+    // Studio decides who may press it when it posts; this only names the project.
+    if guide["envLines"].is_array() {
+        guide["setUp"] = json!({ "projectId": project });
+    }
     Ok(guide)
 }
 

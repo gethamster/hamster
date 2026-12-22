@@ -533,6 +533,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "slack_thread_list_project_channels",
         "slack_alignment_project_channels",
         "slack_alignment_cards",
+        "telemetry_setups",
     ] {
         sqlx::query(&format!(
             "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"
