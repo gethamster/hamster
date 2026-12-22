@@ -569,7 +569,7 @@ async fn dm(
         return Ok(true);
     }
     tx.commit().await?;
-    let mut detail = dm_detail(origin, project, facts, &[id.clone()]);
+    let mut detail = dm_detail(origin, project, facts, std::slice::from_ref(&id));
     if let Some(service) = route {
         detail["routed"] = json!([service]);
     }
