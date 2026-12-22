@@ -40,6 +40,9 @@ const MCP_VERB = /^(?:read|create|update|message)$/;
 const POST_TRIGGER =
   /git\s+(?:commit|push)\b|\.(?:png|jpe?g|webp|gif|mp4|webm|mov)\b|threads\/|thread[:=]|knowledge\/|discovery/i;
 const READ_TRIGGER = /openFiles=|lesson-index|\/guidance/;
+// What Claude's filter looks for in the output: a pipe can hide the failing exit code.
+const FAILURE =
+  /exited with code|Exit code|error:|FAILED|panicked at|fatal:|Traceback \(most|npm ERR!|database is locked/;
 
 function hooksPy(): string | null {
   const base = process.env.HAMSTER_OSS_HOME || join(homedir(), ".hamster-oss");
@@ -76,12 +79,13 @@ async function run(
   }
 }
 
-/** The files an `edit` or `write` changes. `xd://` and other internal addresses are no files. */
-function editedFiles(input: Record<string, unknown>): string[] {
+/** The paths an `edit` or `write` names. hooks.py decides which are files; a tool device
+ * (`xd://<name>`, how OMP calls MCP tools) is skipped here so it does not start Python. */
+function editedPaths(input: Record<string, unknown>): string[] {
   const paths: unknown[] = Array.isArray(input.paths) ? input.paths : [input.path];
-  return paths
-    .filter((path): path is string => typeof path === "string" && !!path && !path.includes("://"))
-    .map((path) => (path.startsWith("~/") ? join(homedir(), path.slice(2)) : path));
+  return paths.filter(
+    (path): path is string => typeof path === "string" && !!path && !/^xd:\/\/[\w-]+$/.test(path)
+  );
 }
 
 function hasInjectedLessons(cwd: string): boolean {
@@ -105,7 +109,10 @@ function finished(event: ToolEvent, cwd: string): Record<string, unknown> | null
   const reply = (event.content ?? []).map((part) => part.text ?? "").join("\n");
   if (event.toolName === "bash") {
     const speaks =
-      event.isError || POST_TRIGGER.test(String(event.input.command)) || hasInjectedLessons(cwd);
+      event.isError ||
+      POST_TRIGGER.test(String(event.input.command)) ||
+      FAILURE.test(reply) ||
+      hasInjectedLessons(cwd);
     if (!speaks && !idleMarkerDue(cwd)) return null;
     return {
       tool_name: "Bash",
@@ -158,7 +165,7 @@ export default function hamsterOss(pi: Extension) {
     const { path, paths, input } = event.input;
     // OMP's `apply_patch` and `sloppy` edit modes give patch text and no path.
     const patch = !path && !paths && typeof input === "string";
-    const filePaths = editedFiles(event.input);
+    const filePaths = editedPaths(event.input);
     if (!patch && !filePaths.length) return;
     const tool_input = patch ? { command: input } : { filePaths };
     const out = (await run("pre", ctx, { tool_name: "apply_patch", tool_input }))

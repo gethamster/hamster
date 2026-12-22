@@ -1960,9 +1960,12 @@ CLIENT_LABELS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor",
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch", "write_file",
               "edit_file", "write_to_file", "replace_file_content",
               "multi_replace_file_content", "edit", "write"}
-# `Edit File` is OMP's `sloppy` form; an internal address such as `local://` is no file.
-PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete|Edit) File: (?!\w+://)(.+?)\s*$",
-                        re.MULTILINE)
+# `Edit File` is OMP's `sloppy` form.
+PATCH_FILE = re.compile(r"^\*\*\* (?:Add|Update|Delete|Edit) File: (.+?)\s*$", re.MULTILINE)
+# OMP's own addresses that it writes and that name no repository file (its tools/write.md).
+# Left out on purpose: `conflict`, `vault`, `cfg` and `ssh` can reach one, and OMP opens an
+# unknown scheme as a plain path.
+OMP_ADDRESS = re.compile(r"(?:agent|local|proc|xd)://", re.IGNORECASE)
 
 
 def edit_call(payload):
@@ -1973,6 +1976,19 @@ def edit_call(payload):
     if "tool" in payload and "tool_name" not in payload:  # Capy
         return str(payload.get("tool") or ""), payload.get("input") or {}
     return str(payload.get("tool_name") or ""), payload.get("tool_input") or {}
+
+
+def omp_files(paths, cwd):
+    """`paths` as the files OMP opens from `cwd`, without its own addresses; None when no
+    file is left."""
+    files = []
+    for path in paths:
+        if re.match(r"file://", path, re.IGNORECASE):
+            path = urllib.parse.unquote(path[len("file://"):])
+        elif OMP_ADDRESS.match(path) and ".." not in urllib.parse.unquote(path):
+            continue
+        files.append(os.path.join(cwd, os.path.expanduser(path) if path.startswith("~/") else path))
+    return files or None
 
 
 def edited_paths(payload, client="claude"):
@@ -1987,11 +2003,12 @@ def edited_paths(payload, client="claude"):
         if isinstance(file_paths, list):
             clean = [str(p) for p in file_paths if isinstance(p, str) and p]
             if clean:
-                return clean
+                return omp_files(clean, payload.get("cwd") or "") if client == "omp" else clean
         patch = args.get("patch") or args.get("command") or args.get("input") or ""
         if isinstance(patch, list):
             patch = "\n".join(str(part) for part in patch)
-        return PATCH_FILE.findall(str(patch)) or None
+        found = PATCH_FILE.findall(str(patch))
+        return (omp_files(found, payload.get("cwd") or "") if client == "omp" else found) or None
     for key in ("file_path", "filePath", "notebook_path", "path", "Path", "target_file",
                 "TargetFile", "AbsolutePath"):
         value = args.get(key) or payload.get(key)

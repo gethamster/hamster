@@ -371,6 +371,31 @@ class EditGateTest(Base):
         self.assertIsNone(self.edit("codex", tool_name="apply_patch",
                                     tool_input={"command": only_work}))
 
+    def test_omp_addresses_do_not_hide_repository_files(self):
+        root = self.repo
+        encoded = str(root / "src/a.ts").replace("src", "%73rc")
+        for path in (f"file://{root}/src/a.ts", f"FILE://{root}/src/a.ts", f"file://{encoded}",
+                     f"file://{root}/src%2Fa.ts", "x://../src/a.ts", "X://../src/a.ts",
+                     "src/x://../../a.ts", "local://../src/a.ts", "local://%2e%2e/src/a.ts",
+                     "conflict://1", "vault://note.md"):
+            for tool_input in ({"filePaths": [path]}, {"filePaths": ["local://note.md", path]},
+                               {"command": f"*** Update File: {path}\n@@\n-a\n+b\n"}):
+                with self.subTest(tool_input=tool_input):
+                    self.denied(self.edit("omp", tool_name="apply_patch", tool_input=tool_input))
+        for path in ("local://note.md", "LOCAL://note.md", "xd://lsp", "file:///tmp/scratch.txt",
+                     f"file://{root}/.hamster-oss/work.md"):
+            for tool_input in ({"filePaths": [path]}, {"command": f"*** Edit File: {path}\n"}):
+                with self.subTest(tool_input=tool_input):
+                    self.assertIsNone(self.edit("omp", tool_name="apply_patch",
+                                                tool_input=tool_input))
+        (root / "sub").mkdir()
+        for path in ("../src/a.ts", "x://../../src/a.ts"):
+            self.denied(self.edit("omp", tool_name="apply_patch", cwd=str(root / "sub"),
+                                  tool_input={"filePaths": [path]}))
+        # Only OMP has these addresses: another client's path is taken as written.
+        self.assertEqual(hooks.edited_paths({"tool_name": "apply_patch", "tool_input": {
+            "command": "*** Update File: local://note.md\n"}}, "codex"), ["local://note.md"])
+
     def test_cursor_refuses_in_its_own_shape(self):
         refused = self.denied(self.edit("cursor", tool_name="Write",
                                         tool_input={"file_path": "src/app.ts"}))
@@ -1975,16 +2000,23 @@ for (const [name, event] of JSON.parse(process.argv[4])) await on[name](event, c
         for patch in ("*** Begin Patch\n*** Update File: src/lib.rs\n@@\n-a\n+b\n*** End Patch\n",
                       "*** Edit File: src/lib.rs\n*** Find\na\n*** Replace\nb\n"):
             [(event, payload)] = calls("tool_call", toolName="edit", input={"input": patch})
-            self.assertEqual((event, hooks.edited_paths(payload, "omp")), ("pre", ["src/lib.rs"]))
+            self.assertEqual((event, hooks.edited_paths(payload, "omp")),
+                             ("pre", [str(self.repo / "src/lib.rs")]))
         note = {"input": "*** Edit File: local://note.md\n*** Find\na\n*** Replace\nb\n"}
         [(_, payload)] = calls("tool_call", toolName="edit", input=note)
         self.assertIsNone(hooks.edited_paths(payload, "omp"))
+
+        self.assertEqual(calls("tool_call", toolName="write", input={"path": "xd://lsp"}), [])
+        for path in ("xd://../src/a.ts", f"file://{self.repo}/src/a.ts"):
+            [(_, payload)] = calls("tool_call", toolName="write", input={"path": path})
+            self.assertEqual(payload["tool_input"], {"filePaths": [path]})
 
         def ran(command, **event):
             return len(calls("tool_result", toolName="bash", input={"command": command}, **event))
 
         self.assertEqual(ran("ls"), 0)
         self.assertEqual(ran("ls", isError=True), 1)
+        self.assertEqual(ran("cargo test | tail", content=[{"text": "test result: FAILED"}]), 1)
         self.assertEqual(ran("git push origin work"), 1)
         marker = self.repo / ".hamster-oss" / ".shared"
         marker.parent.mkdir(exist_ok=True)
@@ -1992,6 +2024,14 @@ for (const [name, event] of JSON.parse(process.argv[4])) await on[name](event, c
         self.assertEqual(ran("ls"), 0)
         os.utime(marker, (0, 0))
         self.assertEqual(ran("ls"), 1)
+
+    def test_omp_and_capy_share_one_quiet_path_filter(self):
+        """OMP installs its extension as one file, so the filter is a copy of Capy's."""
+        kit = Path(hooks.__file__).parents[1]
+        capy, omp = (re.search(r"^const POST_TRIGGER =\s*(/.+/i);$",
+                               (kit / client / "hooks.ts").read_text(), re.MULTILINE)[1]
+                     for client in ("capy", "omp"))
+        self.assertEqual(omp, capy)
 
     def test_capy_uninstall_removes_symlinked_plugin_dir(self):
         _, kit_dir = self.build()
