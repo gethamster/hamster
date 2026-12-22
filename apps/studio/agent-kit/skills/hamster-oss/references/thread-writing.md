@@ -56,14 +56,18 @@ matters, it ends; do not ask it again.
 
 ## Design choices: propose, tell, carry on
 
-A real design choice has two reasonable options, and the choice changes how others build:
-a new library or component kit, a data model or migration, a new rule or configuration
-for agents, a new route or area, or removing a subsystem.
+Propose a decision only when teammates have reasonable options with different consequences
+for how people use or build the product. A migration alone is no reason to ask. Keep
+implementation details such as a test exception for one migration in the change description
+or a code comment.
 
 - Publish it as a decision proposal on the thread, with `status: proposed` under
   `supabuild:` in its front matter. Without it the document is only reference text and
-  nobody is asked to decide. Cover the choice, the options considered, why this one, and
-  the consequences. Never bury it in a note, a comment or a commit message.
+  nobody is asked to decide.
+- Write a few short Markdown paragraphs for a teammate who missed the thread. Open with
+  one or two plain sentences naming the feature or migration, what it does and the problem
+  people face. Explain unfamiliar terms. State the choice, why you recommend it over
+  the alternatives and what changes for people if accepted. Keep revisions just as clear.
 - Tell the person who asked for the work, in one or two plain sentences: the choice and
   the option you took. They steer the work if they object.
 - Carry on with your recommended option. Stop and wait for an answer only when the choice

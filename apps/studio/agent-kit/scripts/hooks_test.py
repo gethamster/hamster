@@ -1458,6 +1458,9 @@ class DesignNudgeTest(Base):
         self.commit("server/migrations/0001.sql", "create table a();")
         reason = self.run_hook("stop")["reason"]
         self.assertIn("new migration server/migrations/0001.sql", reason)
+        self.assertIn("only if teammates still have a real choice", reason)
+        self.assertIn("someone who missed the thread", reason)
+        self.assertIn("change description or a code comment", reason)
         self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
         hooks.set_fields(self.repo / ".hamster-oss/work.md", {"decision": "none"})
         self.assertNotIn("design choice", json.dumps(self.run_hook("stop", session="s2")))

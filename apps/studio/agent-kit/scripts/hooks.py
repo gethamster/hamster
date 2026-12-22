@@ -1511,11 +1511,13 @@ def progress_context(work):
         "When you act on a teammate's comment or message on the thread, mark it picked up: "
         f"create threads/{found}/conversation/<entryId>/pickups?key=<key> "
         "(no body); its author hears of it.",
-        "If the work itself is a design choice (a new library, a migration, a new "
-        "agent rule, route or area, or removing a subsystem), publish a decision proposal "
+        "If teammates must choose how people will use or build the product, "
+        "publish a decision proposal "
         f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"
         ", front matter type: decision and supabuild: status: proposed, so people can "
-        "accept it), then build. Small fixes need none.",
+        "accept it), then build. Explain the problem first for someone who missed the thread, "
+        "then the choice, alternatives, reasons and impact. Keep implementation details in "
+        "the change description or a code comment.",
     ]
 
 
@@ -2328,11 +2330,13 @@ def design_line(thread, found):
     more = f" and {len(found) - 4} more" if len(found) > 4 else ""
     return (
         f"Design choice ({SKILL} skill): this looks like a design choice ({names}{more}). "
-        "Publish a decision proposal on the thread for people to weigh in before going "
-        "further: the choice, the options considered, why this one, and the consequences "
+        "Publish a decision proposal only if teammates still have a real choice. Before "
+        "going further, explain the problem in plain words for someone who missed the thread. "
+        "Give the choice, the options considered, why this one, and the consequences "
         f"(create knowledge/decisions/<slug>.md?key=<key>&thread={thread}, front matter "
-        "type: decision and supabuild: status: proposed, so people can accept it). If the choice is already settled, say so to the developer and "
-        "write 'decision: none' in the work file."
+        "type: decision and supabuild: status: proposed). Keep implementation details in "
+        "the change description or a code comment. If there is no open team choice, "
+        "tell the developer and write 'decision: none' in the work file."
     )
 
 

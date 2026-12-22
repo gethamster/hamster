@@ -85,9 +85,14 @@ under `notes/lessons/` still count as lessons.
 
 ## Decision
 
-A real design choice: two or more reasonable options, and the choice changes how
-others build. It goes up as a proposal for a person to accept. Check first that
-`search knowledge/context` does not already settle it.
+Propose only a choice teammates need to make between reasonable options that affect
+how people use or build the product. Check `search knowledge/context` first. If the
+choice is settled or only concerns this implementation, use the change description
+or a code comment.
+
+Write a few short Markdown paragraphs for someone who has never seen the thread.
+Explain unfamiliar terms. Check the facts and ask about gaps that affect the choice.
+Keep the reasoning in the body even when the rationale summarizes it.
 
 - **Path:** `decisions/<short-slug>.md`; key `decision-<short-slug>`.
 
@@ -98,23 +103,20 @@ title: '<The choice, stated as the rule it would set>'
 supabuild:
   status: proposed
   applies_to: [<scope or component keys>]
-  rationale: 'Proposed by <name> from local work on <repo> branch <branch>. <One sentence on why it matters now.>'
+  rationale: '<Why the recommended option matters to the people affected.>'
   supersedes: <path of the accepted record it replaces, or omit>
   links:
   - rel: references
     target: <documentId or path of related guidance>
 ---
 
-# <The choice>
+<In one or two plain sentences, name the feature or migration, explain what it
+does and describe the problem people face.>
 
-## Decision
-What is decided, in numbered rules.
+<What should we do? Why prefer it to the other realistic options? Explain what
+happens if we leave things as they are.>
 
-## Options considered
-Each option and why it lost or won.
-
-## Consequences
-What changes for code, people and existing records.
+<Who will notice a difference if the team accepts this, and what changes for them?>
 ```
 
 For team-wide decisions, omit `deciders` (leaving the proposal open to all approvers) and
@@ -142,6 +144,8 @@ A document keeps one id and gains versions; never publish a copy at a new path (
 3. **Anything that changes the meaning** waits for a decision:
    `create knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>` with the
    full new OKF Markdown as body (add `&respondsTo=<messageId>` when it answers a message).
+   - For a decision, keep the [full proposal](#decision) readable on its own. Explain
+     the current situation and the proposed change in the body, even on a revision.
    - A proposal gets the new text and stays proposed; anyone who may edit it can revise it.
    - A rejected proposal reopens as a proposal; its rejection stays in its history.
    - An accepted document keeps its text: the new text becomes its pending version, which

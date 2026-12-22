@@ -114,7 +114,7 @@ GitHub.com, hosted tenant or other external service. No running local stack is n
 blocker: use the repository's browser fixtures and local test/smoke commands. Small fixes get
 this check too. Add
 `progress: no` only if the developer asks you not to post progress, and `decision: none`
-when a design choice the hooks point out was already settled.
+when the reminder concerns an implementation detail or an already settled choice.
 
 ## 0. Setup check
 
@@ -153,9 +153,9 @@ when a design choice the hooks point out was already settled.
 give a few short paragraphs at most in plain words about what the thread is for and
 what you’re doing. Summarize a worker’s assignment in your own words. Keep file paths,
 function names, branch names, specifications, plans and acceptance checklists in
-your working notes, a thread comment or an attached page. Put choices in a decision
-proposal. When joining, give one plain sentence about your part. Pass the repository
-and branch in the join query.
+your working notes, a thread comment or an attached page. Propose only choices
+the team still needs to settle. When joining, give one plain sentence about your part.
+Pass the repository and branch in the join query.
 
 Look for the same idea, using the developer's words and the team's terms for it:
 
@@ -386,16 +386,19 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   when the developer may approve. Anything that changes the meaning is a revision and waits
   for a decision. Give each change its own reason, never appended to the rationale
   ([notes](references/notes.md#revising-a-document)).
-- **Real design choices** go up as a decision proposal for a person to accept
-  ([notes](references/notes.md#decision)), published with the thread. For team-wide
-  decisions, omit `deciders` and do not loop `shares` over the whole team — open proposals
-  route automatically to the organization or project Slack Alignment channel when
-  configured; only name specific `deciders` or call `shares` when targeting specific people.
-  When the work
-  is itself the choice, propose first, then build. Tell the developer it is waiting for a
-  decision and who can make it. The session hooks ask once when a commit shows such a
-  change and no proposal is on the thread yet; if the choice was already settled, write
-  `decision: none` in the work file.
+- **Propose a decision only when teammates have a real choice.** Keep one-off details
+  such as a test exception for one migration in the change description or a code comment.
+  Publish the [proposal](references/notes.md#decision) with the thread. In a few short
+  Markdown paragraphs, explain the problem first, then the choice, why you prefer it
+  to the alternatives and what changes for people. Revisions must also make sense to
+  someone who has never seen the thread. For team-wide decisions, omit `deciders` and
+  do not loop `shares` over the whole team. Open proposals route automatically to the
+  organization or project Slack Alignment channel when configured. Only name specific
+  `deciders` or call `shares` when targeting specific people.
+  When the work is itself the choice, propose first, then build. Tell the developer it
+  is waiting for a decision and who can make it. The session hooks ask once when a commit
+  suggests a choice and no proposal is on the thread yet. If there is no open team choice,
+  write `decision: none` in the work file.
 - **Media as you go.** After a screenshot or short recording that shows a working
   state, run `python3 scripts/media.py describe <file>` to get its `type`, `size` and
   `sha256`, then put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
@@ -438,8 +441,8 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   replies show on the thread for everyone on it. Say once that the thread's readers will see
   it. To show screenshots in the message itself, add them to the thread as media first and
   pass `media=<mediaId>,…`. When a reply changes a proposal this session published, revise it
-  with `update knowledge/<documentId>?key=<key>&revision=<revision>&respondsTo=<messageId>`, so
-  the thread shows the revision as an answer to that exchange.
+  as a [new version](references/notes.md#revising-a-document) with `&respondsTo=<messageId>`
+  so the thread shows the revision as an answer to that exchange.
 - Write nothing to the instance without the developer's go-ahead for that kind of write
   in this session. Their yes to joining the thread covers progress comments and screenshots
   on it; one yes to "save lessons as we go" covers later lessons.
