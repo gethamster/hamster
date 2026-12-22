@@ -1,12 +1,15 @@
 //! One Slack DM to each linked instance admin per team-model outage, sent as a `notice` in
 //! `chat_prompts`. The outage is named by the connection whose call failed and the first failed
-//! call on it since a call there last completed: every failure of one outage names the same
-//! notice, so `chat_prompts_once` keeps it to one DM per admin, and the next success on that
-//! connection starts a new outage. A call on any other connection (someone's personal provider, another
-//! job's team provider) changes nothing. A page read never sends.
+//! call of that model on it since the model last completed there: every failure of one outage
+//! names the same notice, so `chat_prompts_once` keeps it to one DM per admin. A dead key or
+//! used-up credit is one outage for the whole connection, and it ends when the model it was
+//! told for completes again: another model that still answers (a cheaper one on low credit)
+//! does not end it. A retired model is an outage of that model alone. A call on any other
+//! connection changes nothing, a person's own provider or model never sends a DM, and a page
+//! read never sends.
 
 use super::fallback::long_lasting_reason;
-use crate::{AppState, error::AppResult};
+use crate::{AppState, error::AppResult, system_mcp::links::SettingsPage};
 use serde_json::json;
 use sqlx::Row;
 use uuid::Uuid;
@@ -16,9 +19,11 @@ pub(crate) const TOLD_PREFIX: &str =
 pub(crate) const ASK_PREFIX: &str = "Ask ";
 /// An admin who asked where others read the reply: they got the DM, so no names and no link.
 pub(crate) const TOLD_YOU: &str = "Only an admin can switch the team to another provider. I've sent you a direct message about it.";
+/// An admin with no name in their profile.
+const UNNAMED: &str = "an admin";
 
 fn models_url(origin: &str) -> String {
-    crate::system_mcp::links::SettingsPage::instance_models_url(origin)
+    SettingsPage::InstanceInference.tab_url(origin, "models")
 }
 
 fn models_label() -> &'static str {
@@ -27,11 +32,45 @@ fn models_label() -> &'static str {
 
 /// Admin recovery: the Models page, and nothing else.
 pub(crate) fn admin_line(slack: bool, origin: &str) -> String {
-    let url = models_url(origin);
+    link(slack, super::fallback::CHOOSE_ANOTHER, &models_url(origin))
+}
+
+fn link(slack: bool, label: &str, url: &str) -> String {
     if slack {
-        format!("<{}|{}>", url, super::fallback::CHOOSE_ANOTHER)
+        format!("<{url}|{label}>")
     } else {
-        format!("[{}]({})", super::fallback::CHOOSE_ANOTHER, url)
+        format!("[{label}]({url})")
+    }
+}
+
+/// Whether the failure is of a person's own provider or model choice, never the team's.
+fn personal_reason(reason: &str) -> bool {
+    reason.starts_with("personal_model_")
+}
+
+/// Recovery for a person's own provider or model: the person it belongs to gets the link to
+/// their own settings, and everyone else learns that only that person can fix it.
+fn personal_line(reason: &str, owner: bool, slack: bool, origin: &str) -> String {
+    let page = SettingsPage::PersonalInference;
+    match (reason == "personal_model_not_offered", owner) {
+        (true, true) => format!(
+            "This is your own choice. {}.",
+            link(
+                slack,
+                "Choose another model in your Inference settings",
+                &page.tab_url(origin, "models")
+            )
+        ),
+        (true, false) => "Only the person who chose it can change it.".into(),
+        (false, true) => format!(
+            "This is your own provider. {}.",
+            link(
+                slack,
+                "Fix it in your Inference settings",
+                &page.tab_url(origin, "connections")
+            )
+        ),
+        (false, false) => "Only the person who connected it can fix it.".into(),
     }
 }
 
@@ -40,7 +79,7 @@ pub(crate) fn member_line(told: bool, names: &str) -> String {
     if told {
         format!("{TOLD_PREFIX}{names}.")
     } else {
-        format!("{ASK_PREFIX}{names}.")
+        format!("{ASK_PREFIX}{names} to choose another provider.")
     }
 }
 
@@ -82,44 +121,67 @@ pub(crate) struct Outage {
     pub request: String,
     /// The failed call ran on someone's personal provider: not the team's model.
     pub personal: bool,
+    /// Whose call failed.
+    pub actor: Option<Uuid>,
 }
 
 /// The outage `conversation`'s latest unfinished or failed model call belongs to: its
 /// connection and the notice key for it. The key is the one already claimed by a notice for
 /// this outage, so failures that finish in any order share it. With no claim yet, it is the
-/// first failed call on that connection with no completed call started between it and this
-/// one. Ordering is by start: a call that started before the outage and finished during it
-/// does not move the key.
-pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Outage> {
+/// first failed call of that model on that connection with no completed call of it started
+/// between the two. Ordering is by start: a call that started before the outage and finished
+/// during it does not move the key. A retired model has its own keys, so its notice never
+/// hides a dead key on the same connection.
+pub(crate) async fn outage_of(
+    pool: &sqlx::PgPool,
+    conversation: Uuid,
+    reason: &str,
+) -> AppResult<Outage> {
+    let retired = reason.ends_with("_not_offered");
+    let prefix = if retired {
+        "model-retired"
+    } else {
+        "model-outage"
+    };
     let row = sqlx::query(
-        "SELECT f.connection, \
+        "SELECT f.connection, f.actor_id, \
                 COALESCE(claim.request_id, \
-                         'model-outage:' || COALESCE(first.call_id, f.call_id)::text) AS request, \
+                         $3 || ':' || COALESCE(first.call_id, f.call_id)::text) AS request, \
                 EXISTS(SELECT 1 FROM provider_connections pc \
                        WHERE pc.id=f.connection AND pc.scope='personal') AS personal \
          FROM (SELECT COALESCE(provider_connection_id, connection_id) AS connection, \
-                      call_id, created_at \
+                      call_id, model_id, actor_id, created_at \
                FROM model_call_permits \
                WHERE conversation_id=$1 \
                  AND completion->>'outcome' IS DISTINCT FROM 'completed' \
                ORDER BY created_at DESC LIMIT 1) f \
          CROSS JOIN LATERAL (SELECT COALESCE((SELECT ok.created_at FROM model_call_permits ok \
                 WHERE COALESCE(ok.provider_connection_id, ok.connection_id)=f.connection \
+                  AND ok.model_id=f.model_id \
                   AND ok.completion->>'outcome'='completed' AND ok.created_at<=f.created_at \
                 ORDER BY ok.created_at DESC LIMIT 1), '-infinity') AS since) ok \
          LEFT JOIN LATERAL (SELECT first.call_id FROM model_call_permits first \
                 WHERE COALESCE(first.provider_connection_id, first.connection_id)=f.connection \
+                  AND first.model_id=f.model_id \
                   AND first.completion->>'outcome'='failed' \
                   AND first.created_at<=f.created_at AND first.created_at>ok.since \
                 ORDER BY first.created_at LIMIT 1) first ON true \
          LEFT JOIN LATERAL (SELECT p.request_id FROM chat_prompts p \
                 JOIN model_call_permits keyed ON keyed.call_id = CASE \
-                  WHEN p.request_id ~ '^model-outage:[0-9a-f-]{36}$' \
-                  THEN substr(p.request_id, 14)::uuid END \
-                WHERE p.kind='notice' AND p.target_id=f.connection AND keyed.created_at>ok.since \
+                  WHEN p.request_id ~ ('^' || $3 || ':[0-9a-f-]{36}$') \
+                  THEN split_part(p.request_id, ':', 2)::uuid END \
+                WHERE p.kind='notice' AND p.target_id=f.connection \
+                  AND (NOT $2 OR keyed.model_id=f.model_id) \
+                  AND NOT EXISTS(SELECT 1 FROM model_call_permits ended \
+                    WHERE COALESCE(ended.provider_connection_id, ended.connection_id)=f.connection \
+                      AND ended.model_id=keyed.model_id \
+                      AND ended.completion->>'outcome'='completed' \
+                      AND ended.created_at>keyed.created_at AND ended.created_at<=f.created_at) \
                 ORDER BY p.created_at LIMIT 1) claim ON true",
     )
     .bind(conversation)
+    .bind(retired)
+    .bind(prefix)
     .fetch_optional(pool)
     .await?;
     Ok(match row {
@@ -127,12 +189,14 @@ pub(crate) async fn outage_of(pool: &sqlx::PgPool, conversation: Uuid) -> AppRes
             connection: row.get::<Option<Uuid>, _>("connection").unwrap_or_default(),
             request: row.get("request"),
             personal: row.get("personal"),
+            actor: row.get("actor_id"),
         },
         // ponytail: no call recorded (the failure came before a permit); one outage per day.
         None => Outage {
             connection: Uuid::nil(),
-            request: format!("model-outage:{}", chrono::Utc::now().format("%Y-%m-%d")),
+            request: format!("{prefix}:{}", chrono::Utc::now().format("%Y-%m-%d")),
             personal: false,
+            actor: None,
         },
     })
 }
@@ -151,7 +215,13 @@ pub(crate) async fn notice_for(
     if !long_lasting_reason(reason) {
         return Ok(None);
     }
-    let outage = outage_of(&state.pool, conversation).await?;
+    let outage = outage_of(&state.pool, conversation, reason).await?;
+    if personal_reason(reason) {
+        let owner = outage.actor == Some(viewer);
+        let line = personal_line(reason, owner, slack, state.config.origin());
+        return Ok(Some((line, false)));
+    }
+    // An agent from before the personal reasons names the team's for a person's provider.
     if outage.personal {
         return Ok(None);
     }
@@ -167,7 +237,8 @@ pub(crate) async fn notice_for(
         return Ok(Some((TOLD_YOU.into(), false)));
     }
     if !told.is_empty() {
-        let names: Vec<String> = told.into_iter().map(|(_, name)| name).collect();
+        let mut names: Vec<String> = told.into_iter().map(|(_, name)| name).collect();
+        names.dedup_by(|a, b| a == b && a == UNNAMED);
         return Ok(Some((member_line(true, &join_names(&names)), false)));
     }
     let names = admin_names(state)
@@ -176,14 +247,15 @@ pub(crate) async fn notice_for(
     Ok(Some((member_line(false, &names), false)))
 }
 
-/// The long-lasting team-model failure among newly stored events, if any.
+/// The long-lasting team-model failure among newly stored events, if any. A failure of a
+/// person's own provider or model is theirs to fix, so it is not one.
 pub(crate) fn stored_failure<'a>(
     events: impl DoubleEndedIterator<Item = &'a serde_json::Value>,
 ) -> Option<String> {
     events.rev().find_map(|event| {
         studio_core::turn_failure::TurnFailure::from_event(event)
             .map(|failure| failure.code)
-            .filter(|code| long_lasting_reason(code))
+            .filter(|code| long_lasting_reason(code) && !personal_reason(code))
     })
 }
 
@@ -277,7 +349,7 @@ async fn notify_admins(
     conversation: Uuid,
     reason: &str,
 ) -> AppResult<()> {
-    let outage = outage_of(pool, conversation).await?;
+    let outage = outage_of(pool, conversation, reason).await?;
     if outage.personal {
         return Ok(());
     }
@@ -345,8 +417,7 @@ mod tests {
         );
         assert!(!told.contains("#settings"), "{told}");
         let ask = member_line(false, "Ada");
-        assert_eq!(ask, "Ask Ada.");
-        assert!(!ask.contains("Choose another provider"), "{ask}");
+        assert_eq!(ask, "Ask Ada to choose another provider.");
         let dm = admin_dm(
             "the team's model account is out of credit",
             "21 Dec 2026, 00:05 UTC",
@@ -362,6 +433,47 @@ mod tests {
         assert!(!all.contains("@"), "{dm}");
         assert!(!all.contains("personal-inference"), "{dm}");
         assert!(!all.contains("foundry.tryhamster.com"), "{dm}");
+    }
+
+    /// A person's own failing provider or model names whose it is and links to that person's
+    /// own settings, never the team's key and never "add a key"; it is not a team failure.
+    #[test]
+    fn a_personal_failure_points_the_owner_at_their_own_settings() {
+        for (reason, label, tab) in [
+            (
+                "personal_model_out_of_credit",
+                "Fix it in your Inference settings",
+                "connections",
+            ),
+            (
+                "personal_model_key_invalid",
+                "Fix it in your Inference settings",
+                "connections",
+            ),
+            (
+                "personal_model_not_offered",
+                "Choose another model in your Inference settings",
+                "models",
+            ),
+        ] {
+            let url = format!("{ORIGIN}/#settings/personal-inference?tab={tab}");
+            let web = personal_line(reason, true, false, ORIGIN);
+            assert!(web.contains(&format!("[{label}]({url})")), "{web}");
+            let slack = personal_line(reason, true, true, ORIGIN);
+            assert!(slack.contains(&format!("<{url}|{label}>")), "{slack}");
+            let other = personal_line(reason, false, false, ORIGIN);
+            assert!(!other.contains("#settings"), "{other}");
+            for text in [&web, &slack, &other] {
+                assert!(!text.contains("team") && !text.contains("add"), "{text}");
+            }
+            let failed = |code: &str| {
+                json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                    "message":"The model did not answer.",
+                    "details":{"personFacingReason":code,"retryable":false}}})
+            };
+            assert_eq!(stored_failure([failed(reason)].iter()), None);
+            assert!(stored_failure([failed("team_model_key_invalid")].iter()).is_some());
+        }
     }
 
     /// Runs `sql` with foreign keys off, for fixture rows only.
@@ -381,7 +493,6 @@ mod tests {
         Ok(())
     }
 
-    /// A model call of `conversation` on connection `connection`, `completed` or still open.
     /// One model call in `conversation` on `connection`; `outcome` is `completed`, `failed`
     /// or `""` (still running). Returns its call id.
     async fn call(
@@ -390,13 +501,23 @@ mod tests {
         connection: Uuid,
         outcome: &str,
     ) -> anyhow::Result<Uuid> {
+        call_model(pool, conversation, connection, "m", outcome).await
+    }
+
+    async fn call_model(
+        pool: &sqlx::PgPool,
+        conversation: Uuid,
+        connection: Uuid,
+        model: &str,
+        outcome: &str,
+    ) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
         let completion = if outcome.is_empty() {
             "NULL".to_owned()
         } else {
             format!("'{{\"outcome\":\"{outcome}\"}}'::jsonb")
         };
-        fixture(pool, &format!("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_revision,provider,model_id,request_hash,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,provider_connection_id,completion,created_at) VALUES(gen_random_uuid(),$3,'outage',gen_random_uuid(),$1,$1,'s','{{}}'::jsonb,gen_random_uuid(),1,'openrouter.chat','m',repeat('a',64),md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),now()+interval '1 hour',now()+interval '1 hour',1024,1024,1024,$2,{completion},clock_timestamp())"), &[conversation, connection, id]).await?;
+        fixture(pool, &format!("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_revision,provider,model_id,request_hash,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,provider_connection_id,completion,created_at) VALUES(gen_random_uuid(),$3,'outage',gen_random_uuid(),$1,$1,'s','{{}}'::jsonb,gen_random_uuid(),1,'openrouter.chat','{model}',repeat('a',64),md5(gen_random_uuid()::text)||md5(gen_random_uuid()::text),now()+interval '1 hour',now()+interval '1 hour',1024,1024,1024,$2,{completion},clock_timestamp())"), &[conversation, connection, id]).await?;
         Ok(id)
     }
 
@@ -425,14 +546,15 @@ mod tests {
             // Started before the outage, finishes during it: must not move the outage key.
             let slow = call(&pool, asker, failed, "").await?;
             call(&pool, asker, failed, "failed").await?;
-            let outage = outage_of(&pool, asker).await?;
+            let credit = "team_model_out_of_credit";
+            let outage = outage_of(&pool, asker, credit).await?;
             assert_eq!(outage.connection, failed);
             fixture(&pool, "UPDATE model_call_permits SET completion='{\"outcome\":\"completed\"}' WHERE call_id=$1", &[slow]).await?;
 
             call(&pool, member, personal, "completed").await?;
             call(&pool, member, other_team, "completed").await?;
             call(&pool, member, failed, "failed").await?;
-            assert_eq!(outage_of(&pool, member).await?, outage, "another connection or a late finish ended the outage");
+            assert_eq!(outage_of(&pool, member, credit).await?.request, outage.request, "another connection or a late finish ended the outage");
 
             // The DM reaches admins through their Slack link to the conversation's org.
             let (org, install, ada, lin, mo) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -457,20 +579,26 @@ mod tests {
             let namesake = notice_for(&state, member, mo, "team_model_out_of_credit", true, false).await?;
             assert_eq!(namesake, Some((format!("{TOLD_PREFIX}Ada."), false)));
 
-            // A member's own provider failing is not the team's outage: no copy, no DM.
+            // A member's own provider failing is not the team's outage: their own copy, no DM.
             let owner = Uuid::new_v4();
             fixture(&pool, "INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,owner_user_id,label,provider_name,profile_name) VALUES($1,'outage','anthropic','api-key','inference','personal',$2,'Mine','anthropic','p')", &[personal, owner]).await?;
             let mine = Uuid::new_v4();
             fixture(&pool, "INSERT INTO agent_conversations(id,org_id,creator_id,creation_operation) VALUES($1,$2,$1,'op')", &[mine, org]).await?;
             call(&pool, mine, personal, "failed").await?;
-            assert!(outage_of(&pool, mine).await?.personal);
+            assert!(outage_of(&pool, mine, credit).await?.personal);
+            // An earlier agent names the team's reason for it: no copy.
             assert_eq!(notice_for(&state, mine, owner, "team_model_key_invalid", true, false).await?, None);
+            // The fixture's caller is the conversation id.
+            let (theirs, _) = notice_for(&state, mine, mine, "personal_model_key_invalid", false, false).await?.unwrap();
+            assert!(theirs.contains("#settings/personal-inference?tab=connections"), "{theirs}");
+            let other = notice_for(&state, mine, ada, "personal_model_key_invalid", false, true).await?;
+            assert_eq!(other, Some(("Only the person who connected it can fix it.".into(), false)));
             notify_admins(&pool, ORIGIN, "iss", mine, "team_model_key_invalid").await?;
             assert_eq!(notices(&pool).await?, 2, "a personal failure queued an admin DM");
 
             call(&pool, member, failed, "completed").await?;
             call(&pool, member, failed, "failed").await?;
-            let next = outage_of(&pool, member).await?;
+            let next = outage_of(&pool, member, credit).await?;
             assert_eq!(next.connection, failed);
             assert_ne!(next.request, outage.request, "a success on the failed connection kept the outage");
             assert!(told(&pool, &next).await?.is_empty());
@@ -506,9 +634,32 @@ mod tests {
             call(&pool, late, failed, "failed").await?;
             notify_admins(&pool, ORIGIN, "iss", late, "team_model_out_of_credit").await?;
             fixture(&pool, "UPDATE model_call_permits SET completion='{\"outcome\":\"failed\"}' WHERE call_id=$1", &[first]).await?;
-            assert_eq!(outage_of(&pool, early).await?.request, outage_of(&pool, late).await?.request);
+            let credit = "team_model_out_of_credit";
+            assert_eq!(outage_of(&pool, early, credit).await?.request, outage_of(&pool, late, credit).await?.request);
             notify_admins(&pool, ORIGIN, "iss", early, "team_model_out_of_credit").await?;
             assert_eq!(notices(&pool).await?, 1, "an earlier call's failure DMed again");
+
+            // Another model completing between two failures of one model does not end its
+            // outage, whether credit ran out or the model was retired.
+            for (reason, connection) in [(credit, Uuid::new_v4()), ("team_model_not_offered", Uuid::new_v4())] {
+                let before = notices(&pool).await?;
+                call_model(&pool, early, connection, "y", "failed").await?;
+                notify_admins(&pool, ORIGIN, "iss", early, reason).await?;
+                call_model(&pool, late, connection, "x", "completed").await?;
+                call_model(&pool, early, connection, "y", "failed").await?;
+                notify_admins(&pool, ORIGIN, "iss", early, reason).await?;
+                assert_eq!(notices(&pool).await?, before + 1, "{reason}: another model's success DMed again");
+                // The key dying next is a different outage from a retired model's.
+                call_model(&pool, late, connection, "x", "failed").await?;
+                notify_admins(&pool, ORIGIN, "iss", late, "team_model_key_invalid").await?;
+                let expected = if reason == credit { before + 1 } else { before + 2 };
+                assert_eq!(notices(&pool).await?, expected, "{reason}: then a dead key");
+                // The model that failed completing ends it.
+                call_model(&pool, early, connection, "y", "completed").await?;
+                call_model(&pool, early, connection, "y", "failed").await?;
+                notify_admins(&pool, ORIGIN, "iss", early, reason).await?;
+                assert_eq!(notices(&pool).await?, expected + 1, "{reason}: a new outage");
+            }
             anyhow::Ok(())
         }
         .await;

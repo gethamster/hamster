@@ -450,7 +450,7 @@ async fn reserve_steps(
     step.at("commit the permit");
     tx.commit().await?;
     Ok(
-        json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
+        json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"personalConnection":selection.is_some_and(|s| s.personal_connection),"personalModel":selection.is_some_and(|s| s.personal_model),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
     )
 }
 /// A request no call, window or policy here can admit. Retrying it fails the same way; a

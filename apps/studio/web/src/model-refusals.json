@@ -12,11 +12,14 @@
     "team_model_calls_full": "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
     "team_model_out_of_credit": "I can't run this right now: the team's model account is out of credit.",
     "team_model_key_invalid": "I can't run this right now: the team's model key no longer works.",
-    "team_model_busy": "I can't run this right now: the team's model is busy right now.",
-    "team_model_provider_problems": "I can't run this right now: the team's model provider is having problems.",
+    "team_model_busy": "I can't run this right now: the model is busy.",
+    "team_model_provider_problems": "I can't run this right now: the model provider is having problems.",
     "team_model_not_offered": "I can't run this right now: the team's chosen model is no longer offered.",
-    "team_model_unreachable": "I can't run this right now: I can't reach the team's model.",
-    "installation_model_billing": "I can't run this right now: this installation's model billing refused the call."
+    "team_model_unreachable": "I can't run this right now: I can't reach the model.",
+    "installation_model_billing": "I can't run this right now: this installation's model billing refused the call.",
+    "personal_model_out_of_credit": "I can't run this right now: the personal model provider used for this is out of credit.",
+    "personal_model_key_invalid": "I can't run this right now: the key for the personal model provider used for this no longer works.",
+    "personal_model_not_offered": "I can't run this right now: the model chosen in personal settings is no longer offered."
   },
   "earlierSentences": [
     "The hosted model budget is exhausted.",
@@ -47,6 +50,9 @@
     "team_model_provider_problems": true,
     "team_model_not_offered": false,
     "team_model_unreachable": true,
-    "installation_model_billing": false
+    "installation_model_billing": false,
+    "personal_model_out_of_credit": false,
+    "personal_model_key_invalid": false,
+    "personal_model_not_offered": false
   }
 }

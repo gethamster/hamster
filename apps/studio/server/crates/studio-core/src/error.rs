@@ -240,15 +240,21 @@ model_refusals! {
     TeamModelKeyInvalid: "team_model_key_invalid", false,
         "I can't run this right now: the team's model key no longer works.";
     TeamModelBusy: "team_model_busy", true,
-        "I can't run this right now: the team's model is busy right now.";
+        "I can't run this right now: the model is busy.";
     TeamModelProviderProblems: "team_model_provider_problems", true,
-        "I can't run this right now: the team's model provider is having problems.";
+        "I can't run this right now: the model provider is having problems.";
     TeamModelNotOffered: "team_model_not_offered", false,
         "I can't run this right now: the team's chosen model is no longer offered.";
     TeamModelUnreachable: "team_model_unreachable", true,
-        "I can't run this right now: I can't reach the team's model.";
+        "I can't run this right now: I can't reach the model.";
     InstallationModelBilling: "installation_model_billing", false,
         "I can't run this right now: this installation's model billing refused the call.";
+    PersonalModelOutOfCredit: "personal_model_out_of_credit", false,
+        "I can't run this right now: the personal model provider used for this is out of credit.";
+    PersonalModelKeyInvalid: "personal_model_key_invalid", false,
+        "I can't run this right now: the key for the personal model provider used for this no longer works.";
+    PersonalModelNotOffered: "personal_model_not_offered", false,
+        "I can't run this right now: the model chosen in personal settings is no longer offered.";
 }
 
 impl std::fmt::Display for ModelRefusal {

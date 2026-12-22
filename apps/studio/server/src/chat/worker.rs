@@ -4291,7 +4291,8 @@ pub(super) async fn run(
 /// A failed ask as the Slack thread reads it: what failed and what to do, from the ask's typed
 /// failure (`TurnFailure`), the step (a reply when one can help), and the error id an operator
 /// can find.
-fn failed_ask(error: &Value, streamed: bool) -> String {
+/// `offered` says the recovery copy follows, so the text does not also say what will not help.
+fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
     let failure = &error["failure"];
     let sentence = |field: &str| failure[field].as_str().filter(|text| !text.is_empty());
     let Some(reason) = sentence("reason") else {
@@ -4310,6 +4311,7 @@ fn failed_ask(error: &Value, streamed: bool) -> String {
         }
         _ if failure["retryable"] == true => "Reply in this thread to continue it.",
         Some(next) => next,
+        None if offered => "",
         None => "Replying again will not help until that is fixed.",
     };
     let reason = settings_link(reason, &failure["settings"]);
@@ -4342,7 +4344,7 @@ fn failed_reply(
             .to_owned();
         error["message"] = json!(message);
     }
-    let text = failed_ask(&error, streamed);
+    let text = failed_ask(&error, streamed, offer.is_some());
     match offer {
         Some(offer) => format!(
             "{text}\n{}",
@@ -7354,7 +7356,8 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
+        let text =
+            super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
@@ -7373,7 +7376,7 @@ pub(in crate::chat) mod tests {
             "next":"","retryable":true,"errorId":"e1",
             "settings":{"label":"choose another model in Settings",
                 "url":"https://studio.example/#settings/personal-inference?tab=models"}}});
-        let text = super::failed_ask(&error, false);
+        let text = super::failed_ask(&error, false, false);
         println!("Slack rate limit reply: {text}");
         assert_eq!(
             text,
@@ -7381,11 +7384,11 @@ pub(in crate::chat) mod tests {
         );
         let mut odd = error.clone();
         odd["failure"]["settings"]["url"] = serde_json::json!("javascript:x");
-        assert!(!super::failed_ask(&odd, false).contains("<"));
+        assert!(!super::failed_ask(&odd, false, false).contains("<"));
         let team = serde_json::json!({"failure":{"code":"team_model_calls_full",
             "reason":"The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
             "next":"","retryable":true}});
-        assert!(!super::failed_ask(&team, false).contains("<"));
+        assert!(!super::failed_ask(&team, false, false).contains("<"));
     }
 
     #[test]
@@ -7398,7 +7401,8 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
+        let text =
+            super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
@@ -7416,19 +7420,19 @@ pub(in crate::chat) mod tests {
             "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
-            super::failed_ask(&not_started, false),
+            super::failed_ask(&not_started, false, false),
             "Hamster could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
             "retryable":true,"errorId":null}});
         assert_eq!(
-            super::failed_ask(&empty, false),
+            super::failed_ask(&empty, false, false),
             "Hamster could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
         );
         let liveness = serde_json::json!({"message":"Chief stopped responding."});
         assert_eq!(
-            super::failed_ask(&liveness, false),
+            super::failed_ask(&liveness, false, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
     }
@@ -7447,6 +7451,17 @@ pub(in crate::chat) mod tests {
         assert!(!text.contains("#settings"), "{text}");
         assert!(!text.contains("Choose another provider"), "{text}");
         assert_eq!(text.matches(&member.text).count(), 1, "{text}");
+        let down = serde_json::json!({"failure":{"code":"team_model_key_invalid",
+            "reason":"I can't run this right now: the team's model key no longer works.",
+            "next":"","retryable":false}});
+        assert_eq!(
+            super::failed_reply(&down, None, false, Some(&member)),
+            format!(
+                "Hamster could not finish this ask. I can't run this right now: the team's model key no longer works.\n{}",
+                member.text
+            )
+        );
+        assert!(super::failed_reply(&down, None, false, None).contains("will not help"));
         let (label, blocks) = super::fallback_buttons(uuid::Uuid::new_v4());
         assert_eq!(label, "Try again");
         assert_eq!(blocks[0]["elements"][0]["text"]["text"], "Try again");

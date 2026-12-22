@@ -419,6 +419,12 @@ struct Receipt {
     output_tokens: u64,
     output_bytes: u64,
     policy: Policy,
+    /// The call runs on a person's own provider connection. An earlier Studio says neither.
+    #[serde(default)]
+    personal_connection: bool,
+    /// The person's own settings chose the model.
+    #[serde(default)]
+    personal_model: bool,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -693,6 +699,25 @@ fn person_refusal(reason: &str, message: &str) -> ModelError {
     }
 }
 
+/// Says a long-lasting failure is a person's own choice, never the team's.
+fn owned_failure(attempt: Attempt, personal_connection: bool, personal_model: bool) -> Attempt {
+    let Attempt::Failed(ModelError::AdmissionRefused {
+        reason, message, ..
+    }) = &attempt
+    else {
+        return attempt;
+    };
+    let own = match reason.as_str() {
+        "team_model_out_of_credit" if personal_connection => "personal_model_out_of_credit",
+        "team_model_key_invalid" if personal_connection => "personal_model_key_invalid",
+        "team_model_not_offered" if personal_connection || personal_model => {
+            "personal_model_not_offered"
+        }
+        _ => return attempt,
+    };
+    Attempt::Failed(person_refusal(own, message))
+}
+
 /// Read the broker's class. Missing class: old broker, today's handling.
 fn classified_attempt(error: &ModelError) -> Option<Attempt> {
     let ModelError::ApiCall { status, data, .. } = error else {
@@ -715,7 +740,7 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
         tracing::warn!(%error, class, "hosted model call failed with a long-lasting class");
         return Some(Attempt::Failed(person_refusal(
             reason,
-            "The team's model did not answer.",
+            "The model did not answer.",
         )));
     }
     let reason = match class {
@@ -828,7 +853,7 @@ where
                 brief_tries += 1;
                 if brief_tries >= 6 {
                     tracing::warn!(%error, reason, "hosted model call still failing after retries");
-                    return Err(person_refusal(reason, "The team's model did not answer."));
+                    return Err(person_refusal(reason, "The model did not answer."));
                 }
                 let delay = Duration::from_secs(1 << brief_tries);
                 tracing::warn!(%error, reason, retry_in_ms = delay.as_millis() as u64, "hosted model call retrying a brief provider error");
@@ -1145,7 +1170,11 @@ async fn reserve_and_send_with(
         _ => unreachable!("provider validated before reservation"),
     };
     let deadline = Duration::from_millis(receipt.policy.deadline_unix_ms.saturating_sub(now_ms()));
-    let stream = send(remote, request, &abort, deadline).await?;
+    let (personal_connection, personal_model) =
+        (receipt.personal_connection, receipt.personal_model);
+    let stream = send(remote, request, &abort, deadline)
+        .await
+        .map_err(|attempt| owned_failure(attempt, personal_connection, personal_model))?;
     observation.headers();
     Ok(observation.stream(stream))
 }
@@ -1207,6 +1236,35 @@ async fn send(
 mod tests {
     use super::*;
     use crate::budgets::RESERVATION_FAILED;
+
+    #[test]
+    fn a_long_lasting_failure_names_a_personal_provider_or_model() {
+        for (class, connection, model, expected) in [
+            ("credit", false, false, "team_model_out_of_credit"),
+            ("credit", false, true, "team_model_out_of_credit"),
+            ("credit", true, false, "personal_model_out_of_credit"),
+            ("key", false, true, "team_model_key_invalid"),
+            ("key", true, true, "personal_model_key_invalid"),
+            ("model_not_found", false, false, "team_model_not_offered"),
+            ("model_not_found", false, true, "personal_model_not_offered"),
+            ("model_not_found", true, false, "personal_model_not_offered"),
+        ] {
+            let error = ModelError::ApiCall {
+                provider: "openrouter.chat".into(),
+                status: 502,
+                message: "denied".into(),
+                body: String::new(),
+                data: Some(json!({"error":{"type":"model_broker_error","class":class}})),
+                retryable: None,
+            };
+            let Attempt::Failed(ModelError::AdmissionRefused { reason, .. }) =
+                owned_failure(broker_error(error, true), connection, model)
+            else {
+                panic!("{class} should fail at once");
+            };
+            assert_eq!(reason, expected, "{class} {connection} {model}");
+        }
+    }
 
     #[test]
     fn a_long_lasting_class_is_not_retried_and_an_old_broker_502_stays_retryable() {

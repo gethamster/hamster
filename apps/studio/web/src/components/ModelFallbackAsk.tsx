@@ -7,19 +7,30 @@ const LONG_LASTING = new Set([
   "team_model_out_of_credit",
   "team_model_key_invalid",
   "team_model_not_offered",
+  "personal_model_out_of_credit",
+  "personal_model_key_invalid",
+  "personal_model_not_offered",
 ]);
 
 const MODELS = "#settings/instance-inference?tab=models";
+const PERSONAL = new Set([
+  "#settings/personal-inference?tab=connections",
+  "#settings/personal-inference?tab=models",
+]);
 
 type Offer = {
   text: string;
   admin: boolean;
-  tryAgain: string;
+  /** Null where the conversation takes no resend. */
+  tryAgain: string | null;
 };
 
-function settingsHref(url: string): string | undefined {
+/** What a retry sent: the turn's session and the text sent again. */
+export type RetryReceipt = { agentSessionId?: string; text?: string };
+
+function settingsHref(url: string, admin: boolean): string | undefined {
   const hash = url.includes("#") ? url.slice(url.indexOf("#")) : url;
-  return hash === MODELS ? hash : undefined;
+  return PERSONAL.has(hash) || (admin && hash === MODELS) ? hash : undefined;
 }
 
 function linkedText(text: string, admin: boolean): ReactNode[] {
@@ -30,7 +41,7 @@ function linkedText(text: string, admin: boolean): ReactNode[] {
   let key = 0;
   while ((match = pattern.exec(text))) {
     if (match.index > last) parts.push(text.slice(last, match.index));
-    const href = admin ? settingsHref(match[2]) : undefined;
+    const href = settingsHref(match[2], admin);
     if (href) {
       parts.push(
         <a key={key++} href={href} className="underline underline-offset-4 hover:text-foreground">
@@ -46,12 +57,12 @@ function linkedText(text: string, admin: boolean): ReactNode[] {
   return parts;
 }
 
-/** After a long-lasting team-model failure, show this viewer's recovery and Try again. */
+/** After a long-lasting model failure, show this viewer's recovery and Try again. */
 export function ModelFallbackAsk({ conversationId, reason, reasonSentence, onRetry }: {
   conversationId?: string | null;
   reason?: string;
   reasonSentence?: string;
-  onRetry?: () => void;
+  onRetry?: (receipt: RetryReceipt) => void;
 }) {
   const [offer, setOffer] = useState<Offer | null>(null);
   const [busy, setBusy] = useState(false);
@@ -60,13 +71,13 @@ export function ModelFallbackAsk({ conversationId, reason, reasonSentence, onRet
     setOffer(null);
     setError("");
     if (!conversationId || !reason || !LONG_LASTING.has(reason) || !reasonSentence) return;
-    const query = new URLSearchParams({ reason });
     let cancelled = false;
-    const load = () => request<Offer | null>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/model-fallback?${query}`);
+    const load = () => request<Offer | null>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/model-fallback`);
     void load()
       .then(async value => {
         if (!cancelled) setOffer(value);
-        if (!value?.text.startsWith("Ask ")) return;
+        // The page can hear of the failure before it is stored, or before the admins are told.
+        if (value && !value.text.startsWith("Ask ")) return;
         await new Promise(resolve => setTimeout(resolve, 1500));
         if (cancelled) return;
         const again = await load();
@@ -81,9 +92,9 @@ export function ModelFallbackAsk({ conversationId, reason, reasonSentence, onRet
     setBusy(true);
     setError("");
     try {
-      await post(`/api/v1/conversations/${encodeURIComponent(conversationId)}/model-fallback/retry`, {});
+      const receipt = await post<RetryReceipt>(`/api/v1/conversations/${encodeURIComponent(conversationId)}/model-fallback/retry`, {});
       setOffer(null);
-      onRetry?.();
+      onRetry?.(receipt);
     } catch (cause) {
       setError(userMessage(cause));
     } finally {
@@ -93,11 +104,11 @@ export function ModelFallbackAsk({ conversationId, reason, reasonSentence, onRet
   return (
     <div className="mt-2 mb-3 grid gap-2">
       <p className="m-0 whitespace-pre-wrap text-sm text-foreground">{linkedText(offer.text, offer.admin)}</p>
-      <div className="flex flex-wrap gap-2">
+      {offer.tryAgain && <div className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void retry()}>
-          {offer.tryAgain || "Try again"}
+          {offer.tryAgain}
         </Button>
-      </div>
+      </div>}
       {error && <p role="alert" className="m-0 text-sm text-destructive">{error}</p>}
     </div>
   );

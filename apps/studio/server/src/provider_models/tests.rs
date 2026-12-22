@@ -30,6 +30,8 @@ fn an_openai_compatible_connection_is_a_model_choice() {
         connection_revision: 1,
         work: "discovery",
         personal: false,
+        personal_connection: false,
+        personal_model: false,
         reasoning_effort: None,
         max_output_tokens: None,
     };

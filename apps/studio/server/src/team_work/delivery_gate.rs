@@ -6,9 +6,10 @@
 //! delivery (shape A). An ask the member builds elsewhere, or a risky area the member did not
 //! explicitly ask to build, opens the thread with no work and offers "Build in the cloud" and
 //! "Build with my local agent" (shape B). When the decision model cannot answer, Hamster asks
-//! the person whether the work touches a risky area instead of refusing. A "no" starts work.
-//! A "yes" waits for a clear go-ahead, as a risky hold does today. An installation with no
-//! decision model at all keeps Chief's own choice, as before this gate.
+//! the person whether the work touches a risky area instead of refusing. Then only a whole
+//! reply that is an answer counts: "no" starts work, "yes" waits for a clear go-ahead, and
+//! anything else keeps the hold, so words that only contain an answer never start a build.
+//! An installation with no decision model at all keeps Chief's own choice, as before this gate.
 use crate::chat::ambient::{
     decide::{Answer, Answers, Question},
     provider, settings,
@@ -185,79 +186,30 @@ pub(crate) fn combine(answers: Option<&Answers>, held: Option<Hold>) -> Intent {
 }
 
 /// The question Hamster asks when the decision model cannot answer.
-pub(crate) const ASK_RISK: &str =
-    "Does this work touch sign-in, billing, the database schema or infrastructure?";
+pub(crate) const ASK_RISK: &str = "Does this work touch sign-in, billing, the database schema or infrastructure? Reply yes or no.";
 
-fn folded(text: &str) -> String {
-    text.trim()
-        .trim_end_matches(['.', '!', '?'])
-        .to_ascii_lowercase()
-}
-
-/// The person's answer to [`ASK_RISK`]. `None` when the words are not a yes or a no.
-pub(crate) fn answered_risk(text: &str) -> Option<bool> {
-    let t = folded(text);
-    if t.is_empty() {
-        return None;
-    }
-    let no = t == "n"
-        || t == "no"
-        || t == "nope"
-        || t.starts_with("no ")
-        || t.starts_with("no,")
-        || t.contains("does not")
-        || t.contains("doesn't")
-        || t.contains("do not")
-        || t.contains("none of");
-    let yes = t == "y"
-        || t == "yes"
-        || t == "yep"
-        || t.starts_with("yes ")
-        || t.starts_with("yes,")
-        || t.contains("it does")
-        || t.contains("it touches");
-    match (yes, no) {
-        (true, false) => Some(true),
-        (false, true) => Some(false),
-        _ => None,
-    }
-}
-
-/// A clear go-ahead. After the build offer, a short yes, ok or "1" counts, as Jev reads it.
-pub(crate) fn go_ahead(text: &str, offered: bool) -> bool {
-    let t = folded(text);
-    t.contains("build it in the cloud")
-        || t.contains("build it")
-        || t.contains("go ahead")
-        || t.contains("start delivery")
-        || t == "1"
-        || t.starts_with("1.")
-        || (offered && (t == "yes" || t == "y" || t == "ok" || t == "okay" || t.starts_with("yes")))
-}
-
-/// When the decision model cannot answer, ask the person instead of refusing.
+/// When the decision model cannot answer, ask the person instead of refusing. Nothing here
+/// understands a sentence, so only an exact whole reply moves a hold.
 pub(crate) fn when_unanswered(member: Option<&str>, held: Option<Hold>) -> Intent {
+    let reply = member
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .to_ascii_lowercase();
+    let go_ahead = matches!(
+        reply.as_str(),
+        "build it" | "build it in the cloud" | "go ahead"
+    );
     match held {
         None => Intent::Hold(Hold::AskRisk),
-        Some(Hold::AskRisk) => {
-            let Some(words) = member else {
-                return Intent::Hold(Hold::AskRisk);
-            };
-            match answered_risk(words) {
-                Some(false) => Intent::Deliver,
-                Some(true) if go_ahead(words, false) => Intent::Deliver,
-                Some(true) => Intent::Hold(Hold::Risky),
-                None if go_ahead(words, false) => Intent::Deliver,
-                None => Intent::Hold(Hold::AskRisk),
-            }
-        }
-        Some(Hold::Risky) => {
-            if member.is_some_and(|words| go_ahead(words, true)) {
-                Intent::Deliver
-            } else {
-                Intent::Hold(Hold::Risky)
-            }
-        }
+        Some(Hold::AskRisk) => match reply.as_str() {
+            "no" | "nope" | "n" => Intent::Deliver,
+            "yes" | "yep" | "y" => Intent::Hold(Hold::Risky),
+            _ if go_ahead => Intent::Deliver,
+            _ => Intent::Hold(Hold::AskRisk),
+        },
+        // The build was offered as choice 1.
+        Some(Hold::Risky) if go_ahead || matches!(reply.as_str(), "yes" | "1") => Intent::Deliver,
         Some(other) => Intent::Hold(other),
     }
 }
@@ -490,42 +442,65 @@ mod tests {
         let mut wrong = answers(0.0, 0.0, 0.0);
         wrong.insert(RISKY.into(), Answer::Score(vec![1.0]));
         assert_eq!(combine(Some(&wrong), None), Intent::Hold(Hold::AskRisk));
-        assert_eq!(when_unanswered(None, None), Intent::Hold(Hold::AskRisk));
-        assert_eq!(
-            when_unanswered(Some("Fix the login button."), None),
-            Intent::Hold(Hold::AskRisk)
-        );
-        assert_eq!(
-            when_unanswered(Some("No."), Some(Hold::AskRisk)),
-            Intent::Deliver
-        );
-        assert_eq!(
-            when_unanswered(Some("Yes."), Some(Hold::AskRisk)),
-            Intent::Hold(Hold::Risky)
-        );
-        assert_eq!(
-            when_unanswered(Some("Yes, build it in the cloud."), Some(Hold::AskRisk)),
-            Intent::Deliver
-        );
-        assert_eq!(
-            when_unanswered(Some("Build it in the cloud."), Some(Hold::Risky)),
-            Intent::Deliver
-        );
-        assert_eq!(
-            when_unanswered(Some("Yes."), Some(Hold::Risky)),
-            Intent::Deliver
-        );
-        assert_eq!(
-            when_unanswered(Some("Also check Safari."), Some(Hold::Risky)),
-            Intent::Hold(Hold::Risky)
-        );
+        let ask = Hold::AskRisk;
+        assert_eq!(when_unanswered(None, None), Intent::Hold(ask));
+        for (reply, held, expected) in [
+            ("Fix the login button.", None, Intent::Hold(ask)),
+            ("No.", Some(ask), Intent::Deliver),
+            ("Go ahead", Some(ask), Intent::Deliver),
+            ("Yes.", Some(ask), Intent::Hold(Hold::Risky)),
+            // Words that contain an answer are not one.
+            ("I do not know.", Some(ask), Intent::Hold(ask)),
+            ("No idea, ask Ada", Some(ask), Intent::Hold(ask)),
+            (
+                "The login page doesn't load on Safari either",
+                Some(ask),
+                Intent::Hold(ask),
+            ),
+            ("Yes, but don't build it yet", Some(ask), Intent::Hold(ask)),
+            ("Yes, build it in the cloud.", Some(ask), Intent::Hold(ask)),
+            ("Yes, it does.", Some(ask), Intent::Hold(ask)),
+            ("1", Some(ask), Intent::Hold(ask)),
+            ("Build it in the cloud.", Some(Hold::Risky), Intent::Deliver),
+            ("Yes.", Some(Hold::Risky), Intent::Deliver),
+            ("1.", Some(Hold::Risky), Intent::Deliver),
+            (
+                "Don't build it.",
+                Some(Hold::Risky),
+                Intent::Hold(Hold::Risky),
+            ),
+            (
+                "Do not go ahead",
+                Some(Hold::Risky),
+                Intent::Hold(Hold::Risky),
+            ),
+            (
+                "Yesterday it worked",
+                Some(Hold::Risky),
+                Intent::Hold(Hold::Risky),
+            ),
+            (
+                "Also check Safari.",
+                Some(Hold::Risky),
+                Intent::Hold(Hold::Risky),
+            ),
+            (
+                "Build it",
+                Some(Hold::AwaitingApproval),
+                Intent::Hold(Hold::AwaitingApproval),
+            ),
+        ] {
+            assert_eq!(
+                when_unanswered(Some(reply), held),
+                expected,
+                "{held:?}: {reply}"
+            );
+        }
         assert_eq!(
             combine(Some(&answers(0.05, 0.2, 0.1)), Some(Hold::AskRisk)),
             Intent::Deliver
         );
-        assert_eq!(answered_risk("no"), Some(false));
-        assert_eq!(answered_risk("Yes, it does."), Some(true));
-        assert_eq!(answered_risk("Fix login"), None);
+        assert_eq!(when_unanswered(None, Some(ask)), Intent::Hold(ask));
         assert!(ASK_RISK.contains("sign-in, billing, the database schema or infrastructure"));
     }
 

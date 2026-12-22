@@ -24,7 +24,6 @@ pub(super) fn meaningful(operation: &str) -> bool {
         && !matches!(
             operation,
             "chief.get"
-                | "chief.fallback"
                 | "chief.waiting"
                 | "chief.list"
                 | "team.get"

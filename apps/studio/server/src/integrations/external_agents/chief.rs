@@ -2120,20 +2120,6 @@ pub(super) async fn execute(
                 Err(error) => Err(error),
             }
         }
-        "chief.fallback" => {
-            let id = owned(state, grant, args).await?;
-            let ask = invocation(state, grant, id, None).await?;
-            let reason = ask["error"]["failure"]["code"].as_str().unwrap_or_default();
-            Ok(crate::provider_models::fallback::offer_json(
-                crate::provider_models::fallback::offer_for_conversation(
-                    state,
-                    id,
-                    grant.actor_id,
-                    reason,
-                )
-                .await?,
-            ))
-        }
         "chief.cancel" => {
             let (id, asker) = cancellable(state, grant, args).await?;
             // An admin acts on another member's ask, which this connection's own scope does

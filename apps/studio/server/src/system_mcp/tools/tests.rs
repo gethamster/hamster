@@ -545,7 +545,6 @@ fn effect(operation: &str) -> Effect {
         | "team.get"
         | "threads.guidance"
         | "chief.get"
-        | "chief.fallback"
         | "chief.waiting"
         | "chief.list"
         | "knowledge.list"
@@ -1842,13 +1841,6 @@ fn each_path_and_verb_runs_its_studio_operation() {
             format!("discovery/{I}"),
             None,
             "chief.get",
-            json!({"invocationId":I}),
-        ),
-        (
-            Verb::Read,
-            format!("discovery/{I}/model-fallback"),
-            None,
-            "chief.fallback",
             json!({"invocationId":I}),
         ),
         (

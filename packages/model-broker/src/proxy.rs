@@ -575,16 +575,17 @@ async fn admit(
         let sent_retry_after = crate::upstream::retry_after(response.headers(), now).is_some();
         let wait = crate::upstream::provider_wait(response.headers(), now);
         let limit_headers = crate::upstream::RateLimitHeaders::read(response.headers());
-        let (provider_code, upstream) = if answered_success {
+        let upstream = if answered_success {
             drop(response);
-            (None, crate::upstream::ErrorBody::default())
+            crate::upstream::ErrorBody::default()
         } else {
             let mut body = crate::upstream::error_body(response).await;
             timing.response_id(body.id.take());
-            (body.code.take(), body)
+            body
         };
-        let rate_limited =
-            crate::upstream::rate_limited(status, sent_retry_after, provider_code.as_deref());
+        let provider_code = upstream.code.as_deref();
+        let rate_limited = !crate::upstream::out_of_credit(&lease.provider, status, &upstream)
+            && crate::upstream::rate_limited(status, sent_retry_after, provider_code);
         if answered_success {
             timing.failure("unknown", "invalid_stream");
             stream::complete(
@@ -628,7 +629,7 @@ async fn admit(
             call_id = %lease.call_id,
             provider = %lease.provider,
             status,
-            provider_code = provider_code.as_deref().unwrap_or(""),
+            provider_code = provider_code.unwrap_or(""),
             provider_name = upstream.provider_name.as_deref().unwrap_or(""),
             // Not `message`: that name is the event's own text in `tracing`.
             upstream_message,
@@ -653,8 +654,9 @@ async fn admit(
             return Err(Denied::RateLimited(wait));
         }
         return Err(Denied::Provider(crate::upstream::provider_error_class(
+            &lease.provider,
             status,
-            provider_code.as_deref(),
+            &upstream,
         )));
     }
     cancel_guard.disarm();

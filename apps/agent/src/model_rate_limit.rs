@@ -75,9 +75,6 @@ pub(crate) fn unit() -> f64 {
     bits as f64 / (1u64 << 53) as f64
 }
 
-/// The person-facing reason of a call the model provider still rate limits when the wait is
-/// used up (Studio's `ModelRefusal::ModelProviderRateLimited`).
-pub(crate) const PROVIDER_RATE_LIMITED_REASON: &str = "model_provider_rate_limited";
 /// The person-facing reason of a call the team's share of the model broker still turns away
 /// when the wait is used up (Studio's `ModelRefusal::TeamModelCallsFull`).
 pub(crate) const TEAM_MODEL_CALLS_FULL_REASON: &str = "team_model_calls_full";
@@ -99,13 +96,13 @@ pub(crate) fn exhausted(limiter: Limiter, asked: Option<Duration>) -> ModelError
         (Limiter::Provider, Some(asked)) if asked > BUDGET => (
             "team_model_busy",
             format!(
-                "The team's model is busy right now. Try again after {} seconds.",
+                "The model is busy right now. Try again after {} seconds.",
                 asked.as_secs()
             ),
         ),
         (Limiter::Provider, _) => (
             "team_model_busy",
-            "The team's model is busy right now.".to_owned(),
+            "The model is busy right now. Try again in a few minutes.".to_owned(),
         ),
         (Limiter::Broker, _) => (
             TEAM_MODEL_CALLS_FULL_REASON,

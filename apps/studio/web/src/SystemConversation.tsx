@@ -44,7 +44,7 @@ import { ConnectionRequests } from "./outbound/ConnectionRequests";
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
-import { ModelFallbackAsk } from "./components/ModelFallbackAsk";
+import { ModelFallbackAsk, type RetryReceipt } from "./components/ModelFallbackAsk";
 import { StatusRegion } from "./components/StatusRegion";
 import { Button } from "./components/ui/button";
 import { Skeleton } from "./components/ui/skeleton";
@@ -707,6 +707,15 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       }
     }
   }
+  /** Try again sent the last message once more: show it and its answer as a send does. */
+  function followRetry(id:string|null|undefined,receipt:RetryReceipt){
+    if(!id||conversationIdRef.current!==id||!viewingConversation.current)return;
+    setResponding(true);followLatest.current=true;setError("");setDeliveryError("");setTurnError("");setFailedReason("");setStalled("");
+    const current=++generation.current;stream.current?.abort();const controller=new AbortController();stream.current=controller;
+    if(receipt.text){const waiting=pendingMessage(events.current,receipt.text);awaitingDelivery.current=waiting;setOutbox(waiting);}
+    streamRecovery.current?.noteStreamActivity();
+    void observe(id,receipt.agentSessionId,controller,current);
+  }
   /** Stop: cancels the running ask in this conversation, as a cancel over MCP does. Chief's
    * turn stops in its workspace; its stream then shows the turn ended. */
   async function stopAsk(){
@@ -884,7 +893,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
           {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||requestTooLarge||hasPendingSend?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
           <FailedTurn message={turnError||deliveryError} model={turnError?undefined:failedModel}/>
-          <ModelFallbackAsk conversationId={conversationId} reason={failedReason} reasonSentence={turnError||deliveryError}/>
+          <ModelFallbackAsk conversationId={conversationId} reason={failedReason} reasonSentence={turnError||deliveryError} onRetry={receipt=>followRetry(conversationId,receipt)}/>
           {accessError&&<div className="flex flex-col items-start gap-3 py-4"><p role="alert" className="m-0 text-sm text-foreground">{accessError}</p><Button type="button" variant="secondary" size="sm" onClick={()=>startNew()}>Start new conversation</Button></div>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
           {ownStatus.working&&!stalled&&!cardQuiet&&<ThreadActivityIndicator surface="chief-response" animate label={ownProgressLabel}/>}

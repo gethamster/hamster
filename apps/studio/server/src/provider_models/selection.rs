@@ -23,6 +23,12 @@ pub(crate) struct Selection {
     /// Whether the person's own choices apply to this work.
     #[serde(skip)]
     pub personal: bool,
+    /// The connection is a person's own, not the team's.
+    #[serde(skip)]
+    pub personal_connection: bool,
+    /// The person's own default chose the model, on their connection or the team's.
+    #[serde(skip)]
+    pub personal_model: bool,
     /// The reasoning level a call names; absent leaves the model on its own default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
@@ -301,7 +307,7 @@ pub(super) async fn for_scope(
             Ok(None)
         };
     }
-    let rows=sqlx::query("SELECT d.role,d.connection_id,d.model_id,p.tenant_id,p.library_id,p.public_config,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END")
+    let rows=sqlx::query("SELECT d.role,d.connection_id,d.model_id,d.scope AS chosen_scope,p.tenant_id,p.library_id,p.public_config,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END")
         .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_all(&mut *conn).await?;
     if rows.is_empty() {
         return Ok(None);
@@ -374,6 +380,8 @@ pub(super) async fn for_scope(
         connection_revision: row.get("revision"),
         work: "system",
         personal: false,
+        personal_connection: row.get::<String, _>("scope") == "personal",
+        personal_model: row.get::<String, _>("chosen_scope") == "personal",
         reasoning_effort: None,
         max_output_tokens: None,
     }))

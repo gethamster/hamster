@@ -79,8 +79,10 @@ pub(crate) const ADMISSION_REASONS: &[&str] = &[
 /// The agent's own reasons for the person, which no Studio answers with: a hosted call still
 /// rate limited when its wait is used up (`model_rate_limit::exhausted`). With
 /// [`ADMISSION_REASONS`] they are exactly the codes of the web app's refusal map.
+#[cfg(test)]
 pub(crate) const AGENT_REASONS: &[&str] = &[
-    crate::model_rate_limit::PROVIDER_RATE_LIMITED_REASON,
+    // Only an earlier agent sends this one.
+    "model_provider_rate_limited",
     crate::model_rate_limit::TEAM_MODEL_CALLS_FULL_REASON,
     "team_model_out_of_credit",
     "team_model_key_invalid",
@@ -89,6 +91,9 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     "team_model_not_offered",
     "team_model_unreachable",
     "installation_model_billing",
+    "personal_model_out_of_credit",
+    "personal_model_key_invalid",
+    "personal_model_not_offered",
 ];
 
 /// The only call the built-in coding session makes to Studio: a model call's reservation.

@@ -416,10 +416,6 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
-            "chief.fallback",
-            object(json!({"invocationId":uuid()}), &["invocationId"]),
-        ),
-        (
             "chief.dismiss",
             object(
                 json!({"invocationId":uuid(),"requestId":text()}),
@@ -2255,8 +2251,9 @@ pub const SERVES_HELP: [&str; 6] = [
 /// sub-collection read returns; a list names them on each item.
 fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
-        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" | "chief.dismiss"
-        | "chief.fallback" => &DISCOVERY_UNTRUSTED,
+        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" | "chief.dismiss" => {
+            &DISCOVERY_UNTRUSTED
+        }
         "chief.list" => &["conversations"],
         "chief.waiting" => &["asks"],
         "collaboration.feature" => &[

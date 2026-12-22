@@ -140,9 +140,9 @@ impl SettingsPage {
         format!("{origin}/{}", self.hash())
     }
 
-    /// Instance Inference, Models tab. The query stays on the hash the settings panel reads.
-    pub(crate) fn instance_models_url(origin: &str) -> String {
-        format!("{}?tab=models", Self::InstanceInference.url(origin))
+    /// One tab of a settings page. The query stays on the hash the settings panel reads.
+    pub(crate) fn tab_url(self, origin: &str, tab: &str) -> String {
+        format!("{}?tab={tab}", self.url(origin))
     }
     /// The page as `organization` shows it, so Studio opens that organization rather than the last one used.
     pub(crate) fn organization_url(self, origin: &str, organization: Uuid) -> String {

@@ -106,9 +106,9 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, info and connections with assertions. All levels cancel. L3 turn.failed data.failure. L4 P-384 ES384 proofs. L5 endpoint selection. L6 signed knowledge review. L7 model_provider_rate_limited or team_model_calls_full after waiting. L8 signed speaker_id governs tools. Studio speaks 6 and sends participant turns only when GET /version reports agent-harness 8.",
+      "summary": "Studio calls /eve/v1/session, info and connections with assertions. All levels cancel. L3 turn.failed data.failure. L4 P-384 ES384 proofs. L5 endpoint selection. L6 signed knowledge review. L7 team_model_calls_full after waiting. L8 signed speaker_id governs tools. L9 team_model_* and personal_model_* failure reasons. Studio speaks 6; sends participant turns only at a reported agent-harness 8.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 8},
+      "serves": {"min": 4, "max": 9},
       "consumers": {
         "studio": {"speaks": 6}
       }
