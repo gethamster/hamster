@@ -559,7 +559,8 @@ async fn postgres_a_reply_that_failed_after_its_claim_is_retried_once() -> anyho
         fixture.slack_down.store(false, SeqCst);
         sqlx::query("UPDATE telemetry_setups SET next_check_at=now()").execute(&pool).await?;
         let (one, two) = tokio::join!(watch::pass(&state), watch::pass(&state));
-        (one?, two?);
+        one?;
+        two?;
         let sent = posted();
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert!(sent[0].contains("first+batch") || sent[0].contains("first batch"), "{sent:?}");
