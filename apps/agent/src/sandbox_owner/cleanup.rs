@@ -17,14 +17,27 @@ pub(super) struct Pending {
 pub(super) struct RetainedStops {
     check_key: String,
     owner_key: String,
-    /// The task deletes the predecessor, which then leaves the record (`RETENTION`).
-    expired: bool,
-    pub task: JoinHandle<Result<()>>,
+    /// The predecessor's retention is over (`RETENTION`): the task deletes it when its
+    /// files were copied.
+    over: bool,
+    copied: bool,
+    pub task: JoinHandle<Result<Found>>,
+}
+
+/// What a cleanup task found of a replaced workspace's sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Found {
+    /// It is there, stopped or deleted as asked.
+    Present,
+    /// The provider has no such sandbox. That says nothing about its disk, which a
+    /// cluster can keep after the sandbox.
+    Missing,
 }
 
 /// How long a replaced workspace sandbox keeps its disk, stopped, before the owner
-/// deletes it. A replacement that could not copy (its source was dead) keeps what
-/// only that disk held recoverable for this long, and no longer.
+/// deletes it. Only a disk whose files a successor holds (`COPIED`) is ever deleted:
+/// any other is the only copy of the workspace's files, so when this long has passed the
+/// owner reports it once and keeps it for a person to decide.
 const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Where a replaced record notes when the owner first saw it replaced, in Unix seconds.
 const REPLACED_AT: &str = "replacedAt";
@@ -36,6 +49,11 @@ const KEPT_RECORDED: &str = "keptRecorded";
 /// Where a replaced record notes that its successor holds a committed copy of its
 /// files. Only such a record may be deleted as soon as its successor serves.
 const COPIED: &str = "copied";
+/// Where a replaced record notes when the owner reported that it keeps this uncopied disk
+/// past its retention, in Unix seconds, so that it reports it once.
+const KEPT_UNCOPIED: &str = "keptUncopiedReportedAt";
+/// What the owner knows of a replaced sandbox the provider no longer has.
+pub(super) const SANDBOX_MISSING: &str = "sandbox missing, disk not checked";
 
 /// Marks a replaced record whose files its successor holds.
 pub(super) fn mark_copied(value: &mut serde_json::Value) {
@@ -50,7 +68,7 @@ pub(super) fn copied(value: &serde_json::Value) -> bool {
 }
 
 /// Whether a replaced record has been kept for [`RETENTION`]. One with no time yet is not.
-fn expired(value: &serde_json::Value, now: u64) -> bool {
+fn retained(value: &serde_json::Value, now: u64) -> bool {
     value[REPLACED_AT]
         .as_u64()
         .is_some_and(|at| now.saturating_sub(at) >= RETENTION.as_secs())
@@ -68,7 +86,8 @@ struct RetainedTarget {
     authority: Authority,
     check_key: String,
     current: bool,
-    expired: bool,
+    over: bool,
+    copied: bool,
 }
 
 impl RetainedTarget {
@@ -90,28 +109,40 @@ impl RetainedTarget {
             authority,
             check_key: format!("retained:{:x}", sha2::Sha256::digest(bytes)),
             current: protected,
-            expired: expired(value, super::workspace::image::now()),
+            over: !protected && retained(value, super::workspace::image::now()),
+            copied: copied(value),
         }))
     }
 
-    async fn stop(self, placement: std::sync::Arc<dyn super::placement::Placement>) -> Result<()> {
-        let Some(found) = placement.sandbox(&self.authority, &self.name).await? else {
-            return Ok(());
+    async fn stop(
+        self,
+        placement: std::sync::Arc<dyn super::placement::Placement>,
+    ) -> Result<Found> {
+        let Some(found) = placement
+            .sandbox(&self.authority, &self.name)
+            .await?
+            .filter(|found| found.id == self.id)
+        else {
+            return Ok(Found::Missing);
         };
-        if found.id != self.id {
-            return Ok(());
-        }
         ensure!(
             !self.current,
             "retained predecessor is still the current workspace"
         );
-        if self.expired {
+        if self.over && self.copied {
             placement
                 .delete(&self.authority, &self.name, &self.id)
                 .await?;
-            return Ok(());
+            return Ok(Found::Present);
         }
-        if found.phase != super::placement::Phase::Stopped {
+        // A sandbox whose disk is gone is never placed, so it holds no compute. The
+        // provider refuses to stop it while it waits; its start deadline ends that.
+        let unplaced = found.trouble == Some(super::placement::Trouble::DiskLost)
+            && matches!(
+                found.phase,
+                super::placement::Phase::Provisioning | super::placement::Phase::Starting
+            );
+        if found.phase != super::placement::Phase::Stopped && !unplaced {
             let stopped = placement
                 .stop(&self.authority, &self.name, &self.id)
                 .await?;
@@ -120,8 +151,23 @@ impl RetainedTarget {
                 "retained workspace stop is not confirmed"
             );
         }
-        Ok(())
+        Ok(Found::Present)
     }
+}
+
+/// Deletes the exact sandbox if the provider still has it.
+pub(super) async fn delete_found(
+    placement: &dyn super::placement::Placement,
+    authority: &Authority,
+    name: &str,
+    id: &str,
+) -> Result<Found> {
+    let found = placement.sandbox(authority, name).await?;
+    if found.is_none_or(|found| found.id != id) {
+        return Ok(Found::Missing);
+    }
+    placement.delete(authority, name, id).await?;
+    Ok(Found::Present)
 }
 
 /// Select the next physical allocation without changing the logical generation.
@@ -225,10 +271,11 @@ impl Owner {
                 RetainedStops {
                     check_key,
                     owner_key: key.to_owned(),
-                    expired: false,
+                    over: false,
+                    copied: false,
                     task: tokio::spawn(
                         RetainedTarget {
-                            expired: false,
+                            over: false,
                             ..target
                         }
                         .stop(placement),
@@ -257,8 +304,9 @@ impl Owner {
         Ok(pending.check_key == expected)
     }
 
-    /// Removes a deleted predecessor from its record.
-    fn forget_retained(&mut self, owner_key: &str, check_key: &str) {
+    /// Removes a predecessor that was deleted, or that the provider no longer has, from
+    /// its record, and journals which of the two it was.
+    fn forget_retained(&mut self, owner_key: &str, check_key: &str, found: Found) {
         let Some(record) = self.store.records.get(owner_key) else {
             return;
         };
@@ -274,13 +322,75 @@ impl Owner {
             ..record
         });
         let deleted = deleted.first().cloned().unwrap_or_default();
-        self.store.record(match saved {
-            Ok(_) => serde_json::json!({"event":"retained_workspace_deleted",
+        if let Err(error) = saved {
+            self.store
+                .record(serde_json::json!({"event":"retained_cleanup_pending",
+                "error":format!("{error:#}")}));
+            return;
+        }
+        let copied = copied(&deleted);
+        self.store.record(match found {
+            Found::Present => serde_json::json!({"event":"retained_workspace_deleted",
                 "subject":owner_key, "name":deleted["name"], "sandboxId":deleted["sandboxId"],
                 "replacedAt":deleted[REPLACED_AT]}),
-            Err(error) => serde_json::json!({"event":"retained_cleanup_pending",
-                "error":format!("{error:#}")}),
+            Found::Missing => serde_json::json!({"event":"retained_workspace_missing",
+                "detail":SANDBOX_MISSING, "copied":copied,
+                "subject":owner_key, "name":deleted["name"], "sandboxId":deleted["sandboxId"],
+                "replacedAt":deleted[REPLACED_AT]}),
         });
+        if found == Found::Missing && !copied {
+            self.alerts.send(
+                "workspace_disk_unchecked",
+                owner_key,
+                &format!(
+                    "a replaced workspace's {SANDBOX_MISSING}; its files were never copied (sandbox {})",
+                    deleted["name"].as_str().unwrap_or("unknown")
+                ),
+            );
+        }
+    }
+
+    /// Reports, once, a replaced workspace whose retention is over although no successor
+    /// holds its files. Its disk is kept.
+    fn report_uncopied(&mut self, owner_key: &str, check_key: &str) {
+        let Some(record) = self.store.records.get(owner_key) else {
+            return;
+        };
+        let mut replaced = record.replaced.clone();
+        let Some(value) = replaced.iter_mut().find(|value| {
+            value[KEPT_UNCOPIED].is_null()
+                && RetainedTarget::from_record(record, value)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|target| target.check_key == check_key)
+        }) else {
+            return;
+        };
+        value[KEPT_UNCOPIED] = super::workspace::image::now().into();
+        let (name, sandbox) = (value["name"].clone(), value["sandboxId"].clone());
+        // Unmarked, it would be reported at every sweep: report it only once marked.
+        let saved = self
+            .store
+            .update(owner_key, |record| Record { replaced, ..record });
+        if let Err(error) = saved {
+            self.store
+                .record(serde_json::json!({"event":"retained_cleanup_pending",
+                "error":format!("{error:#}")}));
+            return;
+        }
+        let days = RETENTION.as_secs() / (24 * 60 * 60);
+        self.store.record(
+            serde_json::json!({"event":"retained_workspace_uncopied_kept",
+            "subject":owner_key, "name":name, "sandboxId":sandbox, "days":days}),
+        );
+        self.alerts.send(
+            "workspace_disk_uncopied",
+            owner_key,
+            &format!(
+                "a replaced workspace's disk is {days} days old and its files were never copied; it is kept until someone decides (sandbox {})",
+                name.as_str().unwrap_or("unknown")
+            ),
+        );
     }
 
     /// Notes when the owner first saw each replaced record, which starts its retention. The
@@ -327,6 +437,7 @@ impl Owner {
                                 "reason":"Studio records it as the workspace's sandbox"}));
                         }
                         fields.remove(REPLACED_AT);
+                        fields.remove(KEPT_UNCOPIED);
                         fields.insert(KEPT_RECORDED.into(), true.into());
                     } else {
                         fields.remove(KEPT_RECORDED);
@@ -380,12 +491,17 @@ impl Owner {
             .await
             .context("retained cleanup task failed")
             .and_then(|result| result);
+        let missing = matches!(result, Ok(Found::Missing));
+        // Whatever stopping it gave, unless it is not there at all.
+        if pending.over && !pending.copied && !missing {
+            self.report_uncopied(&pending.owner_key, &pending.check_key);
+        }
         match result {
-            Ok(()) if pending.expired => {
+            Ok(found) if pending.over && (pending.copied || missing) => {
                 self.backoff.succeeded(&pending.check_key);
-                self.forget_retained(&pending.owner_key, &pending.check_key);
+                self.forget_retained(&pending.owner_key, &pending.check_key, found);
             }
-            Ok(()) => {
+            Ok(_) => {
                 self.backoff.succeeded(&pending.check_key);
                 self.retained_checks.insert(
                     pending.check_key,
@@ -468,7 +584,8 @@ impl Owner {
             self.retained_cleanup = Some(RetainedStops {
                 check_key,
                 owner_key: key.clone(),
-                expired: target.expired && !target.current,
+                over: target.over,
+                copied: target.copied,
                 task: tokio::spawn(target.stop(placement)),
             });
             self.next_retained_cleanup = std::time::Instant::now() + RETAINED_INTERVAL;

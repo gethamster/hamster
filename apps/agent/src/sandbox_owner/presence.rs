@@ -2,7 +2,7 @@
 //! answer that the exact recorded sandbox no longer exists counts as loss.
 //! Gateway, credential, transport and startup states are retried, never
 //! reported as loss, so a restarting provider cannot trigger replacement.
-use super::placement::{Phase, Sandbox};
+use super::placement::{Phase, Sandbox, Trouble};
 
 /// What the provider says about one recorded sandbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,15 +16,38 @@ pub enum Presence {
     /// The sandbox exists but waits for a node to take it, as while its node pool
     /// scales up.
     Unschedulable,
-    /// The exact recorded sandbox reached the provider's terminal Error phase
-    /// (for example, the runtime stopped it); it never serves again.
-    Failed(String),
+    /// The sandbox cannot be placed: the volume behind its disk no longer exists.
+    DiskLost,
+    /// The exact recorded sandbox reached the provider's Error phase. Whether it can
+    /// serve again depends on the cause.
+    Failed(Failure),
     /// The exact recorded sandbox is being deleted, but still exists.
     Deleting,
     /// The provider confirmed the recorded sandbox is gone.
     Missing(&'static str),
     /// The provider could not be asked or did not answer conclusively.
     Unknown(String),
+}
+
+/// Why the provider reports a sandbox failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// It did not start before the provider's deadline. Its disk is untouched.
+    StartTimedOut,
+    /// The cluster no longer has it.
+    Gone,
+    /// Anything else, for example its container exited.
+    Other,
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::StartTimedOut => "Failed (its start timed out)",
+            Self::Gone => "Failed (the cluster no longer has it)",
+            Self::Other => "Failed",
+        })
+    }
 }
 
 /// Classifies a provider lookup against the sandbox ID the owner recorded.
@@ -39,7 +62,13 @@ pub fn classify(recorded: Option<&str>, lookup: Result<Option<Sandbox>, String>)
             Phase::Deleting => Presence::Deleting,
             Phase::Ready => Presence::Ready,
             Phase::Stopped => Presence::Stopped,
-            Phase::Failed => Presence::Failed(format!("{:?}", Phase::Failed)),
+            Phase::Failed => Presence::Failed(match sandbox.trouble {
+                Some(Trouble::StartTimedOut) => Failure::StartTimedOut,
+                Some(Trouble::Gone) => Failure::Gone,
+                Some(Trouble::DiskLost) => return Presence::DiskLost,
+                None => Failure::Other,
+            }),
+            _ if sandbox.trouble == Some(Trouble::DiskLost) => Presence::DiskLost,
             _ if sandbox.unschedulable => Presence::Unschedulable,
             other => Presence::Starting(format!("{other:?}")),
         },
@@ -57,6 +86,7 @@ mod tests {
             id: id.into(),
             phase,
             unschedulable: false,
+            trouble: None,
         }))
     }
 
@@ -109,12 +139,39 @@ mod tests {
     fn a_terminal_error_phase_is_failure_not_startup() {
         assert_eq!(
             classify(Some("a"), sandbox("a", Phase::Failed)),
-            Presence::Failed("Failed".into())
+            Presence::Failed(Failure::Other)
         );
         assert_eq!(
             classify(None, sandbox("a", Phase::Failed)),
-            Presence::Failed("Failed".into())
+            Presence::Failed(Failure::Other)
         );
+    }
+
+    #[test]
+    fn a_failure_keeps_the_cause_the_provider_names() {
+        let with = |phase, trouble| {
+            let found = Sandbox {
+                id: "a".into(),
+                phase,
+                unschedulable: true,
+                trouble: Some(trouble),
+            };
+            classify(Some("a"), Ok(Some(found)))
+        };
+        assert_eq!(
+            with(Phase::Failed, Trouble::StartTimedOut),
+            Presence::Failed(Failure::StartTimedOut)
+        );
+        assert_eq!(
+            with(Phase::Failed, Trouble::Gone),
+            Presence::Failed(Failure::Gone)
+        );
+        for phase in [Phase::Starting, Phase::Failed] {
+            assert_eq!(with(phase, Trouble::DiskLost), Presence::DiskLost);
+        }
+        // A stopped or running sandbox is started or used, whatever an earlier start said.
+        assert_eq!(with(Phase::Stopped, Trouble::DiskLost), Presence::Stopped);
+        assert_eq!(with(Phase::Ready, Trouble::StartTimedOut), Presence::Ready);
     }
 
     #[test]
@@ -126,12 +183,13 @@ mod tests {
                     id: "a".into(),
                     phase,
                     unschedulable: true,
+                    trouble: None,
                 })),
             )
         };
         assert_eq!(unplaced(Phase::Provisioning), Presence::Unschedulable);
         assert_eq!(unplaced(Phase::Starting), Presence::Unschedulable);
         assert_eq!(unplaced(Phase::Ready), Presence::Ready);
-        assert_eq!(unplaced(Phase::Failed), Presence::Failed("Failed".into()));
+        assert_eq!(unplaced(Phase::Failed), Presence::Failed(Failure::Other));
     }
 }

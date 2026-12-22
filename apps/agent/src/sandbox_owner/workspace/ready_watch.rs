@@ -74,9 +74,11 @@ impl crate::sandbox_owner::Owner {
             Watch::Quiet => {}
             Watch::Alert(down) => {
                 let minutes = down.as_secs() / 60;
+                let project = key.strip_prefix("workspace:").unwrap_or(key);
                 let message = format!(
-                    "the team workspace has had no ready sandbox for {minutes} minutes (phase {phase}, generation {})",
-                    env["generation"]
+                    "the team workspace has had no ready sandbox for {minutes} minutes (phase {phase}, generation {}{})",
+                    env["generation"],
+                    self.start_waits.reason(project)
                 );
                 tracing::error!(subject = key, minutes, phase, "{message}");
                 self.store

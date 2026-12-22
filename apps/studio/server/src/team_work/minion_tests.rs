@@ -1590,6 +1590,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         crate::team_work::workspace::is_starting(&refused),
         "{refused}"
     );
+    assert_eq!(refused.to_string(), crate::team_work::workspace::NO_SPACE);
     assert_eq!(
         refused.into_response().status(),
         axum::http::StatusCode::SERVICE_UNAVAILABLE
