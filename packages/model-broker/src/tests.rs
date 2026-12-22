@@ -2966,3 +2966,32 @@ async fn platform_openrouter_reserves_and_settles_the_tenants_actual_tokens() {
         println!("{} {}", req.url.path(), String::from_utf8_lossy(&req.body));
     }
 }
+
+/// A provider's 401 for a key someone entered says the key is refused, after one call: such a
+/// key has no refreshed version to try.
+#[tokio::test]
+async fn a_refused_entered_key_is_class_key_after_one_call() {
+    let mut f = Fixture::new().await;
+    only_tenant(&mut f.broker).sources[0] = Arc::new(config::CredentialSource::Selected(
+        contract::ProviderCredential("refused-key".into()),
+    ));
+    f.claim(f.lease()).await;
+    f.completion().await;
+    Mock::given(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(1)
+        .mount(&f.upstream)
+        .await;
+    let response = f
+        .broker
+        .clone()
+        .router()
+        .oneshot(f.request())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+    let body: serde_json::Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+    assert_eq!(body["error"]["class"], "key");
+    assert_eq!(f.receipt().await["outcome"], "failed");
+}
