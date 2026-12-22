@@ -38,7 +38,7 @@ const LONGEST_MUTE: Duration = Duration::days(365);
 pub(crate) const USAGE: &str = concat!(
     "Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
-    • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts. The default is one day.\n\
+    • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts and answers to mentions, for one day by default.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
     • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
