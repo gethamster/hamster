@@ -84,7 +84,7 @@ pub fn classify_error(error: &crate::error::AppError) -> (&'static str, &'static
         | AppError::ForbiddenBecause(_)
         | AppError::ThreadMessagePermission { .. } => ("rejected", "forbidden"),
         AppError::NotFound | AppError::NotFoundWithRecovery { .. } => ("rejected", "not_found"),
-        AppError::Invalid(_) => ("rejected", "invalid_input"),
+        AppError::Invalid(_) | AppError::InvalidCode { .. } => ("rejected", "invalid_input"),
         AppError::PasswordPolicy(_) => ("rejected", "password_policy"),
         AppError::AuthenticatorCode => ("rejected", "invalid_credentials"),
         AppError::SourceGitHubReach(_) | AppError::MustLinkGitHub => {

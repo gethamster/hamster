@@ -258,11 +258,37 @@ pub enum ResearchSearchMode {
     Paths,
 }
 
+/// Tells the model `query` is required, as plain text with no default. Studio refuses a search
+/// without one, and a model that is told the field is optional leaves it out again and again.
+/// The Rust type still accepts a call without it, so that call gets Studio's explanation.
+fn require_query(schema: &mut schemars::Schema) {
+    let Some(schema) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(query) = schema
+        .get_mut("properties")
+        .and_then(|properties| properties.get_mut("query"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        query.remove("default");
+        query.insert("type".into(), "string".into());
+    }
+    let required = schema
+        .entry("required")
+        .or_insert_with(|| serde_json::json!([]));
+    if let Some(required) = required.as_array_mut()
+        && !required.iter().any(|name| name == "query")
+    {
+        required.push("query".into());
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = require_query)]
 pub struct ResearchSearch {
     pub source_id: String,
-    /// Text on one line. Literal unless `regex` is true. Optional only in `paths` mode.
+    /// Text to find, on one line. Literal unless `regex` is true. Always send it; use an empty string only in `paths` mode, to list every file under `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     /// What to return: `lines` when omitted.
@@ -770,9 +796,10 @@ pub struct ResearchList {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = require_query)]
 pub struct ProjectsSearch {
-    /// Search words (up to 200 characters). A thread or change hit needs one of them, and hits holding more rank first. Optional when `since` is given.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// Search words (up to 200 characters). Always send it. A thread or change hit needs one of them, and hits holding more rank first. Use an empty string only with `since`, to list everything recent.
+    #[serde(default)]
     pub query: String,
     /// Optional: only threads and changes changed at or after this date (`YYYY-MM-DD`, counted from when that day begins anywhere) or RFC 3339 time, for questions about a time window such as "shipped in the last five days". Knowledge is matched by words only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -803,6 +830,52 @@ pub struct ProjectsRead {
     pub kind: String,
     /// Document or thread UUID from `search`.
     pub id: String,
+}
+
+#[cfg(test)]
+mod search_query_tests {
+    use super::*;
+
+    #[test]
+    fn both_searches_tell_the_model_the_query_is_required() {
+        for (name, schema) in [
+            ("search", schemars::schema_for!(ProjectsSearch)),
+            ("research_search", schemars::schema_for!(ResearchSearch)),
+        ] {
+            let required = schema.as_value()["required"].as_array().unwrap();
+            assert!(required.iter().any(|field| field == "query"), "{name}");
+            let query = &schema.as_value()["properties"]["query"];
+            assert_eq!(query["type"], "string", "{name}");
+            assert!(query.get("default").is_none(), "{name}");
+        }
+        // Only what Studio needs: every filter stays optional.
+        let search = schemars::schema_for!(ProjectsSearch);
+        assert_eq!(search.as_value()["required"], json!(["query"]));
+        let research = schemars::schema_for!(ResearchSearch);
+        assert_eq!(
+            research.as_value()["required"],
+            json!(["sourceId", "query"])
+        );
+    }
+
+    /// Studio, not a parse error, answers a call without a query, and an empty query is sent
+    /// as the model wrote it.
+    #[test]
+    fn a_query_is_never_dropped_on_the_way_to_studio() {
+        let sent = |input: serde_json::Value| {
+            serde_json::to_value(serde_json::from_value::<ProjectsSearch>(input).unwrap()).unwrap()
+        };
+        assert_eq!(sent(json!({"kinds": ["thread"]}))["query"], "");
+        assert_eq!(
+            sent(json!({"query": "", "since": "2026-12-01"})),
+            json!({"query": "", "since": "2026-12-01"})
+        );
+        let listing: ResearchSearch = serde_json::from_value(
+            json!({"sourceId": "s", "query": "", "mode": "paths", "path": "apps"}),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(listing).unwrap()["query"], "");
+    }
 }
 
 #[cfg(test)]
