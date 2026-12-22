@@ -667,14 +667,32 @@ pub struct ThreadAnswerQuestion {
     pub answer: String,
 }
 
+// The states Studio gives a change. Studio's filter compares names and answers an unknown one
+// with an empty list, which reads as "nothing is waiting", so the schema offers only these.
+// A plain comment: a doc comment would be sent to the model with every request.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum SourceChangeState {
+    Pending,
+    Held,
+    Draft,
+    Available,
+    Approved,
+    Merged,
+    Rejected,
+    Closed,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceChangesList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
-    /// Optional state filter (e.g. `open`, `awaiting_review`, `merged`, `rejected`).
+    /// Only changes in these states; omit for all. `pending` waits for approval, `held` is
+    /// blocked, `draft` is a draft pull request, `available` is pushed but not raised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub states: Option<Vec<String>>,
+    pub states: Option<Vec<SourceChangeState>>,
     /// Maximum changes to return (default 25, max 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -739,12 +757,24 @@ pub struct OrganizationRename {
     pub expected_version: i64,
 }
 
+// The standings of a knowledge document. As with `SourceChangeState`, Studio answers an
+// unknown one with an empty list.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum KnowledgeStanding {
+    Accepted,
+    Proposed,
+    Historical,
+    Reference,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GoalsList {
-    /// Optional standing filter: `accepted`, `proposed`, `historical`, or `reference`.
+    /// Only documents of this standing; omit for all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing: Option<String>,
+    pub standing: Option<KnowledgeStanding>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -803,6 +833,64 @@ pub struct ProjectsRead {
     pub kind: String,
     /// Document or thread UUID from `search`.
     pub id: String,
+}
+
+#[cfg(test)]
+mod list_filter_tests {
+    use super::*;
+
+    fn property(schema: schemars::Schema, name: &str) -> serde_json::Value {
+        schema.as_value()["properties"][name].clone()
+    }
+
+    /// Chief once offered `open` and `awaiting_review`. Studio has neither, so a change that
+    /// waited for approval was reported as no change at all.
+    #[test]
+    fn a_list_offers_only_the_filter_words_studio_has() {
+        let states = property(schemars::schema_for!(SourceChangesList), "states");
+        assert_eq!(
+            states["items"]["enum"],
+            json!([
+                "pending",
+                "held",
+                "draft",
+                "available",
+                "approved",
+                "merged",
+                "rejected",
+                "closed"
+            ])
+        );
+        assert!(states["items"].get("description").is_none(), "{states}");
+        let standing = property(schemars::schema_for!(GoalsList), "standing");
+        for word in ["accepted", "proposed", "historical", "reference"] {
+            assert!(
+                standing["enum"].as_array().unwrap().contains(&json!(word)),
+                "{word}: {standing}"
+            );
+        }
+        for unknown in ["open", "awaiting_review"] {
+            assert!(
+                serde_json::from_value::<SourceChangesList>(json!({"states": [unknown]})).is_err()
+            );
+        }
+        assert!(serde_json::from_value::<GoalsList>(json!({"standing": "active"})).is_err());
+    }
+
+    /// Studio receives the same words as before, and an omitted filter still means all.
+    #[test]
+    fn a_filter_is_sent_as_written_and_may_be_left_out() {
+        let sent = |input| {
+            serde_json::to_value(serde_json::from_value::<SourceChangesList>(input).unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            sent(json!({"states": ["pending", "held"]})),
+            json!({"states": ["pending", "held"]})
+        );
+        assert_eq!(sent(json!({"states": null})), json!({}));
+        assert_eq!(sent(json!({})), json!({}));
+    }
 }
 
 #[cfg(test)]
