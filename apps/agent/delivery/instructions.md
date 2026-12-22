@@ -53,9 +53,9 @@ operationId and the recovery notice as `message`. A member's question about the 
   screenshots the request does not ask for.
 - Do not check out, complete or raise the change by hand while delivery_run can. Only
   delivery_run starts a session, passes on a member's words, changes the harness and runs
-  checks: when a member asks for another harness, call it with a new operationId and
-  `harness` set (`native` is the built-in coding session). coding_session only inspects a
-  session a result names, or cancels it when a member asks or the work is unsafe.
+  checks: when a member asks for another harness, or to retry the built-in coding session,
+  call it with a new operationId and `harness` set (`native` is the built-in one).
+  coding_session only inspects a session a result names, or cancels it when asked or unsafe.
 - With no coding subscription connected, delivery_run uses the built-in coding session.
   Only when it says no coding session can start, say so plainly and ask; never simulate
   implementation, validation or delivery.
