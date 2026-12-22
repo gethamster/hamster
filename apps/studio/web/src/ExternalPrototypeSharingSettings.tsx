@@ -69,7 +69,7 @@ export function ExternalPrototypeSharingSettings({ orgId }: { orgId: string }) {
     >
       {query.isLoading && <LoadingPulse label="Loading external sharing setting…" />}
       {query.error && !query.data && (
-        <p role="alert" className="px-(--card-inset) text-sm text-destructive">
+        <p role="alert" className="text-sm text-destructive">
           {userMessage(
             query.error,
             "External prototype sharing setting could not be loaded.",

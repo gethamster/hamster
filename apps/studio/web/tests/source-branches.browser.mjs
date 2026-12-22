@@ -86,10 +86,11 @@ async function capture(name){
       const aligned=await cloneSection.evaluate(section=>{
         const note=section.querySelector('[data-slot="settings-note"]'),range=document.createRange();
         range.selectNodeContents(note);
-        const heading=section.querySelector('h3').getBoundingClientRect(),row=section.querySelector('[data-settings-row]');
-        return {note:range.getClientRects()[0].x,heading:heading.x,row:row.getBoundingClientRect().x+parseFloat(getComputedStyle(row).paddingLeft)};
+        const title=section.closest('[data-slot="settings-page"]').querySelector('.panel-content-heading h2');
+        return {title:title.getBoundingClientRect().x,note:range.getClientRects()[0].x,
+          heading:section.querySelector('h3').getBoundingClientRect().x,card:section.querySelector('.card-surface').getBoundingClientRect().x};
       });
-      assert.ok(Math.abs(aligned.note-aligned.heading)<=1&&Math.abs(aligned.note-aligned.row)<=1,`Clone help, section heading, and card text share the same inset: ${JSON.stringify(aligned)}`);
+      assert.ok(Object.values(aligned).every(x=>Math.abs(x-aligned.title)<=1),`Source title, clone heading, help and card share a left edge: ${JSON.stringify(aligned)}`);
     }
     await page.screenshot({path:`${captureDirectory}/${name}-${theme}-${width}.png`,animations:'disabled'});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} fits ${width}px`);
@@ -188,8 +189,8 @@ try{
   await remoteRow.getByLabel('Access token',{exact:true}).fill('fixture-remote-token');
   await remoteRow.getByText('The repository there must be empty, with no README.',{exact:false}).waitFor();
   await remoteRow.getByRole('button',{name:'Connect',exact:true}).click();
-  await remoteRow.getByText('GitLab: https://gitlab.com/example/first.git',{exact:true}).waitFor();
-  assert.deepEqual(remoteWrites[0],{method:'PUT',body:{kind:'gitlab',remote:'https://gitlab.com/example/first.git',token:'fixture-remote-token'}});
+  await remoteRow.getByText('GitLab: https://gitlab.com/example/first.git · Mirror only',{exact:true}).waitFor();
+  assert.deepEqual(remoteWrites[0],{method:'PUT',body:{kind:'gitlab',remote:'https://gitlab.com/example/first.git',token:'fixture-remote-token',syncMode:'mirror_only'}});
   // Guided diverged recovery: two-step confirmation, inline protected-branch error, then successful force-sync.
   sourceExports=[{repositoryId:'our-1',kind:'gitlab',remote:'https://gitlab.com/example/first.git',state:'diverged',pushedSha:'a'.repeat(40),detail:'The branch on the other Git host has commits that Our Git does not have. Force-sync from Hamster in Settings to overwrite the remote branch, or remove those commits on the remote host.',updatedAt:'2026-11-26T12:01:00Z'}];
   await page.reload();

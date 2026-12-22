@@ -100,7 +100,7 @@ function Delivery({ orgId, projectId, tabs }: { orgId: string; projectId: string
   }
 
   const header = <PanelContentHeader title="Delivery" tabs={tabs} />;
-  if (!settings) return <div className="grid gap-6">
+  if (!settings) return <div className="grid gap-5">
     {header}
     {error ? <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>
       <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => { setError(''); void load().catch(failure => setError(userMessage(failure))); }}>Try again</Button></div>
@@ -113,7 +113,7 @@ function Delivery({ orgId, projectId, tabs }: { orgId: string; projectId: string
   const rank = (value: string) => settings.sizes.findIndex(size => size.value === value);
   const start = sizeName(settings.size);
   const previews = settings.previewLinks;
-  return <div className="grid gap-6" aria-busy={busy}>
+  return <div className="grid gap-5" aria-busy={busy}>
     {header}
     <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

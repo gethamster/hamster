@@ -7,7 +7,7 @@ import { StatusRegion } from "./StatusRegion";
 export function SettingsSkeleton({ label, rows = 1, controls = true, className }: { label: string; rows?: number; controls?: boolean; className?: string }) {
   return <div data-slot="settings-skeleton" className={cn("grid min-w-0 gap-2", className)}>
     <StatusRegion className="sr-only">{label}</StatusRegion>
-    <div className="flex min-h-(--height-control) items-center px-(--card-inset) max-sm:px-1"><Skeleton className="h-4 w-24" /></div>
+    <div className="flex min-h-(--height-control) items-center"><Skeleton className="h-4 w-24" /></div>
     <div aria-hidden="true" className="card-surface grid divide-y overflow-hidden rounded-panel border bg-surface-subtle">
       {Array.from({ length: rows }, (_, index) => <div key={index} className="flex min-h-(--card-row-min) items-center gap-3 px-(--card-inset) py-3">
         <Skeleton className="size-5 shrink-0" />

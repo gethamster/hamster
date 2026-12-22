@@ -137,7 +137,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
         ? <SettingsStatus label="Using the installation default" description={`Team chats and other members use ${settings.installationDefault.modelId}. Personal providers apply only to their owner's chats and threads.`} action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>} />
         : <SettingsStatus label="No instance model providers" description="Personal providers apply only to their owner's chats and threads. Connect a provider with Entire instance access so team chats and other members have a model." action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>} />)}
       {notice&&<SettingsStatus label={notice.label} description={notice.description} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>{notice.actionLabel}</Button>:undefined} />}
-      <div className="grid gap-6">
+      <div className="grid gap-5">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??choice(settings.defaults,scope,role.id);
           const inheritedSettings={...settings,defaults:settings.defaults.filter(item=>item.scope!==scope||item.role!==role.id)};
@@ -155,12 +155,12 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
           saveError={errorRole==='decisions'?error:undefined}
           busy={!!busy||!settings.canManageInstance} saving={busy==='decisions'}
           onApply={value=>{setDrafts(current=>({...current,[key('instance','decisions')]:value}));void apply('decisions',value);}}/>}
-        {scope==='personal'&&<SettingsRow label="Coding agent" description="Threads use this coding agent unless a request names another."
+        {scope==='personal'&&<DividedList as="div" card><SettingsRow label="Coding agent" description="Threads use this coding agent unless a request names another."
           control={<div className="w-72 max-w-full"><PillPicker variant="field" value={settings.codingAgent??''} ariaLabel="Coding agent" disabled={!!busy}
             options={[{value:'',label:'Automatic'},...connectedAgents.map(agent=>({value:agent.id,label:agent.name})),
               // A saved choice whose subscription was disconnected stays visible.
               ...(settings.codingAgent&&!connectedAgents.some(agent=>agent.id===settings.codingAgent)?[{value:settings.codingAgent,label:`${codingAgentNames[settings.codingAgent]} · not connected`}]:[])]}
-            onChange={value=>void applyCodingAgent(value)}/></div>}/>}
+            onChange={value=>void applyCodingAgent(value)}/></div>}/></DividedList>}
       </div>
   </>;
 
