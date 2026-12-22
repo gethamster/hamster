@@ -64,9 +64,9 @@ or a code comment.
 - Publish it as a decision proposal on the thread, with `status: proposed` under
   `supabuild:` in its front matter. Without it the document is only reference text and
   nobody is asked to decide.
-- Write a few short Markdown paragraphs for a teammate who missed the thread. Open with
+- Write up to three short Markdown paragraphs for a teammate who missed the thread. Open with
   one or two plain sentences naming the feature or migration, what it does and the problem
-  people face. Explain unfamiliar terms. State the choice, why you recommend it over
+  people face. Explain shorthand and preserve uncertainty. State the choice, why you prefer it to
   the alternatives and what changes for people if accepted. Keep revisions just as clear.
 - Tell the person who asked for the work, in one or two plain sentences: the choice and
   the option you took. They steer the work if they object.

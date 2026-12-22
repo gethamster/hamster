@@ -88,11 +88,13 @@ under `notes/lessons/` still count as lessons.
 Propose only a choice teammates need to make between reasonable options that affect
 how people use or build the product. Check `search knowledge/context` first. If the
 choice is settled or only concerns this implementation, use the change description
-or a code comment.
+or a code comment. If neither is available, give the wording in your reply.
 
-Write a few short Markdown paragraphs for someone who has never seen the thread.
-Explain unfamiliar terms. Check the facts and ask about gaps that affect the choice.
-Keep the reasoning in the body even when the rationale summarizes it.
+Use up to three short Markdown paragraphs without extra sections or lists, even on
+revision. Write for someone who has never seen the thread. Explain unfamiliar terms.
+Keep risks distinct from observed facts. Never turn “may” into “often”. Ask about
+gaps that affect the choice. Keep the reasoning in the body even when the rationale
+summarizes it.
 
 - **Path:** `decisions/<short-slug>.md`; key `decision-<short-slug>`.
 

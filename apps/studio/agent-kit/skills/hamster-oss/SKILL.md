@@ -388,10 +388,12 @@ Follow up in the same conversation to carry on; do not open a second ask for the
   ([notes](references/notes.md#revising-a-document)).
 - **Propose a decision only when teammates have a real choice.** Keep one-off details
   such as a test exception for one migration in the change description or a code comment.
-  Publish the [proposal](references/notes.md#decision) with the thread. In a few short
-  Markdown paragraphs, explain the problem first, then the choice, why you prefer it
-  to the alternatives and what changes for people. Revisions must also make sense to
-  someone who has never seen the thread. For team-wide decisions, omit `deciders` and
+  If neither is available, offer wording in your reply instead of publishing a note.
+  Publish the [proposal](references/notes.md#decision) with the thread. Use at most three
+  short Markdown paragraphs for a teammate who missed the thread, even on revisions.
+  Start with one or two sentences about the problem. Name the feature or migration and
+  what it does. Preserve uncertainty. Explain the choice, why it beats the alternatives
+  and what changes for people if accepted. For team-wide decisions, omit `deciders` and
   do not loop `shares` over the whole team. Open proposals route automatically to the
   organization or project Slack Alignment channel when configured. Only name specific
   `deciders` or call `shares` when targeting specific people.
