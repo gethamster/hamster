@@ -121,12 +121,11 @@ async fn cancel(
             AppError::Forbidden => AppError::NotFound,
             other => other,
         })?;
-    let chief: bool = sqlx::query_scalar("SELECT creator_id=$2 AND NOT isolated AND creation_operation NOT LIKE 'team:%' FROM agent_conversations WHERE id=$1")
+    let chief: bool = sqlx::query_scalar("SELECT NOT isolated AND creation_operation NOT LIKE 'team:%' FROM agent_conversations WHERE id=$1")
         .bind(id)
-        .bind(user.user_id)
         .fetch_one(&state.pool)
         .await?;
-    if conversation.thread.is_some() || !chief {
+    if conversation.thread.is_some() || !chief || (conversation.reader && !conversation.steers) {
         return Err(AppError::NotFound);
     }
     let asker = crate::agent_access::Grant {
@@ -285,7 +284,7 @@ pub(crate) async fn authorized(
     // Chief belongs to its user. Team participation belongs to thread conversations. One
     // started in a shared Slack conversation, or shared by its starter, its other members
     // may read and message (`readers`): each message is a turn that acts with its sender's
-    // own permissions. Stopping it and its other actions stay the starter's.
+    // own permissions. Each sender may stop their own turn.
     let reader = (thread.is_none() || thread == Some(org)) && creator != actor;
     let mut steers = false;
     if reader {

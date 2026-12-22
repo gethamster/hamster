@@ -663,6 +663,18 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             "{refused}"
         );
         assert_eq!(read().await?.state, "open");
+        let click = answer_inner(
+            &state,
+            &carol,
+            &read().await?,
+            Given::Option("ack".into()),
+            "chat:other-click",
+            Returned::Forbidden,
+            None,
+        )
+        .await?;
+        assert!(click.starts_with("You cannot answer this as yourself."), "{click}");
+        assert_eq!(read().await?.state, "open");
         // A reply from another chat user under Bob's prompt is not taken as Bob's.
         assert_eq!(
             correlate(Some(&read().await?), "UCAROL"),
@@ -728,6 +740,33 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
         assert_eq!(recipient, "acknowledged");
         // Settled DM prompts return Correlated::None so follow-up messages route to Chief.
         assert_eq!(correlate(Some(&read().await?), "UBOB"), Correlated::None);
+
+        // An open card whose message really disappeared must close for Bob.
+        let removed = worker::run(
+            &state,
+            &ana,
+            "messages.send",
+            json!({"operationId":"m2","body":"Another review?","memberId":bob.actor_id}),
+        )
+        .await?;
+        let gone = Uuid::parse_str(removed["messageId"].as_str().unwrap())?;
+        insert(&pool, install, "UBOB", &Item { target: gone, ..item }).await?;
+        let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE target_id=$1"))
+            .bind(gone)
+            .fetch_one(&pool)
+            .await?;
+        let card = prompt(&row);
+        sqlx::query("DELETE FROM team_messages WHERE id=$1")
+            .bind(gone)
+            .execute(&pool)
+            .await?;
+        let stale = answer(&state, &bob, &card, Given::Option("ack".into()), "chat:gone").await?;
+        assert!(stale.starts_with("This item is no longer available."), "{stale}");
+        let status: String = sqlx::query_scalar("SELECT state FROM chat_prompts WHERE id=$1")
+            .bind(card.id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(status, "closed");
         Ok(())
     })
     .await
@@ -5774,15 +5813,22 @@ fn prompt_set_blocks_build_radios_preserve_initial_option_and_enforce_limits() {
         SetQuestionOutcome {
             question: "Which rollout?",
             answer: Some("Staged canary"),
+            by: Some("<@U1>".into()),
         },
         SetQuestionOutcome {
             question: "Where should errors surface?",
             answer: Some("Signals only"),
+            by: Some("<@U1>".into()),
         },
     ];
     let (fallback, out_blocks) =
-        prompt_set_outcome_blocks(&outcomes, Some("U1"), Some(1_700_000_000), "https://s/#ask");
+        prompt_set_outcome_blocks(&outcomes, Some(1_700_000_000), "https://s/#ask");
     assert!(fallback.contains("Staged canary"));
+    let shown = serde_json::to_string(&out_blocks).unwrap();
+    assert!(
+        shown.contains("Answered by <@U1> ·") && !shown.contains("canary* ·"),
+        "{shown}"
+    );
     assert!(!out_blocks.iter().any(|b| b["type"] == "actions"));
     let guidance = multi_question_reply_guidance(2, "https://s/#ask");
     assert!(guidance.contains("2 open questions"));
@@ -5951,7 +5997,6 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             &set_click,
             "ev-conflict",
             conversation_id,
-            bob.actor_id,
             &open_rows,
             None,
         )
@@ -6038,7 +6083,6 @@ async fn postgres_set_conflict_partial_settlement_keeps_open_questions_alive() -
             &set_click,
             "ev-conflict-2",
             conversation_id,
-            bob.actor_id,
             &open_rows2,
             None,
         )

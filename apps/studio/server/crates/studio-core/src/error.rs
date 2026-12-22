@@ -117,6 +117,8 @@ pub enum AppError {
     /// code as [`AppError::AgentSessionEnded`].
     #[error("This question ended, so your answer was not sent. Send it as a message to carry on.")]
     AnswerSessionEnded,
+    #[error("The native question's exact human responder is unavailable.")]
+    QuestionResponderUnavailable,
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
     AgentSessionStarting,
@@ -373,6 +375,9 @@ impl AppError {
             | Self::AgentSessionStarting
             | Self::AgentUnreachable
             | Self::IdentityUnanswered => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
+            Self::QuestionResponderUnavailable => {
+                (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
+            }
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message.clone()),
             Self::SlackRateLimited { .. } => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
             Self::WorkspaceStartFailed(message) => (StatusCode::FAILED_DEPENDENCY, message.clone()),
