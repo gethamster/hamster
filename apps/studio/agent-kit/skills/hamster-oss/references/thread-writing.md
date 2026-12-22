@@ -56,18 +56,25 @@ matters, it ends; do not ask it again.
 
 ## Design choices: propose, tell, carry on
 
-Propose a decision only when teammates have reasonable options with different consequences
-for how people use or build the product. A migration alone is no reason to ask. Keep
-implementation details such as a test exception for one migration in the change description
-or a code comment.
+First identify two reasonable options the team could still choose. A broken test
+or a migration is not itself a design choice. “Record this” can mean a change
+description or code comment. If an existing rule already determines the fix and
+you cannot edit the change, reply with suggested wording. Stop there without
+publishing a decision, lesson or note.
 
-- Publish it as a decision proposal on the thread, with `status: proposed` under
+For example, choosing which kinds of migrations are safe to undo needs a decision.
+Adding one more migration to a test list under that rule needs only a comment.
+
+Only for an open team choice with different consequences for people:
+
+- Publish a decision proposal on the thread, with `status: proposed` under
   `supabuild:` in its front matter. Without it the document is only reference text and
   nobody is asked to decide.
 - Write up to three short Markdown paragraphs for a teammate who missed the thread. Open with
   one or two plain sentences naming the feature or migration, what it does and the problem
   people face. Explain shorthand and preserve uncertainty. State the choice, why you prefer it to
-  the alternatives and what changes for people if accepted. Keep revisions just as clear.
+  the alternatives and what changes for people if accepted. Name the alternative even
+  if it means keeping the current behavior. Keep revisions just as clear.
 - Tell the person who asked for the work, in one or two plain sentences: the choice and
   the option you took. They steer the work if they object.
 - Carry on with your recommended option. Stop and wait for an answer only when the choice
