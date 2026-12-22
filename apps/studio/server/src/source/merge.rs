@@ -88,6 +88,9 @@ pub(super) enum Write {
     Keep(String),
     /// Hold the change, naming these conflicting paths.
     Hold(Vec<String>),
+    /// Return the change for approval: the project enforces Verdict, and the change's Verdict
+    /// no longer allows the merge.
+    Refuse,
     /// The base already held the approved head before Studio merged it: the same work
     /// landed another way, so the change is recorded merged with no merge of its own.
     Landed,
@@ -201,6 +204,11 @@ async fn reconcile_submission(state: &AppState, row: sqlx::postgres::PgRow) -> A
             Built::Commit(rebuilt) if rebuilt != merge => return Ok(Write::Keep(rebuilt)),
             Built::Commit(_) => {}
         }
+        // Every merge is pushed here, so this is the last read of its Verdict.
+        let approver = row.get("approved_by");
+        if super::changes::verdict_blocks_merge(state, approver, org, project, id, &head).await? {
+            return Ok(Write::Refuse);
+        }
         // The lease checks the base atomically. The commit's first parent is that base,
         // so the host's branch protections remain in force.
         checkout
@@ -263,15 +271,33 @@ pub(super) async fn apply(
         tracing::info!(%id, "Another merge worker recorded this approved change first");
         return Ok(());
     };
-    let should_wake_export = matches!(write, Write::Merged { .. } | Write::Landed | Write::Hold(_));
+    let should_wake_export = !matches!(write, Write::Keep(_));
     let merged_thread = match &write {
         Write::Merged { thread, .. } => Some(*thread),
-        Write::Landed | Write::Hold(_) => Some(submission_thread),
+        Write::Landed | Write::Hold(_) | Write::Refuse => Some(submission_thread),
         Write::Keep(_) => None,
     };
     match write {
         Write::Keep(merge) => keep(&mut tx, id, &merge).await?,
         Write::Hold(paths) => hold(&mut tx, id, &paths).await?,
+        Write::Refuse => {
+            sqlx::query(
+                "UPDATE source_submissions SET state='pending',approved_by=NULL,approved_at=NULL,merge_sha=NULL,updated_at=now() WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            // One entry per refused merge: a change can return more than once at one head.
+            crate::thread_conversation::record_change_keyed(
+                &mut tx,
+                id,
+                "updated",
+                None,
+                serde_json::json!({"returned": true}),
+                inputs.merge.as_deref(),
+            )
+            .await?;
+        }
         Write::Landed => {
             super::changes::our_git::landed::record(&mut tx, id).await?;
         }
