@@ -13,11 +13,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use studio_identity::auth::CurrentUser;
 use uuid::Uuid;
 
 /// How long a link offer can be used.
 const OFFER_MINUTES: i32 = 15;
+/// The longest conversation or thread id an offer stores (`chat_link_offers`).
+const PLACE_MAX: usize = 512;
 /// A message is answered after linking only if it is at most this much older than the offer's
 /// lifetime (the offer is made a moment after the message arrives).
 const RESUME_GRACE_MINUTES: i32 = 5;
@@ -59,24 +62,66 @@ pub(crate) async fn offer(
     chat_user: &str,
     event: Option<&str>,
 ) -> AppResult<Option<String>> {
+    Ok(offer_in(state, install, chat_user, event, None)
+        .await?
+        .map(|(url, _)| url))
+}
+
+/// [`offer`], for a message others can read in `place`: its conversation and thread. The place
+/// is stored with the offer. The flag is `true` when no earlier offer to this person names the
+/// same place, so the thread still gets its public line ([`public_offer_line`]).
+pub(super) async fn offer_in(
+    state: &AppState,
+    install: Uuid,
+    chat_user: &str,
+    event: Option<&str>,
+    place: Option<(&str, &str)>,
+) -> AppResult<Option<(String, bool)>> {
+    // A place the columns would refuse must not cost the person their link.
+    let (conversation, thread) = place
+        .filter(|(conversation, thread)| {
+            [conversation, thread]
+                .iter()
+                .all(|id| (1..=PLACE_MAX).contains(&id.chars().count()))
+        })
+        .unzip();
     let token = one_time_token()?;
-    let inserted = sqlx::query(
-        "INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at,event_id) SELECT $1,$2,$3,now()+make_interval(mins=>$4),$5 WHERE NOT EXISTS (SELECT 1 FROM chat_link_offers WHERE install_id=$2 AND external_user_id=$3 AND created_at>now()-interval '2 minutes' AND ($5::text IS NULL OR event_id IS DISTINCT FROM $5))",
+    let first_here: Option<bool> = sqlx::query_scalar(
+        "INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at,event_id,conversation_id,thread_id) SELECT $1,$2,$3,now()+make_interval(mins=>$4),$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_link_offers WHERE install_id=$2 AND external_user_id=$3 AND created_at>now()-interval '2 minutes' AND ($5::text IS NULL OR event_id IS DISTINCT FROM $5)) \
+         RETURNING thread_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM chat_link_offers earlier WHERE earlier.install_id=$2 AND earlier.external_user_id=$3 AND earlier.conversation_id=$6 AND earlier.thread_id=$7 AND earlier.token_hash<>$1)",
     )
     .bind(digest(&token))
     .bind(install)
     .bind(chat_user)
     .bind(OFFER_MINUTES)
     .bind(event)
-    .execute(&state.pool)
-    .await?
-    .rows_affected();
-    Ok((inserted == 1).then(|| {
-        format!(
+    .bind(conversation)
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(first_here.map(|first_here| {
+        let url = format!(
             "{}/#chatLink={token}",
             state.config.origin().trim_end_matches('/')
-        )
+        );
+        (url, first_here)
     }))
+}
+
+/// The public line others in the thread see after a private link offer. It never includes the
+/// link. The person chose `name`, so it is made plain: no link, mention or formatting.
+pub(crate) fn public_offer_line(name: Option<&str>) -> String {
+    let name = name
+        .unwrap_or_default()
+        .replace(['*', '_', '~', '`', '\\', '[', ']', '|'], " ");
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    let who = if name.is_empty() {
+        "them".to_owned()
+    } else {
+        // Slack also links a bare `site.example`; the invisible space after the dot stops that.
+        super::thread_list::slack_safe(&name).replace('.', ".\u{200b}")
+    };
+    format!("Sent {who} a private link to connect their {PRODUCT_NAME} account.")
 }
 
 /// The live offer, its install and the install's project, or a refusal that says what to do.
