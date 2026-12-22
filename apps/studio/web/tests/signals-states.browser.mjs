@@ -141,7 +141,7 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
     }
     const more = page.getByRole("button", { name: "Load more", exact: true });
     const emptyMessage = view === "errors"
-      ? "No matching platform errors. For app failures, check Traces or Incidents."
+      ? "No matching errors. For app failures, check Traces or Incidents."
       : `No matching ${view}.`;
     const empty = page.getByText(emptyMessage, { exact: true });
     if (outcome === "failure") {
@@ -172,6 +172,22 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
     assert.deepEqual(continuations.map(read => read.cursor), outcome === "failure" ? ["2", "2"] : lastPage === 2 ? ["2"] : ["2", "3", "4", "5"]);
     for (const { start, end } of continuations) {
       assert.deepEqual({ start, end }, { start: first.start, end: first.end });
+    }
+  } finally { await page.close(); }
+}
+
+async function emptyErrorsLinks(width) {
+  const page = await fixture(width, { list: route => body(route, { items: [] }) });
+  try {
+    await page.goto(`${origin}#signals&view=errors`);
+    const empty = page.locator('.signals-results [data-slot="empty-description"]');
+    const sentence = page.getByText("No matching errors. For app failures, check Traces or Incidents.", { exact: true });
+    for (const name of ["Traces", "Incidents"]) {
+      await sentence.waitFor();
+      await empty.getByRole("link", { name, exact: true }).click();
+      await page.getByRole("tab", { name, exact: true, selected: true }).waitFor();
+      await page.goBack();
+      await page.getByRole("tab", { name: "Errors", exact: true, selected: true }).waitFor();
     }
   } finally { await page.close(); }
 }
@@ -401,6 +417,7 @@ try {
         [`empty page ${view}: exhaustion`, () => emptyPage(width, view, 2)],
         [`empty page ${view}: cap`, () => emptyPage(width, view, 5)],
       ]),
+      ["empty page errors: links", () => emptyErrorsLinks(width)],
       ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
       ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],
