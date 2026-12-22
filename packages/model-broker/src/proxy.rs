@@ -510,13 +510,12 @@ async fn admit(
             timing.status(response.status().as_u16());
             timing.response_id(crate::upstream::generation_id(response.headers()));
             // A key someone entered has no newer version to try: the refusal is the answer.
-            let fixed_key = matches!(
+            // Hamster's own OpenRouter key is not theirs to fix, so it stays a provider problem.
+            let entered_key = matches!(
                 &*source,
-                config::CredentialSource::Selected(_)
-                    | config::CredentialSource::OpenRouter(_)
-                    | config::CredentialSource::Endpoint { .. }
+                config::CredentialSource::Selected(_) | config::CredentialSource::Endpoint { .. }
             );
-            if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() || fixed_key {
+            if response.status() != StatusCode::UNAUTHORIZED || rejected.is_some() || entered_key {
                 return Ok::<_, anyhow::Error>(response);
             }
             let Some(credential) = credential else {
