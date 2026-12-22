@@ -457,10 +457,12 @@ pub(super) async fn approve_as(
     id: Uuid,
     input: Approval,
 ) -> AppResult<Value> {
+    state.authz.check(actor, org, project, "git_merge").await?;
     // Read before the transaction: both lock the organization to check access. The merge
     // worker reads it again.
     let verdict_blocks =
-        super::changes::verdict_blocks_merge(state, actor, org, project, id).await?;
+        super::changes::verdict_blocks_merge(state, actor, org, project, id, &input.head_sha)
+            .await?;
     let mut tx = state.pool.begin().await?;
     state
         .authz

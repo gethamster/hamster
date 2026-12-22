@@ -5,6 +5,7 @@ use super::integration_tests::{commit, git, http_fixture};
 use super::reconcile::{self, Pushed};
 use crate::AppState;
 use crate::error::AppError;
+use crate::source::changes::verdict_blocks_merge;
 use crate::source::git::Checkout;
 use crate::source::merge::{self, Inputs, Write};
 use crate::source::submissions::{Approval, approve_as};
@@ -453,7 +454,7 @@ async fn postgres_enforce_merges_only_a_change_with_a_clean_verdict() -> anyhow:
 }
 
 impl Fixture {
-    /// The delivery behind `thread`, completed, with its contract frozen at `pin`.
+    /// The delivery behind `thread`, completed, with its contract bound at `pin`.
     async fn delivered(&self, thread: Uuid, pin: &str) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Refresh','Refresh fixture')",
@@ -486,18 +487,19 @@ impl Fixture {
         Ok(())
     }
 
-    /// Record the thread's one Verdict run, at `commit` and its contract now: 0 passes and
-    /// 1 fails.
+    /// Record the thread's one trusted Verdict run, at `commit` against its contract now: 0
+    /// passes and 1 fails.
     async fn verdict(&self, thread: Uuid, commit: &str, exit: i32) -> anyhow::Result<()> {
         let decision = if exit == 0 { "accept" } else { "reject" };
+        let pin = self.contract(thread).await?;
         sqlx::query("DELETE FROM team_validation_runs WHERE thread_id=$1")
             .bind(thread)
             .execute(&self.pool)
             .await?;
         sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,started_at,finished_at) VALUES($1,'verdict',1,$2,$3,$4,$5,$6,now(),now())")
-            .bind(thread).bind(self.actor).bind(json!(["oss-verdict","run","--all"])).bind(exit)
+            .bind(thread).bind(self.actor).bind(json!(["/sandbox/.system-agent/bin/oss-verdict","run","--contract","contract.json"])).bind(exit)
             .bind(json!({"/sandbox/repos/repo":{"commit":commit,"dirty":false}}))
-            .bind(json!({"workingDirectory":"/sandbox/repos/repo","verdictScope":self.contract(thread).await?,"verdictPayload":{"verdicts":[{"decision":decision}]}}))
+            .bind(json!({"workingDirectory":"/sandbox/repos/repo","verdictMode":"enforce","verdictTrusted":true,"verdictScope":pin,"verdictFreeze":format!("scope-freeze:{pin}"),"verdictPayload":{"verdicts":[{"decision":decision}]}}))
             .execute(&self.pool).await?;
         Ok(())
     }
@@ -525,7 +527,7 @@ impl Fixture {
         approve_as(&self.state, self.actor, self.org, self.project, id, input).await
     }
 
-    /// Run the merge worker twice: it keeps the merge commit, then pushes it.
+    /// Run the merge worker twice: it keeps the merge commit, then pushes or refuses it.
     async fn merge(&self) -> anyhow::Result<()> {
         for _ in 0..2 {
             merge::reconcile(&self.state)
@@ -568,8 +570,36 @@ async fn enforced(pool: sqlx::PgPool) -> anyhow::Result<()> {
     fixture.verdict(thread, &main, 0).await?;
     refused("out of date").await?;
 
+    // A caller without merge access learns nothing of which changes exist.
+    let stranger = Uuid::new_v4();
+    for id in [id, Uuid::new_v4()] {
+        let input = Approval {
+            head_sha: head.clone(),
+        };
+        let refused = approve_as(
+            &fixture.state,
+            stranger,
+            fixture.org,
+            fixture.project,
+            id,
+            input,
+        )
+        .await;
+        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+    }
+
     // Approved while clean, then out of date before the merge worker reaches it.
     fixture.verdict(thread, &head, 0).await?;
+    for (at, blocked) in [(&head, false), (&main, true)] {
+        let (state, actor, org) = (&fixture.state, fixture.actor, fixture.org);
+        assert_eq!(
+            verdict_blocks_merge(state, actor, org, fixture.project, id, at)
+                .await
+                .map_err(|e| anyhow::anyhow!("read: {e}"))?,
+            blocked,
+            "a clean Verdict counts only for its own head"
+        );
+    }
     fixture
         .approve(id, &head)
         .await

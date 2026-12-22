@@ -1099,18 +1099,23 @@ async fn attach_verdict(
 }
 
 /// Whether the project enforces Verdict and the recorded Verdict of submission `id` does not
-/// allow its merge, as its review shows it.
+/// allow `head` to merge, as its review shows it. A submission now at another head has no
+/// Verdict for `head`.
 pub(super) async fn verdict_blocks_merge(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
     id: Uuid,
+    head: &str,
 ) -> AppResult<bool> {
     if project_verdict_mode(state, project).await? != "enforce" {
         return Ok(false);
     }
     let mut change = our_git::submission(state, org, project, id, false).await?;
+    if change.head_sha != head {
+        return Ok(true);
+    }
     attach_verdict(state, actor, org, project, &mut change).await?;
     let verdict =
         verdict_sources::project_status(state, actor, org, project, &change, "release").await;

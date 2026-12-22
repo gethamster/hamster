@@ -205,9 +205,8 @@ async fn reconcile_submission(state: &AppState, row: sqlx::postgres::PgRow) -> A
             Built::Commit(_) => {}
         }
         // Every merge is pushed here, so this is the last read of its Verdict.
-        if super::changes::verdict_blocks_merge(state, row.get("approved_by"), org, project, id)
-            .await?
-        {
+        let approver = row.get("approved_by");
+        if super::changes::verdict_blocks_merge(state, approver, org, project, id, &head).await? {
             return Ok(Write::Refuse);
         }
         // The lease checks the base atomically. The commit's first parent is that base,
