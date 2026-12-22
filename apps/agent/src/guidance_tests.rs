@@ -357,6 +357,13 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
     );
     assert!(tools.contains("\"delivery_run\","));
     assert!(instructions.contains("You have no shell"));
+    // Studio's message on a new subscription says "Retry the coding session"; it does not
+    // choose the built-in one (chow, 22 December 2026).
+    assert!(
+        flat("delivery/instructions.md")
+            .contains("When a subscription just connected, leave `harness` out")
+    );
+    assert!(tools.contains("leave it out when a subscription just connected"));
     assert!(
         source("delivery/instructions.md").lines().count() <= 80,
         "the minion's prompt is paid on every model call"

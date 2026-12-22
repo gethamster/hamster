@@ -2474,7 +2474,7 @@ async fn a_running_built_in_session_is_not_switched_when_a_subscription_connects
         thread_agent: Some("claude"),
         ..Fake::default()
     }
-    .with_sessions(&["idle"])
+    .with_sessions(&["running", "idle"])
     .with_reports(vec![delivered()])
     .with_checks(&[true]);
     *fake.progress.lock().unwrap() = Progress {
@@ -2494,6 +2494,145 @@ async fn a_running_built_in_session_is_not_switched_when_a_subscription_connects
     assert_eq!(result["state"], "completed", "{result}");
     assert_eq!(fake.count("steer:round-2:turn:1:"), 1, "{:?}", fake.calls());
     assert_eq!(fake.count("start:") + fake.count("cancel:"), 0);
+}
+
+/// Chow, 22 December 2026, thread 6c362a4c: the built-in session had failed, the member
+/// connected Claude, and the next round resumed the failed session before it used Claude.
+#[tokio::test(start_paused = true)]
+async fn a_connected_subscription_takes_over_from_a_failed_built_in_session() {
+    let thread = |subscriptions: Vec<Harness>| {
+        let fake = Fake {
+            existing: vec!["/sandbox/repos/oss-system".into()],
+            subscriptions: Some(subscriptions),
+            ..Fake::default()
+        };
+        *fake.progress.lock().unwrap() = Progress {
+            operation_id: "round-1".into(),
+            attempt_id: Some("att-1".into()),
+            harness: Some(Harness::Native),
+            turns: 2,
+            process_retries: 1,
+            unusable: vec![Harness::Native],
+            ..Progress::default()
+        };
+        fake
+    };
+    let round = input("round-2", Some("Claude is connected. Retry."));
+    let both = || vec![Harness::Claude, Harness::Native];
+
+    // The subscription reaches the sandbox a few seconds after Studio's answer.
+    let fake = Fake {
+        unsettled: Mutex::new(3),
+        resumed_by_subscription: true,
+        ..thread(both())
+    }
+    .with_sessions(&["failed", "idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &round, LONG).await.unwrap();
+    let calls = fake.calls();
+    assert_eq!(result["state"], "completed", "{result} {calls:?}");
+    assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+    assert_eq!(fake.count("start:"), 1, "{calls:?}");
+    let start = calls
+        .iter()
+        .find(|call| call.starts_with("start:round-2:start:1:Claude:"))
+        .unwrap();
+    assert!(
+        start.contains("Claude is connected. Retry.") && start.contains(EARLIER),
+        "{start}"
+    );
+    assert_eq!(fake.load().harness, Some(Harness::Claude));
+
+    // Connected already, with no answer from Studio: the switch waits for nothing. Of two
+    // subscriptions the thread's own choice wins, then the member's preference.
+    for (thread_agent, preferred_agent, chosen) in [
+        (None, None, "Codex"),
+        (None, Some("claude"), "Claude"),
+        (Some("claude"), Some("codex"), "Claude"),
+    ] {
+        let fake = Fake {
+            thread_agent,
+            preferred_agent,
+            ..thread(vec![Harness::Codex, Harness::Claude, Harness::Native])
+        }
+        .with_sessions(&["failed", "idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        let began = tokio::time::Instant::now();
+        run(&fake, &round, LONG).await.unwrap();
+        let calls = fake.calls();
+        assert_eq!(began.elapsed(), Duration::ZERO);
+        assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+        assert_eq!(
+            fake.count(&format!("start:round-2:start:1:{chosen}:")),
+            1,
+            "{calls:?}"
+        );
+    }
+
+    // The built-in session keeps its turn when a member asks to retry it, when the
+    // subscription never arrives, and when it was only interrupted with its sandbox.
+    let retry = Input {
+        harness: Some(Harness::Native),
+        ..round.clone()
+    };
+    for (input, unsettled, sessions) in [
+        (&retry, 0, vec!["idle"]),
+        (&round, u32::MAX, vec!["failed", "idle"]),
+        (&round, 0, vec!["interrupted", "idle"]),
+    ] {
+        let fake = Fake {
+            unsettled: Mutex::new(unsettled),
+            resumed_by_subscription: true,
+            ..thread(both())
+        }
+        .with_sessions(&sessions)
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        run(&fake, input, LONG).await.unwrap();
+        let calls = fake.calls();
+        assert_eq!(fake.count("steer:round-2:turn:1:"), 1, "{calls:?}");
+        assert_eq!(fake.count("start:"), 0, "{calls:?}");
+        assert_eq!(fake.count("cancel:"), 0, "{calls:?}");
+    }
+
+    // A look at the session that fails is not a reason to resume it: the call can be repeated.
+    let fake = thread(both());
+    run(&fake, &round, LONG).await.unwrap_err();
+    let calls = fake.calls();
+    assert_eq!(fake.count("inspect:att-1"), 1, "{calls:?}");
+    assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+    assert_eq!(fake.count("start:"), 0, "{calls:?}");
+
+    // A subscription that cannot run hands the work back to a new built-in session.
+    let fake = thread(both())
+        .with_sessions(&["failed", "failed", "failed", "idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+    let result = run(&fake, &round, LONG).await.unwrap();
+    let calls = fake.calls();
+    assert_eq!(result["state"], "completed", "{result} {calls:?}");
+    let started: Vec<&str> = calls
+        .iter()
+        .filter(|call| call.starts_with("start:"))
+        .map(|call| call.split(':').nth(4).unwrap())
+        .collect();
+    assert_eq!(started, ["Claude", "Native"], "{calls:?}");
+
+    // The process stopped before the start was recorded: the repeated call makes the same
+    // start, which the supervisor replays, and never goes back to the built-in session.
+    let fake = thread(both()).with_sessions(&["failed"]);
+    let _ = run(&fake, &round, LONG).await;
+    let fake = fake
+        .with_sessions(&["failed", "idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+    run(&fake, &round, LONG).await.unwrap();
+    let calls = fake.calls();
+    assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+    assert_eq!(fake.count("start:"), 2, "{calls:?}");
+    assert_eq!(fake.count("start:round-2:start:1:Claude:"), 2, "{calls:?}");
 }
 
 #[test]
