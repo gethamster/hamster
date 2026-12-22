@@ -5,7 +5,7 @@
 CREATE TABLE telemetry_applications (
     credential_id UUID PRIMARY KEY,
     project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    environment TEXT NOT NULL CHECK (char_length(environment) BETWEEN 1 AND 64),
+    environment TEXT NOT NULL CHECK (char_length(environment) BETWEEN 1 AND 128),
     created_by UUID REFERENCES users(id) ON DELETE SET NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     revoked_at TIMESTAMPTZ
@@ -42,6 +42,10 @@ CREATE TABLE telemetry_setups (
     first_batch_at TIMESTAMPTZ,
     timed_out_at TIMESTAMPTZ,
     revoked_at TIMESTAMPTZ,
+    -- When the watcher first claimed the Slack reply it still owes. A failed post is retried
+    -- until 24 hours after this, so retries keep it. Cleared when that reply is posted or
+    -- given up; a batch found by Check again starts it afresh. NULL means no reply is owed.
+    reply_claimed_at TIMESTAMPTZ,
     -- The next time a watcher pass may read Signals for it. A pass claims due rows by moving
     -- this forward, so across all pods each waiting setup is read about once per interval.
     next_check_at TIMESTAMPTZ NOT NULL DEFAULT now(),

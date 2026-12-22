@@ -478,9 +478,16 @@ pub(crate) async fn repository_files(
             ..
         } => {
             let app = crate::github::GitHubApp::configured().await?;
-            let Some((grant, commit)) =
-                github_head(&state.pool, &app, org, project, repository, &full_name, &branch)
-                    .await?
+            let Some((grant, commit)) = github_head(
+                &state.pool,
+                &app,
+                org,
+                project,
+                repository,
+                &full_name,
+                &branch,
+            )
+            .await?
             else {
                 return Ok(None);
             };

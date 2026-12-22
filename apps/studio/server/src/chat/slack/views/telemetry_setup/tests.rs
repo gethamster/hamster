@@ -229,6 +229,25 @@ fn the_first_batch_time_reads_in_each_readers_own_time_zone() {
     );
 }
 
+/// An admin's application name is words, never a mention: Slack gets it escaped everywhere.
+#[test]
+fn an_application_name_never_notifies_the_channel() {
+    let mut setup = setup();
+    setup.name = "<!channel>".into();
+    let (timed_out, timed_out_blocks) = watch::timed_out(&setup, "https://h.example/t");
+    let (unread, unread_blocks) = watch::unread(&setup);
+    for text in [
+        watch::first_batch(&setup.name, "soon", "https://h.example/t"),
+        timed_out,
+        timed_out_blocks[0]["text"]["text"].to_string(),
+        unread,
+        unread_blocks[0]["text"]["text"].to_string(),
+    ] {
+        assert!(text.contains("*&lt;!channel&gt;*"), "{text}");
+        assert!(!text.contains("<!channel>"), "{text}");
+    }
+}
+
 fn setup_id_of(blocks: &[Value]) -> Value {
     blocks[1]["elements"][0]["value"].clone()
 }
@@ -366,4 +385,236 @@ async fn postgres_submit_checks_manage_access_again_as_the_linked_member() -> an
         Ok(())
     })
     .await
+}
+
+/// What the fixture's Signals and Slack answer, and every message Slack took.
+#[derive(Clone, Default)]
+struct Wire {
+    /// None: Signals cannot be read. Some(""): nothing received yet.
+    last_received: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    slack_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    posted: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+async fn wire(
+    axum::extract::State(wire): axum::extract::State<Wire>,
+    uri: axum::http::Uri,
+    body: String,
+) -> (axum::http::StatusCode, axum::Json<Value>) {
+    use axum::{Json, http::StatusCode};
+    if let Some(id) = uri.path().strip_prefix("/v1/telemetry/credentials/") {
+        let project = std::env::var("TELEMETRY_WATCH_PROJECT").unwrap_or_default();
+        return match &*wire.last_received.lock().unwrap() {
+            Some(at) => (
+                StatusCode::OK,
+                Json(
+                    json!({"id":id,"tenant_id":"tenant-watch","project_id":project,
+                    "scope":"product","revoked_at":"","last_received_at":at}),
+                ),
+            ),
+            None => (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))),
+        };
+    }
+    if wire.slack_down.load(std::sync::atomic::Ordering::SeqCst) {
+        return (
+            StatusCode::OK,
+            Json(json!({"ok":false,"error":"internal_error"})),
+        );
+    }
+    wire.posted.lock().unwrap().push(body);
+    (
+        StatusCode::OK,
+        Json(json!({"ok":true,"channel":"C1","ts":"2.0","message":{"ts":"2.0","thread_ts":"1.1"}})),
+    )
+}
+
+/// A reply Slack does not take is owed until it is posted, for 24 hours from its first claim,
+/// whatever the setup's age, and is posted once however many servers run a pass.
+#[tokio::test]
+#[ignore = "needs PostgreSQL"]
+async fn postgres_a_reply_that_failed_after_its_claim_is_retried_once() -> anyhow::Result<()> {
+    use crate::integrations::conversations::fake_harness::Environment;
+    use crate::system_mcp::events::tests as events;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let _lock = api::SLACK_API_URL_LOCK.lock().await;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _env = Environment::capture();
+    let _more = Environment::keys(&[
+        "STUDIO_SLACK_API_URL",
+        "STUDIO_SIGNALS_URL",
+        "STUDIO_PROJECT_SECRETS_GCLOUD",
+        "STUDIO_PROJECT_SECRETS_PROJECT",
+        "TELEMETRY_WATCH_PROJECT",
+    ]);
+    // A stand-in for the secret store: it prints a fixture token, or fails once removed.
+    let temporary = tempfile::tempdir()?;
+    let secrets = temporary.path().join("secret-fixture");
+    let stand_in = secrets.clone();
+    let secrets_up = move |up: bool| -> std::io::Result<()> {
+        let code = if up {
+            "printf xoxb-local-fixture"
+        } else {
+            "exit 1"
+        };
+        std::fs::write(&stand_in, format!("#!/bin/sh\n{code}\n"))?;
+        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o700))
+    };
+    secrets_up(true)?;
+    let fixture = Wire::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}", listener.local_addr()?);
+    let routes = axum::Router::new()
+        .fallback(wire)
+        .with_state(fixture.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await });
+    // SAFETY: database tests run one at a time; `Environment` restores these.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &url);
+        std::env::set_var("STUDIO_SIGNALS_URL", &url);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &secrets);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
+    }
+    let result = studio_db::test_util::isolated("telemetry_setup_retry", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (owner, _) = events::decider_and_editor(&state).await?;
+        let project = owner.project_id;
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var("TELEMETRY_WATCH_PROJECT", project.to_string());
+            std::env::set_var(
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+                json!({project.to_string(): {"organizationId":owner.org_id,
+                    "tenantId":"tenant-watch","signalsToken":"operator"}})
+                .to_string(),
+            );
+        }
+        sqlx::query("UPDATE projects SET backend_tenant_id='tenant-watch', backend_project_id=$2 WHERE id=$1")
+            .bind(project)
+            .bind(project.to_string())
+            .execute(&pool)
+            .await?;
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','U_BOT',$3,1)")
+            .bind(install)
+            .bind(owner.org_id)
+            .bind(format!("system-project-{install}-{}", Uuid::new_v4()))
+            .execute(&pool)
+            .await?;
+        let add = async |age: &str| -> anyhow::Result<Uuid> {
+            let (id, credential) = (Uuid::new_v4(), Uuid::new_v4());
+            sqlx::query("INSERT INTO telemetry_applications(credential_id,project_id,environment,created_by) VALUES($1,$2,'staging',$3)")
+                .bind(credential)
+                .bind(project)
+                .bind(owner.actor_id)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO telemetry_setups(id,operation,org_id,project_id,created_by,credential_id,name,key_expires_at,install_id,channel,thread_ts,created_at) \
+                 VALUES($1,$1::text,$2,$3,$4,$5,'card-check',now()+interval '1 day',$6,'C1','1.1',now()-$7::interval)")
+                .bind(id)
+                .bind(owner.org_id)
+                .bind(project)
+                .bind(owner.actor_id)
+                .bind(credential)
+                .bind(install)
+                .bind(age)
+                .execute(&pool)
+                .await?;
+            Ok(id)
+        };
+        // One pass now, whatever the last pass moved `next_check_at` to.
+        let pass = async || -> anyhow::Result<()> {
+            sqlx::query("UPDATE telemetry_setups SET next_check_at=now()").execute(&pool).await?;
+            Ok(watch::pass(&state).await?)
+        };
+        // (first batch claimed, timeout claimed, a reply still owed)
+        let row = async |id: Uuid| -> anyhow::Result<(bool, bool, bool)> {
+            Ok(sqlx::query_as("SELECT first_batch_at IS NOT NULL, timed_out_at IS NOT NULL, reply_claimed_at IS NOT NULL FROM telemetry_setups WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await?)
+        };
+        let posted = || std::mem::take(&mut *fixture.posted.lock().unwrap());
+        let signals = |at: Option<&str>| *fixture.last_received.lock().unwrap() = at.map(Into::into);
+        let batch = Some("2026-12-21T18:27:29Z");
+
+        // A batch 72 hours in, past the old window: the install cannot load, then Slack fails.
+        let late = add("72 hours").await?;
+        signals(batch);
+        let read = setups::by_id(&state, late).await?.expect("setup");
+        assert!(matches!(
+            setups::last_received(&state, &read).await?,
+            Reading::Received(_)
+        ));
+        secrets_up(false)?;
+        pass().await?;
+        assert_eq!(row(late).await?, (false, false, true), "still owed without the install");
+        secrets_up(true)?;
+        fixture.slack_down.store(true, SeqCst);
+        pass().await?;
+        assert_eq!(row(late).await?, (false, false, true), "still owed after a failed post");
+        assert!(posted().is_empty());
+        // Slack is back, and two servers run a pass at once.
+        fixture.slack_down.store(false, SeqCst);
+        sqlx::query("UPDATE telemetry_setups SET next_check_at=now()").execute(&pool).await?;
+        let (one, two) = tokio::join!(watch::pass(&state), watch::pass(&state));
+        (one?, two?);
+        let sent = posted();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].contains("first+batch") || sent[0].contains("first batch"), "{sent:?}");
+        assert_eq!(row(late).await?, (true, false, false));
+
+        // The 7-day line gets its own 24 hours too.
+        let unread = add("7 days 1 hour").await?;
+        signals(None);
+        fixture.slack_down.store(true, SeqCst);
+        pass().await?;
+        assert_eq!(row(unread).await?, (false, false, true));
+        fixture.slack_down.store(false, SeqCst);
+        pass().await?;
+        assert_eq!(posted().len(), 1);
+        assert_eq!(row(unread).await?, (false, true, false));
+        pass().await?;
+        assert!(posted().is_empty(), "said once");
+
+        // Timeout, then Check again finds a batch and its post fails: the watcher posts it, on
+        // 24 hours of its own.
+        let checked = add("25 hours").await?;
+        signals(Some(""));
+        pass().await?;
+        assert_eq!(posted().len(), 1, "the timeout");
+        assert_eq!(row(checked).await?, (false, true, false));
+        sqlx::query("UPDATE telemetry_setups SET reply_claimed_at=now()-interval '30 hours' WHERE id=$1")
+            .bind(checked)
+            .execute(&pool)
+            .await?;
+        signals(batch);
+        fixture.slack_down.store(true, SeqCst);
+        let setup = setups::by_id(&state, checked).await?.expect("setup");
+        watch::check(&state, "xoxb-local-fixture", &setup, "C1", "1.1").await?;
+        assert_eq!(row(checked).await?, (false, false, true), "waiting again");
+        fixture.slack_down.store(false, SeqCst);
+        pass().await?;
+        assert_eq!(posted().len(), 1, "the first batch");
+        assert_eq!(row(checked).await?, (true, false, false));
+
+        // 24 hours of failed posts: it stops waiting, and later passes leave it alone.
+        let dead = add("25 hours").await?;
+        fixture.slack_down.store(true, SeqCst);
+        pass().await?;
+        sqlx::query("UPDATE telemetry_setups SET reply_claimed_at=now()-interval '25 hours' WHERE id=$1")
+            .bind(dead)
+            .execute(&pool)
+            .await?;
+        pass().await?;
+        assert_eq!(row(dead).await?, (true, false, false), "given up");
+        fixture.slack_down.store(false, SeqCst);
+        pass().await?;
+        assert!(posted().is_empty());
+        Ok(())
+    })
+    .await;
+    server.abort();
+    result
 }

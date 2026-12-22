@@ -684,10 +684,7 @@ pub(super) async fn act(
     }
     match action {
         // Slack mrkdwn, so Last received shows in the reader's own time zone.
-        CHECK => {
-            let text = watch::check_message(state, &setup).await;
-            api::post_in_thread_raw_mrkdwn(&install.token, &channel, &thread_ts, &text).await
-        }
+        CHECK => watch::check(state, &install.token, &setup, &channel, &thread_ts).await,
         REVOKE => {
             let operation = Uuid::new_v5(
                 &Uuid::NAMESPACE_OID,
@@ -713,9 +710,11 @@ pub(super) async fn act(
                 }
                 Err(error) => {
                     tracing::warn!(%error, setup = %setup.id, "telemetry setup key not revoked");
-                    format!(
-                        "{PRODUCT_NAME} could not revoke the key. Revoke it in [Settings → Telemetry]({link})."
-                    )
+                    // The buttons stay: the operation is fixed, so pressing again is safe.
+                    return tell(format!(
+                        "{PRODUCT_NAME} could not finish revoking the key. Press Revoke key again, or revoke it in [Settings → Telemetry]({link})."
+                    ))
+                    .await;
                 }
             };
             api::update_blocks(&install.token, &channel, &message_ts, &text, vec![]).await?;

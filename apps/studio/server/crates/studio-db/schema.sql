@@ -4654,7 +4654,7 @@ CREATE TABLE public.telemetry_applications (
     created_by uuid,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     revoked_at timestamp with time zone,
-    CONSTRAINT telemetry_applications_environment_check CHECK (((char_length(environment) >= 1) AND (char_length(environment) <= 64)))
+    CONSTRAINT telemetry_applications_environment_check CHECK (((char_length(environment) >= 1) AND (char_length(environment) <= 128)))
 );
 
 --
@@ -4682,6 +4682,7 @@ CREATE TABLE public.telemetry_setups (
     first_batch_at timestamp with time zone,
     timed_out_at timestamp with time zone,
     revoked_at timestamp with time zone,
+    reply_claimed_at timestamp with time zone,
     next_check_at timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT telemetry_setups_host_url_check CHECK ((host_url ~ '^https://'::text)),
