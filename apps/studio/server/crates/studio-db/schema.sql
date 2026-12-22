@@ -8367,10 +8367,10 @@ CREATE INDEX chat_asks_open_invocation ON public.chat_asks USING btree (invocati
 CREATE INDEX chat_channel_posts_created_idx ON public.chat_channel_posts USING btree (created_at);
 
 --
--- Name: chat_channel_posts_open_idx; Type: INDEX; Schema: public; Owner: -
+-- Name: chat_channel_posts_due_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX chat_channel_posts_open_idx ON public.chat_channel_posts USING btree (created_at) WHERE (state = 'open'::text);
+CREATE INDEX chat_channel_posts_due_idx ON public.chat_channel_posts USING btree (created_at) WHERE ((state = 'open'::text) OR ((state = 'posted'::text) AND (COALESCE(((detail ->> 'size'::text))::bigint, (1)::bigint) > COALESCE(((detail ->> 'count'::text))::bigint, (1)::bigint))));
 
 --
 -- Name: chat_decision_providers_org; Type: INDEX; Schema: public; Owner: -

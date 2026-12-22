@@ -35,8 +35,9 @@ CREATE INDEX chat_project_channels_install_channel_idx
     WHERE channel_id IS NOT NULL;
 
 -- A Signals event cursor per project per consumer (today `incident_notices`). No row means not
--- enrolled: the consumer inserts the current head. claimed_until is a per-project lease, so
--- pods share the work and no transaction is held across Signals calls.
+-- enrolled: the consumer inserts the current head. claimed_until is a per-project lease while a
+-- server reads, and then the time of the next read, so servers divide the work and no
+-- transaction is held across Signals calls.
 CREATE TABLE signals_event_cursors (
     project_id uuid NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     consumer text NOT NULL CHECK (char_length(consumer) BETWEEN 1 AND 64),
@@ -73,11 +74,13 @@ CREATE TABLE chat_channel_posts (
     PRIMARY KEY (install_id, channel_id, kind, target_id)
 );
 
--- Claims of waiting posts, oldest first.
-CREATE INDEX chat_channel_posts_open_idx
+-- Claims, oldest first: posts to send, and posted ones whose count must be edited. The predicate
+-- is the claim's own, so an idle poll reads no rows.
+CREATE INDEX chat_channel_posts_due_idx
     ON chat_channel_posts (created_at)
-    WHERE state = 'open';
+    WHERE state = 'open' OR (state = 'posted'
+        AND COALESCE((detail->>'size')::bigint, 1) > COALESCE((detail->>'count')::bigint, 1));
 
--- Pruning by age, and claims of posted rows whose count must be edited.
+-- Pruning by age.
 CREATE INDEX chat_channel_posts_created_idx
     ON chat_channel_posts (created_at);

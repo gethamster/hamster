@@ -14,7 +14,7 @@ use axum::{
 };
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering::SeqCst},
+    atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
 };
 use tokio::sync::Semaphore;
 
@@ -31,7 +31,11 @@ struct Stub {
     outage: Arc<AtomicBool>,
     /// Hamster is no longer a member of the channel.
     removed: Arc<AtomicBool>,
-    /// While set, a post waits for `gate` after adding a permit to `arrived`.
+    /// Slack answers that a message it is asked to edit is gone.
+    gone: Arc<AtomicBool>,
+    /// Reads of the project's events, without reads of their head.
+    reads: Arc<AtomicUsize>,
+    /// While set, a post or edit waits for `gate` after adding a permit to `arrived`.
     hold: Arc<AtomicBool>,
     arrived: Arc<Semaphore>,
     gate: Arc<Semaphore>,
@@ -44,6 +48,8 @@ impl Stub {
             events: Arc::default(),
             outage: Arc::default(),
             removed: Arc::default(),
+            gone: Arc::default(),
+            reads: Arc::default(),
             hold: Arc::default(),
             arrived: Arc::new(Semaphore::new(0)),
             gate: Arc::new(Semaphore::new(0)),
@@ -128,15 +134,20 @@ async fn answer(State(stub): State<Stub>, uri: Uri, body: Bytes) -> (StatusCode,
     };
     let mut recorded = body.clone();
     recorded["channel"] = json!(conversation);
+    // Recorded only once Slack takes it: a caller that stops while it waits sent nothing.
+    if matches!(method.as_str(), "chat.postMessage" | "chat.update") && stub.hold.load(SeqCst) {
+        stub.arrived.add_permits(1);
+        stub.gate.acquire().await.expect("gate").forget();
+    }
+    if method == "chat.update" && stub.gone.load(SeqCst) {
+        let refused = json!({"ok": false, "error": "message_not_found"});
+        return (StatusCode::OK, Json(refused));
+    }
     let ts = {
         let mut calls = stub.calls.lock().unwrap();
         calls.push((method.clone(), recorded));
         format!("1700000000.{:06}", calls.len())
     };
-    if method == "chat.postMessage" && stub.hold.load(SeqCst) {
-        stub.arrived.add_permits(1);
-        stub.gate.acquire().await.expect("gate").forget();
-    }
     let reply = match method.as_str() {
         "conversations.info" => json!({"ok": true, "channel": {
             "id": conversation, "name": "ops", "is_private": true, "is_archived": false,
@@ -182,6 +193,7 @@ fn signals(stub: &Stub, uri: &Uri) -> (StatusCode, Json<Value>) {
     if query.contains("head=true") {
         return ok(json!({"items": [], "next_cursor": last}));
     }
+    stub.reads.fetch_add(1, SeqCst);
     let after = url::form_urlencoded::parse(query.as_bytes())
         .find(|(name, _)| name == "after")
         .map(|(_, value)| value.into_owned())
@@ -314,6 +326,12 @@ async fn postgres_a_repository_project_without_a_stored_scope_is_told() -> anyho
             incident["project_id"] = json!(BACKEND);
             incident
         };
+        // The next read of the project is due.
+        let due = || async {
+            sqlx::query("UPDATE signals_event_cursors SET claimed_until=NULL")
+                .execute(&pool)
+                .await
+        };
         // An incident from before the project is read is not told.
         world.stub.opens(opened(Uuid::new_v4()));
         incident_reader::pass(&world.state).await?;
@@ -325,6 +343,10 @@ async fn postgres_a_repository_project_without_a_stored_scope_is_told() -> anyho
             notices(&pool).await?,
             [("UEDITOR".into(), 2), ("UOWNER".into(), 2)]
         );
+        // Another server's pass right after does not read the project again.
+        let reads = world.stub.reads.load(SeqCst);
+        incident_reader::pass(&world.state).await?;
+        assert_eq!(world.stub.reads.load(SeqCst), reads);
         world.work().await?;
         for conversation in ["DOWNER", "DEDITOR", "C1"] {
             assert!(
@@ -340,8 +362,10 @@ async fn postgres_a_repository_project_without_a_stored_scope_is_told() -> anyho
         // so the next incident is told.
         world.stub.events.lock().unwrap().clear();
         world.stub.opens(opened(Uuid::new_v4()));
+        due().await?;
         incident_reader::pass(&world.state).await?;
         world.stub.opens(opened(Uuid::new_v4()));
+        due().await?;
         incident_reader::pass(&world.state).await?;
         assert_eq!(
             notices(&pool).await?,
@@ -586,4 +610,108 @@ fn names_that_slack_would_link_stay_plain_text() {
             );
         }
     }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_waiting_post_follows_the_channel_setting() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_channel_changed", |pool| async move {
+        let world = world(&pool).await?;
+        let choose = |channel: Option<&'static str>| {
+            sqlx::query("UPDATE chat_project_channels SET channel_id=$1")
+                .bind(channel)
+                .execute(&pool)
+        };
+        let links = |channel: &str, incident: Uuid| {
+            let link = format!("/incidents/{incident}");
+            world.stub.shown(channel).contains(&link)
+        };
+        // Waiting for C1 through an outage while the channel changes to C2, back, and to C2.
+        world.stub.outage.store(true, SeqCst);
+        let first = world.opens("production").await?;
+        world.work().await?;
+        for channel in ["C2", "C1", "C2"] {
+            choose(Some(channel)).await?;
+            world.wait().await?;
+            world.work().await?;
+        }
+        world.stub.outage.store(false, SeqCst);
+        world.wait().await?;
+        world.work().await?;
+        assert!(links("C2", first), "{}", world.stub.shown("C2"));
+
+        // Posted in C2; the second incident is not shown there yet when the channel changes.
+        let second = world.opens("production").await?;
+        choose(Some("C3")).await?;
+        world.work().await?;
+        assert!(world.stub.sent("chat.update", "C2").is_empty());
+        assert!(links("C3", second), "{}", world.stub.shown("C3"));
+
+        // Turned off while an edit waits.
+        world.opens("production").await?;
+        choose(None).await?;
+        world.work().await?;
+        assert!(world.stub.sent("chat.update", "C3").is_empty());
+        assert_eq!(world.stub.shown("C1"), "", "the old channel got nothing");
+        for channel in ["C2", "C3"] {
+            let posts = world.stub.sent("chat.postMessage", channel).len();
+            assert_eq!(posts, 1, "{channel}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_edit_slack_refuses_is_posted_again() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_edit_refused", |pool| async move {
+        let world = world(&pool).await?;
+        let everyone = ["DOWNER", "DEDITOR", "C1"];
+        world.opens("production").await?;
+        world.work().await?;
+        world.stub.gone.store(true, SeqCst);
+        world.opens("production").await?;
+        world.work().await?;
+        assert_eq!(world.stub.missing(2, &everyone), [""; 0]);
+        // The new message is the one edited from now on.
+        world.stub.gone.store(false, SeqCst);
+        world.opens("production").await?;
+        world.work().await?;
+        assert_eq!(world.stub.missing(3, &everyone), [""; 0]);
+        for conversation in everyone {
+            let posts = world.stub.sent("chat.postMessage", conversation).len();
+            assert_eq!(posts, 2, "{conversation}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_restart_during_an_edit_loses_no_incident() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_edit_restart", |pool| async move {
+        let world = world(&pool).await?;
+        sqlx::query("UPDATE chat_links SET dm_prompts=false WHERE external_user_id='UEDITOR'")
+            .execute(&pool)
+            .await?;
+        world.opens("production").await?;
+        world.work().await?;
+        world.opens("production").await?;
+        // Both edits are on their way when the server stops.
+        world.stub.hold.store(true, SeqCst);
+        let (dm, post) = (world.state.clone(), world.state.clone());
+        let dm = tokio::spawn(async move { prompts::refresh_next(&dm).await });
+        let post = tokio::spawn(async move { post_channel_next(&post).await });
+        world.stub.arrived.acquire_many(2).await?.forget();
+        dm.abort();
+        post.abort();
+        world.stub.hold.store(false, SeqCst);
+        world.wait().await?;
+        world.work().await?;
+        assert_eq!(world.stub.missing(2, &["DOWNER", "C1"]), [""; 0]);
+        Ok(())
+    })
+    .await
 }

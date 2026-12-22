@@ -24,6 +24,9 @@ const OPENED: &str = "signal.incident.opened.v1";
 const CONSUMER: &str = "incident_notices";
 /// How long one pod holds a project's cursor while it reads.
 const LEASE_SECS: f64 = 120.0;
+/// After a read no server reads the project again for this long: a little under [`TICK`], so the
+/// same server's next pass is not early by the time the read took.
+const REST_SECS: f64 = 25.0;
 
 static FAILURES: Repeats<Uuid> = Repeats::new();
 
@@ -40,15 +43,19 @@ pub fn start(state: AppState) -> JoinHandle<()> {
     })
 }
 
-/// One pass over every live project with telemetry. Each project is claimed by a lease on its
+/// One pass over every live project with telemetry that is due. Each project is claimed by a lease on its
 /// cursor, so pods share the work and nothing is held across Signals calls. Whether a project
 /// has telemetry is for its binding to say: a project connected to a repository before its first
 /// application has no stored scope.
 pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
-    let projects: Vec<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT org_id,id FROM projects WHERE archived_at IS NULL ORDER BY id")
-            .fetch_all(&state.pool)
-            .await?;
+    let projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT p.org_id,p.id FROM projects p \
+         LEFT JOIN signals_event_cursors c ON c.project_id=p.id AND c.consumer=$1 \
+         WHERE p.archived_at IS NULL AND (c.claimed_until IS NULL OR c.claimed_until<=now()) ORDER BY p.id",
+    )
+    .bind(CONSUMER)
+    .fetch_all(&state.pool)
+    .await?;
     for (org, project) in projects {
         match read_project(state, org, project).await {
             Ok(()) => {
@@ -138,13 +145,15 @@ async fn advance(state: &AppState, project: Uuid, held: &mut Held, to: &str) -> 
     Ok(true)
 }
 
+/// Ends the lease; the project is due again after [`REST_SECS`], for any server.
 async fn release(state: &AppState, project: Uuid, held: &Held) -> AppResult<()> {
     sqlx::query(
-        "UPDATE signals_event_cursors SET claimed_until=NULL WHERE project_id=$1 AND consumer=$2 AND claimed_until=$3",
+        "UPDATE signals_event_cursors SET claimed_until=now()+make_interval(secs=>$4) WHERE project_id=$1 AND consumer=$2 AND claimed_until=$3",
     )
     .bind(project)
     .bind(CONSUMER)
     .bind(held.until)
+    .bind(REST_SECS)
     .execute(&state.pool)
     .await?;
     Ok(())

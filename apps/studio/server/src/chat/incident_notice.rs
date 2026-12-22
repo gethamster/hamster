@@ -338,6 +338,11 @@ fn dm_detail(origin: &str, project: Uuid, facts: &Facts, incidents: &[String]) -
     })
 }
 
+/// How many incidents an incident notice holds; `None` for any other prompt.
+pub(crate) fn held(detail: &Value) -> Option<i64> {
+    detail["incidents"].as_array().map(|ids| ids.len() as i64)
+}
+
 /// Tells each chosen destination about one opened production incident, once.
 pub(crate) async fn notify(
     state: &AppState,
@@ -440,14 +445,11 @@ async fn dm(
             })
             .unwrap_or_default();
         incidents.push(id);
-        let mut next = dm_detail(origin, project, facts, &incidents);
-        next["dirty"] = json!(true);
-        // Posted: edited at once. Not posted: keeps the delay of its next try.
+        let next = dm_detail(origin, project, facts, &incidents);
+        // More incidents than `detail.count` make a posted notice due for an edit. `attempts` and
+        // `updated_at` stay: they time the next try, and hold off a second server during an edit.
         sqlx::query(
-            "UPDATE chat_prompts SET detail=(detail - 'card' - 'text' - 'link' - 'incidents') || $2, \
-               attempts=CASE WHEN message_ts IS NULL THEN attempts ELSE 0 END, \
-               updated_at=CASE WHEN message_ts IS NULL THEN updated_at ELSE now() END \
-             WHERE id=$1",
+            "UPDATE chat_prompts SET detail=(detail - 'card' - 'text' - 'link' - 'incidents') || $2 WHERE id=$1",
         )
         .bind(prompt)
         .bind(&next)

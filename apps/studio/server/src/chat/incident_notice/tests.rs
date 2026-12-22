@@ -208,14 +208,14 @@ async fn postgres_production_incidents_dm_each_chosen_person_once() -> anyhow::R
         assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 1), ("UOWNER".into(), 1)]);
 
         // A second incident within ten minutes updates the same DM with the count, also after
-        // the DM was posted: the posted card is marked for an in-place refresh.
+        // the DM was posted: the row holds more incidents than its message shows.
         sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1.1' WHERE kind='notice'").execute(&pool).await?;
         notify(&state, org, project, &incident(Uuid::new_v4(), "production")).await?;
         assert_eq!(notices(&pool).await?, [("UEDITOR".into(), 2), ("UOWNER".into(), 2)]);
-        let dirty: Vec<(String, Value)> = sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE kind='notice'").fetch_all(&pool).await?;
-        for (state, detail) in dirty {
+        let due: Vec<(String, Value)> = sqlx::query_as("SELECT state,detail FROM chat_prompts WHERE kind='notice'").fetch_all(&pool).await?;
+        for (state, detail) in due {
             assert_eq!(state, "open");
-            assert_eq!(detail["dirty"], true);
+            assert_eq!((held(&detail), detail.get("count")), (Some(2), None));
             assert!(detail["card"]["title"].as_str().unwrap().starts_with("2 production incidents opened"));
         }
         // The setup guide names exactly these people.

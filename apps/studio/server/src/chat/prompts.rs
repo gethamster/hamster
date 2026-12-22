@@ -2373,20 +2373,19 @@ async fn post(
         .await?;
     // A card keeps the link its button opens, so its outcome can link there too: a teammate's
     // message has no link of its own until it is read here. Reset `attempts` so a dirty in-place
-    // refresh does not inherit post retry backoff. An incident that joined the notice while
-    // Slack took it is not on the card yet: the row keeps its new link and stays `dirty`.
+    // refresh does not inherit post retry backoff. An incident notice keeps the row's own link
+    // and saves how many incidents this message shows: one that joined since is still due.
     sqlx::query(
         "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,updated_at=now(), \
-           detail=CASE WHEN $5::jsonb IS NULL THEN detail||$4 \
-             WHEN detail->'incidents'=$5 THEN (detail-'dirty')||jsonb_build_object('postedAt',now()) \
-             ELSE detail||jsonb_build_object('postedAt',now(),'dirty',true) END \
+           detail=detail||CASE WHEN $5::bigint IS NULL THEN $4 \
+             ELSE jsonb_build_object('count',$5::bigint,'postedAt',now()) END \
          WHERE id=$1",
     )
     .bind(prompt.id)
     .bind(conversation)
     .bind(ts)
     .bind(posted_link(card.is_some(), &link))
-    .bind(prompt.detail.get("incidents"))
+    .bind(super::incident_notice::held(&prompt.detail))
     .execute(&state.pool)
     .await?;
     Ok(())
@@ -2732,14 +2731,16 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     Ok(shown)
 }
 
-/// Refreshes the next open posted approval, proposal or incident card that changed (`detail.dirty = true`)
-/// by editing the existing Slack DM message in place instead of posting a duplicate card.
+/// Refreshes the next open posted approval or proposal card whose change was updated (`detail.dirty = true`),
+/// or incident notice that holds more incidents than its message shows (`detail.count`), by editing
+/// the existing Slack DM message in place instead of posting a duplicate card.
 /// Returns whether there was one.
 pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
         "UPDATE chat_prompts SET detail=detail-'dirty',attempts=attempts+1,updated_at=now() \
          WHERE id=(SELECT id FROM chat_prompts \
-           WHERE state='open' AND kind IN ('approval','proposal','notice') AND detail @> '{{\"dirty\":true}}' \
+           WHERE state='open' AND ((kind IN ('approval','proposal') AND detail @> '{{\"dirty\":true}}') \
+               OR (kind='notice' AND jsonb_array_length(detail->'incidents')>COALESCE((detail->>'count')::bigint,1))) \
              AND message_ts IS NOT NULL AND conversation_id IS NOT NULL \
              AND (attempts<$1 OR (detail ? 'incidents' AND created_at>now()-make_interval(days=>$2))) \
              AND (attempts=0 OR updated_at<now()-make_interval(mins=>LEAST(attempts,$1))) \
@@ -2797,7 +2798,7 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
     };
     let edited = match told {
         // They may no longer read it: the message stays as it was when they could.
-        Ok(false) => close(&state.pool, prompt.id, "closed").await.map(drop),
+        Ok(false) => close(&state.pool, prompt.id, "closed").await,
         Ok(true) => {
             install
                 .provider
@@ -2815,9 +2816,25 @@ pub(crate) async fn refresh_next(state: &AppState) -> AppResult<bool> {
         }
         Err(error) => Err(error),
     };
-    if let Err(error) = edited {
+    if let Some(shown) = super::incident_notice::held(&prompt.detail)
+        && let Ok(shows) = edited
+    {
+        // Only what Slack confirmed counts as shown. A message it will not edit any more (deleted,
+        // or too old) is posted again with every incident.
+        sqlx::query(
+            "UPDATE chat_prompts SET attempts=0,updated_at=now(), \
+               detail=CASE WHEN $2 THEN detail||jsonb_build_object('count',$3::bigint) ELSE detail-'count'-'postedAt' END, \
+               message_ts=CASE WHEN $2 THEN message_ts END,conversation_id=CASE WHEN $2 THEN conversation_id END \
+             WHERE id=$1 AND state='open'",
+        )
+        .bind(prompt.id)
+        .bind(shows)
+        .bind(shown)
+        .execute(&state.pool)
+        .await?;
+    } else if let Err(error) = edited {
         tracing::warn!(prompt = %prompt.id, %error, "chat card refresh failed");
-        if attempts < MAX_POSTS || prompt.detail.get("incidents").is_some() {
+        if attempts < MAX_POSTS && super::incident_notice::held(&prompt.detail).is_none() {
             let _ = sqlx::query(
                 "UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,updated_at=now() WHERE id=$1 AND state='open'",
             )

@@ -8,7 +8,7 @@
 //! The leader's `detail.size` counts its incidents and `detail.count` those its message shows;
 //! the message is edited while they differ.
 
-use super::{CHANNEL_PURPOSE, Facts, KEEP_DAYS, STORM_MINUTES, code};
+use super::{CHANNEL_PURPOSE, Channel, Facts, KEEP_DAYS, STORM_MINUTES, code};
 use crate::{
     AppState,
     chat::{Install, alignment, slack::api, thread_list},
@@ -121,17 +121,19 @@ pub(super) fn card(
     } else {
         "Open incidents"
     };
+    let at = latest["openedAt"].as_i64();
     if minimal {
         let title = if one {
             "A production incident opened.".to_owned()
         } else {
             format!("{count} production incidents opened.")
         };
-        return (
-            json!({"kind": "notice", "title": title, "open": open}),
-            title,
-            link,
-        );
+        let mut card = json!({"kind": "notice", "title": title, "open": open});
+        // When it opened, not when this was sent: Slack may have been down in between.
+        if let Some(at) = at {
+            card["at"] = json!(at);
+        }
+        return (card, title, link);
     }
     let what = latest["what"].as_str().unwrap_or("A production incident");
     let project_name = latest["projectName"].as_str().unwrap_or("a project");
@@ -152,7 +154,7 @@ pub(super) fn card(
             "url": links::project_settings(origin, project, ProjectSettingsPage::Telemetry),
         },
     });
-    if let Some(at) = latest["openedAt"].as_i64() {
+    if let Some(at) = at {
         card["at"] = json!(at);
     }
     let text = format!("New incident in {project_name}: {title}");
@@ -169,6 +171,8 @@ struct Post {
     attempts: i32,
     /// Incidents this message stands for.
     size: i64,
+    /// Incidents Slack confirmed it shows.
+    shown: i64,
 }
 
 /// Claims one post to send, or one posted card whose count changed.
@@ -184,7 +188,8 @@ async fn claim(pool: &PgPool) -> AppResult<Option<Post>> {
              AND (next_attempt_at IS NULL OR next_attempt_at<=now()) \
            ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) \
          RETURNING install_id,channel_id,target_id,project_id,message_ts,attempts, \
-           COALESCE((detail->>'size')::bigint,1) AS size",
+           COALESCE((detail->>'size')::bigint,1) AS size, \
+           CASE WHEN message_ts IS NULL THEN 0 ELSE COALESCE((detail->>'count')::bigint,1) END AS shown",
     )
     .bind(CLAIM_LEASE_SECS)
     .bind(KNOWN_KINDS)
@@ -198,6 +203,7 @@ async fn claim(pool: &PgPool) -> AppResult<Option<Post>> {
         message_ts: row.get("message_ts"),
         attempts: row.get("attempts"),
         size: row.get("size"),
+        shown: row.get("shown"),
     }))
 }
 
@@ -214,7 +220,7 @@ async fn finish(
         "UPDATE chat_channel_posts SET state=$5,message_ts=COALESCE($6,message_ts),attempts=0,claimed_until=NULL, \
            next_attempt_at=NULL,updated_at=now(), \
            detail=detail||jsonb_build_object('count',$7::bigint)||$8 \
-             ||CASE WHEN $5='posted' AND message_ts IS NULL THEN jsonb_build_object('postedAt',now()) ELSE '{}'::jsonb END \
+             ||CASE WHEN $6<>COALESCE(message_ts,'') THEN jsonb_build_object('postedAt',now()) ELSE '{}'::jsonb END \
          WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=$4",
     )
     .bind(post.install)
@@ -284,6 +290,56 @@ pub(crate) async fn post_channel_next(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
+/// The project's channel is no longer this one: nothing more goes here. Incidents this message
+/// does not show yet move to the channel chosen now; with none chosen they end here.
+async fn reroute(pool: &PgPool, post: &Post, chosen: Option<(Uuid, Channel)>) -> AppResult<()> {
+    let Some((install, channel)) = chosen else {
+        return give_up(pool, post, "channel_off").await;
+    };
+    let waiting: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT target_id,detail FROM chat_channel_posts \
+         WHERE install_id=$1 AND channel_id=$2 AND kind=$3 \
+           AND (target_id=$4 OR detail->>'leader'=$4::text) \
+         ORDER BY target_id=$4 DESC,created_at OFFSET $5",
+    )
+    .bind(post.install)
+    .bind(&post.channel)
+    .bind(KIND)
+    .bind(post.target)
+    .bind(post.shown)
+    .fetch_all(pool)
+    .await?;
+    let mut moved = Vec::with_capacity(waiting.len());
+    for (incident, detail) in waiting {
+        let facts = Facts {
+            incident,
+            project_name: detail["projectName"]
+                .as_str()
+                .unwrap_or("a project")
+                .to_owned(),
+            what: detail["what"]
+                .as_str()
+                .unwrap_or("A production incident")
+                .to_owned(),
+            opened_at: detail["openedAt"].as_i64(),
+        };
+        queue(pool, install, &channel.id, post.project, &facts).await?;
+        moved.push(incident);
+    }
+    // Removed only now, so a restart repeats the move; and removed, not closed, so they can come
+    // back if this channel is chosen again.
+    sqlx::query(
+        "DELETE FROM chat_channel_posts WHERE install_id=$1 AND channel_id=$2 AND kind=$3 AND target_id=ANY($4)",
+    )
+    .bind(post.install)
+    .bind(&post.channel)
+    .bind(KIND)
+    .bind(&moved)
+    .execute(pool)
+    .await?;
+    give_up(pool, post, "channel_changed").await
+}
+
 /// Any error returned here is tried again.
 async fn deliver(state: &AppState, post: &Post) -> AppResult<()> {
     let Some(install) = crate::chat::install(state, post.install).await? else {
@@ -300,6 +356,10 @@ async fn deliver(state: &AppState, post: &Post) -> AppResult<()> {
     let Some(org) = org else {
         return give_up(&state.pool, post, "project_unavailable").await;
     };
+    match super::channel(&state.pool, post.project).await?.live() {
+        Some((install, channel)) if install == post.install && channel.id == post.channel => {}
+        chosen => return reroute(&state.pool, post, chosen).await,
+    }
     let full =
         match alignment::check_post_audience(state, &install, org, post.project, &post.channel)
             .await?
@@ -323,38 +383,7 @@ async fn deliver(state: &AppState, post: &Post) -> AppResult<()> {
     );
     let blocks = crate::chat::slack::prompt_card_blocks(&card, post.target, &[], &link);
     let id = post.target.to_string();
-    // An earlier try may have reached Slack before its answer was saved: edit that message.
-    let posted = match &post.message_ts {
-        Some(ts) => Some(ts.clone()),
-        None if post.attempts > 1 => {
-            api::find_alignment_card_in_history(&install.token, &post.channel, &id)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(project = %post.project, %error, "incident channel history did not load");
-                    None
-                })
-        }
-        None => None,
-    };
-    let sent = match posted {
-        Some(ts) => api::update_blocks(&install.token, &post.channel, &ts, &text, blocks)
-            .await
-            .map(|_| ts),
-        None => {
-            let metadata =
-                json!({"event_type": "hamster_incident_post", "event_payload": {"card_id": id}});
-            api::post_blocks_with_metadata(
-                &install.token,
-                &post.channel,
-                None,
-                &text,
-                blocks,
-                metadata,
-            )
-            .await
-            .map(|(_, ts)| ts)
-        }
-    };
+    let sent = show(&install.token, post, &text, &blocks, &id).await;
     match sent {
         Ok(ts) => {
             finish(
@@ -375,6 +404,41 @@ async fn deliver(state: &AppState, post: &Post) -> AppResult<()> {
         }
         Err(error) => Err(error),
     }
+}
+
+/// Edits the message, or posts one when there is none or Slack will not edit it any more (deleted,
+/// or too old). Returns the message that shows the card.
+async fn show(
+    token: &str,
+    post: &Post,
+    text: &str,
+    blocks: &[Value],
+    id: &str,
+) -> AppResult<String> {
+    if let Some(ts) = &post.message_ts
+        && api::update_blocks(token, &post.channel, ts, text, blocks.to_vec()).await?
+    {
+        return Ok(ts.clone());
+    }
+    // An earlier try may have reached Slack before its answer was saved: edit that message.
+    if post.attempts > 1 {
+        let found = api::find_alignment_card_in_history(token, &post.channel, id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(project = %post.project, %error, "incident channel history did not load");
+                None
+            })
+            .filter(|ts| post.message_ts.as_ref() != Some(ts));
+        if let Some(ts) = found
+            && api::update_blocks(token, &post.channel, &ts, text, blocks.to_vec()).await?
+        {
+            return Ok(ts);
+        }
+    }
+    let metadata = json!({"event_type": "hamster_incident_post", "event_payload": {"card_id": id}});
+    api::post_blocks_with_metadata(token, &post.channel, None, text, blocks.to_vec(), metadata)
+        .await
+        .map(|(_, ts)| ts)
 }
 
 /// Removes posts older than [`KEEP_DAYS`].
