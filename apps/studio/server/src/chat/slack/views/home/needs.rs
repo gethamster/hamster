@@ -385,7 +385,6 @@ mod tests {
 
     #[test]
     fn every_row_is_two_blocks_with_a_byline_and_its_menu_beside_it() {
-        let now = Utc::now();
         let mut rows = sample();
         rows.push(at(Kind::Question, "q:1", 2, Primary::Link("Answer")));
         rows.push(at(Kind::Thread, "t:1", 2, Primary::Review));
@@ -395,6 +394,7 @@ mod tests {
         let mut bare = unsigned.clone();
         bare.at = None;
         rows.extend([unsigned, bare]);
+        let now = Utc::now();
         let bylines: Vec<String> = rows
             .iter()
             .map(|r| {
@@ -411,6 +411,7 @@ mod tests {
         assert_eq!(bylines[0], "Max  ·  3 h");
         assert_eq!(bylines[7..], ["Decision  ·  3 h", "Decision"]);
     }
+
     #[test]
     fn many_rows_stay_under_the_block_limit() {
         let rows: Vec<Row> = (0..80)
