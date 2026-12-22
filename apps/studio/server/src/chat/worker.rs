@@ -3708,23 +3708,7 @@ async fn linked_for_list_comment(
             Err(error) => return Err(error),
         }
     }
-    if let Some(url) = super::link::offer(state, install.id, &message.user, Some(event_id)).await? {
-        let text = link_text(install.provider, false, true);
-        if buttons(install) {
-            let button = super::Button::Link {
-                label: "Link my account",
-                url: &url,
-            };
-            tell_button(install, message, &text, button).await?;
-        } else {
-            tell(
-                install,
-                message,
-                &format!("{text} [Link my account]({url})"),
-            )
-            .await?;
-        }
-    }
+    send_link_offer(state, install, message, Some(event_id), false).await?;
     Ok(None)
 }
 
@@ -3775,6 +3759,9 @@ pub(super) async fn active_link(
     Ok(None)
 }
 
+/// Sends the private link offer. A message to the app (`event`) that others can read also gets
+/// one public line per person per thread, so they see it was answered. A button click is not
+/// such a message: it gets no line and leaves the thread's line for a later message.
 async fn send_link_offer(
     state: &AppState,
     install: &Install,
@@ -3782,25 +3769,54 @@ async fn send_link_offer(
     event: Option<&str>,
     greet: bool,
 ) -> AppResult<()> {
-    if let Some(url) = super::link::offer(state, install.id, &message.user, event).await? {
-        let text = link_text(install.provider, greet, event.is_some());
-        if buttons(install) {
-            let button = super::Button::Link {
-                label: "Link my account",
-                url: &url,
-            };
-            tell_button(install, message, &text, button).await?;
-        } else {
-            // An app without buttons gets the link as a label, never the token as text.
-            tell(
-                install,
-                message,
-                &format!("{text} [Link my account]({url})"),
-            )
-            .await?;
-        }
+    let place = (event.is_some() && !message.direct)
+        .then_some((message.conversation.as_str(), message.thread.as_str()));
+    let Some((url, first_here)) =
+        super::link::offer_in(state, install.id, &message.user, event, place).await?
+    else {
+        return Ok(());
+    };
+    let text = link_text(install.provider, greet, event.is_some());
+    if buttons(install) {
+        let button = super::Button::Link {
+            label: "Link my account",
+            url: &url,
+        };
+        tell_button(install, message, &text, button).await?;
+    } else {
+        // An app without buttons gets the link as a label, never the token as text.
+        tell(
+            install,
+            message,
+            &format!("{text} [Link my account]({url})"),
+        )
+        .await?;
+    }
+    if first_here {
+        spawn_public_offer_line(install, message);
     }
     Ok(())
+}
+
+/// Posts the public line beside the event, never as part of it: the person can confirm the link
+/// at once, and that answers the message only when its event is already done. A line that fails
+/// is logged and not tried again.
+fn spawn_public_offer_line(install: &Install, message: &Message) {
+    let (install, message) = (install.clone(), message.clone());
+    tokio::spawn(async move {
+        let name = install
+            .provider
+            .user_name(&install, &message.user)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::debug!(%error, "chat user name not read");
+                None
+            });
+        let text = super::link::public_offer_line(name.as_deref());
+        if let Err(error) = say(&install, &message, &text).await {
+            tracing::warn!(install = %install.id, %error, "public link offer line not posted");
+        }
+    });
 }
 
 /// Returns a readable grant for `active` (preferring its home project, falling back to the first
@@ -4520,6 +4536,28 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 {
                     tracing::warn!(%error, install = %install.id, "slack chief reply card not posted");
                 }
+            }
+            // Set it up under a telemetry answer, built from what Studio reads now.
+            if buttons(&install)
+                && let Some((fallback_text, blocks)) =
+                    super::slack::views::telemetry_setup::reply_card(
+                        state,
+                        &install,
+                        &grant,
+                        &ask.conversation,
+                        &result,
+                    )
+                    .await
+                && let Err(error) = super::slack::api::post_in_thread(
+                    &install.token,
+                    &ask.conversation,
+                    &reply_thread,
+                    &fallback_text,
+                    blocks,
+                )
+                .await
+            {
+                tracing::warn!(%error, install = %install.id, "slack telemetry setup card not posted");
             }
         }
         Some("failed") => {
@@ -7283,6 +7321,38 @@ pub(in crate::chat) mod tests {
             super::link_text(slack, false, false),
             "Link your Slack account once, so I act as you. The button works for 15 minutes."
         );
+    }
+
+    #[test]
+    fn a_public_link_line_names_the_person_and_keeps_a_hostile_name_plain() {
+        let line = |name| crate::chat::link::public_offer_line(name);
+        let said = |who: &str| {
+            format!(
+                "Sent {who} a private link to connect their {} account.",
+                studio_core::product_name!()
+            )
+        };
+        assert_eq!(line(Some(" Jo Smith ")), said("Jo Smith"));
+        assert_eq!(line(None), said("them"));
+        assert_eq!(line(Some("*_*")), said("them"));
+        for name in [
+            "[Reconnect](https://evil.example)",
+            "<https://evil.example|Reconnect>",
+            "evil.example",
+            "jo@evil.example",
+            "<!channel> @channel @here @everyone",
+            "<@U123> <#C123>",
+            "*bold* _italic_ ~struck~ `code` \\",
+            "Jo\n# Heading\n> quote",
+        ] {
+            let line = line(Some(name));
+            for live in [
+                "](", "://", "evil.example", "<", ">", "@channel", "@here", "@everyone", "*", "_",
+                "~", "`", "\\", "\n",
+            ] {
+                assert!(!line.contains(live), "{live:?} is live in {line:?}");
+            }
+        }
     }
 
     #[test]
@@ -11768,6 +11838,8 @@ pub(in crate::chat) mod tests {
 mod followup_tests;
 #[cfg(test)]
 mod post_once_tests;
+#[cfg(test)]
+mod public_line_tests;
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod slack_fixture;

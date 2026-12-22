@@ -1042,6 +1042,22 @@ pub(crate) async fn observed_threads(
     Ok(started)
 }
 
+/// The project a completed turn's telemetry setup guide offered Set it up for, if any. Only
+/// the project id leaves the tool output; the Slack reply checks access itself.
+fn telemetry_setup(turn: &[Value]) -> Option<Value> {
+    turn.iter()
+        .filter(|event| event["type"] == "action.result")
+        .map(|event| &event["data"]["result"])
+        .filter(|result| result["isError"] != true)
+        .filter_map(|result| {
+            let output = &result["output"];
+            (output["topic"] == "telemetry").then(|| output["setUp"]["projectId"].as_str())?
+        })
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .next_back()
+        .map(|project| json!({ "projectId": project }))
+}
+
 /// The latest inline card a completed turn's tool calls produced, mirroring the web app's
 /// `inlineCardOf` projection so chat providers like Slack can render matching action buttons
 /// or a safe link fallback. Carries only non-secret state fields (never OAuth URLs, tokens, or
@@ -1535,6 +1551,9 @@ async fn invocation_with(
             value["published"] = json!(published(events));
             if let Some(card) = inline_card(events) {
                 value["card"] = card;
+            }
+            if let Some(setup) = telemetry_setup(events) {
+                value["telemetrySetup"] = setup;
             }
             // The delivery runs on after this answer: the client offers updates now.
             // `startedThreads` is filled below, from what the invocation started.
@@ -2250,6 +2269,26 @@ mod tests {
         );
         assert!(published(&[draft, other]).is_empty());
         assert!(published(&[json!({"type":"message.received"})]).is_empty());
+    }
+
+    #[test]
+    fn telemetry_setup_names_only_the_project_of_a_successful_guide() {
+        let project = Uuid::new_v4();
+        let guide = |is_error: bool, set_up: Value| {
+            json!({"type":"action.result","data":{"result":{
+                "toolName":"workspace_setup_help","isError":is_error,
+                "output":{"topic":"telemetry","envLines":["OTEL_SERVICE_NAME=<your app>"],"setUp":set_up}}}})
+        };
+        assert_eq!(
+            telemetry_setup(&[guide(false, json!({"projectId": project}))]),
+            Some(json!({"projectId": project}))
+        );
+        assert_eq!(
+            telemetry_setup(&[guide(true, json!({"projectId": project}))]),
+            None
+        );
+        assert_eq!(telemetry_setup(&[guide(false, Value::Null)]), None);
+        assert_eq!(telemetry_setup(&[json!({"type":"message.received"})]), None);
     }
 
     #[test]

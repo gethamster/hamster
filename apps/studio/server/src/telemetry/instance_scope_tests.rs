@@ -621,6 +621,66 @@ async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_
     .await
 }
 
+/// Settings takes the longest environment Signals does: the key, given once, reaches the admin.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_128_character_environment_keeps_its_new_key() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let routes = Router::new()
+        .fallback(answer)
+        .with_state(Fixture::default());
+    tokio::spawn(axum::serve(listener, routes).into_future());
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var("STUDIO_SIGNALS_URL", &origin);
+        std::env::set_var("STUDIO_HARNESS_URL", &origin);
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "instance-telemetry-secret-of-32-bytes",
+        );
+    }
+    studio_db::test_util::isolated("telemetry_long_environment", move |pool| async move {
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let browser = Browser::sign_in(crate::router(state(pool.clone(), url, authz))).await?;
+        let (_, session) = browser.get("/auth/session").await?;
+        let org: Uuid = session["organizations"][0]["id"]
+            .as_str()
+            .expect("an organization")
+            .parse()?;
+        configure(Some(org), org);
+        let (_, project) = browser
+            .send(
+                "POST",
+                &format!("/api/v1/admin/organizations/{org}/projects"),
+                Some(json!({"name":"First"})),
+            )
+            .await?;
+        let project = project["id"].as_str().expect("a project");
+        let environment = "e".repeat(128);
+        let (status, created) = browser
+            .send(
+                "POST",
+                &format!("/api/v1/organizations/{org}/projects/{project}/telemetry"),
+                Some(json!({"operationId":Uuid::new_v4(),"environment":environment,"name":"web"})),
+            )
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        assert_eq!(created["token"], "application-token");
+        let kept: String = sqlx::query_scalar(
+            "SELECT environment FROM telemetry_applications WHERE credential_id=$1::uuid",
+        )
+        .bind(created["id"].as_str())
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(kept, environment);
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_otlp_http_checks_exact_body_limit_and_retry_after() -> anyhow::Result<()> {

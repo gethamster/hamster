@@ -26,19 +26,23 @@ static OTLP_HTTP: LazyLock<Result<reqwest::Client, reqwest::Error>> = LazyLock::
         .build()
 });
 
+pub(crate) mod application;
 mod browse;
+pub(crate) mod host;
 mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
 mod setup_guide;
+pub(crate) mod setups;
 mod signal_releases;
 pub(crate) mod trace_snapshot;
 
-pub(crate) use setup_guide::{
-    KnownCredentials, contains_token_key, not_configured_message, setup_guide, setup_guide_with,
-};
 #[cfg(test)]
 pub(crate) use setup_guide::{GuideFacts, SetupState, receipt as guide_receipt};
+pub(crate) use setup_guide::{
+    KnownCredentials, admin_names, connected_repositories, contains_token_key, env_lines,
+    merge_order_ask, not_configured_message, setup_guide, setup_guide_with, telemetry_link,
+};
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
@@ -47,6 +51,11 @@ pub(crate) use browse::{
 pub use installation::retire as retire_installation_projects;
 pub(crate) use signal_releases::is_source_revision;
 pub use signal_releases::watch::run as watch_releases;
+
+/// Applications added from Slack: their first batch, or what to check after 24 hours.
+pub async fn watch_setups(state: AppState) {
+    crate::chat::slack::views::telemetry_setup::watch(state).await
+}
 #[cfg(test)]
 pub(crate) use signal_releases::watch::tell_for_test as tell_checks_for_test;
 #[cfg(test)]
@@ -57,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .merge(crate::telemetry_grpc::router())
         .merge(crate::signal_discovery::router())
         .merge(browse::router())
+        .merge(setups::router())
         .route(
             "/api/v1/organizations/{org}/projects/{project}/telemetry",
             get(list).post(create),
@@ -96,7 +106,7 @@ pub(crate) async fn scope(
         .await?;
     crate::integrations::telemetry_scope(&state.pool, org, project).await
 }
-fn private(value: Value) -> Response {
+pub(crate) fn private(value: Value) -> Response {
     ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 #[derive(Deserialize)]
@@ -235,57 +245,17 @@ async fn create(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<Create>,
 ) -> AppResult<Response> {
-    scope(&state, user.user_id, org, project, true).await?;
-    let (tenant, backend) = crate::integrations::telemetry_scope(&state.pool, org, project).await?;
-    let client = Clients::configured(org)?.within_signals_project(project);
-    require_local_producer(&client, &backend, &tenant)?;
-    let idea = "Telemetry investigations";
-    let operation_id = format!("telemetry-diagnostics:{project}");
-    let with_thread_kind = json!({"orgId":org,"projectId":project,"idea":idea,"threadKind":"work","parentThreadIds":[]});
-    let mut with_scope_parent = with_thread_kind.clone();
-    with_scope_parent["scopeParentId"] = json!(project);
-    let recorded_with_thread_kind: Option<Value> = sqlx::query_scalar(
-        "SELECT result FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='thread_create' AND state='complete' AND request IN ($4,$5)",
+    let created = application::create(
+        &state,
+        user.user_id,
+        org,
+        project,
+        &input.operation_id.to_string(),
+        &input.environment,
+        &input.name,
     )
-    .bind(org)
-    .bind(user.user_id)
-    .bind(&operation_id)
-    .bind(&with_thread_kind)
-    .bind(&with_scope_parent)
-    .fetch_optional(&state.pool)
-    .await?
-    .flatten();
-    let thread = match recorded_with_thread_kind {
-        Some(result) => {
-            state
-                .authz
-                .check(user.user_id, org, project, "create")
-                .await?;
-            let id = crate::workspace::payload_id(&result, "id")?;
-            crate::workspace::project_thread(&state, user.user_id, id).await?
-        }
-        None => {
-            crate::workspace::create_thread_as(
-                &state,
-                user.user_id,
-                crate::workspace::CreateThread {
-                    org_id: org,
-                    project_id: Some(project),
-                    idea: idea.into(),
-                    operation_id,
-                    attachment_ids: vec![],
-                },
-            )
-            .await?
-        }
-    };
-    let thread_id = thread["id"]
-        .as_str()
-        .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?;
-    client.signals(&backend,&tenant,&["v1","telemetry","sources"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"thread_id":thread_id})).await?;
-    let result=client.signals(&backend,&tenant,&["v1","telemetry","credentials"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"name":input.name})).await?;
-    crate::integrations::keep_telemetry_scope(&state.pool, project, &tenant, &backend).await?;
-    Ok(private(result))
+    .await?;
+    Ok(private(created))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -322,7 +292,7 @@ pub(crate) async fn revoke_credential(
     client
         .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
         .await?;
-    client
+    let revoked = client
         .signals(
             &backend,
             &tenant,
@@ -330,10 +300,18 @@ pub(crate) async fn revoke_credential(
             &operation.to_string(),
             &json!({}),
         )
-        .await
+        .await?;
+    // A Slack setup waiting on this key ends with it, wherever it was revoked; the watcher
+    // also catches a revoke Studio did not make.
+    setups::close_for_credential(state, credential).await?;
+    Ok(revoked)
 }
 
-fn require_local_producer(client: &Clients, backend: &str, tenant: &str) -> AppResult<()> {
+pub(crate) fn require_local_producer(
+    client: &Clients,
+    backend: &str,
+    tenant: &str,
+) -> AppResult<()> {
     if client.uses_private_signals(backend, tenant)? {
         return Err(AppError::Conflict(
             "This project receives telemetry from a platform source. Choose a local project to add an application.".into(),
