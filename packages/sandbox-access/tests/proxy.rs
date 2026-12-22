@@ -702,7 +702,7 @@ async fn upstream(
         "ListSandboxTemplates",
     ]
     .contains(&method.as_str())
-        || (method == "DeleteSandbox" && authenticated.0);
+        || (matches!(method.as_str(), "DeleteSandbox" | "StopSandbox") && authenticated.0);
     let no_bearer = !request.headers().contains_key("authorization");
     // Access looks up an abandoned create with its operator identity, without a bearer,
     // and enrollment ensures the fixed provider profiles the same way.
@@ -1009,6 +1009,29 @@ async fn upstream(
                 grpc(
                     v::ListWorkspaceMembersResponse {
                         members,
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                    0,
+                )
+            }
+            "StopSandbox" => {
+                let request = v::StopSandboxRequest::decode(&body[5..]).expect("stop");
+                let mut all = state.sandboxes.lock().await;
+                let sandbox = all
+                    .get_mut(&selected_workspace(request.workspace_scope))
+                    .expect("workspace")
+                    .iter_mut()
+                    .find(|s| s.metadata.as_ref().is_some_and(|m| m.name == request.name))
+                    .expect("sandbox");
+                let status = sandbox.status.as_mut().expect("status");
+                if status.phase == v::SandboxPhase::Starting as i32 {
+                    return grpc(Vec::new(), 9);
+                }
+                status.phase = v::SandboxPhase::Stopped as i32;
+                grpc(
+                    v::SandboxResponse {
+                        sandbox: Some(sandbox.clone()),
                         ..Default::default()
                     }
                     .encode_to_vec(),

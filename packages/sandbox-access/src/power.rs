@@ -8,6 +8,7 @@ use axum::{
     Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
 
@@ -25,7 +26,7 @@ pub(crate) async fn suspend(
     State(app): State<App>,
     Path(tenant): Path<String>,
     headers: HeaderMap,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     authorize(&app, &headers, &tenant).await?;
     let _guard = app.store.mutation.lock().await;
     let binding = app
@@ -36,72 +37,107 @@ pub(crate) async fn suspend(
             StatusCode::NOT_FOUND,
             "workspace_binding_not_found",
         ))?;
-    // The persisted gate precedes external writes and survives partial stops.
+    // Serialize gate changes with provisioning. A refused first stop must not
+    // strand an otherwise running workspace with admission closed. Never reopen
+    // a gate already closed by an earlier stop or a completed suspension.
+    let was_suspended = app.store.compute_suspended(&tenant).map_err(store_error)?;
     app.store
         .set_compute_suspended(&tenant, true)
         .map_err(store_error)?;
-    let mut stopped = true;
+    let mut pending = None;
     for runtime in app.config.runtimes() {
-        let selected = app.for_runtime(runtime)?;
-        let mut client = admin_client(&selected).await?;
-        let mut page_token = String::new();
-        loop {
-            let list = client
-                .list_sandboxes(request(
+        match stop_runtime(&app, runtime, &binding.workspace_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                pending.get_or_insert(runtime);
+            }
+            Err(error) => {
+                if !was_suspended && error.0 == StatusCode::CONFLICT {
+                    app.store
+                        .set_compute_suspended(&tenant, false)
+                        .map_err(store_error)?;
+                }
+                return Ok(error.response(Some(runtime)));
+            }
+        }
+    }
+    if let Some(runtime) = pending {
+        if !was_suspended {
+            app.store
+                .set_compute_suspended(&tenant, false)
+                .map_err(store_error)?;
+        }
+        return Ok(ApiError(StatusCode::CONFLICT, "workspace_stop_pending").response(Some(runtime)));
+    }
+    Ok(Json(json!({"tenant_id":tenant,"stopped":true,"retained":true})).into_response())
+}
+
+async fn stop_runtime(
+    app: &App,
+    runtime: crate::runtime::Runtime,
+    workspace: &str,
+) -> Result<bool, ApiError> {
+    let mut stopped = true;
+    let selected = app.for_runtime(runtime)?;
+    let mut client = admin_client(&selected).await?;
+    let mut page_token = String::new();
+    loop {
+        let list = client
+            .list_sandboxes(request(
+                &selected,
+                ListSandboxesRequest {
+                    workspace_scope: scope(workspace),
+                    page_size: 100,
+                    page_token,
+                    label_selector: String::new(),
+                },
+            )?)
+            .await
+            .map_err(crate::provision::remote)?
+            .into_inner();
+        for sandbox in list.sandboxes {
+            let meta = sandbox
+                .metadata
+                .ok_or(ApiError(StatusCode::CONFLICT, "sandbox_ownership_unknown"))?;
+            if meta.workspace != workspace || meta.name.is_empty() {
+                return Err(ApiError(StatusCode::CONFLICT, "sandbox_ownership_mismatch"));
+            }
+            // Only an owned, observed transition is pending. A gateway
+            // precondition alone can mean a permanent refusal.
+            match sandbox.status.as_ref().map(SandboxStatus::phase) {
+                Some(SandboxPhase::Stopped) => continue,
+                Some(
+                    SandboxPhase::Provisioning | SandboxPhase::Starting | SandboxPhase::Deleting,
+                ) => {
+                    stopped = false;
+                    continue;
+                }
+                _ => {}
+            }
+            let result = client
+                .stop_sandbox(request(
                     &selected,
-                    ListSandboxesRequest {
-                        workspace_scope: scope(&binding.workspace_id),
-                        page_size: 100,
-                        page_token,
-                        label_selector: String::new(),
+                    StopSandboxRequest {
+                        workspace_scope: scope(workspace),
+                        name: meta.name,
+                        request_id: String::new(),
                     },
                 )?)
                 .await
                 .map_err(crate::provision::remote)?
                 .into_inner();
-            for sandbox in list.sandboxes {
-                let meta = sandbox
-                    .metadata
-                    .ok_or(ApiError(StatusCode::CONFLICT, "sandbox_ownership_unknown"))?;
-                if meta.workspace != binding.workspace_id || meta.name.is_empty() {
-                    return Err(ApiError(StatusCode::CONFLICT, "sandbox_ownership_mismatch"));
-                }
-                if sandbox
-                    .status
-                    .as_ref()
-                    .is_some_and(|s| s.phase == SandboxPhase::Stopped as i32)
-                {
-                    continue;
-                }
-                let result = client
-                    .stop_sandbox(request(
-                        &selected,
-                        StopSandboxRequest {
-                            workspace_scope: scope(&binding.workspace_id),
-                            name: meta.name,
-                            request_id: String::new(),
-                        },
-                    )?)
-                    .await
-                    .map_err(crate::provision::remote)?
-                    .into_inner();
-                stopped &= result
-                    .sandbox
-                    .and_then(|s| s.status)
-                    .is_some_and(|s| s.phase == SandboxPhase::Stopped as i32);
-            }
-            page_token = list.next_page_token;
-            if page_token.is_empty() {
-                break;
+            match result.sandbox.and_then(|s| s.status).map(|s| s.phase()) {
+                Some(SandboxPhase::Stopped) => {}
+                Some(SandboxPhase::Stopping) => stopped = false,
+                _ => return Err(ApiError(StatusCode::CONFLICT, "sandbox_stop_unconfirmed")),
             }
         }
+        page_token = list.next_page_token;
+        if page_token.is_empty() {
+            break;
+        }
     }
-    if !stopped {
-        return Err(ApiError(StatusCode::CONFLICT, "workspace_stop_pending"));
-    }
-    Ok(Json(
-        json!({"tenant_id":tenant,"stopped":true,"retained":true}),
-    ))
+    Ok(stopped)
 }
 
 pub(crate) async fn resume(
@@ -150,5 +186,148 @@ mod tests {
             .expect("resume");
         assert!(!restarted.compute_suspended("test").expect("gate"));
         assert_eq!(restarted.binding("test").expect("binding"), Some(binding));
+    }
+}
+
+#[cfg(test)]
+mod suspension_tests {
+    use super::*;
+    use crate::test_fixture::Fixture;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    async fn setup() -> (Fixture, String) {
+        let mut f = crate::test_fixture::fixture().await;
+        let config = std::sync::Arc::make_mut(&mut f.app.config);
+        config.standard_runtime = Some(crate::runtime::StandardRuntime {
+            gateway_endpoint: f.standard_endpoint.clone(),
+            sandbox_image: config.sandbox_image.clone(),
+            sandbox_resource_profile: config.sandbox_resource_profile,
+            owner_placements: config.owner_placements.clone(),
+            owner_policies: config.owner_policies.clone(),
+        });
+        let token = crate::provision::local_provisioner_tests::google_token(&f).await;
+        (f, token)
+    }
+
+    fn sandbox(owner: &str, phase: SandboxPhase) -> Sandbox {
+        Sandbox {
+            metadata: Some(crate::proto::openshell::datamodel::v1::ObjectMeta {
+                name: "job".into(),
+                workspace: owner.into(),
+                ..Default::default()
+            }),
+            status: Some(SandboxStatus {
+                phase: phase as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    async fn post(f: &Fixture, token: &str, action: &str, expected: StatusCode) -> Value {
+        let response = crate::router(f.app.clone())
+            .oneshot(
+                Request::post(format!("/v1/tenants/tenant-a/workspace/{action}"))
+                    .header("authorization", format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), expected);
+        serde_json::from_slice(
+            &axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .expect("body"),
+        )
+        .expect("json")
+    }
+
+    #[tokio::test]
+    async fn suspension_checks_both_empty_runtimes_and_resume_reopens_admission() {
+        let (f, token) = setup().await;
+        let body = post(&f, &token, "suspend", StatusCode::OK).await;
+        assert_eq!(body["stopped"], true);
+        assert_eq!(body["retained"], true);
+        assert_eq!(
+            f.state.admin_calls.lock().expect("calls").as_slice(),
+            ["ListSandboxes", "ListSandboxes"]
+        );
+        assert_eq!(
+            post(&f, &token, "resume", StatusCode::OK).await["admission_enabled"],
+            true
+        );
+        assert!(!f.app.store.compute_suspended("tenant-a").expect("gate"));
+    }
+
+    #[tokio::test]
+    async fn suspension_distinguishes_transitions_ownership_and_unknown_gateway_conflicts() {
+        let (f, token) = setup().await;
+        for (owner, phase, code) in [
+            (
+                "other",
+                SandboxPhase::Starting,
+                "sandbox_ownership_mismatch",
+            ),
+            ("tenant-a", SandboxPhase::Starting, "workspace_stop_pending"),
+        ] {
+            f.state
+                .sandboxes
+                .lock()
+                .await
+                .insert("tenant-a".into(), vec![sandbox(owner, phase)]);
+            let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+            assert_eq!(body["error"]["code"], code);
+            assert_eq!(body["error"]["runtime"], "docker");
+            assert!(
+                !f.app
+                    .store
+                    .compute_suspended("tenant-a")
+                    .expect("admission")
+            );
+            assert!(
+                !f.state
+                    .admin_calls
+                    .lock()
+                    .expect("calls")
+                    .iter()
+                    .any(|call| call == "StopSandbox")
+            );
+        }
+        f.state
+            .sandboxes
+            .lock()
+            .await
+            .insert("tenant-a".into(), vec![Sandbox::default()]);
+        let missing = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+        assert_eq!(missing["error"]["code"], "sandbox_ownership_unknown");
+        f.app
+            .store
+            .set_compute_suspended("tenant-a", true)
+            .expect("existing stop");
+        f.state.sandboxes.lock().await.insert(
+            "tenant-a".into(),
+            vec![sandbox("tenant-a", SandboxPhase::Ready)],
+        );
+        f.state
+            .provider_refusals
+            .lock()
+            .expect("refusals")
+            .insert("standard/ListSandboxes".into(), 9);
+        let body = post(&f, &token, "suspend", StatusCode::CONFLICT).await;
+        assert_eq!(body["error"]["code"], "workspace_conflict");
+        assert_eq!(body["error"]["runtime"], "standard");
+        assert!(
+            f.app
+                .store
+                .compute_suspended("tenant-a")
+                .expect("existing gate")
+        );
+        f.state.provider_refusals.lock().expect("refusals").clear();
+        assert_eq!(
+            post(&f, &token, "suspend", StatusCode::OK).await["stopped"],
+            true
+        );
     }
 }
