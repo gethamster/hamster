@@ -486,7 +486,7 @@ fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandid
     })
 }
 
-/// A clause that only says which project this is: "It is the knowledge project."
+/// Openings of a clause that only says which project this is: "It is the knowledge project."
 const THIS_IS: [&str; 10] = [
     "it is",
     "it's",
@@ -502,24 +502,36 @@ const THIS_IS: [&str; 10] = [
 
 /// The one project a message names mid-sentence, as "the/our/my NAME project" or "project NAME"
 /// at the start of a clause or after "for", "so", "in", "on" or "to", when [`names_only`] holds.
-/// After [`THIS_IS`] only "NAME project" counts: "it is the project knowledge I need" is no name.
+/// After [`THIS_IS`] the clause must also end at "NAME project", with the line or a mark other
+/// than "?": "it is the knowledge project's bug" chooses nothing.
 /// Used only where routing would otherwise guess, so it never overrides a channel mapped to one
 /// project, or a thread: there, "does the control project do this too?" is not a move.
 fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
-    // A new line starts a clause, with or without punctuation before it.
-    let normal = normalized(&text.replace('\n', " . "));
-    let names_home = |start: usize, phrase: &str| {
-        let clause = normal[..start]
-            .rsplit(['.', '!', '?', ':', ',', ';'])
-            .next()
-            .unwrap_or_default()
-            .trim();
-        clause.is_empty()
-            || (THIS_IS.contains(&clause) && phrase.ends_with(" project"))
+    let normal = normalized(text);
+    let lines: Vec<_> = text.lines().map(normalized).collect();
+    let starts_clause =
+        |before: &str| before.is_empty() || before.ends_with(['.', '!', '?', ':', ',', ';']);
+    let opens_clause = |start: usize| {
+        let before = normal[..start].trim_end();
+        starts_clause(before)
             || matches!(
-                clause.rsplit(' ').next(),
+                before.rsplit(' ').next(),
                 Some("for" | "so" | "in" | "on" | "to")
             )
+    };
+    let is_whole_clause = |line: &str, clause: &str| {
+        whole_word_spans(line, clause).iter().any(|at| {
+            let after = line[at.end..].trim_start();
+            starts_clause(line[..at.start].trim_end())
+                && (after.is_empty() || after.starts_with(['.', ',', '!', ';', ':']))
+        })
+    };
+    let says_this_is = |phrase: &str| {
+        phrase.ends_with(" project")
+            && THIS_IS.iter().any(|this_is| {
+                let clause = format!("{this_is} {phrase}");
+                lines.iter().any(|line| is_whole_clause(line, &clause))
+            })
     };
     let mut named = candidates.iter().enumerate().filter(|(_, candidate)| {
         project_names(candidate).any(|name| {
@@ -528,9 +540,10 @@ fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<us
                 .flat_map(|lead| [format!("{lead}{name} project"), format!("{lead}project {name}")])
                 .chain([format!("project {name}")])
                 .any(|phrase| {
-                    whole_word_spans(&normal, &phrase)
-                        .iter()
-                        .any(|at| names_home(at.start, &phrase))
+                    says_this_is(&phrase)
+                        || whole_word_spans(&normal, &phrase)
+                            .iter()
+                            .any(|at| opens_clause(at.start))
                 })
         }) && names_only(text, candidate, candidates)
     });
@@ -1737,7 +1750,8 @@ mod tests {
         let (atlas, knowledge) = (all[0].id, all[2].id);
         let question = "What environment variables does my app need to send its errors to Hamster";
         let home = |text: &str, mapped: &[Uuid]| {
-            let route = resolve_home_project(text, mapped.is_empty(), false, mapped, None, None, &all);
+            let route =
+                resolve_home_project(text, mapped.is_empty(), false, mapped, None, None, &all);
             let guess = is_guess(text, &route, mapped, &all);
             (route, guess)
         };
@@ -1746,7 +1760,7 @@ mod tests {
             "? It’s the knowledge project, on Node",
             "? This is our knowledge project.",
             "? My app is the knowledge project",
-            "\nIt is the knowledge project",
+            "\nIt is the knowledge project\nThanks",
         ] {
             let text = format!("{question}{second}");
             assert_eq!(
@@ -1761,7 +1775,7 @@ mod tests {
                 "{text}"
             );
         }
-        // Two projects, a ruled-out one, a question, or a word that is no project name: a guess.
+        // Two projects, a ruled-out one, a question, a mention, or no project name: a guess.
         for second in [
             "? It is the knowledge project. It is the control project.",
             "? It is the knowledge project or Atlas.",
@@ -1770,6 +1784,11 @@ mod tests {
             "? It is the project knowledge I need.",
             "? It is knowledge I need.",
             "? It is the knowledge projects need.",
+            "? This is the knowledge project's bug.",
+            "? This is the knowledge project’s bug, what do you think?",
+            "? It is the knowledge project that keeps breaking.",
+            "? It is the knowledge project?",
+            "\nThe knowledge project broke yesterday",
         ] {
             let text = format!("{question}{second}");
             assert_eq!(
