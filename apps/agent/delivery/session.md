@@ -186,7 +186,7 @@ and sends it on. Do not wait for it.
 {"kind": "screenshot", "path": "/sandbox/.coding/screenshots/working.png", "caption": "2 of 3 steps work. I’m connecting the last one."}
 {"kind": "comment", "milestone": true, "body": "The importer now catches duplicate customers before saving them."}
 {"kind": "lesson", "title": "Release tabs reload unless the router keeps their state", "appliesTo": ["studio-web"], "triggers": {"paths": ["apps/studio/web/src/routes"], "errors": ["tab state reset"], "commands": ["pnpm test"]}, "body": "## Symptom\nWhat failed and where.\n\n## Fix\nWhat made it work.\n\n## Verified\nWhat was checked."}
-{"kind": "proposal", "title": "Keep tab state in the URL", "body": "The choice, the options considered, why this one, and the consequences.", "costly": false}
+{"kind": "proposal", "title": "Open shared release links on the selected tab", "body": "Reviewers sharing a release link lose the selected tab. Everyone who opens it lands on Overview.\n\nInclude the tab in the link. Remembering it on one device would still send teammates to Overview. With this change, reviewers can send each other straight to the checks they’re discussing.", "costly": false}
 ```
 
 - `comment`: a progress comment, after each step of the work. System posts one at most
@@ -211,7 +211,7 @@ and sends it on. Do not wait for it.
   own change just fixed — put that in the summary), (3) **concrete trigger** (`triggers`
   with `paths`, `errors`, or `commands`, plus `appliesTo`), and (4) **not already covered**
   (System revises an existing match instead).
-- `proposal`: a real design choice. Write only the Markdown body, no front matter: System
+- `proposal`: only for a choice the team needs to settle (see “Design choices” below). Write only the Markdown body, no front matter: System
   publishes it on the thread as proposed and tells the person who asked for the work. Then
   carry on with your recommended option. When the choice is costly to undo (a migration, a
   new library, or removing a subsystem), set `costly` to true, then report blocked with the

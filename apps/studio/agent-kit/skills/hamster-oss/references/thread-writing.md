@@ -56,14 +56,27 @@ matters, it ends; do not ask it again.
 
 ## Design choices: propose, tell, carry on
 
-A real design choice has two reasonable options, and the choice changes how others build:
-a new library or component kit, a data model or migration, a new rule or configuration
-for agents, a new route or area, or removing a subsystem.
+First identify two reasonable options the team could still choose. A broken test
+or a migration is not itself a design choice. “Record this” can mean a change
+description or code comment. If an existing rule already determines the fix and
+you cannot edit the change, reply with suggested wording. Stop there without
+publishing a decision, lesson or note.
 
-- Publish it as a decision proposal on the thread, with `status: proposed` under
+For example, choosing which kinds of migrations are safe to undo needs a decision.
+Adding one more migration to a test list under that rule needs only a comment.
+
+Only for an open team choice with different consequences for people:
+
+- Publish a decision proposal on the thread, with `status: proposed` under
   `supabuild:` in its front matter. Without it the document is only reference text and
-  nobody is asked to decide. Cover the choice, the options considered, why this one, and
-  the consequences. Never bury it in a note, a comment or a commit message.
+  nobody is asked to decide.
+- Write in Markdown for a teammate who missed the thread. Aim for about 100 words in a
+  few short paragraphs. Link to a page for detail. For architecture decisions, keep the
+  affected contracts, owner and evidence in the decision itself. Open with
+  one or two plain sentences naming the feature or migration, what it does and the problem
+  people face. Explain shorthand and preserve uncertainty. State the choice, why you prefer it to
+  the alternatives and what changes for people if accepted. Name the alternative even
+  if it means keeping the current behavior. Keep revisions just as clear.
 - Tell the person who asked for the work, in one or two plain sentences: the choice and
   the option you took. They steer the work if they object.
 - Carry on with your recommended option. Stop and wait for an answer only when the choice

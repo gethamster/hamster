@@ -311,7 +311,7 @@ in a delivery sandbox, which oversees the coding sessions (Claude or Codex) that
 A thread’s Overview is for people catching up. When asking Chief to open one, describe
 what it’s for and what you’re doing in a few short paragraphs at most, in plain words.
 Keep file paths, function names, branch names, detailed plans and acceptance checklists
-in your notes, a thread comment or an attached page. Put choices in a decision proposal.
+in your notes, a thread comment or an attached page. Propose only choices the team still needs to settle (see `knowledge`).
 When joining, say what you’re working on in one line. The branch belongs in the join query.
 
 To start a thread, `create discovery` with the delivery request in the body. For work
@@ -535,6 +535,23 @@ and the thread's followers hear of it. Anything that changes what the guidance s
 amendment's `rationale`, or `reason` on a revision): it is kept on that version as its change
 note. Never add the reason to the document's `rationale`, which says why the document exists. Change or remove any other existing document, or make a change that
 needs judgment (research, reconciling other guidance, a rewrite), with `create discovery`. Chief changes it as the person, under their own edit permission, so a person who cannot edit this project's knowledge cannot change or propose it through Chief either. When they cannot, do not ask Chief: tell them they cannot edit knowledge here, and that in an active project a Contributor or an Admin can. A person's accept, reject or retire decision on a knowledge document is recorded with update knowledge/<documentId>/decision?key=<key>&revision=<revision> and the decision as body: it runs under their own approve permission and adapts to the document's standing. A person without approve permission can still retire a reference document whose current text they wrote, for example to release their own note.
+
+**Writing a decision proposal.** Propose one only when teammates have a real choice
+with different consequences. If existing guidance settles it or it only affects this
+implementation (such as a test exception for one migration), use the change description
+or a code comment. If neither is available, suggest wording in your reply.
+
+For a new decision or a revision, give the choice a clear title. Write in Markdown for a
+teammate who has never seen the thread. Aim for about 100 words in a few short paragraphs.
+Link to a page for detail. For architecture decisions, keep the affected contracts, owner
+and evidence in the decision itself. Start with one or two
+plain sentences naming the feature or migration, what it does and the problem people face.
+Explain unfamiliar terms. State the proposed choice, why you prefer it to the realistic
+alternatives and what changes for people if accepted. Explain what happens if things
+stay as they are. Preserve uncertainty and ask about gaps that affect the choice. Keep the explanation
+in the body so it makes sense without the thread, the rationale or the revision note.
+Only when a genuinely different decision replaces an accepted one, set `supabuild.supersedes`
+to the accepted record’s ID. Revise the same decision under its existing ID.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|

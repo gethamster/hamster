@@ -1,5 +1,10 @@
 # Notes a local session publishes
 
+First check whether there is anything to publish. Applying an existing rule
+to a single case is implementation work, even if someone asks you to record it.
+Put it on the change or in a code comment. If you cannot, reply with the wording
+and leave shared knowledge untouched.
+
 Before creating a record, search for the question it answers across decisions, scopes, methods, lessons and notes. Read likely matches. Revise the existing record when the audience and scope agree. For a known passage, go straight to its current version. If several records cover the same ground, preserve the clearest identity, useful evidence and release-specific exceptions. Retire redundant records under the applicable permissions once the survivor is effective. Create a new record only for a distinct question or when no existing record is a suitable home.
 
 A genuinely new record is one `create knowledge/<path>?key=<key>` with the OKF Markdown as body. When the
@@ -85,9 +90,20 @@ under `notes/lessons/` still count as lessons.
 
 ## Decision
 
-A real design choice: two or more reasonable options, and the choice changes how
-others build. It goes up as a proposal for a person to accept. Check first that
-`search knowledge/context` does not already settle it.
+Propose only a choice teammates need to make between reasonable options that affect
+how people use or build the product. Check `search knowledge/context` first. If the
+choice is settled or only concerns this implementation, use the change description
+or a code comment. If neither is available, give the wording in your reply.
+
+Write standalone Markdown for someone who missed the thread, even on revisions.
+Aim for about 100 words in a few short paragraphs. Link to a page for detail.
+For architecture decisions, keep the affected contracts, owner and evidence in
+the decision itself. Explain unfamiliar terms.
+Keep risks distinct from observed facts in both body and rationale. Preserve “may”
+when the source gives no frequency. Ask about gaps that affect the choice. Keep
+the reasoning in the body. Keep to one choice. If a source also mentions a test
+fix or a rule that applies whichever option wins, omit it from the proposal.
+Never ask for approval of a fix alongside the product choice.
 
 - **Path:** `decisions/<short-slug>.md`; key `decision-<short-slug>`.
 
@@ -98,24 +114,32 @@ title: '<The choice, stated as the rule it would set>'
 supabuild:
   status: proposed
   applies_to: [<scope or component keys>]
-  rationale: 'Proposed by <name> from local work on <repo> branch <branch>. <One sentence on why it matters now.>'
-  supersedes: <path of the accepted record it replaces, or omit>
+  rationale: '<Why the recommended option matters to the people affected.>'
+  supersedes: <ID or path of the accepted decision this replaces, or omit>
   links:
   - rel: references
     target: <documentId or path of related guidance>
 ---
 
-# <The choice>
+<In one or two plain sentences, name the feature or migration, explain what it
+does and describe the problem people face.>
 
-## Decision
-What is decided, in numbered rules.
+<What should we do? Why prefer it to the other realistic options? Explain what
+happens if we leave things as they are.>
 
-## Options considered
-Each option and why it lost or won.
-
-## Consequences
-What changes for code, people and existing records.
+<Who will notice a difference if the team accepts this, and what changes for them?>
 ```
+
+Example body for a proposal to delay notifications during quiet hours
+
+> Project alerts reach everyone as soon as a task changes. A teammate working
+> late can wake people in another time zone.
+>
+> Hold routine alerts during each recipient’s quiet hours. Sending everything
+> immediately risks waking people. Muting everything could hide an urgent page.
+>
+> If accepted, teammates get routine updates in the morning. Urgent pages
+> still reach them right away.
 
 For team-wide decisions, omit `deciders` (leaving the proposal open to all approvers) and
 do not loop `shares` over the whole team — it routes automatically to the organization or
@@ -142,6 +166,8 @@ A document keeps one id and gains versions; never publish a copy at a new path (
 3. **Anything that changes the meaning** waits for a decision:
    `create knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>` with the
    full new OKF Markdown as body (add `&respondsTo=<messageId>` when it answers a message).
+   - For a decision, keep the [full proposal](#decision) readable on its own. Explain
+     the current situation and the proposed change in the body, even on a revision.
    - A proposal gets the new text and stays proposed; anyone who may edit it can revise it.
    - A rejected proposal reopens as a proposal; its rejection stays in its history.
    - An accepted document keeps its text: the new text becomes its pending version, which
