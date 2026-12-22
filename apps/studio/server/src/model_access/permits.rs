@@ -1353,8 +1353,9 @@ mod call_deadline_tests {
         let window = 1_048_576;
         let tokens = 1024;
         let vertex = 16 * 1024 + tokens * 64;
+        // OpenRouter's framed need is above a third of this window, so the share binds.
         let table = [
-            ("openrouter.chat", 16 * 1024 + tokens * 1024),
+            ("openrouter.chat", window / 3),
             ("tuara.chat", vertex),
             ("openai.chat", vertex),
             ("openai.responses", vertex),
