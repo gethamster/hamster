@@ -612,7 +612,7 @@ pub(crate) async fn prototype_creator(
 }
 
 /// Escapes the characters Markdown reads as formatting or links.
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_control() {

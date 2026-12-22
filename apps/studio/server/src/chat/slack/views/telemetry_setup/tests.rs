@@ -10,6 +10,7 @@ fn facts(direct: bool, admin: bool) -> CardFacts {
         admins: vec!["Maya Lee".into(), "Sam Ortiz".into()],
         asker_is_admin: admin,
         direct,
+        other_projects: true,
     }
 }
 
@@ -55,8 +56,45 @@ fn the_card_says_hamster_and_names_the_repository() {
     assert!(!all.contains("Chief"), "{all}");
 }
 
+#[test]
+fn the_card_says_how_to_correct_the_project_only_when_there_is_another() {
+    let line = |other_projects| {
+        let (_, blocks) = card(&CardFacts {
+            other_projects,
+            ..facts(true, true)
+        });
+        Value::Array(blocks)
+            .to_string()
+            .contains("Wrong project? Reply with the right one.")
+    };
+    assert!(line(true));
+    assert!(!line(false));
+}
+
+#[test]
+fn the_button_names_the_project_and_fits_slack() {
+    let label = |name: &str| {
+        let (offer, blocks) = card(&CardFacts {
+            project_name: name.into(),
+            ..facts(true, true)
+        });
+        let button = blocks.iter().find(|b| b["type"] == "actions").unwrap()["elements"][0].clone();
+        assert_eq!(button["action_id"], SET_UP);
+        assert_eq!(button["text"]["type"], "plain_text");
+        (offer, button["text"]["text"].as_str().unwrap().to_owned())
+    };
+    assert_eq!(label("Payments").1, "Set up in Payments");
+    let long = label(&"é".repeat(90)).1;
+    assert_eq!(long.chars().count(), 75);
+    assert!(long.starts_with("Set up in é") && long.ends_with('…'), "{long}");
+    // The sentence is mrkdwn, so a name there cannot mention anyone.
+    let (offer, _) = label("<!channel>");
+    assert!(offer.contains("&lt;!channel&gt;"), "{offer}");
+}
+
 fn reply(host: Option<&Host>, github: bool) -> String {
     setup_reply(&ReplyFacts {
+        project: "Payments",
         name: "card-check",
         environment: "production",
         repository: Some("acme/card-check"),
@@ -74,6 +112,10 @@ fn reply(host: Option<&Host>, github: bool) -> String {
 #[test]
 fn the_reply_gives_one_step_on_the_hosts_page_with_links() {
     let text = reply(Some(&Host::Vercel), true);
+    assert!(
+        text.starts_with("Added *card-check* (production) to Payments."),
+        "{text}"
+    );
     assert!(
         text.contains("card-check deploys on Vercel. One step left:"),
         "{text}"

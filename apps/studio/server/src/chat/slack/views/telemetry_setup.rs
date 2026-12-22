@@ -5,6 +5,7 @@
 mod watch;
 
 use super::*;
+use crate::chat::project_routing::{WRONG_PROJECT, readable_rows};
 use crate::telemetry::{
     self,
     host::{self, Host},
@@ -51,19 +52,21 @@ pub(crate) struct CardFacts {
     pub asker_is_admin: bool,
     /// Only the asker reads this conversation.
     pub direct: bool,
+    /// The asker can use another project, so the card says how to correct this one.
+    pub other_projects: bool,
 }
 
-/// The card's text and blocks. Set it up is never shown to the one reader who cannot use it:
+/// The card's text and blocks. The button names the project, so pressing it confirms the project.
+/// It is never shown to the one reader who cannot use it:
 /// a direct message to a member who is not an admin gets the admins' names only.
 pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
+    let project_name = crate::chat::slack::escaped(&facts.project_name);
     let offer = match &facts.repository {
         Some(repo) => format!(
-            "Signals is on for {}. I can add an application, open a thread that adds OpenTelemetry to `{repo}`, and tell you here when the first errors arrive.",
-            facts.project_name
+            "Signals is on for {project_name}. I can add an application, open a thread that adds OpenTelemetry to `{repo}`, and tell you here when the first errors arrive.",
         ),
         None => format!(
-            "Signals is on for {}. I can add an application and tell you here when its first telemetry arrives.",
-            facts.project_name
+            "Signals is on for {project_name}. I can add an application and tell you here when its first telemetry arrives.",
         ),
     };
     let only_admins = format!(
@@ -72,21 +75,26 @@ pub(crate) fn card(facts: &CardFacts) -> (String, Vec<Value>) {
     );
     let mut blocks =
         vec![json!({"type":"section","text":{"type":"mrkdwn","text":cut(&offer, 2900)}})];
+    let context =
+        |text: &str| json!({"type":"context","elements":[{"type":"plain_text","text":text}]});
     if facts.direct && !facts.asker_is_admin {
-        blocks
-            .push(json!({"type":"context","elements":[{"type":"plain_text","text":only_admins}]}));
+        blocks.push(context(&only_admins));
         return (format!("{offer} {only_admins}"), blocks);
     }
     let value = facts.project.to_string();
-    let mut set_up = button("Set it up", SET_UP, &value);
+    // Plain text, which Slack never reads as a mention or link. A button takes 75 characters.
+    let label = cut(&format!("Set up in {}", facts.project_name), 75);
+    let mut set_up = button(&label, SET_UP, &value);
     set_up["style"] = json!("primary");
     blocks.push(
         json!({"type":"actions","block_id":"telemetry_setup","elements":[
         set_up, button("Not now", NOT_NOW, &value)]}),
     );
     if !(facts.direct && facts.asker_is_admin) {
-        blocks
-            .push(json!({"type":"context","elements":[{"type":"plain_text","text":only_admins}]}));
+        blocks.push(context(&only_admins));
+    }
+    if facts.other_projects {
+        blocks.push(context(WRONG_PROJECT));
     }
     (offer, blocks)
 }
@@ -105,12 +113,7 @@ pub(crate) async fn reply_card(
         return None;
     }
     let org = grant.org_id;
-    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
-        .bind(project)
-        .bind(org)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()??;
+    let name = project_name(state, org, project).await.ok()??;
     let asker_is_admin = state
         .authz
         .permissions(grant.actor_id, org, project, &["manage_access"])
@@ -122,6 +125,11 @@ pub(crate) async fn reply_card(
         .into_iter()
         .next()
         .map(|repo| repo.label);
+    let other_projects = readable_rows(state, grant.actor_id, org, None)
+        .await
+        .ok()?
+        .len()
+        > 1;
     Some(card(&CardFacts {
         project,
         project_name: name,
@@ -129,7 +137,18 @@ pub(crate) async fn reply_card(
         admins: telemetry::admin_names(&state.pool, org, project).await,
         asker_is_admin,
         direct: install.provider.private_conversation(conversation),
+        other_projects,
     }))
+}
+
+async fn project_name(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+            .bind(project)
+            .bind(org)
+            .fetch_optional(&state.pool)
+            .await?,
+    )
 }
 
 /// The dialog. Every check runs again on submit.
@@ -152,6 +171,9 @@ pub(super) async fn form(
             telemetry::telemetry_link(state, project)
         )));
     }
+    let project_name = project_name(state, org, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let repositories = telemetry::connected_repositories(&state.pool, org, project).await?;
     let suggested = repositories
         .first()
@@ -173,6 +195,7 @@ pub(super) async fn form(
         .map(|env| option(env, env))
         .collect();
     let mut blocks = vec![
+        section(&format!("Project: {project_name}")),
         input("Application", name, false),
         input(
             "Environment",
@@ -292,6 +315,9 @@ pub(super) async fn submit(
         ))
         .await;
     }
+    let project_name = project_name(state, org, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
     let name = word(&fields["name"]).ok_or(AppError::Forbidden)?.to_owned();
     let environment = word(&fields["environment"])
         .ok_or(AppError::Forbidden)?
@@ -301,7 +327,7 @@ pub(super) async fn submit(
         Some(repo) => match repositories.into_iter().find(|r| r.full_name == repo) {
             Some(found) => Some(found),
             None => return reply(
-                "That repository is no longer connected to this project. Press Set it up again."
+                "That repository is no longer connected to this project. Press the button again."
                     .into(),
             )
             .await,
@@ -342,7 +368,7 @@ pub(super) async fn submit(
         Err(AppError::Conflict(message) | AppError::Unavailable(message)) => {
             tracing::warn!(%project, %message, "Slack telemetry setup not added");
             return reply(format!(
-                "{PRODUCT_NAME} could not add the application: {message} Press Set it up again, or add it in [Settings → Telemetry]({}).",
+                "{PRODUCT_NAME} could not add the application: {message} Press the button again, or add it in [Settings → Telemetry]({}).",
                 telemetry::telemetry_link(state, project)
             ))
             .await;
@@ -359,6 +385,7 @@ pub(super) async fn submit(
     };
     let origin = state.config.origin();
     let message = setup_reply(&ReplyFacts {
+        project: &project_name,
         name: &setup.name,
         environment: &setup.environment,
         repository: repository.as_deref(),
@@ -551,6 +578,7 @@ pub(crate) fn thread_brief(name: &str, repo: &str) -> String {
 }
 
 pub(crate) struct ReplyFacts<'a> {
+    pub project: &'a str,
     pub name: &'a str,
     pub environment: &'a str,
     pub repository: Option<&'a str>,
@@ -565,9 +593,10 @@ pub(crate) struct ReplyFacts<'a> {
 /// It holds the placeholder `<key>`, never the key.
 pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
     let mut lines = vec![format!(
-        "Added *{}* ({}).{}",
+        "Added *{}* ({}) to {}.{}",
         facts.name,
         facts.environment,
+        crate::chat::media::escape(facts.project),
         facts
             .thread
             .as_ref()

@@ -55,6 +55,8 @@ const THREAD_TITLE_MAX_CHARS: usize = 100;
 const MESSAGE_MAX_CHARS: usize = 2_000;
 /// Maximum number of project names listed in a Slack reply footer before `+N`.
 const FOOTER_MAX_PROJECTS: usize = 4;
+/// How a person corrects a wrong pick: [`bare_project_reply`] takes the answer.
+pub(crate) const WRONG_PROJECT: &str = "Wrong project? Reply with the right one.";
 
 /// One non-archived candidate project the speaker is allowed to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -429,6 +431,103 @@ fn matches_explicit_phrase(lower: &str, name: &str) -> bool {
     suffixes.iter().any(|suffix| no_punct.ends_with(suffix))
 }
 
+/// Lowercase with single spaces, for the whole-word matching below.
+fn normalized(text: &str) -> String {
+    let text = text.to_lowercase().replace('’', "'");
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Where `phrase` stands in `text` on word boundaries. A hyphen or underscore joins a word.
+fn whole_word_spans(text: &str, phrase: &str) -> Vec<std::ops::Range<usize>> {
+    let inside_word = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    text.match_indices(phrase)
+        .map(|(start, _)| start..start + phrase.len())
+        .filter(|at| {
+            !text[..at.start].ends_with(inside_word) && !text[at.end..].starts_with(inside_word)
+        })
+        .collect()
+}
+
+fn project_names(candidate: &ProjectCandidate) -> impl Iterator<Item = String> {
+    [&candidate.name, &candidate.slug]
+        .map(|name| normalized(name))
+        .into_iter()
+        .filter(|name| name.len() > 1)
+}
+
+/// Words that can turn a named project into the wrong one: "not in the control project", "like
+/// the control project has".
+const DOUBT: [&str; 12] = [
+    "not", "unlike", "like", "as", "than", "except", "without", "instead", "same", "similar",
+    "compared", "copy",
+];
+
+/// Whether `chosen` is the only project the text names, with no word that negates or compares.
+/// Narrow on purpose: a missed name costs one reply, a wrong one sets up the wrong project.
+fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandidate]) -> bool {
+    let text = normalized(text);
+    if text
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .any(|word| DOUBT.contains(&word) || word.ends_with("n't"))
+    {
+        return false;
+    }
+    let spans = |candidate: &ProjectCandidate| -> Vec<_> {
+        project_names(candidate)
+            .flat_map(|name| whole_word_spans(&text, &name))
+            .collect()
+    };
+    let own = spans(chosen);
+    // A shorter name inside the chosen one is not another project.
+    candidates.iter().filter(|c| c.id != chosen.id).all(|other| {
+        spans(other)
+            .iter()
+            .all(|at| own.iter().any(|o| o.start <= at.start && at.end <= o.end))
+    })
+}
+
+/// The one project a message names mid-sentence, as "the/our/my NAME project" or "project NAME"
+/// at the start of a clause or after "for", "so", "in", "on" or "to", when [`names_only`] holds.
+/// Used only where routing would otherwise guess, so it never overrides a channel mapped to one
+/// project, or a thread: there, "does the control project do this too?" is not a move.
+fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    let normal = normalized(text);
+    let opens_clause = |start: usize| {
+        let before = normal[..start].trim_end();
+        before.is_empty()
+            || before.ends_with(['.', '!', '?', ':', ',', ';'])
+            || matches!(
+                before.rsplit(' ').next(),
+                Some("for" | "so" | "in" | "on" | "to")
+            )
+    };
+    let mut named = candidates.iter().enumerate().filter(|(_, candidate)| {
+        project_names(candidate).any(|name| {
+            ["the ", "our ", "my "]
+                .iter()
+                .flat_map(|lead| [format!("{lead}{name} project"), format!("{lead}project {name}")])
+                .chain([format!("project {name}")])
+                .any(|phrase| {
+                    whole_word_spans(&normal, &phrase)
+                        .iter()
+                        .any(|at| opens_clause(at.start))
+                })
+        }) && names_only(text, candidate, candidates)
+    });
+    let (idx, _) = named.next()?;
+    named.next().is_none().then_some(idx)
+}
+
+/// Whether the text makes `project` certain: the whole message is its name, or it is the only
+/// project the message names. A name can route a message without making the project certain.
+pub(crate) fn names_clearly(text: &str, project: Uuid, readable: &[ProjectCandidate]) -> bool {
+    bare_project_reply(text, readable).is_some_and(|idx| readable[idx].id == project)
+        || readable
+            .iter()
+            .find(|c| c.id == project)
+            .is_some_and(|chosen| names_only(text, chosen, readable))
+}
+
 fn strip_optional_project_qualifiers(rest: &str) -> Vec<&str> {
     let mut out = vec![rest];
     if let Some(s) = rest.strip_prefix("the ") {
@@ -586,13 +685,14 @@ pub(crate) fn decide_from_answers(
 ///    by name).
 /// 1. Explicit project named in `message_text` (matched only against `all_readable`).
 /// 2. In an internal channel (`!direct`): mapped projects in `all_readable` (one -> that one;
-///    several -> first by name; none -> fall through, since an internal channel mapping is a
-///    default rather than a fence).
-/// 3. `conversation_project_id`, the project of the ongoing direct-message conversation, if
+///    several -> the one named mid-sentence, else first by name; none -> fall through, since an
+///    internal channel mapping is a default rather than a fence).
+/// 3. The project named mid-sentence ([`project_in_sentence`]): every later step is a guess.
+/// 4. `conversation_project_id`, the project of the ongoing direct-message conversation, if
 ///    readable.
-/// 4. In a direct message, `dm_default_project_id` (the speaker's own `/hamster project` choice)
+/// 5. In a direct message, `dm_default_project_id` (the speaker's own `/hamster project` choice)
 ///    if readable.
-/// 5. First readable active project by name; none -> [`RouteOutcome::NoReadableProject`].
+/// 6. First readable active project by name; none -> [`RouteOutcome::NoReadableProject`].
 pub(crate) fn resolve_home_project(
     message_text: &str,
     direct: bool,
@@ -624,7 +724,7 @@ pub(crate) fn resolve_home_project(
         if let Some(idx) = explicit_project_override(message_text, &owned) {
             return routed(owned[idx].id, RouteReason::ExplicitOverride);
         }
-        return one_or_first(&mapped_readable, RouteReason::ChannelDirect);
+        return mapped_home(message_text, &mapped_readable);
     }
 
     // 1. Explicit project name in the message.
@@ -634,20 +734,25 @@ pub(crate) fn resolve_home_project(
 
     // 2. Channel-mapped readable projects (internal non-DM channels).
     if !mapped_readable.is_empty() {
-        return one_or_first(&mapped_readable, RouteReason::ChannelDirect);
+        return mapped_home(message_text, &mapped_readable);
     }
 
-    // 3. The ongoing direct-message conversation's project.
+    // 3. A project named mid-sentence, before the guesses below.
+    if let Some(idx) = project_in_sentence(message_text, all_readable) {
+        return routed(all_readable[idx].id, RouteReason::ExplicitOverride);
+    }
+
+    // 4. The ongoing direct-message conversation's project.
     if let Some(project_id) = readable(conversation_project_id) {
         return routed(project_id, RouteReason::Conversation);
     }
 
-    // 4. The speaker's own direct-message default.
+    // 5. The speaker's own direct-message default.
     if direct && let Some(project_id) = readable(dm_default_project_id) {
         return routed(project_id, RouteReason::DmDefault);
     }
 
-    // 5. First readable active project by name. Candidates are loaded `ORDER BY name, id`.
+    // 6. First readable active project by name. Candidates are loaded `ORDER BY name, id`.
     let reason = if all_readable.len() == 1 {
         RouteReason::SingleProject
     } else {
@@ -660,17 +765,48 @@ fn routed(project_id: Uuid, reason: RouteReason) -> RouteOutcome {
     RouteOutcome::Routed { project_id, reason }
 }
 
-/// The one candidate, or the first by name when several mapped projects are readable.
-fn one_or_first(candidates: &[&ProjectCandidate], reason: RouteReason) -> RouteOutcome {
-    match candidates {
+/// The one mapped project. Of several, the one named mid-sentence, else the first by name.
+fn mapped_home(text: &str, mapped: &[&ProjectCandidate]) -> RouteOutcome {
+    match mapped {
         [] => RouteOutcome::NoReadableProject,
-        [only] => routed(only.id, reason),
-        [first, ..] => routed(first.id, reason),
+        [only] => routed(only.id, RouteReason::ChannelDirect),
+        [first, ..] => {
+            let owned: Vec<ProjectCandidate> = mapped.iter().map(|c| (*c).clone()).collect();
+            match project_in_sentence(text, &owned) {
+                Some(idx) => routed(owned[idx].id, RouteReason::ExplicitOverride),
+                None => routed(first.id, RouteReason::ChannelDirect),
+            }
+        }
+    }
+}
+
+/// Whether the home project was only a guess: the message does not clearly name it and the person
+/// can use others. A channel mapped to one readable project is a choice; one mapped to several is
+/// not. An earlier conversation or a direct message's default is not a choice for this message.
+fn is_guess(
+    text: &str,
+    route: &RouteOutcome,
+    mapped: &[Uuid],
+    readable: &[ProjectCandidate],
+) -> bool {
+    let RouteOutcome::Routed { project_id, reason } = route else {
+        return false;
+    };
+    match reason {
+        RouteReason::SingleProject => false,
+        RouteReason::ExplicitOverride => {
+            readable.len() > 1 && !names_clearly(text, *project_id, readable)
+        }
+        RouteReason::ChannelDirect => {
+            readable.iter().filter(|c| mapped.contains(&c.id)).count() > 1
+        }
+        _ => readable.len() > 1,
     }
 }
 
 /// Resolves the home project for an inbound Slack `@mention` or DM that is NOT already pinned to an
 /// existing `chat_asks` thread, using the deterministic fixed home-project rule (zero model calls).
+/// Also returns the readable choices and whether the home was only a guess ([`is_guess`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_for_message(
     state: &AppState,
@@ -681,7 +817,7 @@ pub(crate) async fn resolve_for_message(
     conversation_project_id: Option<Uuid>,
     external: bool,
     message: &Message,
-) -> AppResult<(RouteOutcome, Vec<ProjectCandidate>)> {
+) -> AppResult<(RouteOutcome, Vec<ProjectCandidate>, bool)> {
     let all_readable = readable_rows(state, actor_id, org_id, None).await?;
     let (mapped, dm_default) = if message.direct {
         let dm_default: Option<Uuid> =
@@ -706,22 +842,44 @@ pub(crate) async fn resolve_for_message(
         dm_default,
         &all_readable,
     );
+    let guess = is_guess(&message.text, &route, &mapped, &all_readable);
     let mut choices = all_readable;
     if external && !mapped.is_empty() {
         choices.retain(|candidate| mapped.contains(&candidate.id));
     }
-    Ok((route, choices))
+    Ok((route, choices, guess))
 }
 
 /// The project a thread reply names by itself ("Platform Operations", "use platform", "it's
 /// in System."): the whole reply is a readable project's name or slug, after an optional lead-in.
+/// "control, not Atlas" and "no, control" count too: each other part must be "no" or "not NAME".
 /// This is how a person corrects a wrong pick without a prompt.
 pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
+    if let Some(idx) = bare_project_name(text, candidates) {
+        return Some(idx);
+    }
+    let text = normalized(text).replace(" but ", ",").replace(". ", ",");
+    let mut chosen = None;
+    let mut rejected = Vec::new();
+    for (n, part) in text.split([',', ';']).map(str::trim).enumerate() {
+        if part.is_empty() || (n == 0 && part == "no") {
+            continue;
+        }
+        if let Some(name) = part.strip_prefix("not ") {
+            rejected.push(bare_project_name(name, candidates)?);
+        } else if chosen.replace(bare_project_name(part, candidates)?).is_some() {
+            return None;
+        }
+    }
+    chosen.filter(|idx| !rejected.contains(idx))
+}
+
+fn bare_project_name(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
     let lower = text.trim().to_lowercase();
     let mut rest = lower.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
     for lead in [
-        "it's in ", "its in ", "it is in ", "use ", "try ", "redo in ", "in ", "for ", "the ",
-        "project ",
+        "i meant ", "i mean ", "it's in ", "its in ", "it is in ", "it's ", "use ", "try ",
+        "redo in ", "in ", "for ", "the ", "project ",
     ] {
         while let Some(after) = rest.strip_prefix(lead) {
             rest = after.trim_start().to_string();
@@ -1486,6 +1644,153 @@ mod tests {
     }
 
     #[test]
+    fn a_project_named_mid_sentence_is_the_home_project() {
+        let atlas = candidate("Atlas", "atlas", None, &[]);
+        let control = candidate("control", "control", None, &[]);
+        let all = [atlas.clone(), control.clone()];
+        let home = |text: &str| {
+            resolve_home_project(text, true, false, &[], Some(atlas.id), Some(atlas.id), &all)
+        };
+        for text in [
+            "How do I connect OpenTelemetry so the control project sends its errors?",
+            "The control project needs error telemetry",
+            "Set up telemetry for the project control. I want to be alerted when there are errors",
+            "How do I connect OpenTelemetry to send errors for the control project?",
+        ] {
+            // Named beats the direct message's conversation and default.
+            let route = home(text);
+            assert_eq!(
+                route,
+                routed(control.id, RouteReason::ExplicitOverride),
+                "{text}"
+            );
+            assert!(!is_guess(text, &route, &[], &all), "{text}");
+        }
+        for text in [
+            "Set up telemetry for control so we see errors",
+            "how do I control project access?",
+            "does the quality-control project do this?",
+            "copy the Atlas project setup to the control project and tell me",
+            // A name used to compare or rule out is not a choice.
+            "Set up telemetry for Atlas like the control project has",
+            "Unlike the control project, Atlas has no telemetry. Set it up",
+            "Set it up the way the control project does",
+        ] {
+            let route = home(text);
+            assert_eq!(
+                route,
+                routed(atlas.id, RouteReason::Conversation),
+                "{text}"
+            );
+            assert!(is_guess(text, &route, &[], &all), "{text}");
+        }
+        // The older rule for a name that ends the message still routes these, but not for certain.
+        for text in [
+            "Set up telemetry, but not in the control project",
+            "Set up telemetry for Atlas as we did for the control project",
+            "Is Atlas connected? Set up telemetry for the control project",
+        ] {
+            assert!(is_guess(text, &home(text), &[], &all), "{text}");
+        }
+        // A longer name beats a shorter one inside it.
+        let nested = [
+            candidate("Platform", "platform", None, &[]),
+            candidate("Platform Operations", "platform-operations", None, &[]),
+        ];
+        assert_eq!(
+            project_in_sentence("add this to project Platform Operations today", &nested),
+            Some(1)
+        );
+        // An Atlas thread stays there when a reply only mentions another project.
+        let reply = "does the control project do this too?";
+        assert_eq!(explicit_project_override(reply, &all), None);
+        assert_eq!(bare_project_reply(reply, &all), None);
+    }
+
+    #[test]
+    fn a_name_mid_sentence_never_overrides_a_channel_mapped_to_one_project() {
+        let all = [
+            candidate("Atlas", "atlas", None, &[]),
+            candidate("control", "control", None, &[]),
+        ];
+        let (atlas, control) = (all[0].id, all[1].id);
+        let original = "How do I connect OpenTelemetry so the control project sends its errors?";
+        for external in [false, true] {
+            let home = |text: &str, mapped: &[Uuid]| {
+                resolve_home_project(text, false, external, mapped, None, None, &all)
+            };
+            for text in [
+                "We already did this for the control project, now set up telemetry here",
+                "We have telemetry in the control project already. Set it up here too",
+                original,
+            ] {
+                let route = home(text, &[atlas]);
+                assert_eq!(route, routed(atlas, RouteReason::ChannelDirect), "{text}");
+            }
+            // Several mapped projects would be a guess, so a clear name settles it.
+            assert_eq!(
+                home(original, &[atlas, control]),
+                routed(control, RouteReason::ExplicitOverride)
+            );
+        }
+        // A direct message with no channel, conversation or default.
+        assert_eq!(
+            resolve_home_project(original, true, false, &[], None, None, &all),
+            routed(control, RouteReason::ExplicitOverride)
+        );
+    }
+
+    #[test]
+    fn a_correction_moves_to_the_right_project_and_never_confirms_the_wrong_one() {
+        let all = [
+            candidate("Atlas", "atlas", None, &[]),
+            candidate("control", "control", None, &[]),
+        ];
+        for text in [
+            "control",
+            "no, control",
+            "not the Atlas project, control",
+            "I meant control, not the Atlas project",
+            "not Atlas but control",
+        ] {
+            assert_eq!(bare_project_reply(text, &all), Some(1), "{text}");
+        }
+        for text in [
+            "this isn't the Atlas project",
+            "not Atlas",
+            "Atlas, control",
+            "Atlas, not Atlas",
+            "the Atlas project is wrong",
+        ] {
+            assert_eq!(bare_project_reply(text, &all), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_unnamed_project_is_a_guess_only_when_there_are_others() {
+        let all = [
+            candidate("Atlas", "atlas", None, &[]),
+            candidate("control", "control", None, &[]),
+        ];
+        let (atlas, control) = (all[0].id, all[1].id);
+        let guess = |reason, mapped: &[Uuid], readable: &[ProjectCandidate]| {
+            is_guess("Set up telemetry", &routed(atlas, reason), mapped, readable)
+        };
+        for reason in [
+            RouteReason::Conversation,
+            RouteReason::DmDefault,
+            RouteReason::Fallback,
+        ] {
+            assert!(guess(reason.clone(), &[], &all), "{reason:?}");
+            assert!(!guess(reason.clone(), &[], &all[..1]), "{reason:?}");
+        }
+        assert!(!guess(RouteReason::ExplicitOverride, &[], &all));
+        assert!(!guess(RouteReason::SingleProject, &[], &all[..1]));
+        assert!(!guess(RouteReason::ChannelDirect, &[atlas], &all));
+        assert!(guess(RouteReason::ChannelDirect, &[atlas, control], &all));
+    }
+
+    #[test]
     fn a_reply_that_only_names_a_readable_project_is_a_redo() {
         let all = [
             candidate("System", "system", None, &[]),
@@ -1812,7 +2117,7 @@ mod tests {
             let route = |who: Uuid, conversation: Option<Uuid>, external: bool, m: Message| {
                 let (state, install) = (state.clone(), install.clone());
                 async move {
-                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await.map(|(route, _)| route)
+                    resolve_for_message(&state, &install, who, org, link, conversation, external, &m).await.map(|(route, ..)| route)
                 }
             };
             // 1. Channel mapped to Platform -> Platform.

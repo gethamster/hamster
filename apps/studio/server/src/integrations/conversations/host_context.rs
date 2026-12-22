@@ -396,6 +396,30 @@ pub(crate) async fn conversation_home_fallback(
     .await?)
 }
 
+/// Whether the project of this conversation's latest chat message was only a guess. A turn from
+/// before the flag counts when its home was a fallback. `before` leaves out that operation, so a
+/// retried message reads what it read the first time.
+pub(crate) async fn conversation_project_guess(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    conversation_id: Uuid,
+    before: Option<&str>,
+) -> crate::error::AppResult<bool> {
+    let guess: Option<Option<bool>> = sqlx::query_scalar(
+        "SELECT (COALESCE(request->'chat'->>'projectGuess', request->'chat'->>'homeFallback'))::boolean \
+         FROM backend_operations \
+         WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' \
+           AND request->'chat' ? 'homeFallback' AND ($3::text IS NULL OR position($3 in operation_id)=0) \
+         ORDER BY updated_at DESC, operation_id DESC LIMIT 1",
+    )
+    .bind(org_id)
+    .bind(conversation_id)
+    .bind(before)
+    .fetch_optional(pool)
+    .await?;
+    Ok(guess.flatten().unwrap_or(false))
+}
+
 /// Write tools that need a clear project when the Slack home is only a fallback.
 pub(crate) fn fallback_home_write_capability(capability: &str) -> bool {
     matches!(

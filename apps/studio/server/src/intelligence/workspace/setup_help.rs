@@ -165,12 +165,36 @@ async fn telemetry_help(
     .await?;
     guide["topic"] = json!("telemetry");
     guide["availableTopics"] = json!(AVAILABLE_TOPICS);
-    // An application can be added here: a Slack reply offers Set it up under the answer.
-    // Studio decides who may press it when it posts; this only names the project.
-    if guide["envLines"].is_array() {
+    let guess = match context.conversation_id {
+        Some(conversation) => {
+            crate::integrations::conversations::host_context::conversation_project_guess(
+                &state.pool,
+                context.organization_id,
+                conversation,
+                None,
+            )
+            .await?
+        }
+        None => false,
+    };
+    offer_set_up(&mut guide, project, guess);
+    Ok(guide)
+}
+
+/// An application can be added here: a Slack reply offers Set it up under the answer. Studio
+/// decides who may press it when it posts; this only names the project. A guessed project gets
+/// no offer, and the answer says how to correct it.
+fn offer_set_up(guide: &mut Value, project: Uuid, guess: bool) {
+    if guess {
+        if let Some(answer) = guide["answer"].as_str() {
+            guide["answer"] = json!(format!(
+                "{answer}\n\n{}",
+                crate::chat::project_routing::WRONG_PROJECT
+            ));
+        }
+    } else if guide["envLines"].is_array() {
         guide["setUp"] = json!({ "projectId": project });
     }
-    Ok(guide)
 }
 
 pub(crate) fn build_help(
@@ -640,6 +664,25 @@ mod tests {
                 "unexpected secret marker {forbidden} in {text}"
             );
         }
+    }
+
+    #[test]
+    fn a_guessed_project_is_correctable_and_never_offered() {
+        let project = Uuid::new_v4();
+        let guide = |guess| {
+            let mut guide = json!({"answer": "Signals is on for Atlas.", "envLines": []});
+            offer_set_up(&mut guide, project, guess);
+            guide
+        };
+        let guessed = guide(true);
+        assert!(guessed["setUp"].is_null());
+        assert_eq!(
+            guessed["answer"],
+            "Signals is on for Atlas.\n\nWrong project? Reply with the right one."
+        );
+        let named = guide(false);
+        assert_eq!(named["setUp"]["projectId"], json!(project));
+        assert_eq!(named["answer"], "Signals is on for Atlas.");
     }
 
     #[test]
