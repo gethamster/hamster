@@ -1255,7 +1255,7 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
         "/internal/agent/conversations/.*/operations",
     ))
     .respond_with(Admission)
-    .expect(3)
+    .expect(4)
     .mount(&studio)
     .await;
     let events = [
@@ -1265,7 +1265,11 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
     ]
     .map(|event| format!("data: {event}\n\n"))
     .concat();
-    let interrupted = [
+    // As the broker answers OpenRouter's used daily limit.
+    let limited = ResponseTemplate::new(429).set_body_json(json!({"error":{
+        "type":crate::model_broker::PROVIDER_RATE_LIMITED,"message":"limited","retryAfterMs":121_000}}));
+    let answers = [
+        limited,
         ResponseTemplate::new(200).set_body_raw(
             "data: {\"id\":\"g\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hal\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"g\",\"error\":{\"code\":502,\"message\":\"Provider overloaded\"},\"choices\":[]}\n\n",
             "text/event-stream",
@@ -1274,7 +1278,7 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
             json!({"error":{"type":crate::model_broker::OUTCOME_UNKNOWN,"message":"unknown"}}),
         ),
     ];
-    for answer in interrupted {
+    for answer in answers {
         Mock::given(path("/openrouter/v1/chat/completions"))
             .respond_with(answer)
             .up_to_n_times(1)
@@ -1297,6 +1301,15 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
         String::new(),
     )));
     let relay = Relay::new(config, client, "particle-ai/particle-1", "openrouter");
+    // The person reads who limited the call, not that nobody took it.
+    let limited = relay
+        .generate(ModelRequest::new(vec![ModelMessage::user_text("Task.")]))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&limited, Failure::Transient(why) if why.contains("busy") && why.contains("121 seconds")),
+        "{limited:?}"
+    );
     for reason in ["Provider overloaded", "interrupted"] {
         let failure = relay
             .generate(ModelRequest::new(vec![ModelMessage::user_text("Task.")]))
@@ -1325,7 +1338,7 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
     assert_eq!(result.usage.input_tokens, 7);
     assert_eq!(result.usage.output_tokens, 3);
     let sent = broker.received_requests().await.unwrap();
-    let sent: Value = serde_json::from_slice(&sent[2].body).unwrap();
+    let sent: Value = serde_json::from_slice(&sent[3].body).unwrap();
     assert_eq!(sent["model"], "particle-ai/particle-1");
     assert_eq!(sent["max_completion_tokens"], 512);
     assert_eq!(sent["stream_options"], json!({"include_usage":true}));

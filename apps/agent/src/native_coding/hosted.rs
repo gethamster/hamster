@@ -59,8 +59,8 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         {
             Failure::Budget
         }
-        // The provider or the team's broker share still limits calls after the relay's own
-        // wait: a throttle, which the session waits out like any other.
+        // The provider or the team's broker share limits calls: a throttle, which the session
+        // waits out like any other.
         ModelError::AdmissionRefused {
             reason, message, ..
         } if matches!(

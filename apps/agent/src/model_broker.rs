@@ -1029,9 +1029,11 @@ pub(crate) async fn coding_stream(
     )
     .await
     .map_err(|attempt| match attempt {
-        // A rate limit, like an outage, ran nothing: the session waits and sends again.
-        Attempt::Unavailable(_) | Attempt::RateLimited { .. } | Attempt::Brief { .. } => {
-            CodingFailure::Unavailable
+        // An outage and a rate limit ran nothing: the session waits and sends again. A rate
+        // limit keeps its reason, so the person reads who limited the call.
+        Attempt::Unavailable(_) | Attempt::Brief { .. } => CodingFailure::Unavailable,
+        Attempt::RateLimited { limiter, asked, .. } => {
+            CodingFailure::Failed(crate::model_rate_limit::exhausted(limiter, asked))
         }
         Attempt::Failed(error) => CodingFailure::Failed(error),
     })
