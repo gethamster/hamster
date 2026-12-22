@@ -8838,7 +8838,7 @@ CREATE INDEX memory_suppressions_owner ON public.memory_suppressions USING btree
 -- Name: model_call_permits_by_connection; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX model_call_permits_by_connection ON public.model_call_permits USING btree (COALESCE(provider_connection_id, connection_id), created_at);
+CREATE INDEX model_call_permits_by_connection ON public.model_call_permits USING btree (COALESCE(provider_connection_id, connection_id), model_id, created_at);
 
 --
 -- Name: model_call_permits_open_by_conversation; Type: INDEX; Schema: public; Owner: -

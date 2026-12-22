@@ -107,8 +107,13 @@ fn offer_json(offer: Option<Offer>, try_again: bool) -> Value {
 
 /// Resend the last prompt. Only the person who sent it can. A Slack thread the conversation
 /// began in posts the answer, or the new failure, as it does for a message typed in Hamster.
-/// The receipt carries the resent `text`, which the page shows while it waits.
-pub(crate) async fn retry(state: &AppState, conversation: Uuid, actor: Uuid) -> AppResult<Value> {
+/// Returns the resend's operation, and its receipt carrying the resent `text`, which the page
+/// shows while it waits.
+pub(crate) async fn retry(
+    state: &AppState,
+    conversation: Uuid,
+    actor: Uuid,
+) -> AppResult<(String, Value)> {
     let asker = last_asker(&state.pool, conversation).await?;
     if asker.is_some_and(|asker| asker != actor) {
         return Err(AppError::Forbidden);
@@ -127,7 +132,7 @@ pub(crate) async fn retry(state: &AppState, conversation: Uuid, actor: Uuid) -> 
     if let Some(receipt) = receipt.as_object_mut() {
         receipt.insert("text".into(), json!(prompt));
     }
-    Ok(receipt)
+    Ok((operation, receipt))
 }
 
 async fn last_asker(pool: &sqlx::PgPool, conversation: Uuid) -> AppResult<Option<Uuid>> {
@@ -231,7 +236,8 @@ async fn conversation_retry(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     crate::integrations::conversations::authorized(&state, user.user_id, id, "comment").await?;
-    Ok(Json(retry(&state, id, user.user_id).await?))
+    let (_, receipt) = retry(&state, id, user.user_id).await?;
+    Ok(Json(receipt))
 }
 
 #[cfg(test)]

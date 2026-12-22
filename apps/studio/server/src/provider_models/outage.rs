@@ -131,7 +131,8 @@ pub(crate) struct Outage {
 /// first failed call of that model on that connection with no completed call of it started
 /// between the two. Ordering is by start: a call that started before the outage and finished
 /// during it does not move the key. A retired model has its own keys, so its notice never
-/// hides a dead key on the same connection.
+/// hides a dead key on the same connection. A notice also ends for a model that completed a
+/// call made after it: the model it was told for may never be called again.
 pub(crate) async fn outage_of(
     pool: &sqlx::PgPool,
     conversation: Uuid,
@@ -177,6 +178,11 @@ pub(crate) async fn outage_of(
                       AND ended.model_id=keyed.model_id \
                       AND ended.completion->>'outcome'='completed' \
                       AND ended.created_at>keyed.created_at AND ended.created_at<=f.created_at) \
+                  AND NOT EXISTS(SELECT 1 FROM model_call_permits again \
+                    WHERE COALESCE(again.provider_connection_id, again.connection_id)=f.connection \
+                      AND again.model_id=f.model_id \
+                      AND again.completion->>'outcome'='completed' \
+                      AND again.created_at>p.created_at AND again.created_at<=f.created_at) \
                 ORDER BY p.created_at LIMIT 1) claim ON true",
     )
     .bind(conversation)
@@ -645,14 +651,16 @@ mod tests {
                 let before = notices(&pool).await?;
                 call_model(&pool, early, connection, "y", "failed").await?;
                 notify_admins(&pool, ORIGIN, "iss", early, reason).await?;
-                call_model(&pool, late, connection, "x", "completed").await?;
-                call_model(&pool, early, connection, "y", "failed").await?;
-                notify_admins(&pool, ORIGIN, "iss", early, reason).await?;
+                for _ in 0..3 {
+                    call_model(&pool, late, connection, "x", "completed").await?;
+                    call_model(&pool, early, connection, "y", "failed").await?;
+                    notify_admins(&pool, ORIGIN, "iss", early, reason).await?;
+                }
                 assert_eq!(notices(&pool).await?, before + 1, "{reason}: another model's success DMed again");
-                // The key dying next is a different outage from a retired model's.
+                // The other model answered after that notice, so its own failure is a new outage.
                 call_model(&pool, late, connection, "x", "failed").await?;
                 notify_admins(&pool, ORIGIN, "iss", late, "team_model_key_invalid").await?;
-                let expected = if reason == credit { before + 1 } else { before + 2 };
+                let expected = before + 2;
                 assert_eq!(notices(&pool).await?, expected, "{reason}: then a dead key");
                 // The model that failed completing ends it.
                 call_model(&pool, early, connection, "y", "completed").await?;
@@ -660,6 +668,22 @@ mod tests {
                 notify_admins(&pool, ORIGIN, "iss", early, reason).await?;
                 assert_eq!(notices(&pool).await?, expected + 1, "{reason}: a new outage");
             }
+
+            // A dead key fails every model: one notice. Once a model has answered again, its
+            // next failure is a new outage, though the told model was never called again.
+            let connection = Uuid::new_v4();
+            let before = notices(&pool).await?;
+            for model in ["x", "y", "z", "x"] {
+                call_model(&pool, early, connection, model, "failed").await?;
+                notify_admins(&pool, ORIGIN, "iss", early, "team_model_key_invalid").await?;
+            }
+            assert_eq!(notices(&pool).await?, before + 1, "one dead key on three models");
+            call_model(&pool, late, connection, "y", "completed").await?;
+            for _ in 0..2 {
+                call_model(&pool, late, connection, "y", "failed").await?;
+                notify_admins(&pool, ORIGIN, "iss", late, "team_model_key_invalid").await?;
+            }
+            assert_eq!(notices(&pool).await?, before + 2, "a later outage on another model");
             anyhow::Ok(())
         }
         .await;

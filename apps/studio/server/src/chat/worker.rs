@@ -114,6 +114,32 @@ pub(crate) async fn follow_hamster_turn(
     Ok(())
 }
 
+/// Try again was clicked in this thread: it posts the resend's answer, as for a message sent
+/// there. A direct message needs this, because it records no origin for `follow_hamster_turn`.
+/// Only the failed ask the button belongs to reopens, never a newer question in the thread or
+/// a turn that is already followed.
+async fn follow_retry(
+    state: &AppState,
+    message: &Message,
+    install: Uuid,
+    invocation: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    let followed = sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',last_event_id=$5,next_check_at=now(),started_at=now(),slack_stream_ts=NULL,slack_stream_attached=false,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND invocation_id=$4 AND state='failed' AND last_event_id<>$5")
+        .bind(install)
+        .bind(&message.conversation)
+        .bind(&message.thread)
+        .bind(invocation)
+        .bind(format!("hamster:{operation}"))
+        .execute(&state.pool)
+        .await?
+        .rows_affected();
+    if followed > 0 {
+        wake_answers();
+    }
+    Ok(())
+}
+
 pub(super) fn wake_prompts() {
     PROMPTS_WAKE.notify_one();
     ALIGNMENT_WAKE.notify_one();
@@ -4404,7 +4430,13 @@ async fn model_fallback_click(
         return Ok(true);
     };
     match crate::provider_models::fallback::retry(state, conversation_id, link.actor_id).await {
-        Ok(_) => {
+        Ok((operation, _)) => {
+            // The message is already sent: failing to follow its answer is not a failed retry.
+            if let Err(error) =
+                follow_retry(state, &message, install.id, conversation_id, &operation).await
+            {
+                tracing::warn!(%error, %conversation_id, %operation, "the answer to a retry will not post in its Slack thread");
+            }
             tell(install, &message, "Trying this request again.").await?;
         }
         Err(error) => {
