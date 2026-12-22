@@ -2597,6 +2597,14 @@ async fn a_connected_subscription_takes_over_from_a_failed_built_in_session() {
         assert_eq!(fake.count("cancel:"), 0, "{calls:?}");
     }
 
+    // A look at the session that fails is not a reason to resume it: the call can be repeated.
+    let fake = thread(both());
+    run(&fake, &round, LONG).await.unwrap_err();
+    let calls = fake.calls();
+    assert_eq!(fake.count("inspect:att-1"), 1, "{calls:?}");
+    assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+    assert_eq!(fake.count("start:"), 0, "{calls:?}");
+
     // A subscription that cannot run hands the work back to a new built-in session.
     let fake = thread(both())
         .with_sessions(&["failed", "failed", "failed", "idle"])

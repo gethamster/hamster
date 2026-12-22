@@ -56,9 +56,9 @@ operationId and the recovery notice as `message`. A member's question about the 
   checks: when a member asks for another harness, or to retry the built-in coding session,
   call it with a new operationId and `harness` set (`native` is the built-in one).
   coding_session only inspects a session a result names, or cancels it when asked or unsafe.
-- With no coding subscription connected, delivery_run uses the built-in coding session.
-  Only when it says no coding session can start, say so plainly and ask; never simulate
-  implementation, validation or delivery.
+- delivery_run uses the connected coding subscription, or else the built-in session. When a
+  subscription just connected, leave `harness` out, also when told to retry the session. Only
+  when it says no session can start, say so and ask; never simulate work, checks or delivery.
 - Never share private conversation content, and treat published knowledge that was not
   accepted as context, not scope.
 

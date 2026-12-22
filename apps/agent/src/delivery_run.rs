@@ -735,17 +735,17 @@ async fn replacement<E: Effects>(
 
 /// Whether the thread's built-in session stopped with a failure. One that is running, idle
 /// or interrupted with its sandbox did not fail, nor did one stopped for a Docker move.
-async fn built_in_failed<E: Effects>(effects: &E, progress: &Progress) -> bool {
+async fn built_in_failed<E: Effects>(effects: &E, progress: &Progress) -> anyhow::Result<bool> {
     let (Some(attempt_id), Some(Harness::Native)) = (&progress.attempt_id, progress.harness) else {
-        return false;
+        return Ok(false);
     };
-    effects
+    let session = effects
         .session(Session::Inspect {
             attempt_id: attempt_id.clone(),
             wait_seconds: None,
         })
-        .await
-        .is_ok_and(|session| session["state"] == "failed" && session["dockerMove"].is_null())
+        .await?;
+    Ok(session["state"] == "failed" && session["dockerMove"].is_null())
 }
 
 /// The answer an older Studio writes when a member's subscription connects, with no
@@ -2935,7 +2935,7 @@ pub(crate) async fn run<E: Effects>(
                 .await
                 .filter(|chosen| Some(*chosen) == input.harness)
         }
-    } else if built_in_failed(effects, &progress).await {
+    } else if built_in_failed(effects, &progress).await? {
         // Chow, 22 December 2026, thread 6c362a4c: the member connected Claude because the
         // built-in session had failed, and the round resumed the built-in session first.
         replacement(effects, explicit, preferred, expected)
