@@ -1021,7 +1021,7 @@ pub(super) async fn act(
         }
         let text = "Not now. Ask me again any time to set up error telemetry.";
         let blocks = vec![json!({"type":"context","elements":[{"type":"plain_text","text":text}]})];
-        api::update_blocks(&install.token, &channel, &message_ts, text, blocks).await?;
+        edit_card(install, &channel, &message_ts, text, blocks).await;
         return Ok(());
     }
     let setup_id = id(&raw["actions"][0]["value"]).ok_or(AppError::Forbidden)?;
