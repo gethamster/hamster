@@ -733,7 +733,7 @@ async fn postgres_home_skips_settling_when_no_connection_is_free() -> anyhow::Re
 
 /// View from a row's menu opens on the placeholder while the form loads. Slack refuses the
 /// loaded form while it still processes a new evidence image: the form must show once Slack
-/// takes it, and the modal must say so when Slack never does.
+/// takes it, also after a rate limit, and the modal must say so and link when Slack never does.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_view_from_the_row_menu_replaces_the_placeholder() -> anyhow::Result<()> {
@@ -757,6 +757,7 @@ async fn postgres_view_from_the_row_menu_replaces_the_placeholder() -> anyhow::R
     let shown = Arc::new(Mutex::new(String::new()));
     let opened = Arc::new(tokio::sync::Notify::new());
     let refusals = Arc::new(AtomicUsize::new(0));
+    let limited = Arc::new(Mutex::new(std::time::Instant::now()));
     let open = {
         let (shown, opened) = (shown.clone(), opened.clone());
         move |body: String| async move {
@@ -766,19 +767,26 @@ async fn postgres_view_from_the_row_menu_replaces_the_placeholder() -> anyhow::R
         }
     };
     let update = {
-        let (shown, refusals) = (shown.clone(), refusals.clone());
+        let (shown, refusals, limited) = (shown.clone(), refusals.clone(), limited.clone());
         move |body: String| async move {
+            let busy = *limited.lock().unwrap() > std::time::Instant::now();
+            if busy {
+                return Err((
+                    axum::http::StatusCode::TOO_MANY_REQUESTS,
+                    [("retry-after", "7")],
+                ));
+            }
             let refuse = body.contains("Checkout")
                 && refusals
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                         left.checked_sub(1)
                     })
                     .is_ok();
             if refuse {
-                return Json(json!({"ok":false,"error":"invalid_arguments"}));
+                return Ok(Json(json!({"ok":false,"error":"invalid_arguments"})));
             }
             *shown.lock().unwrap() = body;
-            Json(json!({"ok":true,"view":{"id":"V1","hash":"H2"}}))
+            Ok(Json(json!({"ok":true,"view":{"id":"V1","hash":"H2"}})))
         }
     };
     let stub = axum::Router::new()
@@ -806,7 +814,13 @@ async fn postgres_view_from_the_row_menu_replaces_the_placeholder() -> anyhow::R
             "team":{"id":"T1"},"trigger_id":"TR1",
             "view":{"type":"home","private_metadata":metadata},
             "actions":[{"action_id":ROW,"selected_option":{"value":format!("view:t:{checkout}")}}]}});
-        for (refused, expected) in [(1, "Checkout"), (usize::MAX, "Slack can't show this here")] {
+        for (refused, busy_secs, expected) in [
+            (1, 0, "Checkout"),
+            (0, 6, "Checkout"),
+            (usize::MAX, 0, "couldn't show this here"),
+        ] {
+            *limited.lock().unwrap() =
+                std::time::Instant::now() + std::time::Duration::from_secs(busy_secs);
             refusals.store(refused, Ordering::SeqCst);
             // Holding the member's link keeps the form loading until the placeholder is open.
             let mut slow = pool.begin().await?;
@@ -824,6 +838,7 @@ async fn postgres_view_from_the_row_menu_replaces_the_placeholder() -> anyhow::R
             view?;
             let shown = shown.lock().unwrap().clone();
             assert!(shown.contains(expected), "{refused} refusals: {shown}");
+            assert!(shown.contains(&format!("{checkout}\"")), "no link: {shown}");
         }
         Ok(())
     })

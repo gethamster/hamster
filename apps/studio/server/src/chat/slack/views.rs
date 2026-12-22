@@ -38,9 +38,10 @@ const REVIEW: &str = "hamster_review";
 const FORM: &str = "hamster_submit";
 const LINK: &str = "Link your account first. Send /hamster updates in a direct message to Hamster.";
 const RETRY: &str = "Hamster couldn't load your work. Open Home and try again.";
-const REFUSED: &str = "Slack can't show this here. Close this window and open Hamster to see it.";
 /// A form that takes longer than this to load says so instead of staying on the placeholder.
 const LOAD_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The longest wait before trying a Slack form again, even when Slack asks for more.
+const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The `(channel, thread_ts)` a clicked message belongs to: its thread, or itself as the root.
 fn clicked_thread(raw: &Value) -> Option<(String, String)> {
@@ -392,7 +393,15 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
         }));
         if let Some(view_id) = opened["view"]["id"].as_str().filter(|s| !s.is_empty()) {
             let hash = opened["view"]["hash"].as_str().filter(|s| !s.is_empty());
-            replace_placeholder(&install.token, view_id, hash, view).await?;
+            let origin = state.config.origin();
+            if !replace_placeholder(&install.token, view_id, hash, view, origin).await {
+                tracing::warn!(
+                    action,
+                    elapsed_ms = started.elapsed().as_millis(),
+                    "Slack form not shown"
+                );
+                return Ok(());
+            }
         }
     }
     tracing::info!(
@@ -442,33 +451,57 @@ async fn grant(
     }
 }
 
-/// Puts the loaded form in place of the placeholder. Slack refuses a just-uploaded evidence
-/// image until it has processed the file, and a call can fail in transit, so this waits briefly
-/// and tries again, then leaves out the images. If Slack still refuses, the modal says so.
+/// Puts the loaded form in place of the placeholder and returns whether a view replaced it.
+/// Slack refuses a just-uploaded evidence image until it has processed the file, and a call can
+/// fail in transit, so this waits (as long as Slack asks, up to [`WAIT_LIMIT`]) and tries again,
+/// then leaves out the images. If that fails too, the modal says so and links to Hamster.
 async fn replace_placeholder(
     token: &str,
     view_id: &str,
     hash: Option<&str>,
     view: Value,
-) -> AppResult<()> {
-    for attempt in 0..4 {
-        if attempt > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        }
-        match api::views_update_with_hash(token, view_id, hash, view.clone()).await {
-            Ok(true) => return Ok(()),
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, attempt, "Slack form update failed"),
-        }
+    origin: &str,
+) -> bool {
+    let failed = not_shown(origin, &view);
+    let plain = home::without_images(view.clone());
+    let mut wait = std::time::Duration::ZERO;
+    for (attempt, body) in [&view, &view, &view, &view, &plain, &failed]
+        .into_iter()
+        .enumerate()
+    {
+        tokio::time::sleep(wait).await;
+        wait = match api::views_update_with_hash(token, view_id, hash, body.clone()).await {
+            Ok(true) => return true,
+            Ok(false) if attempt < 3 => std::time::Duration::from_millis(1500),
+            Ok(false) => std::time::Duration::ZERO,
+            Err(error) => {
+                tracing::warn!(%error, attempt, "Slack form update failed");
+                std::time::Duration::from_secs(api::retry_secs(&error, 2).unsigned_abs())
+                    .min(WAIT_LIMIT)
+            }
+        };
     }
-    tracing::info!("Slack form tried without images");
-    let plain = home::without_images(view);
-    if let Ok(true) = api::views_update_with_hash(token, view_id, hash, plain).await {
-        return Ok(());
-    }
-    tracing::warn!("Slack form not shown");
-    api::views_update_with_hash(token, view_id, hash, notice(REFUSED)).await?;
-    Ok(())
+    false
+}
+
+/// What the modal says when the loaded `view` could not be shown: a link to the item the view
+/// links to, or to Hamster when it has none.
+fn not_shown(origin: &str, view: &Value) -> Value {
+    let text = view.to_string();
+    let origin = origin.trim_end_matches('/');
+    // A form's own "Open in Hamster" button comes last; other forms name their item first.
+    let button = format!("\"url\":\"{origin}/");
+    let link = format!("<{origin}/");
+    let url = text
+        .rfind(&button)
+        .map(|at| at + button.len())
+        .or_else(|| text.find(&link).map(|at| at + link.len()))
+        .and_then(|at| text[at..].split(['"', '|', '>']).next())
+        .map_or_else(|| origin.to_owned(), |path| format!("{origin}/{path}"));
+    let mut view = notice("Hamster couldn't show this here. Open it in Hamster instead.");
+    view["blocks"][0]["accessory"] = json!({"type":"button","action_id":home::blocks::OPEN,
+        "text":plain("Open in Hamster"),"url":url});
+    view
 }
 
 #[cfg(test)]

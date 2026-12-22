@@ -21,6 +21,8 @@ use uuid::Uuid;
 const IMAGES: usize = 3;
 const IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 const EVENTS: i64 = 5;
+/// A slower image is left out, so it never holds up the form.
+const EVIDENCE_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn mrkdwn(text: &str) -> Value {
     json!({"type":"mrkdwn","text":system_secret_redact::redact_secrets(text),"verbatim":true})
@@ -342,7 +344,15 @@ async fn thread_review(
     }
     targets.extend(submission_targets(state, thread).await);
     let targets = unique(targets);
-    let pictures = evidence(state, install, org, actor, project, &targets).await;
+    let pictures = tokio::time::timeout(
+        EVIDENCE_LIMIT,
+        evidence(state, install, org, actor, project, &targets),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        tracing::warn!("Slack form shown without its slow evidence images");
+        Vec::new()
+    });
     if !pictures.is_empty() {
         blocks.push(json!({"type":"context","elements":[mrkdwn("*EVIDENCE*")]}));
         blocks.extend(pictures);
