@@ -30,7 +30,7 @@ pub(crate) enum Failure {
 
 pub(crate) const NO_CREDIT: &str = "The organization has no hosted model credit left, so the \
     built-in coding session stopped. Ask an organization admin to add credit, or connect a \
-    coding subscription in Studio Settings.";
+    coding subscription in Settings → Personal → Inference.";
 /// Studio takes a coding session's calls only while it is the conversation's current
 /// session on the thread's active sandbox.
 pub(crate) const REPLACED: &str = "Studio no longer takes this built-in coding session's \

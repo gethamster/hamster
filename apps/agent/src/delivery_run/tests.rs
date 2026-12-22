@@ -2298,7 +2298,11 @@ async fn a_member_with_no_subscription_is_asked_to_connect_one_and_no_session_st
             .unwrap()
             .contains("no coding subscription connected")
     );
-    for needle in ["team_question", "Studio Settings", "Never simulate"] {
+    for needle in [
+        "team_question",
+        "Settings → Personal → Inference",
+        "Never simulate",
+    ] {
         assert!(
             result["next"].as_str().unwrap().contains(needle),
             "{needle}"

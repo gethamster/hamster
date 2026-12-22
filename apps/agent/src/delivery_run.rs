@@ -673,12 +673,12 @@ fn no_harness(refusal: Option<&str>) -> Value {
     let Some(refusal) = refusal else {
         return failed(
             "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
-            "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Studio Settings, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
+            "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
         );
     };
     failed(
         format!("The member has no coding subscription connected. {refusal}"),
-        "Tell the member this reason. Ask with team_question and waitForAnswer true to connect a coding subscription in Studio Settings, then end the turn. The thread resumes when one is ready. Never simulate the work.",
+        "Tell the member this reason. Ask with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, then end the turn. The thread resumes when one is ready. Never simulate the work.",
     )
 }
 
