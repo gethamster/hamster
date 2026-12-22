@@ -540,14 +540,17 @@ async fn native_context(
     context.initiating_actor_id = row.get("creator_id");
     context.external_grant_id = claims.external_grant_id;
     if participant {
-        // The session, its history and the Slack thread it answers in are the starter's (a
-        // Chief conversation is private to them) and the channel's, so a participant's turn
-        // reads only what the starter may read too, and the channel's audience below.
-        context.audience.push(context.initiating_actor_id);
-        context.audience.sort_unstable();
-        context.audience.dedup();
+        participant_audience(
+            state,
+            &mut context,
+            id,
+            row.get("creator_id"),
+            row.get("project_id"),
+        )
+        .await?;
+    } else {
+        chat_audience(state, &mut context, id).await?;
     }
-    chat_audience(state, &mut context, id).await?;
     // System has two agents, Chief and a thread's delivery agent, and neither starts child
     // sessions. A claim that names another agent or a parent session is refused.
     if claims.specialist.is_some()
@@ -634,6 +637,25 @@ async fn participant_turn(
         Ok(()) => Ok(true),
         Err(_) => Err(AppError::Forbidden),
     }
+}
+
+/// A shared Chief turn runs as its speaker and discloses results to the session
+/// owner and the channel. Questions and agent calls must agree on that audience.
+async fn participant_audience(
+    state: &AppState,
+    context: &mut ExecutionContext,
+    id: Uuid,
+    creator: Uuid,
+    project: Option<Uuid>,
+) -> AppResult<()> {
+    context.resource_id = project;
+    context.project_id = project;
+    context.initiating_actor_id = creator;
+    context.conversation_id = Some(id);
+    context.audience.push(creator);
+    context.audience.sort_unstable();
+    context.audience.dedup();
+    chat_audience(state, context, id).await
 }
 
 /// An ask started from a shared chat conversation reads only what everyone there may read

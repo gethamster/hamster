@@ -547,7 +547,7 @@ pub(super) async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::p
              ORDER BY e.received_at,e.event_id
              FOR UPDATE OF e SKIP LOCKED LIMIT 1
          ) \
-         RETURNING install_id,event_id,envelope,attempts,received_at",
+         RETURNING install_id,event_id,envelope,attempts,received_at,failure_code",
     )
     .bind(FAST_ACTION_KINDS)
     .bind(FAST_EVENT_TYPES)
@@ -569,7 +569,7 @@ pub(super) async fn claim_action(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::
              ORDER BY (coalesce(envelope->'event'->>'type','') = 'link_shared') ASC, received_at ASC \
              FOR UPDATE SKIP LOCKED LIMIT 1\
          ) \
-         RETURNING install_id,event_id,envelope,attempts,received_at",
+         RETURNING install_id,event_id,envelope,attempts,received_at,failure_code",
     )
     .bind(FAST_ACTION_KINDS)
     .bind(FAST_EVENT_TYPES)
@@ -1224,7 +1224,9 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
             "The event stopped processing too many times.".into(),
         ))
     } else {
-        act(state, install_id, &event_id, &envelope).await
+        let deferred =
+            row.get::<Option<String>, _>("failure_code").as_deref() == Some(DEFERRED_BUSY_CODE);
+        act(state, install_id, &event_id, &envelope, deferred).await
     };
     let starting = outcome
         .as_ref()
@@ -1580,6 +1582,7 @@ async fn act(
     install_id: Uuid,
     event_id: &str,
     envelope: &Value,
+    deferred: bool,
 ) -> AppResult<EventOutcome> {
     let Some(install) = install(state, install_id).await? else {
         return Ok(EventOutcome::Ignored);
@@ -1716,7 +1719,7 @@ async fn act(
     let Some(message) = read_message(&install, envelope) else {
         return Ok(EventOutcome::Ignored);
     };
-    route(state, &install, event_id, message).await
+    route_message(state, &install, event_id, message, deferred).await
 }
 
 /// The raw message an event carries. Only an explicit provider `@mention` sets `message.mention`;
@@ -1772,6 +1775,16 @@ async fn route(
     install: &Install,
     event_id: &str,
     message: Message,
+) -> AppResult<EventOutcome> {
+    route_message(state, install, event_id, message, false).await
+}
+
+async fn route_message(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: Message,
+    deferred: bool,
 ) -> AppResult<EventOutcome> {
     // A reply under a shared Alignment Channel decision card mirrors as a proposal comment
     // (`via: "slack"`), unless it explicitly @mentions the app (which routes to Chief with the
@@ -1888,10 +1901,32 @@ async fn route(
                 &message.conversation,
                 &message.thread,
                 &message.user,
+                event_id,
             )
             .await?;
             (ask, None)
         };
+    let mut answered_by = None;
+    let mut others_question = false;
+    if let Some(row) = ask.as_ref().filter(|_| !message.direct) {
+        // A message sent before Chief's question appeared cannot answer it: it is its own turn,
+        // held until this one ends. The five-second retry also comes through here, before
+        // prompt matching and free-text answers.
+        let status: String = row.get("state");
+        let before: Option<bool> = row.get("before_question");
+        if match status.as_str() {
+            "working" | "posting" => deferred,
+            "waiting" => before.unwrap_or(deferred),
+            _ => false,
+        } {
+            return Ok(EventOutcome::DeferredBusy);
+        }
+        if status != "waiting" {
+            answered_by = row.get::<Option<String>, _>("answered_by");
+        }
+        others_question = !row.get::<bool, _>("last_speaker")
+            && (answered_by.is_some() || (status == "waiting" && row.get("question_open")));
+    }
     let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
     // A message that may call the app by name, where nothing else would answer it, gets one
     // private question instead of an answer.
@@ -1934,9 +1969,10 @@ async fn route(
         }
     }
     // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
-    // to the app.
+    // to the app. So does an answer to a question another person's turn led to: people who talk
+    // about the question with each other have not answered it.
     let mut judged = false;
-    if !message.direct && !message.mention && (ask.is_none() || !own) {
+    if !message.direct && !message.mention && (ask.is_none() || !own || others_question) {
         if let Some(row) = &ask {
             let starter: String = row.get("starter");
             if message.runs_no_turn()
@@ -1949,6 +1985,16 @@ async fn route(
         } else {
             return Ok(EventOutcome::Ignored);
         }
+    }
+    // Sent while the question was open, but another person's answer was recorded first.
+    if let Some(by) = answered_by {
+        tell(
+            install,
+            &message,
+            &format!("{}{by}.", crate::intelligence::presentation::ANSWERED_BY),
+        )
+        .await?;
+        return Ok(EventOutcome::Done);
     }
     let first = (message.mention || message.direct)
         && first_time(&state.pool, install.id, &message.user).await?;
@@ -3391,12 +3437,32 @@ async fn thread_ask(
     conversation: &str,
     thread: &str,
     user: &str,
+    event: &str,
 ) -> AppResult<Option<sqlx::postgres::PgRow>> {
-    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+    // `q` is the ask's latest question that anyone in the thread may answer, `sent` when the
+    // message `event` was written. `before_question` is null without an open question.
+    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
+          CASE WHEN q.open THEN sent.at<coalesce(q.shown_at,q.created_at) END AS before_question,coalesce(q.open,false) AS question_open,
+          CASE WHEN sent.at>=coalesce(q.shown_at,q.created_at) AND sent.at<q.replied_at
+            AND q.replied_by IS DISTINCT FROM (SELECT m.actor_id FROM chat_links m WHERE m.install_id=a.install_id AND m.external_user_id=$4 AND m.revoked_at IS NULL LIMIT 1)
+            THEN coalesce((SELECT '<@'||m.external_user_id||'>' FROM chat_links m WHERE m.install_id=a.install_id AND m.actor_id=q.replied_by AND m.revoked_at IS NULL ORDER BY m.created_at DESC LIMIT 1),(SELECT NULLIF(btrim(u.name),'') FROM users u WHERE u.id=q.replied_by),'someone else') END AS answered_by
+        FROM chat_asks a JOIN chat_links l ON l.id=a.link_id LEFT JOIN agent_conversations c ON c.id=a.invocation_id
+        LEFT JOIN chat_events e ON e.install_id=a.install_id AND e.event_id=$5
+        CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(e.envelope->'event'->>'ts','double precision') THEN to_timestamp((e.envelope->'event'->>'ts')::double precision) ELSE coalesce(e.received_at,now()) END AS at) sent
+        LEFT JOIN LATERAL (
+          SELECT n.created_at,n.replied_at,n.replied_by,n.state='pending' AND n.reply_operation_id IS NULL AS open,
+            CASE WHEN pg_input_is_valid(coalesce(p.detail->>'cardTs',p.detail->>'textTs'),'double precision') THEN to_timestamp(coalesce(p.detail->>'cardTs',p.detail->>'textTs')::double precision) END AS shown_at
+          FROM intelligence_native_inputs n
+          LEFT JOIN chat_prompts p ON p.install_id=a.install_id AND p.kind='discovery_input' AND p.target_id=n.conversation_id AND p.request_id=n.input_request_id AND p.conversation_id=a.conversation_id AND p.message_ts=a.thread_id
+          WHERE n.conversation_id=a.invocation_id AND n.native_request->>'kind'='question' AND n.native_request->'action'->>'toolName'='ask_question'
+            AND NOT coalesce(n.native_request->'action'->'input' ? 'teammateRouteId',false)
+          ORDER BY (n.state='pending' AND n.reply_operation_id IS NULL) DESC,n.created_at DESC LIMIT 1) q ON true
+        WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
         .bind(install)
         .bind(conversation)
         .bind(thread)
         .bind(user)
+        .bind(event)
         .fetch_optional(pool)
         .await?)
 }
@@ -3816,17 +3882,31 @@ async fn answer_waiting_ask(
             Ok(EventOutcome::Done)
         }
         Err(
-            AppError::NotFound
+            refused @ (AppError::NotFound
             | AppError::Forbidden
             | AppError::Invalid(_)
             | AppError::Conflict(_)
             | AppError::ConflictWithRecovery { .. }
-            | AppError::AnswerSessionEnded,
+            | AppError::AnswerSessionEnded),
         ) => {
             if shown_status {
                 clear_working_status(install, &message.conversation, &message.thread).await;
             }
-            say(install, message, &answer_in_studio(state, Some(invocation))).await?;
+            let note = match refused {
+                AppError::Conflict(note)
+                    if note.starts_with(crate::intelligence::presentation::ANSWERED_BY) =>
+                {
+                    note
+                }
+                AppError::Invalid(note)
+                    if note == crate::intelligence::presentation::CHOOSE_OR_ASK
+                        || note == crate::intelligence::presentation::ASK_AN_EDITOR =>
+                {
+                    note
+                }
+                _ => answer_in_studio(state, Some(invocation)),
+            };
+            say(install, message, &note).await?;
             Ok(EventOutcome::Done)
         }
         Err(error) => {
@@ -4647,6 +4727,12 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
     };
     let (grant, result, user) = match read {
         Ok(read) => read,
+        Err((_, AppError::QuestionResponderUnavailable)) => {
+            ask.post_once(state, &install, ask.state, "failed",
+                "I couldn't show the question because I couldn't verify who should answer. Start a new conversation to try again.")
+                .await?;
+            return Ok(true);
+        }
         Err((
             stage,
             error @ (AppError::Unauthorized | AppError::Forbidden | AppError::NotFound),
@@ -5036,7 +5122,10 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 match asked {
                     super::prompts::Asked::Card | super::prompts::Asked::Settled => {}
                     super::prompts::Asked::Text(text) => {
+                        let at = chrono::Utc::now();
                         ask.post_once(state, &install, "working", "waiting", &text)
+                            .await?;
+                        super::prompts::shown_as_text(&state.pool, ask.install, invocation, at)
                             .await?;
                     }
                     super::prompts::Asked::NotSingle => {
@@ -6892,7 +6981,7 @@ impl Ask {
         let updated = sqlx::query("UPDATE chat_asks SET state=$5,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$6")
             .bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(to).bind(&self.event_id)
             .execute(&state.pool).await?.rows_affected() == 1;
-        if updated && matches!(to, "answered" | "failed" | "waiting") {
+        if updated && matches!(to, "answered" | "failed") {
             release_deferred_busy(&state.pool, self.install, &self.conversation, &self.thread)
                 .await;
         }
@@ -7125,7 +7214,7 @@ impl Ask {
                     share_nudges(state, install, &self.conversation, media).await;
                 }
             }
-            if updated && matches!(to, "answered" | "failed" | "waiting") {
+            if updated && matches!(to, "answered" | "failed") {
                 release_deferred_busy(&state.pool, self.install, &self.conversation, &thread).await;
             }
             return Ok(Some(thread));
@@ -8109,7 +8198,7 @@ pub(in crate::chat) mod tests {
             sqlx::query("UPDATE chat_asks SET thread_id='1000.3',last_event_id='current'").execute(&pool).await?;
             let exact = candidate().await?.unwrap();
             assert!(exact.get::<bool,_>("exact"));
-            let original = super::thread_ask(&pool,install,"D_TEST","1000.3","UMAX").await?.unwrap();
+            let original = super::thread_ask(&pool,install,"D_TEST","1000.3","UMAX","").await?.unwrap();
             for key in ["own","last_speaker","stopped"] {
                 assert_eq!(exact.get::<bool,_>(key),original.get::<bool,_>(key),"{key}");
             }
@@ -8142,7 +8231,7 @@ pub(in crate::chat) mod tests {
             let seen = |user: &'static str| {
                 let pool = pool.clone();
                 async move {
-                    let row = super::thread_ask(&pool, install, "C1", "1.1", user).await?.expect("the thread holds an ask");
+                    let row = super::thread_ask(&pool, install, "C1", "1.1", user, "").await?.expect("the thread holds an ask");
                     anyhow::Ok((row.get::<bool, _>("own"), row.get::<bool, _>("last_speaker"), row.get::<String, _>("starter")))
                 }
             };
@@ -9912,7 +10001,11 @@ pub(in crate::chat) mod tests {
                             Json(json!({"ok": true}))
                         }
                         "chat.postMessage" => {
-                            let text = parsed["text"].as_str().unwrap_or_default().to_owned();
+                            let text = url::form_urlencoded::parse(body.as_bytes())
+                                .find(|(key, _)| key == "markdown_text")
+                                .expect("channel reply")
+                                .1
+                                .into_owned();
                             posts_c.lock().expect("lock").push(text);
                             Json(json!({"ok": true, "ts": "1.2"}))
                         }
@@ -9965,7 +10058,7 @@ pub(in crate::chat) mod tests {
                 managed: true,
             };
 
-            // Case A: ChannelAccessDenied -> Stage 1 sets "is thinking…", early exit clears it with "".
+            // Case A: NoReadableProject -> Stage 1 sets "is thinking…", early exit clears it with "".
             let msg = crate::chat::Message {
                 user: "U1".into(),
                 conversation: "C_DENIED".into(),
@@ -9983,9 +10076,10 @@ pub(in crate::chat) mod tests {
                 &["is thinking…", ""],
                 "early exit must clear ephemeral working status"
             );
-            assert!(
-                public_posts.lock().expect("lock").is_empty(),
-                "early exit must not post public fallback reply"
+            // Project routing responds in the thread. Only the access notice may be posted.
+            assert_eq!(
+                std::mem::take(&mut *public_posts.lock().expect("lock")),
+                ["You do not have access to any active project in Hamster. Ask an admin of this instance for access."]
             );
 
             // Case B: Existing ask in 'working' state -> hoisted fast-reject skips Stage 1 status
