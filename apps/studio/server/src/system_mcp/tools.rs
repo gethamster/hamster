@@ -1063,7 +1063,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["mediaId", "attachmentId"],
             ),
         ),
-        (signals::SOURCES, object(json!({}), &[])),
+        (
+            signals::SOURCES,
+            object(
+                json!({"repository": {"type":"string","maxLength":255}}),
+                &[],
+            ),
+        ),
         (signals::TRACES, filters(&[crate::telemetry::TRACE_QUERY])),
         (signals::TRACE, {
             let mut schema = filters(&[crate::telemetry::TRACE_DETAIL_QUERY]);

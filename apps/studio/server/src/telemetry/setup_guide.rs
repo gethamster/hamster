@@ -49,10 +49,7 @@ pub(crate) struct GuideFacts {
     pub can_add: bool,
     /// Up to three admin names; empty when the audience cannot read or no admin has a name.
     pub who_can_add: Vec<String>,
-    /// The only connected repository. The guide offers a thread only for it.
-    pub repository: Option<String>,
-    /// Several are connected, so the person chooses the one their app runs from.
-    pub choose_repository: bool,
+    pub repository: RepositoryChoice,
     pub audience_can_read: bool,
     /// Who a production incident DMs now, by name, when the audience can read the project.
     pub incident_dms: Vec<String>,
@@ -79,8 +76,8 @@ pub(crate) enum KnownCredentials<'a> {
     Unreachable,
 }
 
-/// Build the setup guide for one actor and audience. A DM uses the asker alone.
-pub(crate) async fn setup_guide(
+#[cfg(test)]
+async fn setup_guide(
     state: &AppState,
     actor: Uuid,
     audience: &[Uuid],
@@ -94,11 +91,13 @@ pub(crate) async fn setup_guide(
         org,
         project,
         KnownCredentials::Fetch,
+        None,
     )
     .await
 }
 
-/// [`setup_guide`] with credentials the caller already read.
+/// Build the setup guide for one actor and audience. A DM uses the asker alone. `credentials`
+/// are what the caller already read, `named` the repository the person named.
 pub(crate) async fn setup_guide_with(
     state: &AppState,
     actor: Uuid,
@@ -106,6 +105,7 @@ pub(crate) async fn setup_guide_with(
     org: Uuid,
     project: Uuid,
     credentials: KnownCredentials<'_>,
+    named: Option<&str>,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
     let audience_can_read = audience_reads_project(state, actor, audience, org, project).await?;
@@ -118,7 +118,7 @@ pub(crate) async fn setup_guide_with(
             .await
             .map(|perms| perms.allows("manage_access"))
             .unwrap_or(false);
-    let facts = gather(
+    let mut facts = gather(
         state,
         actor,
         org,
@@ -128,6 +128,10 @@ pub(crate) async fn setup_guide_with(
         credentials,
     )
     .await?;
+    if facts.actionable() {
+        let repositories = connected_repositories(&state.pool, org, project).await?;
+        facts.repository = RepositoryChoice::of(&repositories, named);
+    }
     Ok(receipt(&facts))
 }
 
@@ -211,8 +215,7 @@ async fn gather(
         grpc_endpoint,
         can_add: false,
         who_can_add: vec![],
-        repository: None,
-        choose_repository: false,
+        repository: RepositoryChoice::None,
         audience_can_read,
         incident_dms: vec![],
         incident_channel: None,
@@ -220,9 +223,6 @@ async fn gather(
     if facts.actionable() {
         facts.can_add = can_manage;
         facts.who_can_add = admin_names(&state.pool, org, project).await;
-        let repositories = connected_repositories(&state.pool, org, project).await?;
-        facts.repository = only_repository(&repositories).map(|repo| repo.label.clone());
-        facts.choose_repository = repositories.len() > 1;
         facts.incident_dms =
             crate::chat::incident_notice::recipient_names(&state.pool, org, project).await?;
         facts.incident_channel = crate::chat::incident_notice::channel(&state.pool, project)
@@ -313,6 +313,68 @@ impl Repository {
     }
 }
 
+/// The repository a setup uses. Only the person can say which of several their app runs from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RepositoryChoice {
+    /// None is connected.
+    None,
+    /// The one the person named, or the only one.
+    One(Repository),
+    /// The person chooses: several are connected, and they named none, or a name several share.
+    Several,
+    /// The name they gave matches no connected repository, so they choose. Never a guess, even
+    /// when only one is connected.
+    Unmatched,
+}
+
+impl RepositoryChoice {
+    /// By its full name, or else its short one.
+    pub(crate) fn of(repositories: &[Repository], named: Option<&str>) -> Self {
+        let named = named
+            .map(|name| name.trim().trim_matches('`'))
+            .filter(|name| !name.is_empty());
+        let matches = |test: &dyn Fn(&Repository) -> bool| -> Vec<&Repository> {
+            repositories.iter().filter(|repo| test(repo)).collect()
+        };
+        let found = match named {
+            None => matches(&|_| true),
+            Some(name) => {
+                let full = matches(&|repo| repo.full_name.eq_ignore_ascii_case(name));
+                if full.is_empty() {
+                    matches(&|repo| {
+                        repo.full_name
+                            .rsplit('/')
+                            .next()
+                            .is_some_and(|short| short.eq_ignore_ascii_case(name))
+                    })
+                } else {
+                    full
+                }
+            }
+        };
+        match found[..] {
+            _ if repositories.is_empty() => Self::None,
+            [] => Self::Unmatched,
+            [repo] => Self::One(repo.clone()),
+            _ => Self::Several,
+        }
+    }
+}
+
+/// Two repositories people would read as the same one show their full names.
+fn distinct(mut repositories: Vec<Repository>) -> Vec<Repository> {
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for repo in &repositories {
+        *seen.entry(repo.label.clone()).or_default() += 1;
+    }
+    for repo in &mut repositories {
+        if seen[&repo.label] > 1 {
+            repo.label.clone_from(&repo.full_name);
+        }
+    }
+    repositories
+}
+
 /// Every repository connected to the project, Our Git first: the Set it up dialog's choices.
 pub(crate) async fn connected_repositories(
     pool: &sqlx::PgPool,
@@ -326,25 +388,17 @@ pub(crate) async fn connected_repositories(
            SELECT r.full_name, false FROM project_repositories r
            JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
            WHERE r.project_id=$1 AND r.org_id=$2) repos
-         ORDER BY our_git DESC, full_name LIMIT 100",
+         ORDER BY our_git DESC, full_name",
     )
     .bind(project)
     .bind(org)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(full_name, our_git)| Repository::new(full_name, our_git))
-        .collect())
-}
-
-/// The project's repository when it has exactly one. With several the person chooses: the order
-/// says nothing about which one their app runs from.
-pub(crate) fn only_repository(repositories: &[Repository]) -> Option<&Repository> {
-    match repositories {
-        [only] => Some(only),
-        _ => None,
-    }
+    Ok(distinct(
+        rows.into_iter()
+            .map(|(full_name, our_git)| Repository::new(full_name, our_git))
+            .collect(),
+    ))
 }
 
 /// Named project admins only. A failed query is logged; the copy then says "A project admin".
@@ -422,8 +476,7 @@ pub(crate) fn drop_thread_offer(guide: &mut Value) {
     if guide["offerThread"] != true && guide["chooseRepository"] != true {
         return;
     }
-    let mut steps: Vec<String> =
-        serde_json::from_value(guide["steps"].clone()).unwrap_or_default();
+    let mut steps: Vec<String> = serde_json::from_value(guide["steps"].clone()).unwrap_or_default();
     steps.pop();
     guide["answer"] = json!(numbered(
         guide["summary"].as_str().unwrap_or_default(),
@@ -452,7 +505,10 @@ fn numbered(summary: &str, steps: &[String]) -> String {
 /// and endpoints in the application states, `threadBrief` only with `offerThread`.
 pub(crate) fn receipt(facts: &GuideFacts) -> Value {
     let actionable = facts.actionable();
-    let repository = facts.repository.as_deref().filter(|_| actionable);
+    let repository = match &facts.repository {
+        RepositoryChoice::One(repo) if actionable => Some(repo.label.as_str()),
+        _ => None,
+    };
     let copy = copy_for(facts);
     json!({
         "state": facts.audience_can_read.then_some(facts.state.as_str()),
@@ -465,7 +521,8 @@ pub(crate) fn receipt(facts: &GuideFacts) -> Value {
         "whoCanAdd": if actionable { facts.who_can_add.clone() } else { vec![] },
         "offerThread": repository.is_some(),
         "threadBrief": repository.map(thread_brief),
-        "chooseRepository": actionable && facts.choose_repository,
+        "chooseRepository": actionable
+            && matches!(facts.repository, RepositoryChoice::Several | RepositoryChoice::Unmatched),
         "title": "Set up error telemetry",
         "summary": copy.summary,
         "steps": copy.steps,
@@ -609,12 +666,14 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         &signals,
     );
     let mut steps = vec![first_step.clone(), env_step, incident_step];
-    if let Some(repo) = &facts.repository {
-        steps.push(format!(
-            "Want me to open a thread that adds OpenTelemetry to `{repo}`? It reads the endpoint and token from environment variables."
-        ));
-    } else if facts.choose_repository {
-        steps.push("This project has several repositories. Tell me which one your app runs from, and I can open a thread that adds OpenTelemetry to it.".into());
+    match &facts.repository {
+        RepositoryChoice::One(repo) => steps.push(format!(
+            "Want me to open a thread that adds OpenTelemetry to `{}`? It reads the endpoint and token from environment variables.",
+            repo.label
+        )),
+        RepositoryChoice::Several => steps.push("This project has several repositories. Tell me which one your app runs from, and I can open a thread that adds OpenTelemetry to it.".into()),
+        RepositoryChoice::Unmatched => steps.push("The name you gave matches no repository connected to this project. Tell me which connected repository your app runs from, and I can open a thread that adds OpenTelemetry to it.".into()),
+        RepositoryChoice::None => {}
     }
     Copy {
         answer: numbered(&summary, &steps),
@@ -634,9 +693,13 @@ pub(crate) fn merge_order_ask() -> String {
     format!("Put this line in the pull request description: \"{MERGE_ORDER}\"")
 }
 
+/// Where every telemetry thread starts: a plain read of a repository can miss an exporter, and
+/// two of them send everything twice.
+pub(crate) const CHECK_FIRST: &str = "The repository may already have OpenTelemetry code. First check what exists and what it sends. Extend it, and never add a second exporter.";
+
 fn thread_brief(repo: &str) -> String {
     format!(
-        "Add OpenTelemetry to {repo}. Read the endpoint and token from environment variables. Never put a token in code, logs or the thread. {}",
+        "Add OpenTelemetry to {repo}. {CHECK_FIRST} Read the endpoint and token from environment variables. Never put a token in code, logs or the thread. {}",
         merge_order_ask()
     )
 }
@@ -684,8 +747,7 @@ mod tests {
             grpc_endpoint: "https://foundry.tryhamster.com".into(),
             can_add,
             who_can_add: vec!["Maya Lee".into()],
-            repository: Some("gethamster/foundry".into()),
-            choose_repository: false,
+            repository: RepositoryChoice::One(Repository::new("gethamster/foundry".into(), false)),
             audience_can_read: audience,
             incident_dms: vec![],
             incident_channel: None,
@@ -796,7 +858,7 @@ mod tests {
                         .contains(&format!("\"{}\"", super::MERGE_ORDER))
                 );
                 let mut no_offer = facts(state, can_add, true);
-                no_offer.repository = None;
+                no_offer.repository = RepositoryChoice::None;
                 let guide = receipt(&no_offer);
                 assert!(guide["threadBrief"].is_null());
                 assert!(
@@ -810,27 +872,66 @@ mod tests {
     }
 
     #[test]
-    fn several_repositories_ask_the_person_and_name_none() {
+    fn a_named_repository_is_used_only_when_it_matches_one() {
+        let ours = |name: &str| Repository::new(name.into(), true);
+        let github = |name: &str| Repository::new(name.into(), false);
+        let all = distinct(vec![
+            ours("team-1/shop"),
+            ours("team-1/api"),
+            github("acme/web"),
+            github("other/web"),
+            github("acme/API"),
+        ]);
+        let chosen = |named: Option<&str>| match RepositoryChoice::of(&all, named) {
+            RepositoryChoice::One(repo) => Some(repo.full_name),
+            _ => None,
+        };
+        assert_eq!(chosen(Some(" `Shop` ")).as_deref(), Some("team-1/shop"));
+        assert_eq!(chosen(Some("other/web")).as_deref(), Some("other/web"));
+        for (ask, choice) in [
+            (None, RepositoryChoice::Several),
+            (Some(""), RepositoryChoice::Several),
+            (Some("web"), RepositoryChoice::Several),
+            (Some("api"), RepositoryChoice::Several),
+            (Some("sho"), RepositoryChoice::Unmatched),
+        ] {
+            assert_eq!(RepositoryChoice::of(&all, ask), choice, "{ask:?}");
+        }
+        // The only repository is used without a name, never in place of another name.
+        assert_eq!(
+            RepositoryChoice::of(&all[..1], None),
+            RepositoryChoice::One(all[0].clone())
+        );
+        assert_eq!(
+            RepositoryChoice::of(&all[..1], Some("gone")),
+            RepositoryChoice::Unmatched
+        );
+        assert_eq!(
+            RepositoryChoice::of(&[], Some("shop")),
+            RepositoryChoice::None
+        );
+        let same = distinct(vec![ours("team-1/shop"), ours("team-2/shop")]);
+        assert_eq!(
+            [&same[0].label, &same[1].label],
+            ["team-1/shop", "team-2/shop"]
+        );
+        assert_eq!(all[0].label, "shop");
+    }
+
+    #[test]
+    fn several_repositories_offer_no_thread_until_the_person_chooses() {
         for state in ACTIONABLE {
-            let mut several = facts(state, true, true);
-            several.repository = None;
-            several.choose_repository = true;
-            let mut guide = receipt(&several);
-            assert_eq!(guide["chooseRepository"], true);
-            assert_eq!(guide["offerThread"], false);
-            assert!(guide["threadBrief"].is_null());
-            let answer = guide["answer"].as_str().unwrap();
-            assert!(
-                answer.ends_with("Tell me which one your app runs from, and I can open a thread that adds OpenTelemetry to it."),
-                "{answer}"
-            );
-            assert!(
-                answer_above_card(&guide, true)
-                    .contains("Use the button below and choose the repository your app runs from.")
-            );
-            drop_thread_offer(&mut guide);
-            assert!(!guide["answer"].as_str().unwrap().contains("Tell me which"));
-            assert_eq!(guide["steps"].as_array().unwrap().len(), 3);
+            for choice in [RepositoryChoice::Several, RepositoryChoice::Unmatched] {
+                let mut asks = facts(state, true, true);
+                asks.repository = choice;
+                let mut guide = receipt(&asks);
+                assert_eq!(guide["chooseRepository"], true);
+                assert_eq!(guide["offerThread"], false);
+                assert!(guide["threadBrief"].is_null());
+                assert_eq!(guide["steps"].as_array().unwrap().len(), 4);
+                drop_thread_offer(&mut guide);
+                assert_eq!(guide["steps"].as_array().unwrap().len(), 3);
+            }
         }
     }
 
@@ -1027,6 +1128,7 @@ mod postgres_tests {
             project,
             false,
             None,
+            None,
         )
         .await?;
         let grant = crate::agent_access::Grant {
@@ -1036,7 +1138,7 @@ mod postgres_tests {
             project_id: project,
             client_id: "parity".into(),
         };
-        let mcp = crate::system_mcp::signals::sources(state, &grant).await?;
+        let mcp = crate::system_mcp::signals::sources(state, &grant, None).await?;
         let (Value::Object(a), Value::Object(b)) = (&chief, &mcp) else {
             anyhow::bail!("both surfaces answer with an object");
         };
@@ -1087,6 +1189,7 @@ mod postgres_tests {
                 project,
                 false,
                 Some(asker),
+                None,
             )
             .await?;
             // `setUp` decides whether there is a card at all, `sees_set_up` whether it has the
@@ -1130,6 +1233,7 @@ mod postgres_tests {
                 is_admin: true,
                 keeps_tokens: true,
             }),
+            None,
         )
         .await?;
         assert!(guessed["setUp"].is_null());
@@ -1388,9 +1492,22 @@ mod postgres_tests {
             assert_eq!(several["setUp"], json!({"projectId": project}));
             let text = several.to_string();
             assert!(
-                !text.contains("a-library") && !text.contains("card-check"),
+                !text.contains("a-library") && !text.contains("`foundry`"),
                 "{text}"
             );
+            let named = setup_guide_with(
+                &state,
+                actor,
+                &[actor],
+                org,
+                project,
+                KnownCredentials::Fetch,
+                Some("a-library"),
+            )
+            .await?;
+            assert_eq!(named["chooseRepository"], false);
+            let brief = named["threadBrief"].as_str().unwrap_or_default();
+            assert!(brief.contains("a-library"), "{brief}");
         }
         sqlx::query("DELETE FROM our_git_repositories WHERE full_name='gethamster/a-library'")
             .execute(&pool)

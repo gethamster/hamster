@@ -788,7 +788,8 @@ pub(crate) async fn submit(
             word(&event["receiptTarget"]["channel"]),
             word(&event["receiptTarget"]["threadTs"]),
         ) {
-            api::post(&install.token, channel, Some(thread_ts), message).await?;
+            telemetry_setup::post_reply(state, install, event_id, channel, thread_ts, message)
+                .await?;
         } else {
             super::post_direct(&install.token, user, message).await?;
         }
