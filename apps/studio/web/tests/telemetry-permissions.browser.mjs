@@ -67,6 +67,23 @@ try {
   assert.equal(await unconnected.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 1, 'A project with no repository adds an application');
   assert.deepEqual(unconnected.errors, []);
   await unconnected.page.close();
+  const revokedRow = { ...credential, id: 'credential-2', name: 'old-web', revoked_at: '2026-12-01T00:00:00Z' };
+  const split = await open(true, [credential, revokedRow]);
+  await split.telemetry.getByText('web', { exact: true }).waitFor();
+  assert.equal(await split.telemetry.getByText('old-web', { exact: true }).count(), 0, 'A revoked application is not in the main list');
+  await split.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).click();
+  await split.telemetry.getByText('old-web', { exact: true }).waitFor();
+  await split.telemetry.getByText('development · Revoked', { exact: true }).waitFor();
+  assert.equal(await split.telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), 1, 'Only the active application can be revoked');
+  assert.deepEqual(split.errors, []);
+  await split.page.close();
+  const onlyRevoked = await open(true, [revokedRow]);
+  await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
+  assert.equal(await onlyRevoked.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).getAttribute('aria-expanded'), 'false');
+  assert.deepEqual(onlyRevoked.errors, []);
+  await onlyRevoked.page.close();
+  console.log('PASS Telemetry keeps revoked applications in a closed group under the active ones.');
+
   const unconfigured = await open(true, [], { backendProjectId: null, telemetryConfigured: false });
   await unconfigured.telemetry.getByText('Signals finds problems in application telemetry.', { exact: false }).waitFor();
   assert.equal(await unconfigured.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, 'Without Signals there is nothing to add');
