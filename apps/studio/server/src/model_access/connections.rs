@@ -4,39 +4,29 @@ use sqlx::{PgConnection, Row, postgres::PgRow};
 pub(super) fn projection(row: &PgRow) -> Value {
     json!({"id":row.get::<Uuid,_>("id"),"provider":row.get::<String,_>("provider"),"ownership":row.get::<String,_>("ownership"),"label":row.get::<String,_>("label"),"revision":row.get::<i64,_>("revision"),"state":row.get::<String,_>("state"),"selected":row.get::<bool,_>("is_default"),"binding":row.get::<Option<Value>,_>("provider_binding")})
 }
-/// The label a platform connection shows for its provider.
-fn platform_label(provider: &str) -> &'static str {
-    match provider {
-        platform::ROUTER => "Platform OpenRouter",
-        "openai.responses" => "Platform OpenAI",
-        "google.vertex.chat" => "Google Agent Platform",
-        "anthropic.messages" => "Platform Claude",
-        // These hosted wires are not given a platform connection today; keep the old label.
-        "tuara.chat" | "openai.chat" | "codex.responses" => "Platform Claude",
-        other => {
-            tracing::warn!(
-                provider = other,
-                "unknown platform provider; using the Claude platform label"
-            );
-            "Platform Claude"
-        }
+/// The label a platform connection shows for its wire.
+fn platform_label(wire: Wire) -> &'static str {
+    match wire {
+        Wire::OpenRouter => "Platform OpenRouter",
+        Wire::OpenAiResponses => "Platform OpenAI",
+        Wire::Vertex => "Google Agent Platform",
+        Wire::Anthropic => "Platform Claude",
+        // These wires are not given a platform connection today; keep the old label.
+        Wire::Tuara | Wire::OpenAiChat | Wire::Codex => "Platform Claude",
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::platform_label;
+    use super::{Wire, platform_label};
 
     #[test]
     fn platform_labels_stay_on_todays_names() {
-        assert_eq!(platform_label("openrouter.chat"), "Platform OpenRouter");
-        assert_eq!(platform_label("openai.responses"), "Platform OpenAI");
-        assert_eq!(
-            platform_label("google.vertex.chat"),
-            "Google Agent Platform"
-        );
-        assert_eq!(platform_label("anthropic.messages"), "Platform Claude");
-        assert_eq!(platform_label("tuara.chat"), "Platform Claude");
+        assert_eq!(platform_label(Wire::OpenRouter), "Platform OpenRouter");
+        assert_eq!(platform_label(Wire::OpenAiResponses), "Platform OpenAI");
+        assert_eq!(platform_label(Wire::Vertex), "Google Agent Platform");
+        assert_eq!(platform_label(Wire::Anthropic), "Platform Claude");
+        assert_eq!(platform_label(Wire::Tuara), "Platform Claude");
     }
 }
 
@@ -62,10 +52,11 @@ pub(super) fn platform_connection_id(tenant: &str, org: Uuid, provider: &str) ->
 pub(super) async fn ensure_platform(
     conn: &mut PgConnection,
     tenant: &str,
-    provider: &str,
+    wire: Wire,
     binding: Option<Value>,
     org: Uuid,
 ) -> AppResult<bool> {
+    let provider = wire.as_str();
     let known: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3)",
     )
@@ -84,7 +75,7 @@ pub(super) async fn ensure_platform(
     };
     let id = platform_connection_id(tenant, org, provider);
     let added = sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label,state,provider_binding,is_default) VALUES($1,$2,$3,$4,'platform',$5,'active',$6,true) ON CONFLICT DO NOTHING")
-        .bind(id).bind(org).bind(tenant).bind(provider).bind(if binding["kind"] == "bedrock" { "Amazon Bedrock" } else { platform_label(provider) }).bind(binding)
+        .bind(id).bind(org).bind(tenant).bind(provider).bind(if binding["kind"] == "bedrock" { "Amazon Bedrock" } else { platform_label(wire) }).bind(binding)
         .execute(&mut *conn).await?.rows_affected() == 1;
     if !added {
         // A concurrent first call may have added the same row; that is the normal case.
@@ -154,11 +145,12 @@ pub(super) async fn authorized(
     authz.check_in_tx(conn, actor, org, org, "manage_org").await
 }
 
-pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<()> {
+/// The wire of a valid enrollment; `route` refuses any other provider name.
+pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<Wire> {
     if text(value, "tenant_id", 128)? != tenant {
         return Err(AppError::Forbidden);
     }
-    route(text(value, "provider", 128)?)?;
+    let wire = route(text(value, "provider", 128)?)?;
     if value["provider"] == super::vertex::PROVIDER && value["ownership"] != "platform" {
         return Err(AppError::Forbidden);
     }
@@ -186,7 +178,7 @@ pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<()> 
             return Err(AppError::Forbidden);
         }
     }
-    Ok(())
+    Ok(wire)
 }
 /// Only an independently authenticated broker can attest an enrollment it actually tested.
 pub(super) async fn enroll(
@@ -263,9 +255,9 @@ pub(super) async fn enroll(
         // A new connection is named by a random (version 4) UUID, never a derived one.
         return Err(AppError::Forbidden);
     }
-    validate_enrollment(args, &cfg.tenant)?;
+    let wire = validate_enrollment(args, &cfg.tenant)?;
     if current.is_none() {
-        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(platform_label(provider)).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO model_connections(id,org_id,tenant_id,provider,ownership,label) VALUES($1,$2,$3,$4,'platform',$5)").bind(connection).bind(org).bind(&cfg.tenant).bind(provider).bind(platform_label(wire)).execute(&mut *tx).await?;
     }
     let row=sqlx::query("UPDATE model_connections SET state='active',enrollment_id=$2,google_subject=$3,exchange_verified_at=$4,inference_verified_at=$5,updated_at=now() WHERE id=$1 RETURNING *")
  .bind(connection).bind(text(args,"enrollment_id",128)?).bind(subject).bind(exchange_verified_at).bind(inference_verified_at).fetch_one(&mut *tx).await?;

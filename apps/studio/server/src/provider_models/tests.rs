@@ -6,7 +6,10 @@ use axum::http::StatusCode;
 /// agent's OpenAI chat model at the connection's base URL.
 #[test]
 fn an_openai_compatible_connection_is_a_model_choice() {
-    assert_eq!(compatible("openai-compatible"), Some("openai-compatible"));
+    assert_eq!(
+        compatible("openai-compatible"),
+        Some(ModelProvider::OpenAiCompatible)
+    );
     assert!(selection::model_for_library(
         "openai-compatible",
         "qwen2.5:1.5b"
@@ -21,7 +24,7 @@ fn an_openai_compatible_connection_is_a_model_choice() {
     ));
     assert!(!selection::model_for_library("openai", "qwen2.5:1.5b"));
     let selection = Selection {
-        provider: "openai-compatible".into(),
+        provider: ModelProvider::OpenAiCompatible,
         model_id: "qwen2.5:1.5b".into(),
         base_url: Some("http://host.openshell.internal:11434/v1".into()),
         transport: None,
@@ -42,8 +45,8 @@ fn an_openai_compatible_connection_is_a_model_choice() {
 
 #[test]
 fn wire_provider_names_every_saved_provider() {
-    let selection = |provider: &str, transport: Option<&str>| Selection {
-        provider: provider.into(),
+    let selection = |provider: ModelProvider, transport: Option<&str>| Selection {
+        provider,
         model_id: "m".into(),
         base_url: None,
         transport: transport.map(str::to_owned),
@@ -58,36 +61,39 @@ fn wire_provider_names_every_saved_provider() {
         max_output_tokens: None,
     };
     assert_eq!(
-        selection("openrouter", None).wire_provider(),
+        selection(ModelProvider::OpenRouter, None).wire_provider(),
         "openrouter.chat"
     );
-    assert_eq!(selection("tuara", None).wire_provider(), "tuara.chat");
     assert_eq!(
-        selection("openai", None).wire_provider(),
+        selection(ModelProvider::Tuara, None).wire_provider(),
+        "tuara.chat"
+    );
+    assert_eq!(
+        selection(ModelProvider::OpenAi, None).wire_provider(),
         "openai.responses"
     );
     assert_eq!(
-        selection("anthropic", None).wire_provider(),
+        selection(ModelProvider::Anthropic, None).wire_provider(),
         "anthropic.messages"
     );
     assert_eq!(
-        selection("bedrock", None).wire_provider(),
+        selection(ModelProvider::Bedrock, None).wire_provider(),
         "anthropic.messages"
     );
     assert_eq!(
-        selection("chatgpt", None).wire_provider(),
+        selection(ModelProvider::ChatGpt, None).wire_provider(),
         "codex.responses"
     );
     assert_eq!(
-        selection("openai-compatible", Some("responses")).wire_provider(),
+        selection(ModelProvider::OpenAiCompatible, Some("responses")).wire_provider(),
         "openai.responses"
     );
     assert_eq!(
-        selection("openai-compatible", None).wire_provider(),
+        selection(ModelProvider::OpenAiCompatible, None).wire_provider(),
         "openai.chat"
     );
     assert_eq!(
-        selection("vertex", None).wire_provider(),
+        selection(ModelProvider::Vertex, None).wire_provider(),
         "google.vertex.chat"
     );
 }
