@@ -33,6 +33,7 @@ mod drain;
 mod exec_status_tests;
 mod identity_wait;
 mod ingress;
+mod kept_disks;
 mod model_relay;
 mod placement;
 mod presence;
@@ -44,6 +45,7 @@ mod readiness;
 #[cfg(test)]
 mod recovery_tests;
 mod relay;
+mod replaced_releases;
 mod route;
 mod sandbox_access;
 mod state;
@@ -57,7 +59,7 @@ use anyhow::{Context, Result, bail};
 use config::Config;
 use delivery::{docker_github_providers, thread_authority, thread_providers};
 use placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
-use presence::Presence;
+use presence::{Failure, Presence};
 use serde_json::{Value, json};
 use state::{Record, Store, workspace_key};
 use std::{
@@ -153,6 +155,10 @@ struct Owner {
     provider_refreshes: providers::RefreshPacing,
     /// Provider installation waits must not hold up another project's startup.
     provider_updates: HashMap<String, providers::Pending>,
+    /// Disks of replaced workspaces to tell people about (`kept_disks.rs`).
+    kept_disks: kept_disks::KeptDisks,
+    /// Providers to detach from sandboxes that were replaced (`replaced_releases.rs`).
+    replaced_releases: replaced_releases::ReplacedReleases,
     /// When each environment was first seen not serving once placed on a node
     /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
@@ -165,11 +171,13 @@ struct Owner {
     /// `Owner::lose` applies:
     /// - `Loss::Counted` is evidence this sandbox cannot serve: its agent never answered
     ///   a readiness wait, or stayed unanswered or in a non-serving phase beyond
-    ///   STARTUP_WINDOW, or waited for a node beyond CAPACITY_WINDOW, or the owner's
-    ///   own commands in it kept failing beyond STARTUP_WINDOW (`exec_failed`).
+    ///   STARTUP_WINDOW, or (a thread's sandbox) waited for a node beyond
+    ///   CAPACITY_WINDOW, or the owner's own commands in it kept failing beyond
+    ///   STARTUP_WINDOW (`exec_failed`).
     /// - `Loss::Uncounted` is a loss the owner decides or cures itself: a stale binding
     ///   (its leftover boot is cleared), a generation no boot of this process runs, a
-    ///   changed image or grant, or a sandbox stopped, deleting or gone.
+    ///   changed image or grant, a sandbox stopped, deleting or gone, or a team
+    ///   workspace's sandbox that waits to start.
     /// - A refusal by the gateway or Access itself (`backoff::refused_by_caller`) is no
     ///   loss: it says nothing about the sandbox, so the owner backs off and keeps the
     ///   generation.
@@ -182,9 +190,11 @@ struct Owner {
     /// Moves to Docker the sandbox's own helper refused in a row, per thread
     /// (`Owner::move_refused`). The third replaces the sandbox on Docker.
     move_refusals: HashMap<String, u32>,
-    /// When the provider first refused to start each thread's existing sandbox, and how
+    /// When the provider first refused to start each environment's existing sandbox, and how
     /// often since (`Owner::start_keeps_failing`).
     start_failing: HashMap<String, (Instant, u32)>,
+    /// Team workspaces whose own sandbox waits to start (`workspace/start_wait.rs`).
+    start_waits: workspace::start_wait::StartWaits,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
     /// Booted generations whose agent has not answered yet, by record key. Their
@@ -232,6 +242,7 @@ impl Drop for Owner {
         for pending in self.provider_updates.values() {
             pending.task.abort();
         }
+        self.replaced_releases.abort();
         for pending in self.deletions.values() {
             pending.task.abort();
         }
@@ -532,12 +543,15 @@ impl Owner {
             served: HashMap::new(),
             provider_refreshes: providers::RefreshPacing::default(),
             provider_updates: HashMap::new(),
+            kept_disks: Default::default(),
+            replaced_releases: Default::default(),
             starting_since: HashMap::new(),
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
             exec_failing_since: HashMap::new(),
             move_refusals: HashMap::new(),
             start_failing: HashMap::new(),
+            start_waits: Default::default(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             refused_boots: HashMap::new(),
@@ -640,6 +654,7 @@ impl Owner {
                 next_provider_migration = Instant::now() + Duration::from_secs(60);
             }
             self.settle_boots().await;
+            self.advance_replaced_releases().await;
             // The thread sizes this host may place, which Studio offers in Settings > Delivery.
             let sizes: Vec<&str> = self
                 .config
@@ -701,6 +716,9 @@ impl Owner {
                             self.publish_workspace_start_status(&env).await;
                             self.reconcile_replaced_workspace_compute(&env).await;
                             self.watch_workspace_ready(&workspace_key, &env);
+                            if env["want"] != "run" || env["phase"] == "active" {
+                                self.start_waits.over(&subject);
+                            }
                             // Nobody asks to retry a team workspace: its park lapses.
                             if self.backoff.lapse(
                                 &subject,
@@ -745,6 +763,8 @@ impl Owner {
                                 env["phase"].as_str(),
                                 Some("requested" | "lost" | "suspended")
                             )
+                            // One that waits keeps saying why between its attempts.
+                            && !self.start_waits.shown(&subject, Instant::now())
                         {
                             self.workspace_start_status.insert(
                                 subject.clone(),
@@ -757,6 +777,11 @@ impl Owner {
                             self.publish_workspace_start_status(&env).await;
                         }
                         let result = self.converge(&env).await;
+                        if env["kind"] == "workspace"
+                            && let Err(error) = &result
+                        {
+                            self.start_waits.note(&subject, error, Instant::now());
+                        }
                         if !self.promotions.contains_key(key)
                             && !self.deletions.contains_key(key)
                             && (env["kind"] != "workspace"
@@ -887,6 +912,8 @@ impl Owner {
         let mut permanent = backoff::permanent(&error);
         let retry_delay = if permanent {
             None
+        } else if error.downcast_ref::<backoff::StartWait>().is_some() {
+            Some(backoff::start_again_in(self.start_waits.ended(subject)))
         } else {
             backoff::waiting(&error)
         };
@@ -911,7 +938,7 @@ impl Owner {
             "retryAfterMs": retry.as_millis() as u64,
             "permanent": permanent, "parked": permanent,
             "error": reason.chars().take(300).collect::<String>()}));
-        if backoff::awaiting_capacity(&error) {
+        if backoff::awaiting_capacity(&error) && !self.start_waits.shown(subject, Instant::now()) {
             return None;
         }
         let retry_at = (!permanent).then(|| {
@@ -1179,6 +1206,12 @@ impl Owner {
                     .record(json!({"event":"workspace_ready", "projectId":project,
                     "sandboxName":name, "sandboxId":sandbox, "generation":generation,
                     "bindingId":binding, "seconds":elapsed.as_secs_f64()}));
+                if self.store.get(&key)?.agent_update {
+                    self.store.update(&key, |record| Record {
+                        agent_update: false,
+                        ..record
+                    })?;
+                }
                 self.delete_replaced(&key).await;
             }
         }
@@ -1428,7 +1461,7 @@ impl Owner {
             // room for the first), and a wake lost the files `recover` keeps.
             let launching = match presence {
                 Presence::Starting(_) => Some(false),
-                Presence::Unschedulable => Some(true),
+                Presence::Unschedulable | Presence::DiskLost => Some(true),
                 _ => None,
             }
             .filter(|_| self.losses(thread) == 0);
@@ -1511,7 +1544,10 @@ impl Owner {
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
                 // Stuck in another phase: a provider restart keeps its files; one that
                 // does not come back is deleted (its key is already revoked).
-                Presence::Starting(_) | Presence::Unschedulable | Presence::Failed(_) => {
+                Presence::Starting(_)
+                | Presence::Unschedulable
+                | Presence::DiskLost
+                | Presence::Failed(_) => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
                     let restarted = async {
@@ -1539,6 +1575,7 @@ impl Owner {
                             match self.presence(&prior).await {
                                 Presence::Starting(_)
                                 | Presence::Unschedulable
+                                | Presence::DiskLost
                                 | Presence::Failed(_) => {
                                     // A provider that refuses to delete a stuck sandbox
                                     // (for example a pending driver operation) must not
@@ -1872,6 +1909,11 @@ impl Owner {
                 "sandboxId": id, "generation": binding.generation(), "agentDigest": digest}));
         }
         self.store.update(key, |r| Record {
+            agent_update: r.agent_update
+                || (r.kind.as_deref() == Some("workspace")
+                    && r.agent_digest.is_some()
+                    && delivered.is_some()
+                    && delivered != r.agent_digest),
             agent_digest: delivered,
             agent_behind_since: None,
             ..r
@@ -2096,9 +2138,19 @@ impl Owner {
         ) {
             self.starting_since.remove(key);
         }
-        if !matches!(observed, Presence::Unschedulable | Presence::Unknown(_)) {
+        if !matches!(
+            observed,
+            Presence::Unschedulable | Presence::DiskLost | Presence::Unknown(_)
+        ) {
             self.unschedulable_since.remove(key);
         }
+        // No room and a slow start say nothing about a workspace's sandbox, which waits
+        // for as long as they last (`workspace/start_wait.rs`).
+        let not_started = if key.starts_with("workspace:") {
+            Loss::Uncounted
+        } else {
+            Loss::Counted
+        };
         match observed {
             Presence::Deleting => {
                 let reason = "provider is deleting the sandbox";
@@ -2117,15 +2169,25 @@ impl Owner {
                     "generation": generation, "error": error}));
                 false
             }
-            Presence::Starting(phase) | Presence::Failed(phase) => {
+            Presence::Starting(phase) => {
                 let state = format!("sandbox stayed {phase}");
-                self.not_serving(key, &record, generation, &state, false)
+                self.not_serving(key, &record, generation, &state, false, Loss::Counted)
                     .await;
                 false
             }
-            Presence::Unschedulable => {
+            Presence::Failed(failure) => {
+                let state = format!("sandbox stayed {failure}");
+                let loss = match failure {
+                    Failure::StartTimedOut => not_started,
+                    Failure::Gone | Failure::Other => Loss::Counted,
+                };
+                self.not_serving(key, &record, generation, &state, false, loss)
+                    .await;
+                false
+            }
+            Presence::Unschedulable | Presence::DiskLost => {
                 let state = "sandbox stayed unschedulable";
-                self.not_serving(key, &record, generation, state, true)
+                self.not_serving(key, &record, generation, state, true, not_started)
                     .await;
                 false
             }
@@ -2199,7 +2261,8 @@ impl Owner {
                         .await;
                     return false;
                 }
-                self.not_serving(key, &record, generation, "agent did not answer", false)
+                let state = "agent did not answer";
+                self.not_serving(key, &record, generation, state, false, Loss::Counted)
                     .await;
                 false
             }
@@ -2230,6 +2293,7 @@ impl Owner {
         generation: i64,
         state: &str,
         unschedulable: bool,
+        loss: Loss,
     ) {
         let (opened, expired, name) = self.not_serving_window(key, unschedulable);
         // Journal the window once; rechecks every five seconds add nothing.
@@ -2240,9 +2304,16 @@ impl Owner {
         }
         if expired {
             let reason = format!("{state} beyond the {name} window");
-            self.lose(key, record, generation, &reason, Loss::Counted)
-                .await;
+            self.lose(key, record, generation, &reason, loss).await;
         }
+    }
+
+    /// Counts one more refused start of the environment's existing sandbox; true once the
+    /// refusals span `window` and number at least three.
+    fn start_keeps_failing(&mut self, key: &str, now: Instant, window: Duration) -> bool {
+        let (since, count) = self.start_failing.entry(key.to_owned()).or_insert((now, 0));
+        *count += 1;
+        *count >= 3 && now.duration_since(*since) >= window
     }
 
     /// The not-serving window of `key`'s sandbox, opened now when none is open:

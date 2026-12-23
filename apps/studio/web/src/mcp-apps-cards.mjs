@@ -4,6 +4,7 @@ import { checkGuidance, wording } from "./verdict-intent.mjs";
 import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
+import { shortDate } from "./reader-dates.mjs";
 import { changeLabels } from "./change-labels.mjs";
 import { repositoryLabel } from "./repository-label.mjs";
 import { walkthroughImage } from "./walkthrough-line.mjs";
@@ -223,14 +224,6 @@ export function decisionCard(data) {
     revision: text(source.revision),
     canDecide: source.canDecide === true,
   };
-}
-
-/** "Nov 5" (or "Nov 5, 2025" in another year) in the host's locale; "" for a missing or bad time. */
-export function shortDate(at, locale = undefined, now = new Date()) {
-  const date = new Date(at);
-  if (!at || Number.isNaN(date.getTime())) return "";
-  const year = date.getFullYear() === now.getFullYear() ? undefined : "numeric";
-  return date.toLocaleDateString(locale, { month: "short", day: "numeric", year });
 }
 
 /** The decision card's status and refusal words, in one place, so their wording changes in one edit. Pill words come from Studio

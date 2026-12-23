@@ -9,6 +9,7 @@ import { displayTitle } from './display-title.mjs';
 import { markdownLinkLabels, splitFrontmatter } from './markdown.mjs';
 import { knowledgeKind } from './knowledge-kind.mjs';
 import { memberName } from './member-name.mjs';
+import { shortDate } from './reader-dates.mjs';
 
 const valid = at => typeof at === 'string' && Number.isFinite(Date.parse(at));
 const time = at => Date.parse(at);
@@ -114,17 +115,6 @@ function cleanLine(text, fallback = 'Update') {
   if (!line) return fallback;
   const stripped = line.replace(/^#{1,6}\s+/, '').replace(/^\*{1,2}(.+?)\*{1,2}$/, '$1').trim();
   return stripped.length > 96 ? `${stripped.slice(0, 93).trimEnd()}…` : stripped;
-}
-
-/** Short date label for milestone metadata ("9 Dec"). */
-export function shortDate(at, now = new Date()) {
-  if (!valid(at)) return '';
-  const date = new Date(at);
-  return date.toLocaleDateString('en-GB', {
-    day: 'numeric',
-    month: 'short',
-    ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }),
-  });
 }
 
 function joinMeta(...parts) {

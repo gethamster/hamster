@@ -814,7 +814,7 @@ async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyho
                 tokio::spawn(async move {
                     let mut tx = pool.begin().await?;
                     let added =
-                        connections::ensure_platform(&mut tx, &tenant, PROVIDER, Some(binding?), org)
+                        connections::ensure_platform(&mut tx, &tenant, crate::model_access::Wire::Vertex, Some(binding?), org)
                             .await?;
                     tx.commit().await?;
                     Ok::<bool, AppError>(added)

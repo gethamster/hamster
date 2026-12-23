@@ -120,3 +120,4 @@ pub(crate) mod inference;
 
 mod batch;
 mod callback;
+pub(crate) mod failures;

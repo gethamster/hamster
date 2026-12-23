@@ -211,7 +211,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (provider, name) = personal_openrouter(&pool, registry_tenant, actor).await?;
     let (scoped, context) = crate::intelligence::budgets::scoped(&state, &scope).await?;
     let choice = selected(&scoped, &context).await?.unwrap();
-    assert_eq!(choice.provider, "openrouter");
+    assert_eq!(choice.provider, ModelProvider::OpenRouter);
     assert_eq!(choice.model_id, "particle-ai/particle-1");
     let (shared, shared_context) =
         crate::intelligence::budgets::scoped(&state, &shared_scope).await?;

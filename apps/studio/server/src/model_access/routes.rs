@@ -421,6 +421,7 @@ mod tests {
                 model_id: model_id.into(),
             },
             admission: super::super::smoke::config(),
+            router: region.is_empty(),
         }
     }
     #[test]

@@ -99,25 +99,30 @@ its claim would be refused. No caller does that today: Adam and the agent make o
 session's model calls one after another. Direct-provider calls are admitted against
 the same windows, counted by the same rule.
 
-Each call reserves output bytes for its stream, within what the conversation and
+Each call reserves output bytes for what the model writes, within what the conversation and
 aggregate windows have left. Most calls reserve 16 KiB plus 64 bytes per output token
 (the Vertex rule), where `tokens` is what the call requests, at most
 `max_output_tokens`; a request of 0 tokens gets `max_output_tokens`. A direct call,
 including a direct OpenRouter call, reserves by this rule. A hosted OpenRouter
 call (one that runs through the hosted broker) reserves its framed need, 16 KiB plus
-1,024 bytes per token (an allowance for its per-event reasoning metadata, not a measured
-figure), but at most the larger of a third of the conversation's `max_output_bytes` and
-the Vertex rule. The broker stops a stream that outgrows its reservation.
+1,024 bytes per token (sized for a broker that counted the whole stream with its
+per-event metadata), but at most the larger of a third of the conversation's `max_output_bytes` and
+the Vertex rule. The broker counts the text, reasoning and tool calls against the
+reservation, not the provider's framing around them, and ends a reply that outgrows it
+as a reply at its length limit ([broker contract](model-broker-contract.md)).
 `⌊max_output_bytes / r⌋` calls of reservation `r` fit at once; that is at least three
 when the Vertex rule for the call is at most a third of the window, fewer when the Vertex
 rule is above a third, and one when it reaches the window, as for Vertex itself. Where
-the Vertex rule binds, a hosted OpenRouter call gets exactly the Vertex allowance, which
-can cut a reasoning stream before its answer.
+the Vertex rule binds, a hosted OpenRouter call gets exactly the Vertex allowance. Both
+hold a full reply: a token is a few bytes of text.
 
-A window that allows hosted OpenRouter should hold `max_output_bytes ≥ 3 × (16,384 +
+A model broker from before this counted the whole stream. A reply there took 48 stream
+bytes per token at the median, 99 at the 90th percentile and 121 at most, so a 4,096-token
+reply could need more than the 349,525 bytes a 1 MiB window reserves, and was cut. Beside
+such a broker a window that allows hosted OpenRouter should hold `max_output_bytes ≥ 3 × (16,384 +
 tokens × 1,024)`: then at least three calls fit, each with its full 1,024-byte-per-token
-allowance. Below that, long OpenRouter answers are cut at the call's reservation. A
-2,048-token call needs 6,340,608 bytes, so a 512 KiB window cuts it at 174,762; a
+allowance. A
+2,048-token call then needs 6,340,608 bytes, and a
 4,096-token call needs 12,632,064 bytes. Hosted OpenRouter calls are admitted under
 `STUDIO_VERTEX_POLICY_JSON` when Vertex uses the broker transport, and under
 `STUDIO_MODEL_INTERACTIVE_POLICY_JSON` otherwise. With the example policy in
@@ -152,13 +157,13 @@ effect: the one sent, else the model's own default, else `medium`.
 | --- | --- |
 | `none`, `minimal` | 8,192 |
 | `low` | 12,288 |
-| `medium` | 16,384 |
-| `high` | 32,768 |
-| `xhigh` | 49,152 |
+| `medium` | 24,576 |
+| `high`, `xhigh` | 49,152 |
 | `max` | 64,000 |
 
 Studio grants at most the policy's `max_output_tokens`, so a policy that allows 4,096
-still ends long reasoning early. An agent that receives neither field (an older Studio,
+still ends long reasoning early. A reply that reaches its output limit in its text keeps
+that text, and the agent adds one sentence that says so. An agent that receives neither field (an older Studio,
 or the installation default, which is not a Settings choice) asks for 16,384
 (`DEFAULT_OUTPUT_TOKENS` in `apps/agent/src/model_broker.rs`) and names no level. Three
 16,384-token calls fit at once when `max_output_bytes` is at least 3,194,880
@@ -619,6 +624,9 @@ connection of the pool.
 
 Only the bound broker lease may call `/internal/models/complete`. A completed
 receipt requires both valid provider token counters and a bounded byte count.
+The byte count is what the model wrote (text, reasoning and tool calls), and at least 1
+once the provider sent anything. A broker from before this reports the whole stream's
+bytes, which charges more.
 A completed receipt charges its measured output bytes, and so does a brokered call's
 failed receipt. A brokered call's failed receipt with no output byte counts nothing:
 no call, no input and no output. The broker sends one only when no provider body byte

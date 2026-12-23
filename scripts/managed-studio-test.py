@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Two Studio builds on one Mac share a build cache: the second waits its turn instead of failing."""
+"""Two Studio builds on one Mac share a build cache: the second waits its turn instead of failing.
+The SRE source identity comes from its record, or from its bundle where no record is sent."""
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent
 
@@ -108,6 +111,49 @@ class StudioCacheTurnTests(unittest.TestCase):
         self.assertGreaterEqual(second['start'], first['end'])
         self.assertTrue((self.target / '.studio-producer.lock').is_file())
         self.assertFalse(self.target.stat().st_mode & 0o022)
+
+
+class ControllerSourceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        # A copy of the script beside its own pins, as in a checkout.
+        for name in ('scripts', 'distribution/dependency-preparation', 'inputs', 'sre'):
+            (self.root / name).mkdir(parents=True)
+        self.inputs = self.root / 'inputs'
+        self.git('init', '--quiet')
+        self.git('-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '--quiet', '--allow-empty', '-m', 'one')
+        self.git('bundle', 'create', '--quiet', str(self.inputs / 'sre.bundle'), 'HEAD')
+        self.commit, self.tree = self.git('rev-parse', 'HEAD', 'HEAD^{tree}').split()
+        spec = importlib.util.spec_from_file_location('managed_studio_source', SCRIPTS / 'managed-studio.py')
+        self.studio = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(SCRIPTS))
+        self.addCleanup(sys.path.remove, str(SCRIPTS))
+        spec.loader.exec_module(self.studio)
+
+    def git(self, *arguments):
+        return subprocess.check_output(['git', '-C', str(self.root / 'sre'), *arguments], text=True)
+
+    def source(self, pin):
+        (self.root / 'distribution/dependency-preparation/sources.json').write_text(json.dumps({'sre': {'commit': pin}}))
+        with mock.patch.object(self.studio, '__file__', str(self.root / 'scripts/managed-studio.py')):
+            return self.studio.controller_source(self.inputs)
+
+    def test_a_record_is_used_unchanged(self):
+        record = {'commit_sha': 'a' * 40, 'tree_sha': 'b' * 40, 'tenant_id': 'kept'}
+        (self.inputs / 'sre.json').write_text(json.dumps(record))
+        self.assertEqual(self.source('c' * 40), record)
+
+    def test_without_a_record_the_pinned_bundle_names_it(self):
+        expected = {'commit_sha': self.commit, 'tree_sha': self.tree}
+        self.assertEqual(self.source(self.commit), expected)
+        self.assertEqual(json.loads((self.inputs / 'sre.json').read_text()), expected)
+
+    def test_a_bundle_of_another_commit_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'differs from the installation source manifest'):
+            self.source('c' * 40)
+        self.assertFalse((self.inputs / 'sre.json').exists())
 
 
 if __name__ == '__main__':

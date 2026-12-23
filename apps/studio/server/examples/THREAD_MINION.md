@@ -144,6 +144,25 @@ workspace at a time, each once it has been quiet for five minutes, or after 24 h
 it is never quiet. A workspace recorded with an image digest, or with no revision, is
 taken to be at the installed revision.
 
+No agent or binary update replaces a workspace. An update stops the sandbox and starts
+the same one again, with its disk. When that start finds no room in the cluster, or does
+not finish in the gateway's `image_preparation_timeout_seconds`, the owner keeps the
+sandbox and starts it again: at once when room frees while the start is queued,
+otherwise after 5 seconds, doubling to 5 minutes, for as long as it takes. After 90
+seconds, or at the first start that ended, it reports `workspace_start_status` `failed`
+with `capacity` or `provisioning_timeout` and the next attempt, and Studio tells people
+that Chief's workspace waits to start and why. The owner still creates an empty
+workspace in place of the old one when:
+
+- the cluster no longer has the sandbox;
+- the volume behind its disk no longer exists, for 3 minutes;
+- the sandbox fails to start for another cause for 15 minutes, or has failed after three
+  generations ended with an error, and no agent update is under way that could be that
+  cause.
+
+Each time an empty workspace takes over from one that held files, the owner records it
+and alerts (`workspace_replaced_empty`). The old disk stays.
+
 Then the owner uploads the generation's boot: `binding.json` first, the ready marker
 (the generation) last. The entry consumes a boot once the two agree. A boot already
 in `boot/` when the sandbox starts is an earlier generation's upload that no entry
@@ -181,8 +200,11 @@ by `sandboxes/environments/Dockerfile` and carry no agent (see delivery above). 
 `<ingress>/sandboxes/<name>/`; the ingress forwards only requests carrying a Studio
 assertion valid for the current generation. The owner deletes a replaced workspace
 environment once its successor serves only when the successor holds a verified copy
-of its files; any other replaced workspace keeps its disk, stopped, for 7 days. It
-retires finished threads: completed ones once their previews go
+of its files; any other replaced workspace keeps its disk, stopped. After 7 days the
+owner records that once (`retained_workspace_uncopied_kept`) and alerts
+(`workspace_disk_uncopied`), and still keeps it. A kept sandbox that the cluster no
+longer has is recorded as `retained_workspace_missing`, "sandbox missing, disk not
+checked". It retires finished threads: completed ones once their previews go
 idle, and stopped ones at once, in any phase. Where the tenant's sandbox quota
 bounds thread sandboxes, Studio hands the owner no start beyond that budget
 (`team_work::capacity`): the thread stays queued until a slot frees, and a new one
