@@ -203,7 +203,87 @@ fn reply(host: Option<&Host>, github: bool) -> String {
         ),
         key_link: "https://h.example/#settings/projects/p/telemetry",
         endpoint: "https://h.example/otlp",
+        told: None,
     })
+}
+
+/// Who hears about an incident, after Set it up: people by name only in a direct message.
+#[test]
+fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
+    let said = |environment: &str, direct: bool, names: &[&str], channel: Option<&str>| {
+        told::line(
+            "card-check",
+            environment,
+            direct,
+            Some(&told::Told {
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+                channel: channel.map(str::to_owned),
+            }),
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+        .expect("a line")
+    };
+    let opens = "When errors repeat in *card-check*, I open an incident";
+    let change = "Change this in [Settings → Telemetry](https://h.example/t).";
+    let two = ["Maya Lee", "Sam Ortiz"];
+    for (direct, names, channel, told) in [
+        (true, &two[..], None, "DM Maya Lee and Sam Ortiz"),
+        (
+            true,
+            &two[..],
+            Some("ops"),
+            "DM Maya Lee and Sam Ortiz and post in #ops",
+        ),
+        (true, &two[..1], None, "DM Maya Lee"),
+        (true, &[], Some("ops"), "post in #ops"),
+        (false, &two[..], None, "send a direct message to 2 people"),
+        (
+            false,
+            &two[..1],
+            Some("ops"),
+            "send a direct message to 1 person and post in the project's incident channel",
+        ),
+        (
+            false,
+            &[],
+            Some("ops"),
+            "post in the project's incident channel",
+        ),
+    ] {
+        assert_eq!(
+            said("production", direct, names, channel),
+            format!("{opens} and {told}. {change}")
+        );
+    }
+    for direct in [true, false] {
+        assert_eq!(
+            said("prod", direct, &[], None),
+            format!(
+                "{opens}, but nobody gets a message about it now. Choose who is told in [Settings → Telemetry](https://h.example/t)."
+            )
+        );
+        assert_eq!(
+            said("staging", direct, &two, Some("ops")),
+            "I send messages only about production incidents. Incidents in staging show on [Signals](https://h.example/s)."
+        );
+    }
+    // A name is words, never a link or a mention.
+    let odd = said("production", true, &["<!channel> [x](https://e)"], None);
+    assert!(!odd.contains("<!") && !odd.contains("[x]("), "{odd}");
+    // Not readable: no line, and never "nobody".
+    let unread = |environment| {
+        told::line(
+            "card-check",
+            environment,
+            true,
+            None,
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+    };
+    assert_eq!(unread("production"), None);
+    assert!(unread("staging").is_some());
 }
 
 #[test]
@@ -993,7 +1073,9 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         assert!(shown[0].contains("Setting up noodler (production)..."));
         assert!(shown[1].contains("Set up by <@U1>: noodler (production)."));
         assert!(shown[1].contains("|Settings → Telemetry>"), "{shown:?}");
-        assert!(replies()[0].contains("Two steps left"));
+        let sent = replies();
+        assert!(sent[0].contains("Two steps left"));
+        assert!(sent[0].contains("send a direct message to 1 person. Change this in"), "{sent:?}");
         assert_eq!(added(), 1);
 
         // Not now from a client that still shows the buttons leaves that card, and works on
@@ -1479,6 +1561,48 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
             sent.len() == 1 && sent[0].contains("now analyzes new production incidents"),
             "{sent:?}"
         );
+
+        // The reply says who the alerts reach now. The editor, linked and an adder, is one of them.
+        let people = crate::chat::incident_notice::recipient_names(&pool, owner.org_id, project).await?;
+        assert_eq!(people.len(), 2, "{people:?}");
+        sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C7','secret-ops')")
+            .bind(install).bind(project).execute(&pool).await?;
+        let telemetry_page = format!("/#settings/projects/{project}/telemetry)");
+        let told = async |view: &str, place: &str, environment: &str| -> anyhow::Result<String> {
+            submit(view, None, owner.id).await?;
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(jsonb_set(envelope,'{fields,repository}','\"o/a-library\"'),'{fields,environment}',to_jsonb($2::text)),'{form,request,TelemetrySetUp,source}',$3) WHERE event_id=$1")
+                .bind(format!("view:{view}"))
+                .bind(environment)
+                .bind(json!([place, "1.1"]))
+                .execute(&pool)
+                .await?;
+            run().await?;
+            let sent = replies();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].contains("Two steps left") && sent[0].contains("I'll reply here when"), "{sent:?}");
+            Ok(sent[0].clone())
+        };
+        let direct = told("V40", "D1", "production").await?;
+        assert!(direct.contains(&format!("DM {} and {} and post in #secret-ops. Change this in", people[0], people[1])), "{direct}");
+        assert!(direct.contains(&telemetry_page), "{direct}");
+        let shared = told("V41", "C1", "production").await?;
+        assert!(shared.contains("send a direct message to 2 people and post in the project's incident channel. Change"), "{shared}");
+        assert!(shared.contains(&telemetry_page), "{shared}");
+        assert!(!shared.contains("secret-ops") && people.iter().all(|name| !shared.contains(name.as_str())), "{shared}");
+        let staging = told("V42", "D1", "staging").await?;
+        assert!(staging.contains("Incidents in staging show on [Signals]"), "{staging}");
+        assert!(!staging.contains("When errors repeat"), "{staging}");
+        sqlx::query("DELETE FROM chat_project_channels").execute(&pool).await?;
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,notify_admins,notify_adders) VALUES($1,false,false)")
+            .bind(project).execute(&pool).await?;
+        let nobody = told("V43", "D1", "production").await?;
+        assert!(nobody.contains("but nobody gets a message about it now. Choose who is told in"), "{nobody}");
+        // The list cannot be read: the application is added and its reply goes out without the line.
+        sqlx::query("ALTER TABLE telemetry_incident_destinations RENAME TO unreadable").execute(&pool).await?;
+        added();
+        let unread = told("V44", "D1", "production").await?;
+        assert!(!unread.contains("open an incident") && !unread.contains("nobody"), "{unread}");
+        assert_eq!(added(), 1);
         Ok(())
     })
     .await;
