@@ -462,10 +462,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spans_and_the_version_route_name_the_same_release() {
+    async fn a_span_reaches_studio_with_the_release_the_version_route_names() {
+        use crate::telemetry::batch::tests::{ENV_LOCK, OPS_PATH};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+        let _guard = ENV_LOCK.lock().await;
+        let studio = MockServer::start().await;
+        Mock::given(path(OPS_PATH))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"accepted": true})))
+            .mount(&studio)
+            .await;
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&studio.uri()).await;
+        let started = CallbackProcessor::new().unwrap();
         assert_eq!(
-            CallbackProcessor::new().unwrap().revision,
+            started.revision,
             crate::channels::version::version().source_commit
+        );
+        // A test executable has no release of its own, so name one.
+        let processor = CallbackProcessor {
+            revision: Some("abc123".into()),
+            ..started
+        };
+        let span = action("release", Status::Ok);
+        processor.clients.lock().unwrap().values.insert(
+            span.span_context.trace_id(),
+            StudioClient::for_tests_at(&format!("{}/", studio.uri())),
+        );
+        processor.on_end(span);
+        assert!(processor.batcher.flush_async(Duration::from_secs(5)).await);
+        let requests = studio.received_requests().await.unwrap();
+        let body: Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let sent = body["arguments"].to_string();
+        assert!(
+            sent.contains(r#"{"key":"source.revision","value":{"stringValue":"abc123"}}"#),
+            "{sent}"
         );
     }
 
