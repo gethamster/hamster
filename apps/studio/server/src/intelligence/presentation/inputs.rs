@@ -78,6 +78,9 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
             open|=unanswered;
             continue;
         }
+        // The history also holds what earlier sessions asked. This session never asked it, so it
+        // cannot take its answer, and who was asked can no longer be confirmed from its messages.
+        if questions::asked_by_ended_session(&state.pool,id,&request_id).await? {continue;}
         let event=native_request_event(events,&request_id)?;
         let routed=match crate::intelligence::outreach::respondent_for_request(state,conversation,&request,event).await {
             // A teammate's lapsed private route holds back only its own question, never the asker's conversation.

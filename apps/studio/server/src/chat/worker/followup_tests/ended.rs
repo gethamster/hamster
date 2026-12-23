@@ -123,6 +123,29 @@ impl Asked<'_> {
         )
     }
 
+    /// The event ran on its first try. When it did not, says why: the worker logs the error of
+    /// a try it repeats, and the rows show what that try left behind.
+    async fn done(&self, id: &str) -> anyhow::Result<()> {
+        let event: Value = sqlx::query_scalar("SELECT to_jsonb(e) FROM (SELECT state,failure_code,attempts,next_attempt_at,updated_at FROM chat_events WHERE event_id=$1) e")
+            .bind(id)
+            .fetch_one(self.pool)
+            .await?;
+        if event["state"] == "done" {
+            return Ok(());
+        }
+        let left: Value = sqlx::query_scalar("SELECT jsonb_build_object(
+               'asks',(SELECT jsonb_agg(jsonb_build_object('state',state,'last_event_id',last_event_id)) FROM chat_asks),
+               'sessions',(SELECT jsonb_agg(jsonb_build_object('generation',generation,'state',state,'ended_reason',ended_reason) ORDER BY generation) FROM conversation_sessions WHERE conversation_id=$1),
+               'operations',(SELECT jsonb_agg(jsonb_build_object('action',action,'operation',operation_id,'state',state,'result',result) ORDER BY updated_at) FROM backend_operations WHERE resource_id=$1))")
+            .bind(self.conversation)
+            .fetch_one(self.pool)
+            .await?;
+        anyhow::bail!(
+            "{id} is not done: {event}\nleft: {left}\nsaid: {}",
+            self.said()
+        )
+    }
+
     async fn card(&self) -> anyhow::Result<(String, Option<String>)> {
         Ok(sqlx::query_as("SELECT state,detail->'outcome'->>'note' FROM chat_prompts WHERE target_id=$1 AND request_id='color'")
             .bind(self.conversation)
@@ -172,10 +195,31 @@ impl Asked<'_> {
         Ok(())
     }
 
+    /// Chief's `answer` to the thread's current turn reaches Slack.
+    async fn answered(&self, answer: &str) -> anyhow::Result<()> {
+        let session: String = sqlx::query_scalar("SELECT c.harness_session_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id")
+            .fetch_one(self.pool)
+            .await?;
+        self.harness.emit(
+            &session,
+            json!({"type":"message.completed","data":{"message":answer}}),
+        );
+        self.harness.emit(
+            &session,
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        );
+        sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+            .execute(self.pool)
+            .await?;
+        assert!(next_answer(self.state).await?);
+        assert!(self.said().contains(answer), "{}", self.said());
+        Ok(())
+    }
+
     /// The mention that waited runs on its first try.
     async fn queued_runs(&self) -> anyhow::Result<()> {
         assert!(next_event(self.state).await?);
-        assert_eq!(self.event("queued").await?.0, "done", "{}", self.said());
+        self.done("queued").await?;
         assert_eq!(self.senders("Run a later task").await?, [self.member]);
         assert_eq!(self.taken("Run a later task"), 1);
         assert_eq!(self.marked().await?, None, "it is not an answer");
@@ -186,6 +230,11 @@ impl Asked<'_> {
 }
 
 pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()> {
+    // The worker only logs an error it tries again after.
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter("warn")
+        .with_test_writer()
+        .try_init();
     let end = || {
         crate::integrations::conversations::questions::end(
             asked.pool,
@@ -247,7 +296,7 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             }
             let words = "Check the release notes too";
             asked.mention("words", "U_MEMBER", words).await?;
-            assert_eq!(asked.event("words").await?.0, "done", "{}", asked.said());
+            asked.done("words").await?;
             assert_eq!(asked.senders(words).await?, [asked.member]);
             assert_eq!(asked.taken(words), 1);
             assert!(!next_event(asked.state).await?, "it ran once");
@@ -272,6 +321,7 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
                 assert_eq!(state, "closed");
                 assert!(note.unwrap().contains("can no longer be answered here"));
             }
+            asked.answered("The notes are complete").await?;
         }
         Case::TypedChoice | Case::RefusedTypedChoice | Case::Press => {
             if case == Case::RefusedTypedChoice {
@@ -284,7 +334,7 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             } else {
                 asked.mention("choice", "U_OTHER", "green").await?;
             }
-            assert_eq!(asked.event("choice").await?.0, "done", "{}", asked.said());
+            asked.done("choice").await?;
             let (state, note) = asked.card().await?;
             assert_eq!(state, "closed");
             assert!(note.unwrap().contains("went to the agent as a follow-up"));
@@ -307,7 +357,7 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             assert!(asked.marked().await?.is_some());
             let words = "Check the release notes too";
             asked.mention("words", "U_MEMBER", words).await?;
-            assert_eq!(asked.event("words").await?.0, "done", "{}", asked.said());
+            asked.done("words").await?;
             assert_eq!(asked.senders(words).await?, [asked.member]);
             assert_eq!(asked.taken(words), 1);
         }

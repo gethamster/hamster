@@ -195,6 +195,19 @@ pub(crate) async fn any_ended(
         .await?)
 }
 
+/// Whether a session of the conversation that has since ended asked the question.
+pub(crate) async fn asked_by_ended_session(
+    pool: &PgPool,
+    conversation: Uuid,
+    request: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs i JOIN conversation_sessions s ON s.conversation_id=i.conversation_id AND s.harness_session_id=i.session_id WHERE i.conversation_id=$1 AND i.input_request_id=$2 AND s.state='ended')")
+        .bind(conversation)
+        .bind(request)
+        .fetch_one(pool)
+        .await?)
+}
+
 /// Whether the question can no longer be answered: it ended, or the person dismissed it.
 pub(crate) async fn closed(pool: &PgPool, conversation: Uuid, request: &str) -> AppResult<bool> {
     Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.input_request_id=$2 AND ({ENDED} OR {DISMISSED}))"))
