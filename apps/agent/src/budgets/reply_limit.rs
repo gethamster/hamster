@@ -8,7 +8,7 @@ use futures::{StreamExt, stream};
 
 /// What the person reads under a reply that was cut.
 const CUT_REPLY: &str =
-    "This reply reached its length limit, so ask me to continue if you need the rest.";
+    "This reply reached its length limit. Ask me to continue if you need the rest.";
 /// The model's error for a tool call that was cut before its first argument.
 const CUT_TOOL_CALL: &str = "The reply reached its length limit before this tool call was complete, so the call did not run.";
 const BLOCK: &str = "reply_limit";

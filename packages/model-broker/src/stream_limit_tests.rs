@@ -4,7 +4,7 @@ use super::*;
 use crate::tests::Fixture;
 use serde_json::json;
 
-const OPENROUTER: &str = "openrouter.chat";
+const OPENROUTER: Route = Route::OpenRouter;
 /// What Studio reserves for a hosted conversation call with a 1 MiB window.
 const RESERVED: u64 = 349_525;
 const TOKENS: u64 = 4_096;
@@ -18,11 +18,11 @@ struct Relayed {
 }
 
 /// Relays `stream`, cut into chunks of `size` bytes, as the broker does for a claimed call.
-async fn relayed(provider: &str, limits: (u64, u64), stream: &str, size: usize) -> Relayed {
+async fn relayed(route: Route, limits: (u64, u64), stream: &str, size: usize) -> Relayed {
     let f = Fixture::new().await;
     f.completion().await;
     let mut lease = f.lease();
-    lease["provider"] = json!(provider);
+    lease["provider"] = json!(route.as_str());
     lease["max_output_bytes"] = limits.0.into();
     lease["max_output_tokens"] = limits.1.into();
     let tenant = f.broker.state.read().unwrap().table.tenants[0].clone();
@@ -41,6 +41,7 @@ async fn relayed(provider: &str, limits: (u64, u64), stream: &str, size: usize) 
         response.into(),
         tenant,
         serde_json::from_value(lease).unwrap(),
+        route,
         CancellationToken::new(),
         tokio::spawn(std::future::pending()),
         capacity,
@@ -198,7 +199,7 @@ async fn every_route_ends_at_the_limit_in_its_own_form() {
             .map(|event| format!("data: {event}\n\n"))
             .collect()
     };
-    for (provider, stream, last, cut_call) in [
+    for (route, stream, last, cut_call) in [
         (
             OPENROUTER,
             openrouter(
@@ -209,7 +210,7 @@ async fn every_route_ends_at_the_limit_in_its_own_form() {
             true,
         ),
         (
-            "anthropic.messages",
+            Route::Anthropic,
             sse(&[
                 json!({"type":"content_block_start","index":0,
                     "content_block":{"type":"tool_use","id":"t","name":"write","input":{}}}),
@@ -220,7 +221,7 @@ async fn every_route_ends_at_the_limit_in_its_own_form() {
             true,
         ),
         (
-            "openai.responses",
+            Route::OpenAiResponses,
             sse(&[
                 json!({"type":"response.output_item.added","item":{"id":"fc",
                     "type":"function_call","call_id":"call-1","name":"write","arguments":""}}),
@@ -231,25 +232,21 @@ async fn every_route_ends_at_the_limit_in_its_own_form() {
             true,
         ),
         (
-            crate::google::ROUTE,
+            Route::Google,
             sse(&[json!({"candidates":[{"content":{"role":"model","parts":[{"text":long}]}}]})]),
             json!({"candidates":[{"index":0,"content":{"role":"model","parts":[]},
                 "finishReason":"MAX_TOKENS"}]}),
             false,
         ),
     ] {
-        let relayed = relayed(provider, (100, 64), &stream, 50).await;
+        let relayed = relayed(route, (100, 64), &stream, 50).await;
         let body = relayed
             .body
-            .unwrap_or_else(|error| panic!("{provider}: {error}"));
-        assert!(body.starts_with(&stream), "{provider}");
-        assert_eq!(events(&body).last(), Some(&last), "{provider}");
-        assert_eq!(
-            body.contains("the call did not run"),
-            cut_call,
-            "{provider}"
-        );
-        assert_eq!(relayed.receipt["outcome"], "failed", "{provider}");
+            .unwrap_or_else(|error| panic!("{route:?}: {error}"));
+        assert!(body.starts_with(&stream), "{route:?}");
+        assert_eq!(events(&body).last(), Some(&last), "{route:?}");
+        assert_eq!(body.contains("the call did not run"), cut_call, "{route:?}");
+        assert_eq!(relayed.receipt["outcome"], "failed", "{route:?}");
     }
 }
 
@@ -263,7 +260,7 @@ async fn a_last_event_that_crosses_the_limit_completes_the_reply() {
             "finishReason":"STOP"}],
             "usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":50}})
     );
-    let relayed = relayed(crate::google::ROUTE, (100, 64), &stream, 50).await;
+    let relayed = relayed(Route::Google, (100, 64), &stream, 50).await;
     assert_eq!(relayed.body.as_deref(), Ok(stream.as_str()));
     assert_eq!(relayed.receipt["outcome"], "completed");
     assert_eq!(relayed.receipt["output_bytes"], 100);

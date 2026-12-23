@@ -1,4 +1,5 @@
 use super::*;
+use crate::contract::Route;
 use serde_json::json;
 
 #[test]
@@ -277,7 +278,7 @@ impl Fixture {
                 platform_funded: false,
                 id: connection,
                 revision: 1,
-                route: "openai.responses",
+                route: Route::OpenAiResponses,
                 models: vec!["gpt-test".to_owned()],
                 endpoint: format!("{}/v1/responses", upstream.uri()),
                 source: super::config::SourceBinding::Fixed,
@@ -589,7 +590,7 @@ fn endpoint_configuration_keeps_models_and_credentials_bound_to_the_tenant() {
     );
     let connection = &checked.bindings[0].connections[0];
     assert!(!connection.platform_funded);
-    assert_eq!(connection.route, "openai.chat");
+    assert_eq!(connection.route, Route::OpenAiChat);
     assert_eq!(connection.models, ["gpt-test"]);
     assert_eq!(
         connection.endpoint,
@@ -771,9 +772,9 @@ async fn a_lease_waits_for_its_connection_before_sending_once() {
                 id: connection,
                 revision: 2,
                 route: if case == "wrong_route" {
-                    "anthropic.messages"
+                    Route::Anthropic
                 } else {
-                    "openai.responses"
+                    Route::OpenAiResponses
                 },
                 models: vec![
                     if case == "wrong_model" {
@@ -1491,7 +1492,7 @@ fn a_null_google_error_is_not_a_provider_failure() {
     usage
         .push(
             b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"}]}}],\"error\":null}\n\n",
-            google::ROUTE,
+            Route::Google,
         )
         .unwrap();
     assert!(!usage.failed);
@@ -1499,7 +1500,7 @@ fn a_null_google_error_is_not_a_provider_failure() {
     usage
         .push(
             b"data: {\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\"}}\n\n",
-            google::ROUTE,
+            Route::Google,
         )
         .unwrap();
     assert!(usage.failed);
@@ -1509,14 +1510,18 @@ fn a_null_google_error_is_not_a_provider_failure() {
 fn event_parser_handles_split_receipts_and_anthropic_cached_input() {
     let mut usage = super::stream::Usage::default();
     for byte in TERMINAL.as_bytes() {
-        usage.push(&[*byte], "openai.responses").unwrap();
+        usage.push(&[*byte], Route::OpenAiResponses).unwrap();
     }
     assert_eq!(usage.receipt(), Some((2, 3)));
-    assert!(usage.push(TERMINAL.as_bytes(), "openai.responses").is_err());
+    assert!(
+        usage
+            .push(TERMINAL.as_bytes(), Route::OpenAiResponses)
+            .is_err()
+    );
     let mut usage = super::stream::Usage::default();
-    usage.push(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2,\"cache_read_input_tokens\":4,\"cache_creation_input_tokens\":3}}}\r\n\r\n","anthropic.messages").unwrap();
+    usage.push(b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2,\"cache_read_input_tokens\":4,\"cache_creation_input_tokens\":3}}}\r\n\r\n",Route::Anthropic).unwrap();
     assert_eq!(usage.receipt(), None);
-    usage.push(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\ndata: {\"type\":\"message_stop\"}\n\n","anthropic.messages").unwrap();
+    usage.push(b"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":9}}\n\ndata: {\"type\":\"message_stop\"}\n\n",Route::Anthropic).unwrap();
     assert_eq!(usage.receipt(), Some((9, 9)));
 }
 
@@ -1835,7 +1840,7 @@ async fn google_stream_uses_tenant_permit_and_settles_every_finish_with_its_usag
     ] {
         let mut f = Fixture::new().await;
         let tenant = only_tenant(&mut f.broker);
-        tenant.binding.connections[0].route = "google.vertex.chat";
+        tenant.binding.connections[0].route = Route::Google;
         tenant.binding.connections[0].models = vec![model.into()];
         tenant.binding.connections[0].endpoint = f.upstream.uri();
         let mut lease = f.lease();
@@ -1892,7 +1897,7 @@ fn a_blocked_google_prompt_is_a_terminal_receipt() {
         usage
             .push(
                 format!("data: {{\"promptFeedback\":{{\"blockReason\":\"{reason}\"}},\"usageMetadata\":{{\"promptTokenCount\":13,\"totalTokenCount\":{total}}}}}\n\n").as_bytes(),
-                google::ROUTE,
+                Route::Google,
             )
             .unwrap();
         usage.receipt()
@@ -2056,17 +2061,17 @@ fn chat_requests_are_stateless_capped_and_meter_terminal_usage() {
     usage
         .push(
             b"data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n",
-            "openrouter.chat",
+            Route::OpenRouter,
         )
         .unwrap();
     usage
         .push(
             b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}\n\n",
-            "openrouter.chat",
+            Route::OpenRouter,
         )
         .unwrap();
     assert!(usage.receipt().is_none());
-    usage.push(b"data: [DONE]\n\n", "openrouter.chat").unwrap();
+    usage.push(b"data: [DONE]\n\n", Route::OpenRouter).unwrap();
     assert_eq!(usage.receipt(), Some((4, 2)));
 }
 
@@ -2076,7 +2081,7 @@ async fn openrouter_search_with_an_instance_connection_reaches_the_provider() {
         let mut fixture = Fixture::new().await;
         let tenant = only_tenant(&mut fixture.broker);
         let connection = &mut tenant.binding.connections[0];
-        connection.route = "openrouter.chat";
+        connection.route = Route::OpenRouter;
         connection.models = vec!["particle-ai/particle-1".into()];
         tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
             contract::ProviderCredential("test-provider-token".into()),
@@ -2190,7 +2195,7 @@ async fn chat_route_forwards_the_host_credential_and_settles_usage() {
     let mut fixture = Fixture::new().await;
     let tenant = only_tenant(&mut fixture.broker);
     let connection = &mut tenant.binding.connections[0];
-    connection.route = "openrouter.chat";
+    connection.route = Route::OpenRouter;
     connection.models = vec!["particle-ai/particle-1".into()];
     tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
         contract::ProviderCredential("test-provider-token".into()),
@@ -2238,7 +2243,7 @@ async fn selected_anthropic_key_uses_api_key_header() {
     let mut fixture = Fixture::new().await;
     let tenant = only_tenant(&mut fixture.broker);
     let connection = &mut tenant.binding.connections[0];
-    connection.route = "anthropic.messages";
+    connection.route = Route::Anthropic;
     connection.models = vec!["claude-test".into()];
     tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
         contract::ProviderCredential("selected-key".into()),
@@ -2451,10 +2456,7 @@ fn bedrock_configuration_needs_no_google_identity() {
     let validated = loaded.validate(&authorities, None).unwrap();
     assert!(validated.skipped.is_empty());
     assert!(validated.bindings[0].connections[0].platform_funded);
-    assert_eq!(
-        validated.bindings[0].connections[0].route,
-        "anthropic.messages"
-    );
+    assert_eq!(validated.bindings[0].connections[0].route, Route::Anthropic);
     assert!(matches!(
         validated.bindings[0].connections[0].source,
         config::SourceBinding::Bedrock(_)
@@ -2466,7 +2468,7 @@ async fn bedrock_stream_uses_signed_workload_credentials_and_retains_usage() {
     for outcome in ["completed", "failed", "unknown"] {
         let mut fixture = Fixture::new().await;
         let tenant = only_tenant(&mut fixture.broker);
-        tenant.binding.connections[0].route = "anthropic.messages";
+        tenant.binding.connections[0].route = Route::Anthropic;
         tenant.binding.connections[0].models = vec!["us.anthropic.claude-sonnet-5-5".into()];
         tenant.sources[0] = Arc::new(config::CredentialSource::Bedrock(Arc::new(
             crate::bedrock::Source::fixture(),
@@ -2918,7 +2920,7 @@ async fn openrouter_inline_png_passes_proxy_while_remote_image_url_is_refused() 
     let mut fixture = Fixture::new().await;
     let tenant = only_tenant(&mut fixture.broker);
     let connection = &mut tenant.binding.connections[0];
-    connection.route = "openrouter.chat";
+    connection.route = Route::OpenRouter;
     connection.models = vec!["particle-ai/particle-1".into()];
     tenant.sources[0] = Arc::new(config::CredentialSource::Selected(
         contract::ProviderCredential("test-provider-token".into()),
@@ -3020,7 +3022,7 @@ fn platform_openrouter_requires_exact_model_one_source_and_billing_outbox() {
     let binding = &loaded.bindings[0];
     let source = &binding.connections[0];
     assert!(source.platform_funded);
-    assert_eq!(source.route, "openrouter.chat");
+    assert_eq!(source.route, Route::OpenRouter);
     assert_eq!(
         source.endpoint,
         "https://openrouter.ai/api/v1/chat/completions"
@@ -3050,14 +3052,14 @@ async fn platform_openrouter_reserves_and_settles_the_tenants_actual_tokens() {
     let tenant = only_tenant(&mut f.broker);
     let binding = &mut tenant.binding.connections[0];
     binding.platform_funded = true;
-    binding.route = "openrouter.chat";
+    binding.route = Route::OpenRouter;
     binding.models = vec!["particle-ai/particle-1".into()];
     binding.endpoint = format!("{}/api/v1/chat/completions", f.upstream.uri());
     tenant.sources[0] = Arc::new(config::CredentialSource::OpenRouter(
         crate::contract::ProviderCredential("fixture-only".into()),
     ));
     tenant.binding.shared_billing_dir = Some(outbox.path().to_path_buf());
-    assert!(!tenant.billing_enabled("anthropic.messages"));
+    assert!(!tenant.billing_enabled(Route::Anthropic));
     tenant.billing = Some(Arc::new(super::billing::Billing {
         authority: super::authority::Authority {
             client: reqwest::Client::new(),
@@ -3144,5 +3146,78 @@ async fn only_a_refused_entered_key_is_class_key() {
             serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
         assert_eq!(body["error"]["class"], class);
         assert_eq!(f.receipt().await["outcome"], "failed");
+    }
+}
+
+/// Today's token charges: each hosted wire's terminal stream yields the same receipt.
+#[test]
+fn todays_broker_usage_charges_stay_on_their_provider() {
+    let cases: &[(Route, &str, (u64, u64))] = &[
+        (Route::OpenAiResponses, TERMINAL, (2, 3)),
+        (
+            Route::OpenAiChat,
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            (2, 3),
+        ),
+        (
+            Route::OpenRouter,
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            (2, 3),
+        ),
+        (
+            Route::Tuara,
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            (2, 3),
+        ),
+        (
+            Route::Anthropic,
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2}}}\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+            (2, 3),
+        ),
+        (
+            Route::Google,
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":3}}\n\n",
+            (2, 3),
+        ),
+        // Google counts the prompt tokens of its own tool use apart; they are charged input.
+        (
+            Route::Google,
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"toolUsePromptTokenCount\":4,\"candidatesTokenCount\":3}}\n\n",
+            (6, 3),
+        ),
+    ];
+    for (route, stream, receipt) in cases {
+        let mut usage = super::stream::Usage::default();
+        usage.push(stream.as_bytes(), *route).unwrap();
+        assert_eq!(usage.receipt(), Some(*receipt), "{route:?}");
+    }
+}
+
+/// Shared billing still charges only OpenRouter; every other route stays on the tenant bill
+/// only when the tenant has no shared directory.
+#[test]
+fn todays_billing_enabled_charges_stay_on_their_route() {
+    let mut tenant = config::Tenant::fixture("one", "http://studio".into());
+    let routes = [
+        Route::OpenRouter,
+        Route::Tuara,
+        Route::OpenAiChat,
+        Route::OpenAiResponses,
+        Route::Anthropic,
+        Route::Google,
+    ];
+    for route in routes {
+        assert!(tenant.billing_enabled(route), "{route:?}");
+    }
+    tenant.binding.shared_billing_dir = Some("/tmp/shared-billing".into());
+    assert!(tenant.billing_enabled(Route::OpenRouter));
+    for route in [
+        Route::Tuara,
+        Route::OpenAiChat,
+        Route::OpenAiResponses,
+        Route::Anthropic,
+        Route::Google,
+    ] {
+        assert!(!tenant.billing_enabled(route), "{route:?}");
     }
 }

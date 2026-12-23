@@ -143,7 +143,7 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
         // which this process does not have (that would answer 503, not 403).
         let selection = crate::provider_models::Selection {
             transport: None,
-            provider: "openrouter".into(),
+            provider: crate::provider_models::ModelProvider::OpenRouter,
             model_id: "fixture/model".into(),
             base_url: None,
             context_window_tokens: None,

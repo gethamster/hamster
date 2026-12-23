@@ -6,6 +6,7 @@
 //! on the text, reasoning and tool arguments, so only these count against it. The raw
 //! stream has its own, much wider ceiling ([`stream_ceiling`]), which stops a provider that
 //! sends events without content.
+use crate::contract::Route;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,9 +29,12 @@ pub(crate) fn stream_ceiling(max_output_tokens: u64) -> u64 {
     STREAM_BASE.saturating_add(max_output_tokens.saturating_mul(STREAM_PER_TOKEN))
 }
 
-/// Whether the provider's stream has the Chat Completions form.
-pub(crate) fn is_chat(provider: &str) -> bool {
-    matches!(provider, "openrouter.chat" | "tuara.chat" | "openai.chat")
+/// Whether the route's stream has the Chat Completions form.
+pub(crate) fn is_chat(route: Route) -> bool {
+    match route {
+        Route::OpenRouter | Route::Tuara | Route::OpenAiChat => true,
+        Route::OpenAiResponses | Route::Anthropic | Route::Google => false,
+    }
 }
 
 /// A tool call the stream has started.
@@ -61,15 +65,12 @@ impl Written {
     }
 
     /// Counts one provider event.
-    pub fn read(&mut self, event: &Value, provider: &str) {
-        if is_chat(provider) {
-            self.read_chat(event);
-        } else if provider == crate::google::ROUTE {
-            self.read_google(event);
-        } else if provider == "anthropic.messages" {
-            self.read_messages(event);
-        } else {
-            self.read_responses(event);
+    pub fn read(&mut self, event: &Value, route: Route) {
+        match route {
+            Route::OpenRouter | Route::Tuara | Route::OpenAiChat => self.read_chat(event),
+            Route::Google => self.read_google(event),
+            Route::Anthropic => self.read_messages(event),
+            Route::OpenAiResponses => self.read_responses(event),
         }
     }
 
@@ -171,19 +172,16 @@ impl Written {
     /// The events that end this stream as the provider ends one that reached its output
     /// limit, so any client keeps the text it has and reads a length finish. A tool call
     /// that may be incomplete is closed with arguments that are not JSON, so it never runs.
-    pub fn ending(&self, provider: &str) -> String {
-        if is_chat(provider) {
-            self.end_chat()
-        } else if provider == crate::google::ROUTE {
+    pub fn ending(&self, route: Route) -> String {
+        match route {
+            Route::OpenRouter | Route::Tuara | Route::OpenAiChat => self.end_chat(),
             // Google sends a function call whole, so none is open.
-            event(
+            Route::Google => event(
                 &json!({"candidates":[{"index":0,"content":{"role":"model","parts":[]},
                 "finishReason":"MAX_TOKENS"}]}),
-            )
-        } else if provider == "anthropic.messages" {
-            self.end_messages()
-        } else {
-            self.end_responses()
+            ),
+            Route::Anthropic => self.end_messages(),
+            Route::OpenAiResponses => self.end_responses(),
         }
     }
 

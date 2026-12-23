@@ -195,7 +195,7 @@ fn discovery_model(
             .iter()
             .find(|item| item.get::<Uuid, _>("id") == row.get::<Uuid, _>("connection_id"))?;
         Some((
-            compatible(&connection.get::<String, _>("library_id"))?,
+            compatible(&connection.get::<String, _>("library_id"))?.as_str(),
             row.get("model_id"),
         ))
     })

@@ -73,7 +73,7 @@ async fn selected(
     connections::ensure_platform(
         conn,
         &cfg.admission.tenant,
-        PROVIDER,
+        super::Wire::Vertex,
         Some(cfg.binding.value()?),
         org,
     )

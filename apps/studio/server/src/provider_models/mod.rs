@@ -19,8 +19,8 @@ use crate::{
     intelligence::ExecutionContext,
 };
 pub(crate) use selection::{
-    Selection, authorize_call, authorize_selected, hosted_coding, hosted_transport, native,
-    selected,
+    ModelProvider, Selection, authorize_call, authorize_selected, hosted_coding, hosted_transport,
+    native, selected,
 };
 use serde_json::{Value, json};
 pub use settings::router;
@@ -38,15 +38,15 @@ fn tenant() -> AppResult<String> {
 fn invalid(message: &str) -> AppError {
     AppError::Invalid(message.into())
 }
-fn compatible(library: &str) -> Option<&'static str> {
+fn compatible(library: &str) -> Option<ModelProvider> {
     match library {
-        "openrouter" => Some("openrouter"),
-        "tuara" => Some("tuara"),
-        "openai" => Some("openai"),
-        "anthropic" => Some("anthropic"),
-        "codex" => Some("chatgpt"),
-        "gcp" => Some("vertex"),
-        "openai-compatible" => Some("openai-compatible"),
+        "openrouter" => Some(ModelProvider::OpenRouter),
+        "tuara" => Some(ModelProvider::Tuara),
+        "openai" => Some(ModelProvider::OpenAi),
+        "anthropic" => Some(ModelProvider::Anthropic),
+        "codex" => Some(ModelProvider::ChatGpt),
+        "gcp" => Some(ModelProvider::Vertex),
+        "openai-compatible" => Some(ModelProvider::OpenAiCompatible),
         _ => None,
     }
 }

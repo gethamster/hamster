@@ -1,9 +1,40 @@
 use super::*;
+use crate::model_access::Wire;
 use serde::Serialize;
+/// The agent's name for a selected model's provider. `compatible` reads it from a saved
+/// library and refuses any other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ModelProvider {
+    OpenRouter,
+    Tuara,
+    OpenAi,
+    Anthropic,
+    ChatGpt,
+    Vertex,
+    OpenAiCompatible,
+}
+impl ModelProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter",
+            Self::Tuara => "tuara",
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+            Self::ChatGpt => "chatgpt",
+            Self::Vertex => "vertex",
+            Self::OpenAiCompatible => "openai-compatible",
+        }
+    }
+}
+impl Serialize for ModelProvider {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Selection {
-    pub provider: String,
+    pub provider: ModelProvider,
     pub model_id: String,
     /// The base URL a sandboxed agent calls, for a provider whose endpoint comes from its
     /// connection (`openai-compatible`). Absent for every fixed-host provider.
@@ -37,20 +68,24 @@ pub(crate) struct Selection {
     pub max_output_tokens: Option<u64>,
 }
 impl Selection {
-    pub fn wire_provider(&self) -> &str {
-        match self.provider.as_str() {
-            "openrouter" => "openrouter.chat",
-            "tuara" => "tuara.chat",
-            "openai" => "openai.responses",
-            "anthropic" | "bedrock" => "anthropic.messages",
-            "chatgpt" => "codex.responses",
+    /// The wire this model's calls use.
+    pub fn wire(&self) -> Wire {
+        match self.provider {
+            ModelProvider::OpenRouter => Wire::OpenRouter,
+            ModelProvider::Tuara => Wire::Tuara,
+            ModelProvider::OpenAi => Wire::OpenAiResponses,
+            ModelProvider::Anthropic => Wire::Anthropic,
+            ModelProvider::ChatGpt => Wire::Codex,
             // The connection names its wire API; older connections default to Chat Completions.
-            "openai-compatible" if self.transport.as_deref() == Some("responses") => {
-                "openai.responses"
-            }
-            "openai-compatible" => "openai.chat",
-            _ => "google.vertex.chat",
+            ModelProvider::OpenAiCompatible => match self.transport.as_deref() {
+                Some("responses") => Wire::OpenAiResponses,
+                _ => Wire::OpenAiChat,
+            },
+            ModelProvider::Vertex => Wire::Vertex,
         }
+    }
+    pub fn wire_provider(&self) -> &'static str {
+        self.wire().as_str()
     }
 }
 /// Chief starts a delivery under the requesting member's grant. The model belongs to
@@ -345,7 +380,9 @@ pub(super) async fn for_scope(
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
         return Err(reason.error());
     }
-    let provider = compatible(&library).ok_or(AppError::Forbidden)?;
+    let provider = compatible(&library).ok_or_else(|| {
+        invalid("This saved model provider is not supported. Choose a connected model provider.")
+    })?;
     let config: Value = row.get("public_config");
     let transport = if library == "openai-compatible" {
         let models = endpoints::configured_models(&config)?;
@@ -371,7 +408,7 @@ pub(super) async fn for_scope(
         None
     };
     Ok(Some(Selection {
-        provider: provider.into(),
+        provider,
         base_url,
         transport,
         context_window_tokens: None,
@@ -442,7 +479,7 @@ pub(crate) async fn native(
     }
     let (mut selection, work, personal) = selected_with_scope(state, context).await?;
     if let Some(selected) = &mut selection {
-        if selected.provider == "openai-compatible"
+        if selected.provider == ModelProvider::OpenAiCompatible
             && (hosted_transport()? || selected.transport.as_deref() == Some("responses"))
         {
             if args["endpointCapable"] != true {
@@ -453,13 +490,13 @@ pub(crate) async fn native(
             endpoints::require().await?;
         }
         selected.context_window_tokens =
-            super::catalog::advertised_window(&selected.provider, &selected.model_id).await;
+            super::catalog::advertised_window(selected.provider.as_str(), &selected.model_id).await;
         let applied = resolve_reasoning(
             state,
             context,
             selected.work,
             selected.personal,
-            &selected.provider,
+            selected.provider.as_str(),
             &selected.model_id,
         )
         .await?;
