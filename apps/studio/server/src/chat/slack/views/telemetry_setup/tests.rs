@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::incident_notice::{Told, routes::Reached};
 
 const KEY: &str = "Zm9vYmFyLXNlY3JldC1rZXktdGhhdC1tdXN0LW5vdC1sZWFr";
 
@@ -218,10 +219,10 @@ fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
             "card-check",
             environment,
             direct,
-            Some(&told::Told {
+            Some(&Told {
                 names: names.iter().map(|name| (*name).to_owned()).collect(),
                 channel: channel.map(str::to_owned),
-                routed: false,
+                routes: vec![],
             }),
             "https://h.example/t",
             "https://h.example/s",
@@ -283,10 +284,14 @@ fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
             "When errors repeat in *card-check*, I open an incident, but nobody gets a message",
         ),
     ] {
-        let told = told::Told {
+        let told = Told {
             names: names.iter().map(|name| (*name).to_owned()).collect(),
             channel: None,
-            routed: true,
+            routes: vec![Reached {
+                service: "billing".into(),
+                people: vec!["Zoe Park".into()],
+                channel: true,
+            }],
         };
         let line = told::line(
             "card-check",

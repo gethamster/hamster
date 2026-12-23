@@ -14,6 +14,7 @@
 
 use crate::{
     AppState,
+    chat::media::escape,
     error::AppResult,
     platform_telemetry::sanitize_error,
     system_mcp::links::{self, ProjectSettingsPage},
@@ -398,6 +399,58 @@ pub(crate) async fn recipient_names(
     .await?)
 }
 
+/// Who hears about a production incident now: the people a DM reaches, the incident channel that
+/// gets posts, and whom the services with their own alerts tell instead.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Told {
+    pub names: Vec<String>,
+    pub channel: Option<String>,
+    pub routes: Vec<routes::Reached>,
+}
+
+pub(crate) async fn told(pool: &PgPool, org: Uuid, project: Uuid) -> AppResult<Told> {
+    Ok(Told {
+        names: recipient_names(pool, org, project).await?,
+        channel: channel(pool, project)
+            .await?
+            .live()
+            .map(|(_, c)| c.name.unwrap_or(c.id)),
+        routes: routes::reached(pool, org, project).await?,
+    })
+}
+
+impl Told {
+    /// What Hamster does when an incident opens, for every text that says it. `named` is only for
+    /// a text the asker alone reads: any other gives no person's name and no private channel's
+    /// name. `None` when nobody is told.
+    pub(crate) fn phrase(&self, named: bool) -> Option<String> {
+        let names: Vec<String> = self.names.iter().map(|name| escape(name)).collect();
+        let people = match (names.as_slice(), named) {
+            ([], _) => None,
+            ([one], true) => Some(format!("DM {one}")),
+            ([rest @ .., last], true) => Some(format!("DM {} and {last}", rest.join(", "))),
+            ([_], false) => Some("send a direct message to 1 person".into()),
+            (all, false) => Some(format!("send a direct message to {} people", all.len())),
+        };
+        let post = self.channel.as_ref().map(|channel| match named {
+            true => format!("post in #{}", escape(channel)),
+            false => "post in the project's incident channel".into(),
+        });
+        let does: Vec<String> = people.into_iter().chain(post).collect();
+        (!does.is_empty()).then(|| does.join(" and "))
+    }
+
+    /// Whom one service's own alerts tell, so its words follow the same rule as the usual ones.
+    fn of(&self, route: &routes::Reached) -> Told {
+        Told {
+            names: route.people.clone(),
+            // A post needs the channel, so `channel` holds its name whenever a route posts.
+            channel: self.channel.clone().filter(|_| route.channel),
+            routes: vec![],
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Facts {
     incident: Uuid,
@@ -682,35 +735,13 @@ async fn dm(
     Ok(true)
 }
 
-/// `Ana`, `Ana and Ben` or `Ana, Ben and Cy`; `None` for an empty list.
-fn joined(names: &[String], word: &str) -> Option<String> {
-    match names {
-        [] => None,
-        [one] => Some(one.clone()),
-        [rest @ .., last] => Some(format!("{} {word} {last}", rest.join(", "))),
-    }
-}
-
-/// `DM Ana and post in #ops`; `None` when that reaches nobody.
-fn told(names: &[String], channel: Option<&str>) -> Option<String> {
-    let dm = joined(names, "and").map(|names| format!("DM {names}"));
-    let post = channel.map(|channel| format!("post in #{channel}"));
-    let ways: Vec<String> = dm.into_iter().chain(post).collect();
-    joined(&ways, "and")
-}
-
-/// One line for the setup guide naming exactly who is told: the project's usual destinations, and
-/// those of each service with its own route. `settings` is a Markdown link.
-pub(crate) fn guide_line(
-    names: &[String],
-    channel: Option<&str>,
-    routes: &[routes::Reached],
-    settings: &str,
-    signals: &str,
-) -> String {
+/// One line for the setup guide saying who is told, by name when `named` ([`Told::phrase`]): the
+/// project's usual destinations, and those of each service with its own route. `settings` is a
+/// Markdown link.
+pub(crate) fn guide_line(told: &Told, named: bool, settings: &str, signals: &str) -> String {
     let opens = "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts";
-    let usual = told(names, channel);
-    if routes.is_empty() {
+    let usual = told.phrase(named);
+    if told.routes.is_empty() {
         return match usual {
             Some(told) => {
                 format!("{opens}. When one opens, I will {told}. Change this in {settings}.")
@@ -724,19 +755,19 @@ pub(crate) fn guide_line(
         || format!("nobody gets an alert, and you see it on {signals}"),
         |told| format!("I will {told}"),
     );
-    let own: Vec<String> = routes
+    let own: Vec<String> = told
+        .routes
         .iter()
         .take(ROUTES_NAMED)
         .map(|route| {
             let service = cleaned(Some(&route.service)).unwrap_or_else(|| "a service".into());
-            // A post needs the channel, so `channel` holds its name whenever a route posts.
-            match told(&route.people, channel.filter(|_| route.channel)) {
+            match told.of(route).phrase(named) {
                 Some(told) => format!("for {service} I will {told}"),
                 None => format!("for {service} nobody gets an alert now"),
             }
         })
         .collect();
-    let more = match routes.len().saturating_sub(ROUTES_NAMED) {
+    let more = match told.routes.len().saturating_sub(ROUTES_NAMED) {
         0 => String::new(),
         1 => ", and 1 more service has its own".into(),
         more => format!(", and {more} more services have their own"),

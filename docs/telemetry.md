@@ -48,6 +48,7 @@ requested project's own reader.
 In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Configure a standard OpenTelemetry exporter with the `OTEL_EXPORTER_OTLP_*` variables. No Hamster library is needed.
+On a serverless host such as Vercel, flush both traces and logs at the end of each request, because the host can pause the app before they are sent.
 
 After deploying, make one request, wait a minute, reload Telemetry for Last received, then find the service or trace ID in Traces.
 If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.

@@ -64,26 +64,40 @@ fn the_card_names_what_failed_without_messages_or_traces() {
 fn the_guide_names_exactly_the_enabled_destinations() {
     let settings = "[Settings → Telemetry](https://h/#settings/projects/p/telemetry)";
     let signals = "[Signals](https://h/#signals)";
-    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let both = guide_line(&names(&["Ana", "Ben"]), Some("ops"), &[], settings, signals);
+    let guide = |names: &[&str], channel: Option<&str>, named: bool| {
+        let told = Told {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            channel: channel.map(str::to_owned),
+            routes: vec![],
+        };
+        guide_line(&told, named, settings, signals)
+    };
+    let both = guide(&["Ana", "Ben"], Some("ops"), true);
     assert!(
         both.contains("I will DM Ana and Ben and post in #ops."),
         "{both}"
     );
-    let dm = guide_line(&names(&["Ana", "Ben", "Cy"]), None, &[], settings, signals);
+    let dm = guide(&["Ana", "Ben", "Cy"], None, true);
     assert!(dm.contains("I will DM Ana, Ben and Cy."), "{dm}");
     assert!(!dm.contains("post in"), "{dm}");
-    let channel = guide_line(&[], Some("ops"), &[], settings, signals);
+    let channel = guide(&[], Some("ops"), true);
     assert!(
         channel.contains("I will post in #ops.") && !channel.contains("DM"),
         "{channel}"
     );
-    let nobody = guide_line(&[], None, &[], settings, signals);
+    let nobody = guide(&[], None, true);
     assert!(
         nobody.contains("nobody gets them now") && nobody.contains(signals),
         "{nobody}"
     );
-    for line in [both, dm, channel, nobody] {
+    // Where others read it: how many, and no name.
+    let shared = guide(&["Ana", "Ben"], Some("ops"), false);
+    assert!(
+        shared.contains("I will send a direct message to 2 people and post in the project's incident channel. Change"),
+        "{shared}"
+    );
+    assert_eq!(guide(&[], None, false), nobody);
+    for line in [both, dm, channel, nobody, shared] {
         assert!(line.contains(settings), "{line}");
         assert!(!line.contains("Today nobody is messaged"));
         assert!(!line.contains("Chief"));
@@ -105,7 +119,13 @@ fn the_guide_names_whom_each_service_with_its_own_alerts_tells() {
         own("billing", &["Bo", "Cy"], false),
         own("setup`s", &[], false),
     ];
-    let line = guide_line(&names(&["Ana"]), Some("ops"), &routes, settings, signals);
+    let told = |people: &[&str], channel: Option<&str>, routes: &[routes::Reached]| Told {
+        names: names(people),
+        channel: channel.map(str::to_owned),
+        routes: routes.to_vec(),
+    };
+    let all = told(&["Ana"], Some("ops"), &routes);
+    let line = guide_line(&all, true, settings, signals);
     for part in [
         "When one opens, I will DM Ana and post in #ops. Some services have their own alerts instead: ",
         "for `jobs` I will DM Bo and post in #ops; for `billing` I will DM Bo and Cy; for `setupˋs` nobody gets an alert now.",
@@ -113,8 +133,20 @@ fn the_guide_names_whom_each_service_with_its_own_alerts_tells() {
     ] {
         assert!(line.contains(part), "{line}");
     }
+    // Where others read it: how many for each service too, and no name of a person or channel.
+    let shared = guide_line(&all, false, settings, signals);
+    for part in [
+        "When one opens, I will send a direct message to 1 person and post in the project's incident channel. Some services have their own alerts instead: ",
+        "for `jobs` I will send a direct message to 1 person and post in the project's incident channel; for `billing` I will send a direct message to 2 people; for `setupˋs` nobody gets an alert now.",
+        settings,
+    ] {
+        assert!(shared.contains(part), "{shared}");
+    }
+    for name in ["Ana", "Bo", "Cy", "ops"] {
+        assert!(!shared.contains(name), "{name}: {shared}");
+    }
     // Only the services with their own alerts tell someone.
-    let only = guide_line(&[], None, &routes[1..2], settings, signals);
+    let only = guide_line(&told(&[], None, &routes[1..2]), true, settings, signals);
     assert!(
         only.contains("When one opens, nobody gets an alert, and you see it on [Signals]"),
         "{only}"
@@ -126,7 +158,7 @@ fn the_guide_names_whom_each_service_with_its_own_alerts_tells() {
     let many: Vec<_> = (0..7)
         .map(|n| own(&format!("s{n}"), &["Bo"], false))
         .collect();
-    let line = guide_line(&[], None, &many, settings, signals);
+    let line = guide_line(&told(&[], None, &many), true, settings, signals);
     assert!(
         line.contains("for `s4` I will DM Bo, and 2 more services have their own."),
         "{line}"

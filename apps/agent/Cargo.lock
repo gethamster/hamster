@@ -819,6 +819,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "adam-test-runtime"
+version = "0.1.30"
+source = "git+https://github.com/gethamster/adam.git?rev=6d4fe0a82a1dc4f63cabe0de74ece918b3c09233#6d4fe0a82a1dc4f63cabe0de74ece918b3c09233"
+dependencies = [
+ "adam-channel",
+ "adam-compiler",
+ "adam-connections",
+ "adam-context",
+ "adam-definitions",
+ "adam-discover",
+ "adam-model",
+ "adam-protocol",
+ "adam-runtime",
+ "adam-sandbox",
+ "adam-session",
+ "adam-subagents",
+ "adam-tools",
+ "adam-workflow",
+ "bytes",
+ "chrono",
+ "futures",
+ "http",
+ "parking_lot",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "adam-tools"
 version = "0.1.30"
 source = "git+https://github.com/gethamster/adam.git?rev=6d4fe0a82a1dc4f63cabe0de74ece918b3c09233#6d4fe0a82a1dc4f63cabe0de74ece918b3c09233"
@@ -5675,12 +5704,16 @@ version = "0.1.0"
 dependencies = [
  "adam",
  "adam-build",
+ "adam-channel",
+ "adam-compiler",
  "adam-connections",
  "adam-harness",
+ "adam-model",
  "adam-oauth",
  "adam-protocol",
  "adam-sandbox",
  "adam-tasks",
+ "adam-test-runtime",
  "adam-tracing",
  "anyhow",
  "async-trait",

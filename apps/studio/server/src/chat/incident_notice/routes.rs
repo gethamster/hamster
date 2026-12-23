@@ -135,7 +135,7 @@ fn silenced(routes: &[Route], channel: bool, told: &HashSet<Uuid>) -> Option<Str
         .partition(|route| route.channel);
     let services = |routes: &[&Route]| {
         let names: Vec<String> = routes.iter().map(|r| r.service.clone()).collect();
-        super::joined(&names, "or")
+        joined(&names)
     };
     let post = services(&post).map(|names| {
         format!("Nobody would hear when {names} fails. Choose an incident channel, because its alerts go there.")
@@ -145,6 +145,15 @@ fn silenced(routes: &[Route], channel: bool, told: &HashSet<Uuid>) -> Option<Str
     });
     let reasons: Vec<String> = post.into_iter().chain(message).collect();
     (!reasons.is_empty()).then(|| reasons.join(" "))
+}
+
+/// `a`, `a or b` or `a, b or c`; `None` for an empty list.
+fn joined(names: &[String]) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(one.clone()),
+        [rest @ .., last] => Some(format!("{} or {last}", rest.join(", "))),
+    }
 }
 
 /// Whom one service's incidents reach now, for the setup guide.

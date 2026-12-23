@@ -230,6 +230,12 @@ fn refusal(data: &Value) -> Option<TurnFailure> {
         let (reason, next) = TurnFailure::known(code)?;
         return Some(failure(code, reason, next, true));
     }
+    if let Some(refused) = data["message"]
+        .as_str()
+        .and_then(ModelRefusal::from_sentence)
+    {
+        return Some(failure(refused.code(), sentence, "", refused.retryable()));
+    }
     Some(failure("model_access_refused", sentence, "", false))
 }
 
@@ -652,6 +658,31 @@ mod tests {
                     assert!(part.split_whitespace().count() <= 20, "{code}: {part}");
                 }
             }
+        }
+    }
+
+    /// An outside agent's message that Studio did not admit fails with its sentence as the
+    /// `message`. A refusal is final; a check that got no answer can be tried again.
+    #[test]
+    fn an_outside_agent_that_was_not_admitted_reads_why_and_whether_to_try_again() {
+        for refused in [
+            ModelRefusal::OutsideAgentNotAllowed,
+            ModelRefusal::OutsideAgentCheckFailed,
+        ] {
+            let failure = TurnFailure::from_event(&turn_failed(json!({
+                "code": "MODEL_SELECTION_FAILED",
+                "message": refused.sentence(),
+                "failure": {"success": false, "code": "model_choice_failed",
+                    "reason": "The model for this conversation could not be chosen.",
+                    "effect": "none", "retryable": true, "next": "Send a message to continue."}
+            })))
+            .unwrap();
+            assert_eq!(failure.code, refused.code());
+            assert_eq!(failure.sentence(), refused.sentence());
+            assert_eq!(
+                failure.retryable,
+                refused == ModelRefusal::OutsideAgentCheckFailed
+            );
         }
     }
 
