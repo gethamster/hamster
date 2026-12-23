@@ -193,7 +193,7 @@ pub(in crate::intelligence) async fn valid(
     let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
         return Ok(false);
     };
-    let mut scope = snapshots::SourceScope::new();
+    let mut ids = Vec::with_capacity(entries.len());
     for entry in entries {
         let Some(id) = entry["sourceId"].as_str().and_then(|id| id.parse().ok()) else {
             return Ok(false);
@@ -201,10 +201,12 @@ pub(in crate::intelligence) async fn valid(
         if !entry["sourceVersion"]
             .as_i64()
             .is_some_and(|version| version > 0)
-            || !scope.valid_source(state, conn, context, id).await?
         {
             return Ok(false);
         }
+        ids.push(id);
     }
-    Ok(true)
+    snapshots::SourceScope::new()
+        .valid_sources(state, conn, context, &ids)
+        .await
 }

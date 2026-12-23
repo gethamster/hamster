@@ -8,6 +8,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub(crate) fn id(args: &Value, key: &str) -> AppResult<Uuid> {
@@ -115,6 +116,41 @@ pub(crate) async fn accessible(
     }
     let denied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM unnest($3::uuid[]) actor WHERE NOT authz_permission_valid($1,actor,$2,'read',false,ARRAY[]::uuid[]))").bind(ctx.organization_id).bind(resource).bind(&ctx.audience).fetch_one(&mut *tx).await?;
     Ok(!denied)
+}
+/// Those of `resources` for which [`accessible`] says yes, in two queries however many there are.
+pub(crate) async fn accessible_among(
+    state: &AppState,
+    tx: &mut PgConnection,
+    ctx: &ExecutionContext,
+    resources: &[Uuid],
+) -> AppResult<HashSet<Uuid>> {
+    if resources.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let visible = state
+        .authz
+        .filter_visible_in_tx(
+            tx,
+            ctx.actor_id,
+            ctx.organization_id,
+            resources.to_vec(),
+            "read",
+        )
+        .await?;
+    if visible.is_empty() || ctx.audience.is_empty() {
+        return Ok(visible.into_iter().collect());
+    }
+    let permitted: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT p.id FROM (SELECT DISTINCT id FROM unnest($3::uuid[]) id) actor \
+         CROSS JOIN LATERAL authz_permitted_resources($1,actor.id,$2::uuid[],'read') p(id) \
+         GROUP BY p.id HAVING count(*)=(SELECT count(DISTINCT id) FROM unnest($3::uuid[]) id)",
+    )
+    .bind(ctx.organization_id)
+    .bind(&visible)
+    .bind(&ctx.audience)
+    .fetch_all(&mut *tx)
+    .await?;
+    Ok(permitted.into_iter().collect())
 }
 /// Set-based equivalent of [`accessible`] for a slice of resources: evaluates
 /// `authz_permitted_resources` once per actor instead of once per `(actor, resource)`.
