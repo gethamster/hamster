@@ -8,10 +8,11 @@ test('production is production or prod, ignoring case and spaces', () => {
 });
 
 test('all three off means nobody is told', () => {
-  const off = { notifyAdmins: false, notifyAdders: false, channel: null };
+  const off = { slackConnected: true, notifyAdmins: false, notifyAdders: false, channel: null };
   assert.equal(nobodyIsTold(off), true);
   assert.equal(incidentAlertSummary(off), 'nobody');
   assert.match(NOBODY_TOLD, /^Nobody is told\./);
   assert.equal(nobodyIsTold({ ...off, channel: { id: 'C1', name: 'ops' } }), false);
-  assert.equal(incidentAlertSummary({ notifyAdmins: true, notifyAdders: true, channel: { id: 'C1', name: 'ops' } }), 'admins and adder by DM, #ops');
+  assert.equal(incidentAlertSummary({ ...off, notifyAdmins: true, notifyAdders: true, channel: { id: 'C1', name: 'ops' } }), 'admins and adder by DM, #ops');
+  assert.equal(incidentAlertSummary({ ...off, slackConnected: false, notifyAdmins: true }), 'nobody until Slack is connected');
 });
