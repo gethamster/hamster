@@ -14,6 +14,8 @@ use std::collections::BTreeMap;
 type Tx<'a> = Transaction<'a, Postgres>;
 const CHUNK: i64 = 524_288;
 const LIMIT: i64 = 2 * 1024 * 1024 * 1024;
+/// How often one build is handed to its Mac: the first time and two more after the Mac lost it.
+const ATTEMPTS: i64 = 3;
 
 pub(super) fn router() -> Router<AppState> {
     Router::new()
@@ -35,20 +37,27 @@ struct Grant {
 }
 
 // Lock the registration, session and project grant when making a decision. Busy
-// sessions stay visible for renewals, but cannot accept another operation.
-const GRANTS: &str = "
+// sessions stay visible for renewals, but cannot accept another operation. A build
+// without its controller for ten minutes, or given up after ATTEMPTS, frees the Mac.
+fn grants(rest: &str) -> String {
+    format!(
+        "
     SELECT r.id,r.public_key,r.platform,
            concat(r.xmin::text,'-',g.xmin::text) AS revision,
            (s.free_slots>0 AND s.free_disk_bytes>=4294967296 AND s.free_cpu>0
              AND s.free_memory_bytes>0 AND NOT EXISTS (
              SELECT FROM build_runner_jobs j WHERE j.runner_id=r.id AND NOT j.cancelled
-             AND NOT j.finished AND j.expires_at>now())) AS free
+             AND NOT j.finished AND j.expires_at>now() AND j.contacted_at>now()-interval '10 minutes'
+             AND NOT EXISTS (SELECT FROM build_runner_handouts h
+             WHERE h.operation_id=j.operation_id AND h.given>{ATTEMPTS}))) AS free
     FROM build_runners r JOIN build_runner_projects g ON g.runner_id=r.id
     JOIN build_runner_sessions s ON s.runner_id=r.id
     WHERE r.tenant_id=$1 AND g.project_id=$2 AND g.allow_releases
       AND r.state='active' AND r.revoked_at IS NULL AND s.slots>0
       AND s.reported AND s.expires_at>now() AND s.capabilities ? 'native' AND s.last_seen>now()-interval '90 seconds'
-      AND r.platform IN ('darwin/arm64','darwin/amd64')";
+      AND r.platform IN ('darwin/arm64','darwin/amd64') {rest}"
+    )
+}
 
 impl Grant {
     fn binding(&self) -> String {
@@ -68,7 +77,7 @@ pub(super) async fn candidates(
     tenant: &str,
     project: Uuid,
 ) -> AppResult<Vec<Value>> {
-    let rows: Vec<Grant> = sqlx::query_as(&format!("{GRANTS} ORDER BY r.id"))
+    let rows: Vec<Grant> = sqlx::query_as(&grants("ORDER BY r.id"))
         .bind(tenant)
         .bind(project)
         .fetch_all(pool)
@@ -84,7 +93,7 @@ async fn grant(tx: &mut Tx<'_>, project: Uuid, runner: Uuid) -> AppResult<Grant>
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(AppError::Forbidden)?;
-    sqlx::query_as(&format!("{GRANTS} AND r.id=$3 FOR UPDATE OF r,g,s"))
+    sqlx::query_as(&grants("AND r.id=$3 FOR UPDATE OF r,g,s"))
         .bind(tenant()?)
         .bind(project)
         .bind(runner)
@@ -412,7 +421,14 @@ async fn controller(
                     .execute(&mut *tx)
                     .await?;
             }
-            json!({"result":job.result.filter(|_|job.finished)})
+            let lost: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM build_runner_handouts WHERE operation_id=$1 AND given>$2)",
+            )
+            .bind(id)
+            .bind(ATTEMPTS)
+            .fetch_one(&mut *tx)
+            .await?;
+            json!({"result":job.result.filter(|_|job.finished),"lost":lost})
         }
         Request::Output { sha384, offset } if job.finished => {
             get(&mut tx, id, true, &sha384, offset).await?
@@ -459,6 +475,64 @@ enum Action {
     Finish,
 }
 
+/// Whether the commit of this build may still run on a registered Mac.
+async fn approved(tx: &mut Tx<'_>, job: &Job) -> AppResult<bool> {
+    use crate::managed_releases::source_credentials;
+    let payload = parse(&job.job)?;
+    let manifest = &payload["manifest"];
+    let scope = source_credentials::service_scope(
+        tx,
+        field(&payload, "tenant")?,
+        field(&payload, "project")?,
+    )
+    .await?;
+    Ok(scope.project == job.project_id
+        && source_credentials::accepted(
+            &mut **tx,
+            scope.project,
+            scope.credentials_project,
+            field(manifest, "repository_id")?,
+            field(manifest, "branch_ref")?,
+            field(&payload, "source")?,
+            field(manifest, "tree_sha")?,
+            true,
+        )
+        .await?)
+}
+
+/// Give the build to this attempt only: every call of an earlier one is refused from here on,
+/// and what it returned is dropped. False when the commit is no longer approved, or when the
+/// Mac lost the build ATTEMPTS times: the build is then lost, and the controller ends it.
+async fn hand_out(tx: &mut Tx<'_>, job: &Job, executor: Uuid) -> AppResult<bool> {
+    let approved = match approved(tx, job).await {
+        // An archived project or an unreadable job stays so. A database that is away for a
+        // moment fails this call instead, and the Mac asks again.
+        Err(AppError::Unauthorized | AppError::Forbidden) => false,
+        answer => answer?,
+    };
+    sqlx::query("DELETE FROM build_runner_chunks WHERE operation_id=$1 AND output")
+        .bind(job.operation_id)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("UPDATE build_runner_jobs SET executor=$2,result=NULL WHERE operation_id=$1")
+        .bind(job.operation_id)
+        .bind(executor)
+        .execute(&mut **tx)
+        .await?;
+    let given: i64 = sqlx::query_scalar(
+        "INSERT INTO build_runner_handouts AS h(operation_id,given)
+        VALUES($1,CASE WHEN $2 THEN 1 ELSE $3+1 END)
+        ON CONFLICT(operation_id) DO UPDATE SET given=CASE WHEN $2 THEN h.given+1 ELSE $3+1 END
+        RETURNING given",
+    )
+    .bind(job.operation_id)
+    .bind(approved)
+    .bind(ATTEMPTS)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(given <= ATTEMPTS)
+}
+
 async fn machine(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -474,12 +548,26 @@ async fn machine(
             .execute(&mut *tx)
             .await?;
     }
-    let job:Option<Job>=sqlx::query_as("SELECT * FROM build_runner_jobs WHERE runner_id=$1
-        AND expires_at>now() AND contacted_at>now()-interval '90 seconds' AND ready AND NOT cancelled
-        AND (executor IS NULL OR executor=$2)
-        AND (($3 AND NOT finished) OR operation_id=$4) LIMIT 1 FOR UPDATE")
-        .bind(runner).bind(request.executor).bind(discover).bind(request.operation_id)
-        .fetch_optional(&mut *tx).await?;
+    // A Mac asks for work only when it runs none. A build it took and did not finish is
+    // lost, so it is handed out again. A short loss of the controller (Releases restarts
+    // take minutes) does not stop a running build; it only delays handing one out.
+    let job: Option<Job> = sqlx::query_as(
+        "SELECT j.* FROM build_runner_jobs j WHERE runner_id=$1
+        AND expires_at>now() AND ready AND NOT cancelled
+        AND NOT EXISTS(SELECT FROM build_runner_handouts h
+            WHERE h.operation_id=j.operation_id AND h.given>$5)
+        AND CASE WHEN $3 THEN NOT finished AND contacted_at>now()-interval '90 seconds'
+            ELSE operation_id=$4 AND (executor IS NULL OR executor=$2)
+                AND contacted_at>now()-interval '10 minutes' END
+        ORDER BY executor=$2 DESC NULLS LAST,operation_id LIMIT 1 FOR UPDATE",
+    )
+    .bind(runner)
+    .bind(request.executor)
+    .bind(discover)
+    .bind(request.operation_id)
+    .bind(ATTEMPTS)
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some(job) = job else {
         tx.commit().await?;
         return if discover {
@@ -493,6 +581,13 @@ async fn machine(
         return Err(AppError::Forbidden);
     }
     let id = job.operation_id;
+    if discover
+        && job.executor != Some(request.executor)
+        && !hand_out(&mut tx, &job, request.executor).await?
+    {
+        tx.commit().await?;
+        return Ok(Json(Value::Null));
+    }
     let answer = match request.action {
         Action::Next => json!({"operation_id":id,"signing_key":job.signing_key}),
         Action::Take if !job.finished => {
