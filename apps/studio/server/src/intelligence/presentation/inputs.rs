@@ -1276,26 +1276,12 @@ async fn dispatch_reply_with(
             .fetch_one(&mut *tx)
             .await
             .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
-    let scoped = ExecutionContext {
-        audience: current.get("audience"),
-        ..context.clone()
-    };
-    if version != current.get::<i64, _>("target_version")
-        || !super::runtime_limits::valid(
-            state,
-            &mut tx,
-            &scoped,
-            conversation,
-            &current.get("native_request"),
-            &current.get("source_snapshot"),
-        )
-        .await
-        .map_err(DispatchFailure::pre)?
-    {
+    if version != current.get::<i64, _>("target_version") {
         return Err(DispatchFailure::pre(AppError::Conflict(
-            "The input target or source changed.".into(),
+            "The input target changed.".into(),
         )));
     }
+    // Checks the question's sources too, for its whole audience, on this same row.
     if let Some(reason) =
         input_reason_in_connection(state, &mut tx, context, conversation, &current)
             .await
@@ -1480,6 +1466,9 @@ async fn current_question_review(
         .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }
 
+#[cfg(test)]
+#[path = "answer_sources_smoke.rs"]
+mod answer_sources_smoke;
 #[cfg(test)]
 #[path = "ended_session_answer_smoke.rs"]
 mod ended_session_answer_smoke;

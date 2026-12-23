@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
 /// Outcome of capturing a source snapshot against already-observed conversation versions.
@@ -86,6 +86,40 @@ impl SourceScope {
         };
         knowledge::valid_source(proj_state, conn, proj_ctx, id).await
     }
+
+    /// Whether [`Self::valid_source`] says yes for every one of `ids`.
+    ///
+    /// Callers hold the organization's row, which every guarded change waits for, so the
+    /// sources derived from no other are checked together. A derived source, and one the
+    /// caller's own scope does not show, is checked alone.
+    pub(super) async fn valid_sources(
+        &mut self,
+        state: &AppState,
+        conn: &mut PgConnection,
+        ctx: &ExecutionContext,
+        ids: &[Uuid],
+    ) -> AppResult<bool> {
+        let derived: HashSet<Uuid> = sqlx::query_scalar(
+            "SELECT resource_id FROM intelligence_records WHERE resource_id=ANY($1)",
+        )
+        .bind(ids)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .collect();
+        let plain: Vec<Uuid> = ids
+            .iter()
+            .copied()
+            .filter(|id| !derived.contains(id))
+            .collect();
+        let accessible = knowledge::accessible_among(state, conn, ctx, &plain).await?;
+        for &id in ids {
+            if !accessible.contains(&id) && !self.valid_source(state, conn, ctx, id).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 pub(crate) async fn snapshot_valid(
@@ -97,31 +131,37 @@ pub(crate) async fn snapshot_valid(
     let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
         return Ok(false);
     };
-    let mut scope = SourceScope::new();
+    let mut expected = Vec::with_capacity(entries.len());
     for entry in entries {
-        let Some(id) = entry["sourceId"]
-            .as_str()
-            .and_then(|id| id.parse::<Uuid>().ok())
-        else {
+        let (Some(id), Some(version)) = (
+            entry["sourceId"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok()),
+            entry["sourceVersion"].as_i64(),
+        ) else {
             return Ok(false);
         };
-        let Some(version) = entry["sourceVersion"].as_i64() else {
-            return Ok(false);
-        };
-        if !scope.valid_source(state, conn, context, id).await? {
-            return Ok(false);
-        }
-        let current: Option<i64> =
-            sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 AND org_id=$2 FOR SHARE")
-                .bind(id)
-                .bind(context.organization_id)
-                .fetch_optional(&mut *conn)
-                .await?;
-        if current != Some(version) {
-            return Ok(false);
-        }
+        expected.push((id, version));
     }
-    Ok(true)
+    let ids: Vec<Uuid> = expected.iter().map(|&(id, _)| id).collect();
+    if !SourceScope::new()
+        .valid_sources(state, conn, context, &ids)
+        .await?
+    {
+        return Ok(false);
+    }
+    let current: HashMap<Uuid, i64> = sqlx::query_as(
+        "SELECT id,version FROM resources WHERE id=ANY($1) AND org_id=$2 ORDER BY id FOR SHARE",
+    )
+    .bind(&ids)
+    .bind(context.organization_id)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
+    Ok(expected
+        .iter()
+        .all(|(id, version)| current.get(id) == Some(version)))
 }
 
 pub(crate) async fn snapshot_readable(
