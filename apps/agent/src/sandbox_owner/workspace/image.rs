@@ -259,10 +259,17 @@ impl Owner {
                 since
             }
         };
-        if !due(quiet_seconds, now().saturating_sub(since)) || self.replacing_another(key) {
-            return false;
-        }
-        if self.prepare_image_copy(key, &record, generation).await != ImageCopy::Ready {
+        if !due(quiet_seconds, now().saturating_sub(since))
+            || self.replacing_another(key)
+            || self
+                .waits_for_command(key, &record, generation, quiet_seconds)
+                .await
+            || self.prepare_image_copy(key, &record, generation).await != ImageCopy::Ready
+            // Asked again as the last step before the end: the copy took time.
+            || self
+                .waits_for_command(key, &record, generation, quiet_seconds)
+                .await
+        {
             return false;
         }
         self.image_replacement = Some((key.to_owned(), Instant::now()));
