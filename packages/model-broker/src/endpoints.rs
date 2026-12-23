@@ -34,7 +34,7 @@ pub(crate) async fn models(
 ) -> Result<axum::Json<serde_json::Value>, axum::http::StatusCode> {
     use axum::http::StatusCode;
     let tenant = crate::sessions::tenant(&broker, &headers)?;
-    let _permit = crate::proxy::throttle(&tenant).await?;
+    let _permit = crate::proxy::throttle(&tenant)?;
     if request.api_key.0.is_empty() || request.api_key.0.len() > 8192 {
         return Err(StatusCode::BAD_REQUEST);
     }

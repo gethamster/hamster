@@ -22,6 +22,38 @@ pub(crate) const TOLD_YOU: &str = "Only an admin can switch the team to another 
 /// An admin with no name in their profile.
 const UNNAMED: &str = "an admin";
 
+/// The organization has no credit left for hosted models: the broker's own billing refused
+/// the call before it reached the provider.
+const NO_CREDIT: &str = "installation_model_billing";
+
+/// The step after used-up credit: the Billing page for a person who may open it, and for
+/// anyone else whom to ask.
+fn credit_line(page: Option<&str>, slack: bool) -> String {
+    match page {
+        Some(url) => format!(
+            "Add credit on the {} to continue.",
+            link(slack, "Billing page", url)
+        ),
+        None => "Ask an organization admin to add credit.".into(),
+    }
+}
+
+/// Billing has ended for this instance, so the broker refused the call.
+const BILLING_ENDED: &str = "installation_billing_ended";
+
+/// The step after ended billing: a resume starts it again, and only a suspended instance can
+/// be resumed. A person who may do both gets the link to the instance's page in the Dashboard,
+/// and anyone else reads whom to ask.
+fn ended_line(page: Option<&str>, slack: bool) -> String {
+    match page {
+        Some(url) => format!(
+            "To start billing again, suspend this instance and then resume it in the {}.",
+            link(slack, "Dashboard", url)
+        ),
+        None => "Ask an organization admin to start billing again.".into(),
+    }
+}
+
 fn models_url(origin: &str) -> String {
     SettingsPage::InstanceInference.tab_url(origin, "models")
 }
@@ -218,6 +250,16 @@ pub(crate) async fn notice_for(
     slack: bool,
     admin_only: bool,
 ) -> AppResult<Option<(String, bool)>> {
+    if matches!(reason, NO_CREDIT | BILLING_ENDED) {
+        let linked = admin_only && administrator(state, viewer).await;
+        let (page, line): (_, fn(Option<&str>, bool) -> String) = if reason == NO_CREDIT {
+            (crate::team_work::spend::billing_page(state), credit_line)
+        } else {
+            (crate::team_work::instance_settings_page(state), ended_line)
+        };
+        let page = page.filter(|_| linked);
+        return Ok(Some((line(page.as_deref(), slack), page.is_some())));
+    }
     if !long_lasting_reason(reason) {
         return Ok(None);
     }
@@ -231,11 +273,7 @@ pub(crate) async fn notice_for(
     if outage.personal {
         return Ok(None);
     }
-    let admin = admin_only
-        && crate::auth::identity::installation_administrator(&state.pool, viewer)
-            .await
-            .unwrap_or(false);
-    if admin {
+    if admin_only && administrator(state, viewer).await {
         return Ok(Some((admin_line(slack, state.config.origin()), true)));
     }
     let told = told(&state.pool, &outage).await.unwrap_or_default();
@@ -251,6 +289,13 @@ pub(crate) async fn notice_for(
         .await
         .unwrap_or_else(|_| "an instance admin".into());
     Ok(Some((member_line(false, &names), false)))
+}
+
+/// A failed check reads as a member.
+async fn administrator(state: &AppState, viewer: Uuid) -> bool {
+    crate::auth::identity::installation_administrator(&state.pool, viewer)
+        .await
+        .unwrap_or(false)
 }
 
 /// The long-lasting team-model failure among newly stored events, if any. A failure of a
@@ -395,6 +440,54 @@ mod tests {
     use super::*;
 
     const ORIGIN: &str = "https://studio.example";
+
+    /// Only a person who may open Billing gets its link.
+    #[test]
+    fn used_up_credit_links_to_billing_or_names_whom_to_ask() {
+        let page = "https://account.example/tenants/t/billing";
+        assert_eq!(
+            credit_line(Some(page), false),
+            format!("Add credit on the [Billing page]({page}) to continue.")
+        );
+        assert_eq!(
+            credit_line(Some(page), true),
+            format!("Add credit on the <{page}|Billing page> to continue.")
+        );
+        for slack in [false, true] {
+            assert_eq!(
+                credit_line(None, slack),
+                "Ask an organization admin to add credit."
+            );
+        }
+        // The outage DM is for the team's own provider, never for credit or ended billing.
+        for reason in [NO_CREDIT, BILLING_ENDED] {
+            let event = json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "details":{"personFacingReason":reason}}});
+            assert_eq!(stored_failure([&event].into_iter()), None);
+        }
+    }
+
+    /// Ended billing never asks for credit. A person who may open the instance's page reads the
+    /// step that starts billing again, with its link; anyone else reads whom to ask.
+    #[test]
+    fn ended_billing_links_to_the_instance_or_names_whom_to_ask() {
+        let page = "https://account.example/tenants/t/settings";
+        let step = "To start billing again, suspend this instance and then resume it in the";
+        assert_eq!(
+            ended_line(Some(page), false),
+            format!("{step} [Dashboard]({page}).")
+        );
+        assert_eq!(
+            ended_line(Some(page), true),
+            format!("{step} <{page}|Dashboard>.")
+        );
+        for slack in [false, true] {
+            assert_eq!(
+                ended_line(None, slack),
+                "Ask an organization admin to start billing again."
+            );
+        }
+    }
 
     #[test]
     fn the_three_copy_variants_and_the_models_link() {

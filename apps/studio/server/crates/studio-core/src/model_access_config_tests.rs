@@ -15,18 +15,24 @@ fn policy() -> Policy {
         coding: None,
     }
 }
+/// The limits of one call are the only required ones. The hourly amounts may be sent, as an
+/// account site from before they stopped limiting anything does, or left out.
 #[test]
-fn complete_finite_policy_is_required() {
+fn a_policy_needs_only_the_limits_of_one_call() {
+    let short: Policy =
+        serde_json::from_str(r#"{"max_input_bytes":4194304,"max_output_tokens":4096}"#).unwrap();
+    assert!(short.validate().is_ok());
+    assert_eq!(
+        serde_json::to_value(&short).unwrap(),
+        serde_json::to_value(policy()).unwrap()
+    );
+    assert_eq!(short.coding_limits(), policy().coding_limits());
+}
+#[test]
+fn a_finite_policy_is_required() {
     assert!(policy().validate().is_ok());
     let value = serde_json::to_value(policy()).unwrap();
-    for key in [
-        "max_calls",
-        "max_input_bytes",
-        "max_output_bytes",
-        "max_output_tokens",
-        "duration_seconds",
-        "aggregate",
-    ] {
+    for key in ["max_input_bytes", "max_output_tokens"] {
         let mut missing = value.clone();
         missing.as_object_mut().unwrap().remove(key);
         assert!(serde_json::from_value::<Policy>(missing).is_err());

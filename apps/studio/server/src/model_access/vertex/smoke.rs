@@ -230,11 +230,9 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .await
             .is_err()
     );
-    assert!(
-        execute(&state, &cfg, "budget.reserve", &reserve(&scope))
-            .await
-            .is_err()
-    );
+    // Another call is admitted beside the open one: no hourly amount holds it back.
+    let beside = execute(&state, &cfg, "budget.reserve", &reserve(&scope)).await?;
+    assert_ne!(beside["callId"], receipt["callId"]);
     let settlement =
         json!({"scope":scope,"callId":call,"outputBytes":100,"inputTokens":40,"outputTokens":20});
     let mut wrong = settlement.clone();
@@ -301,8 +299,7 @@ fn brokered_reserve(scope: &Value) -> Value {
     args["hostedBroker"] = json!(true);
     args
 }
-/// An unclaimed permit holds the window's remaining output until it lapses; let it lapse
-/// so the next reservation in the same window is admitted.
+/// Lets an unclaimed permit lapse, so the next reservation is a new one and no retry of it.
 async fn lapse_unclaimed_permits(pool: &PgPool) -> anyhow::Result<()> {
     sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL")
         .execute(pool)
@@ -1593,10 +1590,8 @@ async fn postgres_native_reservations_are_neither_replaced_nor_topped_up() -> an
         .fetch_all(&pool)
         .await?;
         assert_eq!(rows, [(500, true, true), (500, true, true)]);
-        let deadline = chrono::Utc::now() + chrono::Duration::minutes(5);
         let permit =
-            super::super::permits::reserve_native(&state, &cfg.admission, &reserve(&scope), deadline)
-                .await?;
+            super::super::permits::reserve_native(&state, &cfg.admission, &reserve(&scope)).await?;
         let claim = json!({"tenant_id":cfg.admission.tenant,"permit":permit["callPermit"],
             "route":PROVIDER,"model_id":MODEL,"wire_sha256":"b".repeat(64),"input_bytes":501,
             "max_output_tokens":permit["outputTokens"]});
