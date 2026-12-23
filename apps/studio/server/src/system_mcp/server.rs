@@ -10,7 +10,7 @@ use crate::{
     AppState,
     agent_access::{self, Grant, Host},
     error::AppError,
-    integrations::external_agents,
+    integrations::external_agents::{self, progress},
     knowledge_files::acceptance,
 };
 use rmcp::{
@@ -330,7 +330,7 @@ impl SystemMcp {
 
     /// A routed call's Studio operation under the request's grant, with links added. A held
     /// Discovery ask reports progress on the request's stream whenever the client asked for
-    /// it, at least every `KEEP_ALIVE`; the SDK then answers over SSE instead of JSON.
+    /// it, at least every `progress::KEEP_ALIVE`; the SDK then answers over SSE instead of JSON.
     async fn perform(
         &self,
         call: &tools::Call,
@@ -351,29 +351,34 @@ impl SystemMcp {
         let observation = super::telemetry::Trace::from_context(context);
         // One clock for every report, so progress only ever increases.
         let started = std::time::Instant::now();
-        let report = |_: Duration, activity: Option<String>| {
-            let elapsed = started.elapsed();
+        let (queue, said) = progress::channel::<(Duration, Option<String>)>();
+        // Only noted here: sending waits for the client, and the work must not.
+        let say = |activity: Option<String>| {
+            if token.is_some() {
+                queue.say((started.elapsed(), activity));
+            }
+        };
+        let send = |(elapsed, activity): (Duration, Option<String>)| {
             let (token, peer, observation) = (token.clone(), peer.clone(), observation.clone());
             async move {
-                if let Some(token) = token {
-                    let message = activity.unwrap_or_else(|| "Chief is working.".to_owned());
-                    let progress = ProgressNotificationParam::new(token, elapsed.as_secs_f64())
-                        .with_message(message);
-                    let started = std::time::Instant::now();
-                    if let Err(error) = peer.notify_progress(progress).await {
-                        if let Some(trace) = &observation {
-                            trace.failure(
-                                "cancelled",
-                                "transport",
-                                "progress_delivery",
-                                "MCP progress notification could not be delivered",
-                            );
-                        }
-                        tracing::debug!(%error, "System MCP progress notification not sent");
+                let Some(token) = token else { return };
+                let message = activity.unwrap_or_else(|| "Chief is working.".to_owned());
+                let progress = ProgressNotificationParam::new(token, elapsed.as_secs_f64())
+                    .with_message(message);
+                let started = std::time::Instant::now();
+                if let Err(error) = peer.notify_progress(progress).await {
+                    if let Some(trace) = &observation {
+                        trace.failure(
+                            "cancelled",
+                            "transport",
+                            "progress_delivery",
+                            "MCP progress notification could not be delivered",
+                        );
                     }
-                    if let Some(trace) = observation {
-                        trace.duration("mcp.progress_delivery.duration_ms", started.elapsed());
-                    }
+                    tracing::debug!(%error, "System MCP progress notification not sent");
+                }
+                if let Some(trace) = observation {
+                    trace.duration("mcp.progress_delivery.duration_ms", started.elapsed());
                 }
             }
         };
@@ -386,21 +391,19 @@ impl SystemMcp {
             call.operation(),
             &call.arguments,
             wait,
-            &report,
+            |_, activity| std::future::ready(say(activity)),
         ));
-        Ok(
-            external_agents::keep_alive(work, || report(Duration::ZERO, None))
-                .await
-                .map(|mut value| {
-                    super::links::annotate(
-                        call.operation(),
-                        &mut value,
-                        self.state.config.origin(),
-                        access.grant.project_id,
-                    );
-                    value
-                }),
-        )
+        Ok(progress::beside(work, said, || say(None), send)
+            .await
+            .map(|mut value| {
+                super::links::annotate(
+                    call.operation(),
+                    &mut value,
+                    self.state.config.origin(),
+                    access.grant.project_id,
+                );
+                value
+            }))
     }
 
     /// A thread read that found nothing in this connection's project, for a thread the member
