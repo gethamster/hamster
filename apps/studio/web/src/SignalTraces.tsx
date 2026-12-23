@@ -8,6 +8,7 @@ import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
 import { SignalMore, SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalStatus, SignalTime } from "./SignalList";
+import { SignalInvestigate } from "./SignalInvestigate";
 import { signalDuration, signalLabel, signalQuery, timestampNanos, traceErrorNote, traceRows, traceSpanKey } from "./signals.mjs";
 import { useSignalPages, useSignalRead } from "./signals-requests";
 import { useVirtualWindow } from "./hooks/useVirtualWindow";
@@ -124,9 +125,9 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
       ]} />} />
     <div className="signal-trace-actions">
       <p className="signal-evidence"><code>{traceId}</code></p>
-      {first && onInvestigate && <Button size="sm" variant="outline" onClick={() => onInvestigate({
+      {first && onInvestigate && <SignalInvestigate base={base} onInvestigate={() => onInvestigate({
         kind: "trace", evidence: { ...window, traceId, scope: first.scope, environment: first.environment },
-      })}>Investigate</Button>}
+      })} />}
     </div>
     {readsErrors && !waitsForErrors && <TraceErrorDetails read={errorRead} late={errorsLate} onRetry={() => setErrorsLate(true)}
       failed={productSpans.some(span => span.status === "error")} />}

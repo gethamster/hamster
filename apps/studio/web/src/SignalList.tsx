@@ -5,8 +5,9 @@ import { dateAndTime } from "./reader-dates.mjs";
 import { evidenceTitle, signalDuration, signalKey, signalLabel } from "./signals.mjs";
 import type { SignalRecord, LegacySignalView } from "./signals-types";
 
+/** A span without a status (`unset`) says nothing about its outcome, so it has no badge. */
 export function SignalStatus({ value }: { value?: string }) {
-  return value ? <Badge variant={value === "failed" || value === "error" ? "destructive" : "secondary"}>{value === "ok" ? "OK" : signalLabel(value)}</Badge> : null;
+  return value && value !== "unset" ? <Badge variant={value === "failed" || value === "error" ? "destructive" : "secondary"}>{value === "ok" ? "OK" : signalLabel(value)}</Badge> : null;
 }
 
 export function SignalTime({ value }: { value?: string }) {
