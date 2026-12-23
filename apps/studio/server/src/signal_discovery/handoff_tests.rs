@@ -38,12 +38,14 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         let mode = *mode.lock().unwrap();
         async move {
             match mode {
-                "cursor_missing" | "snapshot_down" => {
+                "cursor_missing" | "snapshot_down" | "staging" | "installation" | "unreadable" => {
                     let query = uri.query().unwrap_or_default();
                     let project = query.split('&').find_map(|pair| pair.strip_prefix("project_id=")).unwrap();
                     let record = |id: Uuid, status: &str, opened_at| json!({
                         "id": id, "issue_id": incident, "project_id": project, "tenant_id": "workspace",
-                        "scope": "product", "service": "checkout", "opened_at": opened_at, "status": status
+                        "scope": if mode == "installation" { "inference" } else { "product" },
+                        "environment": if matches!(mode, "staging" | "installation") { "staging" } else { "production" },
+                        "service": "checkout", "opened_at": opened_at, "status": status
                     });
                     let now = chrono::Utc::now();
                     if uri.path() == "/v1/incidents" {
@@ -55,6 +57,10 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
                             record(Uuid::new_v4(), "recovered", now),
                             record(Uuid::new_v4(), "open", now - chrono::TimeDelta::days(1))
                         ]})).into_response();
+                    }
+                    // "unreadable" answers events but not the incident.
+                    if mode == "unreadable" {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                     if uri.path() == format!("/v1/incidents/{incident}") {
                         return Json(record(incident, "open", now)).into_response();
@@ -277,6 +283,35 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(project).fetch_all(&state.pool).await?;
         assert_eq!(queued, vec![(incident, format!("incident:{incident}"))],
             "only open incidents since enrollment are queued, once each");
+
+        // Only an application's production incident is handed off, by its environment when the
+        // job runs. An installation's incident is, whatever its environment.
+        let pass = async |answers: &'static str, change: &str| -> anyhow::Result<(String, Option<Uuid>, bool)> {
+            *signals.lock().unwrap() = answers;
+            sqlx::query("UPDATE signals_discovery_jobs SET state='pending',grant_id=NULL,conversation_id=NULL,
+                dispatched_at=NULL,analysis_input=NULL,next_attempt_at=now() WHERE project_id=$1")
+                .bind(project).execute(&state.pool).await?;
+            if !change.is_empty() {
+                sqlx::query(&format!("UPDATE signals_discovery_jobs SET {change} WHERE project_id=$1"))
+                    .bind(project).execute(&state.pool).await?;
+            }
+            // Sending to the agent may fail here: what counts is whether the job got that far.
+            let _ = worker::tick(&state, project, own, chrono::Utc::now()).await;
+            Ok(sqlx::query_as("SELECT state,grant_id,analysis_input IS NOT NULL FROM signals_discovery_jobs WHERE project_id=$1")
+                .bind(project).fetch_one(&state.pool).await?)
+        };
+        assert_eq!(pass("staging", "").await?, ("failed".into(), Some(own), false), "staging is skipped");
+        assert_eq!(pass("unreadable", "").await?, ("pending".into(), None, false),
+            "an incident Signals cannot show waits, and holds up nothing else");
+        assert_eq!(pass("installation", "").await?, ("pending".into(), Some(own), true));
+        assert_eq!(pass("cursor_missing", "").await?, ("pending".into(), Some(own), true));
+        assert_eq!(
+            pass("staging", &format!("state='thread_pending',grant_id='{own}',analysis_outcome='suggested'")).await?.0,
+            "suggested", "no longer production once analyzed: it keeps the outcome and opens nothing");
+        // Investigate by hand has no incident to check.
+        assert_eq!(
+            pass("staging", "kind='trace',incident_id=NULL,analysis_outcome=NULL").await?,
+            ("pending".into(), Some(own), true));
         sqlx::query("DELETE FROM signals_discovery_jobs WHERE project_id=$1")
             .bind(project).execute(&state.pool).await?;
         sqlx::query("DELETE FROM signals_discovery_cursors WHERE project_id=$1")

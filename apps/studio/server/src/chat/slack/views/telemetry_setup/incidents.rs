@@ -2,6 +2,7 @@
 //! the same checks and writes (`signal_discovery::handoff`). Slack never takes a hand-off over,
 //! and only the person who submitted reads how it ended: the channel sees no hand-off state.
 use super::*;
+use crate::chat::incident_notice::production_environment;
 use crate::chat::slack::escaped;
 use crate::signal_discovery::handoff::{self, Saved};
 
@@ -11,8 +12,12 @@ const BOTH: &str = "incidents";
 const FIX_ONLY: &str = "fixes";
 const ANALYZE: &str = "analyze";
 const FIX: &str = "fix";
+/// The dialog's hand-off blocks: the two inputs, or a line whose id starts with this. A new
+/// environment replaces them ([`swap`]).
+const LINE: &str = "incidents:";
 /// How many people the dialog names.
 const NAMED: i64 = 2;
+const PRODUCTION_ONLY: &str = "Only incidents of production applications are analyzed.";
 
 fn choice(value: &str, label: &str, description: &str) -> Value {
     json!({"text":plain(label),"value":value,"description":plain(description)})
@@ -39,9 +44,17 @@ pub(super) struct Offer {
     pub source: bool,
 }
 
-/// The dialog's hand-off blocks. A read that fails never stops the application: the person gets
-/// the link to Settings.
-pub(super) async fn blocks(state: &AppState, grant: &Grant, project: &str) -> Vec<Value> {
+/// The dialog's hand-off blocks for an application in `environment`. A read that fails never
+/// stops the application: the person gets the link to Settings.
+pub(super) async fn blocks(
+    state: &AppState,
+    grant: &Grant,
+    project: &str,
+    environment: &str,
+) -> Vec<Value> {
+    if !production_environment(environment) {
+        return named(vec![line(PRODUCTION_ONLY)]);
+    }
     let offer = async {
         Ok::<_, AppError>(Offer {
             saved: handoff::saved(state, grant.org_id, grant.project_id).await?,
@@ -64,7 +77,7 @@ pub(super) async fn blocks(state: &AppState, grant: &Grant, project: &str) -> Ve
     }
     .await;
     let settings = telemetry::telemetry_link(state, grant.project_id);
-    match offer {
+    named(match offer {
         Ok(offer) => offered(
             &offer,
             grant.actor_id,
@@ -78,7 +91,34 @@ pub(super) async fn blocks(state: &AppState, grant: &Grant, project: &str) -> Ve
                 "To have new incidents analyzed, open <{settings}|Incident hand-off>."
             ))]
         }
+    })
+}
+
+/// Gives each line an id, so [`swap`] finds it.
+fn named(mut blocks: Vec<Value>) -> Vec<Value> {
+    for (n, block) in blocks.iter_mut().enumerate() {
+        if block["block_id"].is_null() {
+            block["block_id"] = json!(format!("{LINE}{n}"));
+        }
     }
+    blocks
+}
+
+/// The open dialog's blocks with `new` in place of its hand-off blocks.
+pub(super) fn swap(blocks: &[Value], new: Vec<Value>) -> Vec<Value> {
+    let ours = |block: &Value| {
+        block["block_id"]
+            .as_str()
+            .is_some_and(|id| id == BOTH || id == FIX_ONLY || id.starts_with(LINE))
+    };
+    let at = blocks.iter().position(ours).unwrap_or(blocks.len());
+    let mut kept: Vec<Value> = blocks
+        .iter()
+        .filter(|block| !ours(block))
+        .cloned()
+        .collect();
+    kept.splice(at..at, new);
+    kept
 }
 
 pub(super) fn offered(
@@ -90,7 +130,7 @@ pub(super) fn offered(
 ) -> Vec<Value> {
     let project = escaped(project);
     let settings = format!("<{settings}|Incident hand-off>");
-    let already = format!("{PRODUCT_NAME} already analyzes new incidents in {project}");
+    let already = format!("{PRODUCT_NAME} already analyzes new production incidents in {project}");
     let fix = |description: &str| choice(FIX, "Start work on a fix", description);
     let no_source = || {
         line(&format!(
@@ -137,7 +177,7 @@ pub(super) fn offered(
             let mut choices = vec![choice(
                 ANALYZE,
                 "Analyze new incidents",
-                "Hamster analyzes each one with your project access.",
+                "Hamster analyzes production incidents with your project access.",
             )];
             if offer.source {
                 choices.push(fix(
@@ -147,7 +187,7 @@ pub(super) fn offered(
             let mut blocks = vec![
                 boxes(BOTH, choices),
                 line(&format!(
-                    "These apply to all of {project}, not only this application."
+                    "These apply to every production application in {project}, not only this one."
                 )),
             ];
             if !offer.source {
@@ -168,12 +208,26 @@ pub(super) struct Chosen {
     pub fix: bool,
 }
 
-pub(super) fn chosen(values: &Value) -> Result<Chosen, (&'static str, &'static str)> {
+pub(super) fn chosen(
+    values: &Value,
+    environment: &str,
+) -> Result<Chosen, (&'static str, &'static str)> {
     let has = |id: &str, value: &str| {
         values[id][id]["selected_options"]
             .as_array()
             .is_some_and(|all| all.iter().any(|option| option["value"] == value))
     };
+    // A dialog still showing the choices: say so rather than turn on, or drop, what was chosen.
+    if !production_environment(environment) {
+        for (id, value) in [(BOTH, ANALYZE), (BOTH, FIX), (FIX_ONLY, FIX)] {
+            if has(id, value) {
+                return Err((
+                    id,
+                    "Only production applications are analyzed. Clear this choice.",
+                ));
+            }
+        }
+    }
     let analyze = has(BOTH, ANALYZE);
     if has(BOTH, FIX) && !analyze {
         return Err((
@@ -305,7 +359,7 @@ pub(super) fn outcome(
 ) -> String {
     let project = crate::chat::media::escape(project);
     let settings = format!("[Incident hand-off]({settings})");
-    let analyzes = format!("{PRODUCT_NAME} now analyzes new incidents in {project}");
+    let analyzes = format!("{PRODUCT_NAME} now analyzes new production incidents in {project}");
     let Some((saved, has_source)) = now else {
         return format!(
             "The application is added, but {PRODUCT_NAME} could not check incident analysis. See {settings}."
@@ -337,7 +391,7 @@ pub(super) fn outcome(
             format!("{analyzes}. Starting work on fixes did not turn on. Turn it on in {settings}.")
         }
         (false, _) if start_work => format!(
-            "{PRODUCT_NAME} now starts work on fixes for incidents in {project}. A person still merges each change. See {settings}."
+            "{PRODUCT_NAME} now starts work on fixes for production incidents in {project}. A person still merges each change. See {settings}."
         ),
         (false, _) => {
             format!("Starting work on fixes did not turn on. Turn it on in {settings}.")
@@ -423,15 +477,48 @@ mod tests {
     fn a_fix_needs_the_analysis() {
         let picked = |id: &str, values: &[&str]| {
             let options: Vec<Value> = values.iter().map(|v| json!({"value": v})).collect();
-            chosen(&json!({id: {id: {"selected_options": options}}}))
+            chosen(
+                &json!({id: {id: {"selected_options": options}}}),
+                "production",
+            )
         };
         let both = |analyze, fix| Ok(Chosen { analyze, fix });
-        assert_eq!(chosen(&json!({})), both(false, false));
+        assert_eq!(chosen(&json!({}), "production"), both(false, false));
         assert_eq!(picked(BOTH, &[]), both(false, false));
         assert_eq!(picked(BOTH, &[ANALYZE]), both(true, false));
         assert_eq!(picked(BOTH, &[ANALYZE, FIX]), both(true, true));
         assert_eq!(picked(FIX_ONLY, &[FIX]), both(false, true));
         assert_eq!(picked(BOTH, &[FIX]).unwrap_err().0, BOTH);
+    }
+
+    #[test]
+    fn another_environment_has_one_line_and_turns_nothing_on() {
+        let picked = |id: &str, value: &str| {
+            chosen(
+                &json!({id: {id: {"selected_options": [{"value": value}]}}}),
+                "staging",
+            )
+        };
+        assert_eq!(picked(BOTH, ANALYZE).unwrap_err().0, BOTH);
+        assert_eq!(picked(FIX_ONLY, FIX).unwrap_err().0, FIX_ONLY);
+        assert_eq!(chosen(&json!({}), "staging"), Ok(Chosen::default()));
+
+        let ids = |blocks: &[Value]| -> Vec<String> {
+            blocks
+                .iter()
+                .map(|block| block["block_id"].as_str().unwrap_or("-").to_owned())
+                .collect()
+        };
+        let open = [
+            json!({"block_id": "name"}),
+            boxes(BOTH, vec![]),
+            json!({"block_id": "incidents:1"}),
+            json!({}),
+        ];
+        let off = swap(&open, named(vec![line(PRODUCTION_ONLY)]));
+        assert_eq!(ids(&off), ["name", "incidents:0", "-"]);
+        let back = swap(&off, named(vec![boxes(BOTH, vec![]), line("All of it")]));
+        assert_eq!(ids(&back), ["name", BOTH, "incidents:1", "-"]);
     }
 
     #[test]

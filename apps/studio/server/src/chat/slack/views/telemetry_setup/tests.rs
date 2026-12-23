@@ -1011,6 +1011,26 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
             serde_json::from_str(view["private_metadata"].as_str().expect("metadata"))?;
         assert_eq!(metadata["request"]["TelemetrySetUp"]["card"], "2.0");
 
+        // Another environment replaces the incident choices with one line, and production
+        // brings them back. The rest of the dialog stays.
+        replies();
+        let blocks = |view: &Value| view["blocks"].as_array().expect("blocks").clone();
+        let change = |view: &Value, environment: &str| {
+            let mut open = view.clone();
+            open["id"] = json!("V0");
+            json!({"view":open,"actions":[{"action_id":ENVIRONMENT,
+                "selected_option":{"value":environment}}]})
+        };
+        assert!(json!(blocks(&view)).to_string().contains("Analyze new incidents"));
+        environment_changed(&state, &loaded, "U1", &change(&view, "staging")).await?;
+        let shown = replies();
+        assert!(shown.len() == 1 && shown[0].contains("Only incidents of production applications are analyzed.")
+            && !shown[0].contains("Analyze new incidents") && shown[0].contains("never in Slack"), "{shown:?}");
+        environment_changed(&state, &loaded, "U1", &change(&view, "production")).await?;
+        assert!(replies()[0].contains("Analyze new incidents"));
+        assert!(environment_changed(&state, &loaded, "U2", &change(&view, "staging")).await.is_err());
+        assert!(replies().is_empty());
+
         // The name is always the person's. One repository is selected; with two they choose.
         let click_block = |block: &Value| {
             let mut raw = click("2.0");
@@ -1418,7 +1438,7 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         assert_eq!(handoff().await?, Some((owner.actor_id, false)));
         let sent = replies();
         assert!(
-            sent.len() == 1 && sent[0].contains("now analyzes new incidents"),
+            sent.len() == 1 && sent[0].contains("now analyzes new production incidents"),
             "{sent:?}"
         );
         Ok(())

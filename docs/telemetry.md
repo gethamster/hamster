@@ -136,9 +136,18 @@ existing jobs, then resumes from the current event. If the check fails, Studio
 keeps its saved place and tries again on a later pass. This also applies to
 operator-run hand-offs, which Settings cannot change.
 
+An application's incident is handed off only while its environment is production, the
+same rule incident alerts use. Studio reads the environment from Signals right before it
+sends the analysis, and again before a thread or work starts, so a changed environment
+also counts for incidents that already wait. Staging, preview and development incidents
+still open and show in Settings > Telemetry, and **Investigate** works on them.
+Installation incidents are handed off in any environment. If Signals cannot show an
+incident, Studio tries again for two hours, then ends the job without an analysis.
+
 The Slack dialog that adds an application offers the same two choices, both off:
-**Analyze new incidents** and **Start work on a fix**. They apply to the whole project
-and pass the same checks as Settings. The dialog never takes over a hand-off that is
+**Analyze new incidents** and **Start work on a fix**. They apply to every production
+application in the project and pass the same checks as Settings. For an application in
+another environment, the dialog shows one line instead of the choices. The dialog never takes over a hand-off that is
 already on, and says who runs it instead. A member who may not turn it on sees who can.
 The application is added first and stays if the hand-off fails. A retried form does not
 turn the hand-off on again. Only the person who submitted reads the result, in a direct

@@ -28,6 +28,8 @@ pub(crate) const NOT_NOW_REFUSED: &str =
     "Only a project admin can dismiss this offer. It stays for them.";
 pub(crate) const CHECK: &str = "hamster_telemetry_check";
 pub(crate) const REVOKE: &str = "hamster_telemetry_revoke";
+/// The dialog's Environment field, which redraws its incident choices ([`environment_changed`]).
+pub(super) const ENVIRONMENT: &str = "environment";
 pub(crate) const OPEN_THREAD: &str = "hamster_telemetry_open_thread";
 const NAME_MAX: usize = 128;
 /// The card's buttons. After a space comes the repository the person named ([`option_value`]),
@@ -37,7 +39,10 @@ const CARD_BLOCK: &str = "telemetry_setup";
 const UNMATCHED: &str = "?";
 
 pub(super) fn handles(key: &str) -> bool {
-    matches!(key, SET_UP | NOT_NOW | CHECK | REVOKE | OPEN_THREAD)
+    matches!(
+        key,
+        SET_UP | NOT_NOW | CHECK | REVOKE | OPEN_THREAD | ENVIRONMENT
+    )
 }
 
 /// Buttons that act at once instead of opening the dialog.
@@ -324,14 +329,16 @@ pub(super) async fn form(
         .iter()
         .map(|env| option(env, env))
         .collect();
+    let mut environment = input(
+        "Environment",
+        select(ENVIRONMENT, environments, Some("production")),
+        false,
+    );
+    environment["dispatch_action"] = json!(true);
     let mut blocks = vec![
         section(&format!("Project: {project_name}")),
         input("Application", name, false),
-        input(
-            "Environment",
-            select("environment", environments, Some("production")),
-            false,
-        ),
+        environment,
     ];
     if !repositories.is_empty() {
         let selected = match named {
@@ -368,10 +375,10 @@ pub(super) async fn form(
             )}]}));
         }
     }
-    blocks.extend(incidents::blocks(state, &grant, &project_name).await);
+    blocks.extend(incidents::blocks(state, &grant, &project_name, "production").await);
     blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":format!(
         "{PRODUCT_NAME} creates a token for this application. You see it in {PRODUCT_NAME}, never in Slack.")}]}));
-    modal(
+    dialog(
         Form {
             user: user.to_owned(),
             connection: grant.id,
@@ -381,10 +388,51 @@ pub(super) async fn form(
                 card: word(&raw["message"]["ts"]).map(str::to_owned),
             },
         },
-        "Set up error telemetry",
-        "Set it up",
         blocks,
     )
+}
+
+fn dialog(form: Form, blocks: Vec<Value>) -> AppResult<Value> {
+    modal(form, "Set up error telemetry", "Set it up", blocks)
+}
+
+/// Another environment chosen in the open dialog: the incident choices are for production only.
+/// Slack keeps what the person typed in the blocks that stay.
+pub(super) async fn environment_changed(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    raw: &Value,
+) -> AppResult<()> {
+    let view = &raw["view"];
+    let form: Form =
+        serde_json::from_str(word(&view["private_metadata"]).ok_or(AppError::Forbidden)?)
+            .map_err(|_| AppError::Forbidden)?;
+    let Request::TelemetrySetUp { project, .. } = form.request else {
+        return Err(AppError::Forbidden);
+    };
+    if form.user != user {
+        return Err(AppError::Forbidden);
+    }
+    let grant = grant(state, install.id, user, project, form.connection).await?;
+    if admin_refusal(state, &grant, project).await?.is_some() {
+        return Err(AppError::Forbidden);
+    }
+    let project_name = project_name(state, grant.org_id, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let environment = word(&raw["actions"][0]["selected_option"]["value"]).unwrap_or_default();
+    let new = incidents::blocks(state, &grant, &project_name, environment).await;
+    let shown = view["blocks"].as_array().ok_or(AppError::Forbidden)?;
+    let view_id = word(&view["id"]).ok_or(AppError::Forbidden)?;
+    // No hash: a second change before this redraw must still win. A submit checks again.
+    api::views_update(
+        &install.token,
+        view_id,
+        dialog(form, incidents::swap(shown, new))?,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Why this member may not add an application here, naming who can; `None` for an admin.
@@ -435,7 +483,7 @@ pub(super) fn fields(values: &Value) -> Fields {
         "name": name,
         "environment": environment,
         "repository": repository,
-        "incidents": incidents::chosen(values)?,
+        "incidents": incidents::chosen(values, environment)?,
     }))
 }
 

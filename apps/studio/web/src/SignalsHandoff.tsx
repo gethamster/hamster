@@ -66,6 +66,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     {handoff && <DividedList card>
       <SettingsRow label="Analyze new incidents" controlLayout="inline" htmlFor={handoff.canManage ? `${id}-analyze` : undefined} description={<>
         <p className="m-0">When Signals opens an incident, Chief records its analysis on the issue’s thread.</p>
+        <p className="m-0">Only incidents of production applications are analyzed.</p>
         <p className="m-0">{state}</p>
       </>}
         control={handoff.canManage && <>
