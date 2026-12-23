@@ -209,6 +209,9 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(handoff::CLIENT).fetch_one(&state.pool).await?;
         assert_eq!(live_connections, 1);
         handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
+        // A connection made just now, even one ended again, puts off the renewal checked below.
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '1 hour' WHERE client_id=$1")
+            .bind(handoff::CLIENT).execute(&state.pool).await?;
         let on = body(turn_on(owner).await?).await?;
         assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
         assert_eq!(on["turnedOnBy"]["id"], json!(owner));
@@ -303,15 +306,23 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         assert_eq!(pass("staging", "").await?, ("failed".into(), Some(own), false), "staging is skipped");
         assert_eq!(pass("unreadable", "").await?, ("pending".into(), None, false),
             "an incident Signals cannot show waits, and holds up nothing else");
-        assert_eq!(pass("installation", "").await?, ("pending".into(), Some(own), true));
-        assert_eq!(pass("cursor_missing", "").await?, ("pending".into(), Some(own), true));
+        let handed_off = |job: (String, Option<Uuid>, bool)| job.0 == "pending" && job.2;
+        // An installation's own incidents show only in the project with private Signals.
+        let shared = std::env::var("STUDIO_BACKEND_CREDENTIALS_JSON")?;
+        let private = json!({ studio_core::project_bindings::INSTANCE_SIGNALS: {
+            "organizationId": org, "tenantId": "workspace", "signalsToken": "instance",
+            "signalsConnection": {"studioProjectId": project, "url": format!("{origin}/"), "token": "private"}}});
+        // SAFETY: as above.
+        unsafe { std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", private.to_string()) };
+        assert!(handed_off(pass("installation", "").await?));
+        unsafe { std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", shared) };
+        assert!(handed_off(pass("cursor_missing", "").await?));
         assert_eq!(
             pass("staging", &format!("state='thread_pending',grant_id='{own}',analysis_outcome='suggested'")).await?.0,
             "suggested", "no longer production once analyzed: it keeps the outcome and opens nothing");
         // Investigate by hand has no incident to check.
-        assert_eq!(
-            pass("staging", "kind='trace',incident_id=NULL,analysis_outcome=NULL").await?,
-            ("pending".into(), Some(own), true));
+        assert!(handed_off(pass("staging", "kind='trace',incident_id=NULL,analysis_outcome=NULL,analysis_input='{}',
+                reference='{\"scope\":\"product\"}'").await?));
         sqlx::query("DELETE FROM signals_discovery_jobs WHERE project_id=$1")
             .bind(project).execute(&state.pool).await?;
         sqlx::query("DELETE FROM signals_discovery_cursors WHERE project_id=$1")

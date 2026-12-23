@@ -853,15 +853,13 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
             .await?;
             Ok(())
         }
-        true if job.state == "thread_pending" => {
-            match record_incident(&state, grant, job).await {
-                Ok(Some(notice)) => {
-                    tell_member(&state, grant, notice);
-                    Ok(())
-                }
-                other => other.map(|_| ()),
+        true if job.state == "thread_pending" => match record_incident(&state, grant, job).await {
+            Ok(Some(notice)) => {
+                tell_member(&state, grant, notice);
+                Ok(())
             }
-        }
+            other => other.map(|_| ()),
+        },
         true => analyze(&state, grant, job).await,
     };
     guard.commit().await?;
