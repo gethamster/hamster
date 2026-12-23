@@ -38,7 +38,7 @@ const LONGEST_MUTE: Duration = Duration::days(365);
 pub(crate) const USAGE: &str = concat!(
     "Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
-    • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts and answers to mentions, for one day by default.\n\
+    • `/hamster mute [channel|thread <message link>]` stops unasked replies and answers to mentions, for one day by default. Add a length at the end, as in `/hamster mute for 1d` or `/hamster mute forever`.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
     • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
@@ -803,6 +803,10 @@ mod tests {
             Ok(Command::Mute(Scope::Channel, day))
         );
         assert_eq!(
+            parse("mute for 1d", "C1"),
+            Ok(Command::Mute(Scope::Channel, day))
+        );
+        assert_eq!(
             parse("mute for 7d", "C1"),
             Ok(Command::Mute(Scope::Channel, Some(Duration::days(7))))
         );
@@ -861,6 +865,13 @@ mod tests {
         assert_eq!(
             parse(&format!("mute thread {link}"), "C1"),
             Ok(Command::Mute(thread, Some(Duration::days(1))))
+        );
+        assert_eq!(
+            parse(&format!("mute thread {link} forever"), "C1"),
+            Ok(Command::Mute(
+                Scope::Thread("1700000000.123456".into()),
+                None
+            ))
         );
         // A reply's link names its thread through thread_ts; Slack wraps pasted links.
         let reply = "<https://t.slack.com/archives/C1/p1700000999000001?thread_ts=1700000000.123456&cid=C1|link>";
