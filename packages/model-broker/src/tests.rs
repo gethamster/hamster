@@ -992,29 +992,71 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
 /// A platform-funded call reserves payment after its claim. A billing authority that is
 /// down at that moment (a restart landing between the two hops) is a 503 like Studio
 /// down during the claim, and so is one that fails. Only "no credit" (402, or the account
-/// site's 409) is a 402, which tells the person to add credit. Any other refusal is a 403.
+/// site's 409) is a 402, which tells the person to add credit. Any other refusal is a 403;
+/// one because billing has ended says so in its class, and nothing else of its body is passed.
 /// In every case the claimed lease settles as failed and nothing reaches the provider.
 #[tokio::test]
 async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_failure_is_unavailable()
  {
     enum Billing {
-        Answers(u16),
+        Answers(u16, &'static str),
         RefusesConnection,
     }
-    for (billing, expected) in [
-        (Billing::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
-        (Billing::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
-        (Billing::Answers(500), StatusCode::SERVICE_UNAVAILABLE),
-        (Billing::Answers(403), StatusCode::FORBIDDEN),
-        (Billing::Answers(402), StatusCode::PAYMENT_REQUIRED),
-        (Billing::Answers(409), StatusCode::PAYMENT_REQUIRED),
+    let oversized: &'static str = format!(
+        "{{\"code\":\"billing_ended\",\"x\":\"{}\"}}",
+        "x".repeat(20_000)
+    )
+    .leak();
+    let ended = r#"{"error":"private text","code":"billing_ended"}"#;
+    for (billing, expected, class) in [
+        (
+            Billing::Answers(503, ended),
+            StatusCode::SERVICE_UNAVAILABLE,
+            None,
+        ),
+        (
+            Billing::RefusesConnection,
+            StatusCode::SERVICE_UNAVAILABLE,
+            None,
+        ),
+        (
+            Billing::Answers(500, ended),
+            StatusCode::SERVICE_UNAVAILABLE,
+            None,
+        ),
+        (Billing::Answers(403, ""), StatusCode::FORBIDDEN, None),
+        (
+            Billing::Answers(403, r#"{"code":"another"}"#),
+            StatusCode::FORBIDDEN,
+            None,
+        ),
+        (
+            Billing::Answers(403, oversized),
+            StatusCode::FORBIDDEN,
+            None,
+        ),
+        (
+            Billing::Answers(403, ended),
+            StatusCode::FORBIDDEN,
+            Some("billing_ended"),
+        ),
+        (
+            Billing::Answers(402, ended),
+            StatusCode::PAYMENT_REQUIRED,
+            Some("billing"),
+        ),
+        (
+            Billing::Answers(409, ""),
+            StatusCode::PAYMENT_REQUIRED,
+            Some("billing"),
+        ),
     ] {
         let mut f = Fixture::new().await;
         let authority = MockServer::start().await;
         let (base, case) = match billing {
-            Billing::Answers(status) => {
+            Billing::Answers(status, body) => {
                 Mock::given(path("/api/internal/billing/reservations"))
-                    .respond_with(ResponseTemplate::new(status))
+                    .respond_with(ResponseTemplate::new(status).set_body_string(body))
                     .expect(1)
                     .mount(&authority)
                     .await;
@@ -1060,12 +1102,10 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
             .await
             .unwrap();
         assert_eq!(response.status(), expected, "{case}");
-        if expected == StatusCode::PAYMENT_REQUIRED {
-            let body: serde_json::Value =
-                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
-                    .unwrap();
-            assert_eq!(body["error"]["class"], "billing", "{case}");
-        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["class"].as_str(), class, "{case}");
+        assert!(!body.to_string().contains("private text"), "{case}");
         assert!(f.upstream.received_requests().await.unwrap().is_empty());
         f.studio.verify().await;
     }
@@ -1961,6 +2001,8 @@ async fn local_dashboard_records_only_verified_platform_usage() {
     let config_file = std::env::var("BILLING_QUALIFICATION_CONFIG").unwrap();
     let resource = std::env::var("BILLING_QUALIFICATION_RESOURCE").unwrap();
     assert!(resource.starts_with("billing-local-"));
+    // Set when billing has ended for the resource: its paid calls are refused by name.
+    let ended = std::env::var_os("BILLING_QUALIFICATION_ENDED").is_some();
     for (label, platform_funded, terminal, units) in [
         ("verified", true, TERMINAL, Some(5)),
         (
@@ -2006,6 +2048,16 @@ async fn local_dashboard_records_only_verified_platform_usage() {
             .oneshot(f.request())
             .await
             .unwrap();
+        if ended && platform_funded {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["error"]["class"], contract::CLASS_BILLING_ENDED);
+            assert!(f.upstream.received_requests().await.unwrap().is_empty());
+            eprintln!("billing qualification {label}: {} refused: {body}", f.call);
+            continue;
+        }
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 8192).await;
         if label == "unknown" {
@@ -2397,10 +2449,16 @@ pub(crate) fn request_as(id: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
-    for (credit_status, expected) in [
-        (200, StatusCode::OK),
-        (409, StatusCode::PAYMENT_REQUIRED),
-        (403, StatusCode::FORBIDDEN),
+    for (credit_status, code, expected, error) in [
+        (200, "", StatusCode::OK, ""),
+        (
+            409,
+            "",
+            StatusCode::PAYMENT_REQUIRED,
+            "model_session_unavailable",
+        ),
+        (403, "", StatusCode::FORBIDDEN, "model_session_unavailable"),
+        (403, "billing_ended", StatusCode::FORBIDDEN, "billing_ended"),
     ] {
         let mut f = Fixture::new().await;
         let billing = MockServer::start().await;
@@ -2428,7 +2486,8 @@ async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
         Mock::given(path("/api/internal/billing/model-session"))
             .and(wiremock::matchers::body_json(json!({"resourceId":"one"})))
             .respond_with(
-                ResponseTemplate::new(credit_status).set_body_json(json!({"allowed":true})),
+                ResponseTemplate::new(credit_status)
+                    .set_body_json(json!({"allowed":true,"code":code})),
             )
             .expect(1)
             .mount(&billing)
@@ -2455,13 +2514,13 @@ async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
             .unwrap();
         let response = f.broker.router().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         if credit_status == 200 {
-            let body: serde_json::Value =
-                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
-                    .unwrap();
             assert_eq!(body["access_token"], "test-token");
             assert_eq!(body["expires_in"], 600);
         } else {
+            assert_eq!(body, json!({ "error": error }));
             assert!(metadata.received_requests().await.unwrap().is_empty());
         }
         assert!(f.studio.received_requests().await.unwrap().is_empty());

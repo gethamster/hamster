@@ -29,6 +29,19 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
+/// The billing authority refused because billing has ended for the tenant (a 403 with this
+/// code). Held beside the [`Refused`] it explains, so it stays a refusal for every reader.
+#[derive(Debug)]
+struct BillingEnded;
+impl BillingEnded {
+    const CODE: &'static str = "billing_ended";
+}
+impl std::fmt::Display for BillingEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("billing has ended")
+    }
+}
+
 /// The authority refused the request itself (a 4xx): its final word on that request.
 /// No answer, a timeout or a 5xx says nothing about the request: the authority is down.
 pub(crate) fn is_refusal(error: &anyhow::Error) -> bool {
@@ -43,21 +56,42 @@ pub(crate) fn refusal(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
         .filter(reqwest::StatusCode::is_client_error)
 }
 
-/// What the billing authority's error means to the caller. Only "no credit" (402, or the
-/// account site's 409) is a 402: the person is told to add credit. Any other refusal is a
-/// 403, because the same request is refused again. A failure of the authority is a 503.
-pub(crate) fn billing_status(error: &anyhow::Error) -> reqwest::StatusCode {
-    use reqwest::StatusCode;
-    match refusal(error) {
-        Some(StatusCode::PAYMENT_REQUIRED | StatusCode::CONFLICT) => StatusCode::PAYMENT_REQUIRED,
-        Some(_) => StatusCode::FORBIDDEN,
-        None => StatusCode::SERVICE_UNAVAILABLE,
+/// Why billing does not allow a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BillingDenied {
+    /// 402, or the account site's 409: the person is told to add credit.
+    NoCredit,
+    /// Billing has ended for the tenant: adding credit changes nothing.
+    Ended,
+    /// Any other refusal: the same request is refused again.
+    Refused,
+    /// The authority failed, or there is none.
+    Unavailable,
+}
+impl BillingDenied {
+    /// What the billing authority's error means to the caller.
+    pub(crate) fn of(error: &anyhow::Error) -> Self {
+        use reqwest::StatusCode;
+        match refusal(error) {
+            Some(StatusCode::PAYMENT_REQUIRED | StatusCode::CONFLICT) => Self::NoCredit,
+            Some(_) if error.downcast_ref::<BillingEnded>().is_some() => Self::Ended,
+            Some(_) => Self::Refused,
+            None => Self::Unavailable,
+        }
+    }
+    pub(crate) fn status(self) -> reqwest::StatusCode {
+        use reqwest::StatusCode;
+        match self {
+            Self::NoCredit => StatusCode::PAYMENT_REQUIRED,
+            Self::Ended | Self::Refused => StatusCode::FORBIDDEN,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
     }
 }
 
 /// Why a claim that reached Studio got no lease, for the broker's log: Studio's status,
 /// no reply in time, or a reply the broker could not use. Only the kind is named. The
-/// client's own error text carries the request URL, and Studio's body is not read.
+/// client's own error text carries the request URL, and Studio's body is not logged.
 pub(crate) fn claim_failure(error: &anyhow::Error) -> String {
     if let Some(refused) = error.downcast_ref::<Refused>() {
         return format!("Studio answered {}", refused.0.as_u16());
@@ -170,7 +204,7 @@ impl Authority {
             None => request,
         };
         // Entire response read is under the deadline, including a stalled body.
-        tokio::time::timeout(Duration::from_secs(5), async {
+        let refused = match tokio::time::timeout(Duration::from_secs(5), async {
             let response = request.send().await.map_err(|error| {
                 if error.is_connect() {
                     anyhow::Error::new(Unavailable(connect_failure(&error)))
@@ -187,22 +221,50 @@ impl Authority {
                 _ => {}
             }
             if !response.status().is_success() {
-                return Err(Refused(response.status()).into());
+                return Ok(Err(response));
             }
-            let mut bytes = Vec::new();
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                ensure!(
-                    bytes.len() + chunk.len() <= 16_384,
-                    "oversized authority reply"
-                );
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(serde_json::from_slice(&bytes)?)
+            Ok::<_, anyhow::Error>(Ok(serde_json::from_slice(&bounded(response).await?)?))
         })
         .await
-        .map_err(|_| anyhow::Error::new(Late))?
+        .map_err(|_| anyhow::Error::new(Late))??
+        {
+            Ok(reply) => return Ok(reply),
+            Err(refused) => refused,
+        };
+        Err(refused_error(refused).await)
+    }
+}
+
+async fn bounded(response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        ensure!(
+            bytes.len() + chunk.len() <= 16_384,
+            "oversized authority reply"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// The status alone is the refusal. A 403's body is read only for the one code that has its
+/// own next step; a body that is late, too large or not JSON leaves the plain refusal.
+async fn refused_error(response: reqwest::Response) -> anyhow::Error {
+    let status = response.status();
+    let refused = anyhow::Error::new(Refused(status));
+    if status != reqwest::StatusCode::FORBIDDEN {
+        return refused;
+    }
+    let body = tokio::time::timeout(Duration::from_secs(1), bounded(response)).await;
+    let ended = matches!(body, Ok(Ok(bytes))
+        if serde_json::from_slice::<serde_json::Value>(&bytes)
+            .is_ok_and(|body| body["code"] == BillingEnded::CODE));
+    if ended {
+        refused.context(BillingEnded)
+    } else {
+        refused
     }
 }
 

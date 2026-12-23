@@ -38,6 +38,23 @@ fn credit_line(page: Option<&str>, slack: bool) -> String {
     }
 }
 
+/// Billing has ended for this instance, so the broker refused the call.
+const BILLING_ENDED: &str = "installation_billing_ended";
+
+/// The step after ended billing: the operator starts it again, and a person who may open the
+/// instance's page on the account site gets its link. A resume there also starts billing, but
+/// the copy does not say so: a resume of an archived instance can come back empty.
+fn ended_line(page: Option<&str>, slack: bool) -> String {
+    match page {
+        Some(url) => format!(
+            "Ask the people who run this {} installation to start billing again for {}.",
+            studio_core::product_name!(),
+            link(slack, "this instance", url)
+        ),
+        None => "Ask an organization admin to get billing started again.".into(),
+    }
+}
+
 fn models_url(origin: &str) -> String {
     SettingsPage::InstanceInference.tab_url(origin, "models")
 }
@@ -234,13 +251,15 @@ pub(crate) async fn notice_for(
     slack: bool,
     admin_only: bool,
 ) -> AppResult<Option<(String, bool)>> {
-    if reason == NO_CREDIT {
-        let page = if admin_only && administrator(state, viewer).await {
-            crate::team_work::spend::billing_page(state)
+    if matches!(reason, NO_CREDIT | BILLING_ENDED) {
+        let linked = admin_only && administrator(state, viewer).await;
+        let (page, line): (_, fn(Option<&str>, bool) -> String) = if reason == NO_CREDIT {
+            (crate::team_work::spend::billing_page(state), credit_line)
         } else {
-            None
+            (crate::team_work::instance_settings_page(state), ended_line)
         };
-        return Ok(Some((credit_line(page.as_deref(), slack), page.is_some())));
+        let page = page.filter(|_| linked);
+        return Ok(Some((line(page.as_deref(), slack), page.is_some())));
     }
     if !long_lasting_reason(reason) {
         return Ok(None);
@@ -441,10 +460,34 @@ mod tests {
                 "Ask an organization admin to add credit."
             );
         }
-        // The outage DM is for the team's own provider, never for credit.
-        let event = json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
-            "details":{"personFacingReason":NO_CREDIT}}});
-        assert_eq!(stored_failure([&event].into_iter()), None);
+        // The outage DM is for the team's own provider, never for credit or ended billing.
+        for reason in [NO_CREDIT, BILLING_ENDED] {
+            let event = json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "details":{"personFacingReason":reason}}});
+            assert_eq!(stored_failure([&event].into_iter()), None);
+        }
+    }
+
+    /// Ended billing never asks for credit and never tells anyone to resume. Only a person who
+    /// may open the instance's page gets its link.
+    #[test]
+    fn ended_billing_links_to_the_instance_or_names_whom_to_ask() {
+        let page = "https://account.example/tenants/t/settings";
+        let ask = "Ask the people who run this Hamster installation to start billing again for";
+        assert_eq!(
+            ended_line(Some(page), false),
+            format!("{ask} [this instance]({page}).")
+        );
+        assert_eq!(
+            ended_line(Some(page), true),
+            format!("{ask} <{page}|this instance>.")
+        );
+        for slack in [false, true] {
+            assert_eq!(
+                ended_line(None, slack),
+                "Ask an organization admin to get billing started again."
+            );
+        }
     }
 
     #[test]

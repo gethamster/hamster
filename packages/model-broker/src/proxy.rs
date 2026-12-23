@@ -1,4 +1,5 @@
 use crate::{
+    authority::BillingDenied,
     config::{self, Tenant},
     contract::{ClaimRequest, Lease, Outcome, Route},
     policy, stream,
@@ -109,11 +110,23 @@ async fn execute(
     match admit(broker, route, headers, bytes, model).await {
         Ok(response) => response,
         Err(Denied::Status(status)) => {
-            let mut error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
-            if status == StatusCode::PAYMENT_REQUIRED {
-                error["class"] = crate::contract::CLASS_BILLING.into();
-            }
+            let error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
             (status, axum::Json(serde_json::json!({"error": error}))).into_response()
+        }
+        Err(Denied::Billing(denied)) => {
+            let mut error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
+            match denied {
+                BillingDenied::NoCredit => error["class"] = crate::contract::CLASS_BILLING.into(),
+                BillingDenied::Ended => {
+                    error["class"] = crate::contract::CLASS_BILLING_ENDED.into();
+                }
+                BillingDenied::Refused | BillingDenied::Unavailable => {}
+            }
+            (
+                denied.status(),
+                axum::Json(serde_json::json!({"error": error})),
+            )
+                .into_response()
         }
         Err(Denied::Provider(class)) => (
             StatusCode::BAD_GATEWAY,
@@ -163,6 +176,8 @@ enum Denied {
     /// Refused, unavailable, or answered by the provider with an error: the status says
     /// which, and the caller may retry what its status allows.
     Status(StatusCode),
+    /// Billing does not allow the call; `class` names a reason with its own next step.
+    Billing(BillingDenied),
     /// The request may have reached the provider without a response this broker can relay:
     /// a send that failed or was cancelled after the connection was made, or a success
     /// without an event stream. A 502 marked [`crate::contract::OUTCOME_UNKNOWN`] so no
@@ -333,10 +348,10 @@ async fn admit(
         if lease.provider_endpoint.is_some()
             && (!endpoint_capable || lease.provider_credential.is_none())
         {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         if web_search && !lease.web_search {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -346,7 +361,7 @@ async fn admit(
                     || credential.0.len() > 8192
                     || !credential.0.bytes().all(|b| b.is_ascii_graphic())
                 {
-                    return Err(StatusCode::FORBIDDEN);
+                    return Err(StatusCode::FORBIDDEN.into());
                 }
                 let allow_loopback = tenant.binding.allow_loopback_endpoints;
                 config::Connection {
@@ -379,7 +394,7 @@ async fn admit(
                 // Revocation can happen during the wait. The lease is claimed only
                 // once, but its authority must still authorize it before any spend.
                 if !authorized(&tenant, &lease).await {
-                    return Err(StatusCode::FORBIDDEN);
+                    return Err(StatusCode::FORBIDDEN.into());
                 }
                 validate_lease(&lease, &tenant, route, &request, bytes.len())
                     .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -404,20 +419,25 @@ async fn admit(
             let reserved = billing
                 .reserve(&lease)
                 .await
-                .map_err(|error| crate::authority::billing_status(&error))?;
+                .map_err(|error| Denied::Billing(BillingDenied::of(&error)))?;
             hold = Some(reserved);
         }
-        Ok::<_, StatusCode>((connection, hold))
+        Ok::<_, Denied>((connection, hold))
     }
     .await;
     // Nothing reached upstream, so every rejection after the claim settles as failed.
     // Every return below drops the hold, which gives the credit back.
     let (connection, hold) = match admitted {
         Ok(admitted) => admitted,
-        Err(status) => {
-            let (outcome, code) = match status {
-                StatusCode::SERVICE_UNAVAILABLE => ("failed", "billing_unavailable"),
-                StatusCode::PAYMENT_REQUIRED => ("rejected", "billing_rejected"),
+        Err(denied) => {
+            let (outcome, code) = match denied {
+                Denied::Billing(BillingDenied::Unavailable)
+                | Denied::Status(StatusCode::SERVICE_UNAVAILABLE) => {
+                    ("failed", "billing_unavailable")
+                }
+                Denied::Billing(BillingDenied::NoCredit | BillingDenied::Ended) => {
+                    ("rejected", "billing_rejected")
+                }
                 _ => ("rejected", "authorization"),
             };
             timing.failure(outcome, code);
@@ -430,7 +450,7 @@ async fn admit(
                 timing.error_code(),
             )
             .await;
-            return Err(status.into());
+            return Err(denied);
         }
     };
     lease.provider_credential = None;

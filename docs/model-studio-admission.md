@@ -491,7 +491,8 @@ and a model the person's own default chose on a team connection also fails as
 `personal_model_not_offered`; Studio's reservation says which (`personalConnection`,
 `personalModel`). A personal failure never sends an admin a message. A brief class is
 retried, then fails as `team_model_provider_problems` or `team_model_unreachable`. The
-broker's own billing 402 fails as `installation_model_billing`. An old broker sends no
+broker's own billing 402 fails as `installation_model_billing`, and its 403 of class
+`billing_ended` as `installation_billing_ended`, which needs `agent-harness` level 10. An old broker sends no
 class, so the Agent keeps today's retry and the reader shows the generic sentence. The
 harness neither retries nor reissues a typed refusal. Before `agent-harness` level 7 a call
 still rate limited after the wait failed as `model_call_not_started`, which every reader
@@ -527,6 +528,7 @@ share names no Settings step, because another model shares the same limit.
 | `team_model_not_offered` | The team's chosen model is no longer offered | An instance admin: choose another model |
 | `team_model_unreachable` | The Agent cannot reach the model after retries | Nobody: a later message works |
 | `installation_model_billing` | This installation's model billing refused the call | An instance admin: check installation billing |
+| `installation_billing_ended` | Billing has ended for this instance while it still runs, so the broker refused the call | The people who run the installation: start billing again. An instance admin gets a link to the instance's page on the account site; the copy does not say to resume it there, because a resume of an archived instance can come back empty |
 | `personal_model_out_of_credit` | The person's own provider is out of credit | That person: restore credit, or change their provider in their Inference settings |
 | `personal_model_key_invalid` | The key of the person's own provider no longer works | That person: replace it in their Inference settings |
 | `personal_model_not_offered` | The model the person's own settings chose is no longer offered | That person: choose another in their Inference settings |
