@@ -48,6 +48,9 @@ pub(crate) struct Harness {
     pub lose_next_response: Arc<AtomicBool>,
     /// Refuse one message as an agent that is not available, without taking it.
     pub refuse_next: Arc<AtomicBool>,
+    /// Answer one message with a plain conflict, without taking it, as an agent may that is
+    /// being replaced.
+    pub conflict_next: Arc<AtomicBool>,
     /// Accept one message and never run it, as a session does whose run no worker claims.
     pub swallow_next: Arc<AtomicBool>,
     /// The active workspace accepts only its configured execution revision.
@@ -167,6 +170,9 @@ async fn message(
     }
     if harness.refuse_next.swap(false, Ordering::SeqCst) {
         return StatusCode::BAD_GATEWAY.into_response();
+    }
+    if harness.conflict_next.swap(false, Ordering::SeqCst) {
+        return StatusCode::CONFLICT.into_response();
     }
     if harness.ended.lock().unwrap().contains(&session) {
         return (
