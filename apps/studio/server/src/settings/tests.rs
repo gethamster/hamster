@@ -589,6 +589,12 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         let organization = Caller { authority: Authority::Agent(&grant), target: Target::Organization(org) };
         let project = Caller { authority: Authority::Agent(&grant), target: Target::Project(home) };
 
+        // A project with no repository has no telemetry yet, and the rest of the page still shows.
+        let unconnected = Caller { authority: Authority::Agent(&grant), target: Target::Project(plain) };
+        let entry = settings::read(&state, unconnected, "telemetry").await?;
+        assert_eq!((&entry["state"], &entry["value"]["credentials"]), (&json!("readable"), &Value::Null), "{entry}");
+        assert!(entry["value"]["repositories"].is_array(), "{entry}");
+
         let entry = settings::read(&state, organization, "projects").await?;
         assert_eq!(entry["changes"], json!(["projects/rename", "projects/connect"]), "{entry}");
         let shown = entry["value"]["projects"].as_array().unwrap();
@@ -668,111 +674,6 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
 
         assert_eq!(change("source/export-remove", json!({"repository": beta})).await?["changed"], true);
         assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned())], "the first repository's export stays");
-        Ok(())
-    })
-    .await
-}
-
-/// Who is told about an incident shows once a production application exists, and saves through
-/// the page's route.
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_an_agent_chooses_who_is_told_about_an_incident() -> anyhow::Result<()> {
-    let environment = Arc::new(std::sync::Mutex::new("staging"));
-    let shown = environment.clone();
-    let service = axum::Router::new().fallback(move |uri: axum::http::Uri| {
-        let environment = *shown.lock().unwrap();
-        async move {
-            axum::Json(match uri.path() {
-                "/v1/telemetry/credentials" => json!({"items": [
-                    {"id": "app", "name": "shop", "tenant_id": "tenant-events", "project_id": "project-events", "scope": "product", "environment": environment, "revoked_at": null},
-                ]}),
-                _ => json!({"ok": true, "channels": [{"id": "C1", "name": "ops", "is_private": true, "is_member": true}]}),
-            })
-        }
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    tokio::spawn(axum::serve(listener, service).into_future());
-    let _identity = crate::identity_fixture::Fixture::start().await?;
-    let temporary = tempfile::tempdir()?;
-    let secrets = temporary.path().join("secret-fixture");
-    std::fs::write(&secrets, "#!/bin/sh\nprintf fixture\n")?;
-    std::fs::set_permissions(
-        &secrets,
-        std::os::unix::fs::PermissionsExt::from_mode(0o700),
-    )?;
-    // SAFETY: database tests run one per process (scripts/database_tests.py).
-    unsafe {
-        for name in [
-            "STUDIO_SIGNALS_URL",
-            "STUDIO_HARNESS_URL",
-            "STUDIO_SLACK_API_URL",
-        ] {
-            std::env::set_var(name, &origin);
-        }
-        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &secrets);
-        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
-    }
-    studio_db::test_util::isolated("settings_incident_destinations", move |pool| async move {
-        use crate::system_mcp::events::tests::member;
-        let state = state_for(pool.clone()).await?;
-        let grant = member(&state, "Incident owner").await?;
-        let (org, project) = (grant.org_id, grant.project_id);
-        // SAFETY: as above.
-        unsafe {
-            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({
-                "project-events": {"organizationId": org, "tenantId": "tenant-events", "signalsToken": "fixture"},
-            }).to_string());
-        }
-        let install = Uuid::new_v4();
-        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UBOT',$3,1)")
-            .bind(install).bind(org).bind(format!("system-project-{install}-{}", Uuid::new_v4())).execute(&pool).await?;
-        let caller = Caller { authority: Authority::Agent(&grant), target: Target::Project(project) };
-        let save = |form: Value| {
-            let state = &state;
-            async move { settings::update(state, caller, "telemetry/incident-destinations", Some(&form.to_string()), None).await }
-        };
-        let quiet = json!({"notifyAdmins": false, "notifyAdders": true, "channel": null});
-
-        let entry = settings::read(&state, caller, "telemetry").await?;
-        assert_eq!(entry["value"]["credentials"]["items"][0]["environment"], "staging", "{entry}");
-        assert!(entry["value"].get("incidentDestinations").is_none(), "{entry}");
-        assert!(save(quiet.clone()).await.is_err(), "the page shows no such section yet");
-
-        *environment.lock().unwrap() = "Production";
-        let entry = settings::read(&state, caller, "telemetry").await?;
-        assert_eq!(entry["value"]["incidentDestinations"]["notifyAdmins"], true, "{entry}");
-        assert_eq!(entry["changes"], json!(["telemetry/incident-destinations"]), "{entry}");
-        let listed = json!({"notifyAdmins": true, "notifyAdders": true, "channel": "C2"});
-        assert!(save(listed).await.is_err(), "a channel the page doesn't list");
-        assert_eq!(save(quiet).await?["changed"], true);
-        let stored: (bool, bool, Uuid) = sqlx::query_as("SELECT notify_admins,notify_adders,updated_by FROM telemetry_incident_destinations WHERE project_id=$1")
-            .bind(project).fetch_one(&pool).await?;
-        assert_eq!(stored, (false, true, grant.actor_id));
-        let nobody = save(json!({"notifyAdmins": false, "notifyAdders": false, "channel": null})).await;
-        assert!(matches!(&nobody, Err(crate::error::AppError::Invalid(message)) if message.contains("nobody")), "{nobody:?}");
-
-        // Slack's token can't be read, so the panel fails and the rest of the page stays.
-        sqlx::query("UPDATE chat_installs SET token_reference='unreadable:'||token_reference").execute(&pool).await?;
-        let entry = settings::read(&state, caller, "telemetry").await?;
-        assert_eq!((&entry["state"], entry["value"].get("incidentDestinations")), (&json!("readable"), Some(&Value::Null)), "{entry}");
-        assert_eq!(entry["value"]["credentials"]["items"][0]["id"], "app", "{entry}");
-        assert!(entry["value"]["repositories"].is_array() && entry["value"]["handoff"].is_object(), "{entry}");
-        *environment.lock().unwrap() = "staging";
-        let entry = settings::read(&state, caller, "telemetry").await?;
-        assert!(entry["value"].get("incidentDestinations").is_none(), "a staging-only project never loads it: {entry}");
-        *environment.lock().unwrap() = "Production";
-
-        sqlx::query("UPDATE chat_installs SET revoked_at=now()").execute(&pool).await?;
-        let entry = settings::read(&state, caller, "telemetry").await?;
-        assert!(entry.get("changes").is_none(), "Save needs Slack: {entry}");
-
-        // A project with no repository has no telemetry yet, and the rest of the page still shows.
-        sqlx::query("UPDATE projects SET backend_tenant_id=NULL,backend_project_id=NULL WHERE id=$1").bind(project).execute(&pool).await?;
-        let entry = settings::read(&state, caller, "telemetry").await?;
-        assert_eq!((&entry["state"], &entry["value"]["credentials"]), (&json!("readable"), &Value::Null), "{entry}");
-        assert!(entry["value"]["repositories"].is_array(), "{entry}");
         Ok(())
     })
     .await

@@ -54,21 +54,13 @@ pub(super) struct Page {
 /// fails the entry.
 struct Also {
     name: &'static str,
-    loads: Loads,
-    router: fn() -> Router<AppState>,
-    read: &'static str,
-    fields: &'static [&'static str],
-}
-
-enum Loads {
-    WithPage,
     /// The read signs in as the installation's own service for the project's repository. A 401
     /// means that sign-in isn't set up here and a 400 that the project has no repository, so
     /// this part of the page stays empty.
-    AsService,
-    /// A panel the page loads once what it already shows calls for it. When it fails, for any
-    /// reason, the rest of the page and its changes stay.
-    Once(fn(&Value) -> bool),
+    service_sign_in: bool,
+    router: fn() -> Router<AppState>,
+    read: &'static str,
+    fields: &'static [&'static str],
 }
 
 /// A change the page makes through its own write route, as the page's control sends it.
@@ -85,8 +77,9 @@ struct Write {
 
 /// What a few changes check or pass on beyond the page's own rules; most need none of it.
 struct Extra {
-    /// Why a choice, form or confirmed button stays with the person, such as one that changes
-    /// their own access or the connection's, from the page as it reads now and the fields sent.
+    /// Why a choice, form or confirmed button would change the access of the connection's own
+    /// person or of the connection itself, from the page as it reads now and the fields sent. Such a change stays
+    /// with the person.
     own: Option<fn(&Value, &serde_json::Map<String, Value>, &Grant) -> Option<&'static str>>,
     /// Whether the change can alter access on any project, so only a connection covering every
     /// project in the organization may make it, though the page itself reads more narrowly.
@@ -1829,45 +1822,6 @@ fn only(part: Option<&mut Value>, fields: &[&str]) {
     }
 }
 
-/// Who is told about an incident shows once an application in production can open one.
-fn production_application(read: &Value) -> bool {
-    read["credentials"]["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|application| {
-            application["revoked_at"].is_null()
-                && application["environment"].as_str().is_some_and(|name| {
-                    matches!(name.trim().to_lowercase().as_str(), "production" | "prod")
-                })
-        })
-}
-
-/// Save shows to a manager while Slack is connected.
-fn incident_destinations_offered(read: &Value) -> bool {
-    let told = &read["incidentDestinations"];
-    told["canManage"] == true && told["slackConnected"] == true
-}
-
-/// The channel is none, one the page lists, or the one already chosen.
-fn incident_channel_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
-    let told = &read["incidentDestinations"];
-    let channel = fields.get("channel").unwrap_or(&Value::Null);
-    channel.is_null()
-        || told["channel"]["id"] == *channel
-        || ids_in(told, "channels").contains(channel)
-}
-
-/// Text an outsider wrote can reach an agent, so an agent can't silence every incident.
-fn nobody_told(
-    _: &Value,
-    fields: &serde_json::Map<String, Value>,
-    _: &Grant,
-) -> Option<&'static str> {
-    (fields["notifyAdmins"] != true && fields["notifyAdders"] != true && fields["channel"].is_null())
-        .then_some("This would leave nobody told when a production incident opens, so the person makes that change on the Telemetry page, at the url its read gives.")
-}
-
 /// Repositories whose export `shown` picks, while the page lists exports: the project's source
 /// is Our Git, exports are available, and the project selected the repository.
 fn exports(read: &Value, shown: fn(&Value) -> bool) -> Vec<Value> {
@@ -1961,7 +1915,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["members", "memberCount", "tiers", "projects"],
         also: &[Also {
             name: "identity",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::auth::identity_admin::router,
             read: IDENTITY,
             fields: &[
@@ -2151,21 +2105,21 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "threadList",
-                loads: Loads::WithPage,
+                service_sign_in: false,
                 router: crate::chat::thread_list::router,
                 read: "/api/v1/admin/organizations/{org}/chat/slack/thread-list",
                 fields: &[],
             },
             Also {
                 name: "alignmentChannel",
-                loads: Loads::WithPage,
+                service_sign_in: false,
                 router: crate::chat::alignment::router,
                 read: "/api/v1/admin/organizations/{org}/chat/slack/alignment-channel",
                 fields: &[],
             },
             Also {
                 name: "externalSharing",
-                loads: Loads::WithPage,
+                service_sign_in: false,
                 router: crate::media::router,
                 read: "/api/v1/admin/organizations/{org}/media/external-sharing",
                 fields: &["enabled", "canManage"],
@@ -2427,7 +2381,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "github",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::github::router,
             read: "/api/v1/admin/organizations/{org}/projects/{project}/github",
             fields: &[],
@@ -2502,8 +2456,6 @@ pub(super) const PAGES: &[Page] = &[
             "handoff",
             "hand-off",
             "start work",
-            "incident",
-            "incidents",
             "otlp",
             "observability",
             "github issues",
@@ -2515,23 +2467,16 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "credentials",
-                loads: Loads::AsService,
+                service_sign_in: true,
                 router: crate::telemetry::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry?view=credentials",
                 fields: &[],
             },
             Also {
                 name: "handoff",
-                loads: Loads::WithPage,
+                service_sign_in: false,
                 router: crate::signal_discovery::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
-                fields: &[],
-            },
-            Also {
-                name: "incidentDestinations",
-                loads: Loads::Once(production_application),
-                router: crate::telemetry::router,
-                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
                 fields: &[],
             },
         ],
@@ -2572,23 +2517,6 @@ pub(super) const PAGES: &[Page] = &[
                 },
                 offered: github_intake_on,
                 extra: Extra::NONE,
-            },
-            Write {
-                name: "incident-destinations",
-                router: crate::telemetry::router,
-                method: Method::PUT,
-                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
-                send: Send::Form {
-                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none. Leave at least one of the three on"}"#,
-                    fixed: None,
-                    fits: incident_channel_fits,
-                    whole: true,
-                },
-                offered: incident_destinations_offered,
-                extra: Extra {
-                    own: Some(nobody_told),
-                    ..Extra::NONE
-                },
             },
         ],
         withhold: &[],
@@ -2689,7 +2617,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "access",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::authz::router,
             read: "/api/v1/admin/organizations/{org}/resources/{project}/access",
             fields: &[],
@@ -2717,7 +2645,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["connections", "canManageInstance"],
         also: &[Also {
             name: "library",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::providers::router,
             read: "/api/v1/provider-library",
             fields: &["providers"],
@@ -2769,7 +2697,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &["connections", "canManageInstance"],
         also: &[Also {
             name: "library",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::providers::router,
             read: "/api/v1/provider-library",
             fields: &["providers"],
@@ -2799,7 +2727,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "providers",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::providers::router,
             read: "/api/v1/providers",
             fields: &["connections"],
@@ -2830,7 +2758,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "gitConnections",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::agent_access::router,
             read: "/api/v1/git-connections",
             fields: &[],
@@ -2901,7 +2829,7 @@ pub(super) const PAGES: &[Page] = &[
         also: &[
             Also {
                 name: "updates",
-                loads: Loads::WithPage,
+                service_sign_in: false,
                 router: crate::system_mcp::events::updates::router,
                 read: "/api/v1/organizations/{org}/updates",
                 fields: &[
@@ -2914,7 +2842,7 @@ pub(super) const PAGES: &[Page] = &[
             },
             Also {
                 name: "slackDirectMessages",
-                loads: Loads::WithPage,
+                service_sign_in: false,
                 router: crate::chat::mine::router,
                 read: "/api/v1/organizations/{org}/chat/slack/direct-messages",
                 fields: &[
@@ -2982,7 +2910,7 @@ pub(super) const PAGES: &[Page] = &[
         fields: &[],
         also: &[Also {
             name: "networks",
-            loads: Loads::WithPage,
+            service_sign_in: false,
             router: crate::providers::infrastructure::router,
             read: "/api/v1/infrastructure/networks",
             fields: &["connections"],
@@ -3141,11 +3069,6 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
     }
     keep(&mut value, page.fields, page.key)?;
     for also in page.also {
-        if let Loads::Once(shown) = also.loads
-            && !shown(&value)
-        {
-            continue;
-        }
         let (status, mut more) =
             call(state, caller, also.router, Method::GET, also.read, None).await?;
         if !status.is_success() {
@@ -3154,13 +3077,7 @@ pub(super) async fn read(state: &AppState, caller: Caller<'_>, page: &Page) -> A
                 | AppError::NotFound
                 | AppError::Unavailable(_)
                 | AppError::NotConfigured(_) => more = Value::Null,
-                AppError::Unauthorized | AppError::Invalid(_)
-                    if matches!(also.loads, Loads::AsService) =>
-                {
-                    more = Value::Null;
-                }
-                error if matches!(also.loads, Loads::Once(_)) => {
-                    tracing::warn!(%error, page = page.key, part = also.name, "Settings page part did not load");
+                AppError::Unauthorized | AppError::Invalid(_) if also.service_sign_in => {
                     more = Value::Null;
                 }
                 AppError::ReauthenticationRequired | AppError::Unauthorized => {
@@ -3298,7 +3215,7 @@ fn stays_with_person(origin: &str, page: &Page, value: &Value) -> Option<String>
             "Choose GitHub repositories with update source/repositories. The older source/export paths refuse when the project has more than one repository; the changes here name one. Done on the page: turning on two-way sync, importing the other host's commits, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
         }
         (Scope::Project, "telemetry") => {
-            "handoff-off stops Chief analyzing new incidents; start-work only stops it starting a sandbox for them. Done on the page: turning on the hand-off, Start work or GitHub intake, changing its routes, adding an application, and storing a new application's token, which is shown once. Revoke an application with update signals/credentials/<credentialId>/revocation."
+            "handoff-off stops Chief analyzing new incidents; start-work only stops it starting a sandbox for them. Done on the page: turning on the hand-off, Start work or GitHub intake, changing GitHub issue intake routes, adding an application, and storing a new application's token, which is shown once. Revoke an application with update signals/credentials/<credentialId>/revocation."
         }
         _ => return None,
     };
@@ -3639,7 +3556,7 @@ fn chosen_id(
     }
 }
 
-/// Refuses a change that stays with the person the connection acts for.
+/// Refuses a change to the access of the person the connection acts for.
 fn not_own(
     grant: &Grant,
     write: &Write,
@@ -4057,7 +3974,7 @@ mod tests {
             );
             const PART: &[Also] = &[Also {
                 name: "part",
-                loads: Loads::WithPage,
+                service_sign_in: false,
                 router: refusing_router,
                 read: "/api/v1/fixture/sign-in",
                 fields: &[],
