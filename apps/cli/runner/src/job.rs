@@ -324,7 +324,7 @@ impl Session {
             let mut command = Command::new(program);
             let home = PathBuf::from(std::env::var_os("HOME").context("No Mac user home.")?);
             command.args(arguments).current_dir(root.join("source")).env_clear()
-                .env("PATH",format!("{}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",home.display()))
+                .env("PATH",format!("{}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/nix/var/nix/profiles/default/bin",home.display()))
                 .env("RUSTUP_HOME",home.join(".rustup")).env("HOME",root.join("home"))
                 .env("CARGO_HOME",root.join("cargo")).env("TMPDIR",root.join("tmp"))
                 .env("CARGO_TARGET_DIR",root.join("target")).env("CARGO_BUILD_JOBS","2").env("CARGO_INCREMENTAL","0")

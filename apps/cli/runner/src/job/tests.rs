@@ -24,7 +24,10 @@ fn fixture_with(extra: &[(&str, Vec<u8>)]) -> Result<(Session, Job)> {
         .to_string(),
     )?;
     fs::write(dir.join(".dagger/native.json"),json!({
-        "schema_version":1,"artifacts":"out","checks":{"test":[["/bin/sh","-c","test -z \"$AWS_ACCESS_KEY_ID$AWS_SECRET_ACCESS_KEY$AWS_SESSION_TOKEN\""]]},
+        "schema_version":1,"artifacts":"out","checks":{"test":[
+        // Nix comes last, so it never replaces a tool that builds find today.
+        ["/bin/sh","-c","case \"$PATH\" in *:/sbin:/nix/var/nix/profiles/default/bin) ;; *) exit 1;; esac"],
+        ["/bin/sh","-c","test -z \"$AWS_ACCESS_KEY_ID$AWS_SECRET_ACCESS_KEY$AWS_SESSION_TOKEN\""]]},
         "build":[["/bin/mkdir","out"],["/usr/bin/clang","main.c","-o","out/helper"],
         ["/bin/sh","-c","printf '%s\n%s\n' \"${RELEASE_ARTIFACT_INPUTS-unset}\" \"${RELEASE_SOURCE_INPUTS-unset}\" > out/inputs"]]
     }).to_string())?;
