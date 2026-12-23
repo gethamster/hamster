@@ -213,6 +213,19 @@ macro_rules! retained_from {
 }
 pub(super) const RETAINED_FROM: &str = retained_from!();
 
+/// How long a wake may stay pending before it counts as one that never lands.
+macro_rules! wake_window {
+    () => {
+        "interval '15 minutes'"
+    };
+}
+/// A wake of environment `e` is pending and may still land.
+pub(super) const WAKING: &str = concat!(
+    "COALESCE(e.wake_requested_at>now()-",
+    wake_window!(),
+    ",false)"
+);
+
 /// A completed or failed thread is retained for 14 days from the later of its last
 /// preview use and its completion (`RETAINED_FROM`), as Hamster Studio keeps a
 /// delivered sandbox until it has been idle 14 days. A completed thread never opened
@@ -231,7 +244,9 @@ pub(super) const RETAINED_FROM: &str = retained_from!();
 pub(super) const RETAINED: &str = concat!(
     "(",
     retained_from!(),
-    ">now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND (c.expires_at>now() OR c.client_id='studio-web') AND c.token_hash IS NOT NULL AND u.active))"
+    ">now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-",
+    wake_window!(),
+    ") AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND (c.expires_at>now() OR c.client_id='studio-web') AND c.token_hash IS NOT NULL AND u.active))"
 );
 
 /// Which of a thread's previews open: those of the latest generation that declared

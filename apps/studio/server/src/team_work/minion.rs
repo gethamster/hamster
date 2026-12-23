@@ -1549,14 +1549,17 @@ async fn replacement_continuation(
 /// `capacity::admit` holds back a `run` the tenant's sandbox budget has no room for.
 /// A stopped thread's environment is retired in any phase: nothing will run there; so
 /// is one Studio asked to retire for retained capacity (`retire_reason`, set by
-/// `capacity::admit`), and a completed one whose retention ended. While a frozen
+/// `capacity::admit`), and a completed one whose retention ended. A wake, such as a
+/// queued check's, still runs a completed one, but only while it may land (`WAKING`): a
+/// sandbox that cannot come back is retired, not asked to wake forever. While a frozen
 /// review is pending, keep its suspended sandbox so checks can reuse the original
 /// freeze. Capacity retirement or a lost sandbox can still make it unavailable.
 /// An archived project's environment only stops, keeping its disk (`delivery_archive`).
 /// Callers join the thread's project as `p`.
 pub(super) fn want() -> String {
     format!(
-        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND e.wake_requested_at IS NULL AND NOT (e.phase='suspended' AND (COALESCE({},false) OR EXISTS(SELECT 1 FROM source_submissions s JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' AND f.exit_code=0 AND f.environment->'verdictTrusted'='true'::jsonb WHERE s.thread_id=e.thread_id AND s.state='pending')))) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND NOT {} AND NOT (e.phase='suspended' AND (COALESCE({},false) OR EXISTS(SELECT 1 FROM source_submissions s JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' AND f.exit_code=0 AND f.environment->'verdictTrusted'='true'::jsonb WHERE s.thread_id=e.thread_id AND s.state='pending')))) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        super::preview::WAKING,
         super::preview::RETAINED
     )
 }
@@ -1713,6 +1716,14 @@ mod tests {
             .execute(&pool)
             .await?;
         assert_eq!(desired().await?, "run");
+        sqlx::query("UPDATE env SET wake_requested_at=now()-interval '16 minutes'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            desired().await?,
+            "run",
+            "a pending frozen review keeps its sandbox"
+        );
         sqlx::query("UPDATE env SET wake_requested_at=NULL")
             .execute(&pool)
             .await?;
@@ -1720,6 +1731,25 @@ mod tests {
             .execute(&pool)
             .await?;
         assert_eq!(desired().await?, "retire");
+        for phase in ["suspended", "lost"] {
+            for (minutes, wanted) in [(0, "run"), (14, "run"), (16, "retire")] {
+                sqlx::query(
+                    "UPDATE env SET phase=$1,wake_requested_at=now()-make_interval(mins=>$2)",
+                )
+                .bind(phase)
+                .bind(minutes)
+                .execute(&pool)
+                .await?;
+                assert_eq!(
+                    desired().await?,
+                    wanted,
+                    "a finished {phase} thread asked to wake {minutes} minutes ago"
+                );
+            }
+        }
+        sqlx::query("UPDATE env SET phase='suspended',wake_requested_at=NULL")
+            .execute(&pool)
+            .await?;
         sqlx::query("UPDATE source_submissions SET state='pending'")
             .execute(&pool)
             .await?;
