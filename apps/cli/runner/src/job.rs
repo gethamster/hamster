@@ -64,14 +64,12 @@ impl Worker {
             let place = match Place::claim(&folder(id)) {
                 Ok(place) => place,
                 Err(error) => {
-                    eprintln!("This Mac takes no build now. {error:#}");
+                    report(&format!("This Mac takes no build now. {error:#}"));
                     return;
                 }
             };
             if session.run(id, &place).is_err() {
-                eprintln!(
-                    "The Mac stopped this build. Check the connection and the build details."
-                );
+                report("The Mac stopped this build. Check the connection and the build details.");
             }
         }));
     }
@@ -94,6 +92,14 @@ struct Session {
     executor: Uuid,
     operation: Option<Uuid>,
     until: Option<i64>,
+}
+
+/// macOS drops what a launch agent prints, so a message also goes to the system log.
+fn report(message: &str) {
+    eprintln!("{message}");
+    let _ = Command::new("/usr/bin/logger")
+        .arg(format!("Hamster build runner: {message}"))
+        .status();
 }
 
 fn now() -> Result<i64> {
