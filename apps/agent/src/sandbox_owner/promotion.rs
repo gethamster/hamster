@@ -973,6 +973,8 @@ impl Owner {
                 .or_else(|| source.workspace_image_revision.clone()),
             image_behind_since: None,
             image_update_held: None,
+            // It holds the source's files.
+            never_started: false,
             replaced,
             // Recorded with the target's creation, after `source` was read.
             start_image: self.store.get(key)?.start_image.clone(),

@@ -269,7 +269,7 @@ impl Owner {
         let reason = "workspace image revision changed";
         // A refused loss may leave this generation serving and writing more turns.
         let ended = self
-            .lose(key, &record, generation, reason, Loss::Uncounted)
+            .lose(key, &record, generation, reason, Loss::Planned)
             .await;
         if let Err(error) = self.store.update(key, |record| Record {
             image_transcripts_generation: ended.then_some(generation),
