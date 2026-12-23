@@ -12,6 +12,8 @@ use crate::{AppState, agent_access::Grant, error::AppResult};
 /// The turn's `chat` key with the question Studio answers with the guide: the earlier one this
 /// turn repeats, or this turn's own request to set telemetry up. No work starts in that turn.
 pub(crate) const QUESTION: &str = "telemetryQuestion";
+/// The key of the cancel that ends a question the guide takes the place of.
+pub(super) const QUESTION_STOP: &str = "telemetry-guide";
 /// The turn's `chat` key with the chat event that started it.
 pub(crate) const EVENT: &str = "eventId";
 /// On a turn Try again sent: the chat event that holds the member's own words.
@@ -233,6 +235,29 @@ pub(super) async fn answered_by_guide(
     Ok(turn(state, org, conversation, event)
         .await?
         .is_some_and(|chat| chat[QUESTION].is_string()))
+}
+
+/// Whether the guide took the place of the question that ended the turn `event` started
+/// ([`QUESTION_STOP`]). That turn reads cancelled, but its person still gets the guide.
+pub(super) async fn question_ended(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    event: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM backend_operations o \
+           JOIN conversation_ask_cancellations c \
+             ON c.conversation_id=o.resource_id AND c.ask_operation=o.operation_id \
+         WHERE o.org_id=$1 AND o.resource_id=$2 AND o.action='agent_message' \
+           AND o.request->'chat'->>'eventId'=$3 AND c.operation_id=$4)",
+    )
+    .bind(org)
+    .bind(conversation)
+    .bind(event)
+    .bind(QUESTION_STOP)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 /// The plain answer to "I meant NAME" when no project the person can read has that name. The

@@ -121,7 +121,7 @@ pub(crate) async fn end_moot(pool: &PgPool, org: Uuid, respondent: Uuid) -> AppR
 
 /// Ends one question for `ending`: it can no longer be answered. Ending it again does nothing.
 pub(crate) async fn end(
-    pool: &PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     conversation: Uuid,
     request: &str,
     ending: Ending,
@@ -135,7 +135,7 @@ pub(crate) async fn end(
         .bind(conversation)
         .bind(request)
         .bind(ending.code())
-        .execute(pool)
+        .execute(db)
         .await?;
     Ok(())
 }
