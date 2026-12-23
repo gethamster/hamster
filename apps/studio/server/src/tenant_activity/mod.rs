@@ -136,6 +136,16 @@ pub(crate) fn start(state: AppState) -> anyhow::Result<Option<tokio::task::JoinH
     })))
 }
 
+/// Counts use in this process as a managed install does, without the reports.
+#[cfg(test)]
+pub(crate) fn enable_for_test() {
+    let _ = SETTINGS.set(Settings {
+        tenant: "tenant-one".into(),
+        origin: "https://account.example".parse().expect("test origin"),
+        key_file: "/unused".into(),
+    });
+}
+
 pub(crate) fn admitted<T>(result: &Result<T, AppError>) -> bool {
     result.as_ref().map_or_else(admissible_error, |_| true)
 }

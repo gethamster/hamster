@@ -12580,4 +12580,6 @@ pub(in crate::chat) mod slack_fixture;
 #[cfg(test)]
 mod share_offer_tests;
 #[cfg(test)]
+mod use_tests;
+#[cfg(test)]
 mod working_reply_tests;
