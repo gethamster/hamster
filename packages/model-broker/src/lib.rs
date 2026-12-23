@@ -17,6 +17,7 @@ mod sessions;
 mod stream;
 mod telemetry;
 mod upstream;
+mod written;
 
 pub use proxy::Broker;
 

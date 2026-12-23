@@ -48,7 +48,6 @@ export function revisionEntryId(recordId: string | null | undefined): string | n
 export function revisionVersions(entry: ConversationEntry | null | undefined): { documentId: string; revision: string; previousDocumentId: string | null; previousRevision: string | null } | null;
 export function timelinePlacements(messages: { at?: string }[], events: TimelineEvent[]): { event: TimelineEvent; index: number }[];
 export function eventTime(at: string, now?: Date): string;
-export function timeSpan(from: string, to: string, now?: Date): string;
 export function mergeJoins<M extends { author?: string; at?: string; metadata?: string | null }>(events: TimelineEvent[], messages: M[]): { events: TimelineEvent[]; messages: M[] };
 export function openingMessage(thread: Pick<ThreadDetail, 'messages' | 'title'> | null | undefined): { id: string; text: string; restatesTitle: boolean } | null;
 export function shownMessages<M extends { id?: string }>(thread: (Pick<ThreadDetail, 'messages' | 'title'> & { origin?: ThreadDetail['origin'] }) | null | undefined, messages: M[]): M[];

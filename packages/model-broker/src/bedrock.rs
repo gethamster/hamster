@@ -371,7 +371,7 @@ async fn live_bedrock_signed_stream() -> anyhow::Result<()> {
         "Bedrock stream lacks usage"
     );
     let mut usage = crate::stream::Usage::default();
-    usage.push(&body, "anthropic.messages")?;
+    usage.push(&body, crate::contract::Route::Anthropic)?;
     let (input, output) = usage
         .receipt()
         .context("Bedrock stream has no billable receipt")?;

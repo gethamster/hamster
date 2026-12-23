@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { Ban, Link2, Share2 } from "lucide-react";
 import { request } from "../api";
 import { userMessage } from "../api-errors.mjs";
+import { dateAndTime } from "../reader-dates.mjs";
 import { runAction } from "../run-action";
 import { CopyValue } from "./CopyValue";
 import { DividedList } from "./DividedList";
@@ -42,16 +43,6 @@ type ShareLinksResponse = {
 };
 
 const TTL_PRESETS = [7, 14, 30] as const;
-
-function formatDate(iso: string): string {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return iso;
-  return parsed.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-}
 
 export function PrototypeShareControl({
   mediaId,
@@ -312,7 +303,7 @@ export function PrototypeShareControl({
                         )}
                       </div>
                       <span className="text-xs text-muted-foreground">
-                        Expires {formatDate(link.expiresAt)}
+                        Expires {dateAndTime(link.expiresAt)}
                       </span>
                     </div>
                   ))}

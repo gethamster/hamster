@@ -16,6 +16,8 @@ A failed read the person did not start (a timer poll, a focus or visibility relo
 New or edited user-facing copy in `apps/studio/web/src` uses the typographic ellipsis `…` and the curly apostrophe `’`. Code, comments, identifiers, string delimiters and server messages keep a straight `'`.
 System MCP capabilities are routes under the five path verbs, never new tools: apply
 [system-mcp-routes](../../.agents/skills/system-mcp-routes/SKILL.md).
+A new read or save on a Settings page also goes in that page's row in
+`server/src/settings/pages.rs`, or in that file's `stays_with_person` with the reason.
 MCP Apps cards and their index have their own notes: [web/src/mcp-apps/AGENTS.md](web/src/mcp-apps/AGENTS.md).
 
 Use relevant local smoke and browser flows for changed behavior. Do not expand

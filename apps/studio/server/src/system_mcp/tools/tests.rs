@@ -81,8 +81,9 @@ async fn postgres_failed_chief_workspace_route_is_an_honest_mcp_refusal() -> any
         assert_eq!(error["status"], 503, "{response}");
         assert_eq!(error["retryable"], true, "{response}");
         let message = error["message"].as_str().unwrap();
-        assert!(message.contains("recovering") && !message.contains("operator"), "{message}");
-        assert!(error["recovery"].as_str().unwrap().contains("same key"), "{response}");
+        assert!(message.contains("waiting for space to start") && !message.contains("operator"), "{message}");
+        let recovery = error["recovery"].as_str().unwrap();
+        assert!(recovery.contains(message) && recovery.contains("same key"), "{recovery}");
 
         // No retry is scheduled: only an operator can restore it, and the ask is not queued.
         sqlx::query("UPDATE team_workspaces SET start_retry_at=NULL WHERE project_id=$1")

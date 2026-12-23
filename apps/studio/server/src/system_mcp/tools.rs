@@ -123,7 +123,7 @@ impl Verb {
                     studio_core::product_name!(),
                     " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close or reopen a thread as its owner or a project admin (threads/<threadId>/closure?key=<key>&reason=finished|replaced|dropped, threads/<threadId>/reopening?key=<key> with the reason as body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation?key=<key> stops a running Discovery ask, memory/<factId>/removal?key=<key>&version=<n>, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ",
                     studio_core::product_name!(),
-                    ", or with the token as body if they chose to paste it in chat), change its sync mode (source/export/mode?mode=mirror_only|two_way), import commits from the remote host (source/export/import), or remove it (source/export/removal), make a change a Settings page offers the person, such as a role, project access, delivery, a project variable or the model a job runs on, after they confirm it (settings/<scope>/<key>, a key the page's read lists under changes, with the form it shows as body), set where this connection's events go (webhook?url=<url>[&profile=all|balanced|none], with the receiver's Authorization value as body), or set this connection's notification profile (notifications?profile=all|balanced|none, no body). "
+                    ", or with the token as body if they chose to paste it in chat), stop its two-way sync (source/export/mode?mode=mirror_only), import commits from the remote host (source/export/import), or remove it (source/export/removal), make a change a Settings page offers the person, such as a role, project access, delivery, a project variable or the model a job runs on, after they confirm it (settings/<scope>/<key>, a key the page's read lists under changes, with the form it shows as body), set where this connection's events go (webhook?url=<url>[&profile=all|balanced|none], with the receiver's Authorization value as body), or set this connection's notification profile (notifications?profile=all|balanced|none, no body). "
                 ),
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
@@ -965,10 +965,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::source_export::EXPORT_MODE,
-            object(
-                json!({"mode":{"type":"string","enum":["mirror_only","two_way"]}}),
-                &["mode"],
-            ),
+            object(json!({"mode":text()}), &["mode"]),
         ),
         (
             crate::system_mcp::source_export::EXPORT_IMPORT,
@@ -1596,6 +1593,18 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         {
             format!(
                 "All sandboxes of this installation are in use, so Chief's workspace waits for a free one. Tell the person that in one line, and that it can take some minutes. Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
+            )
+        }
+        ("unavailable", Retry::Key)
+            if route.operation == "chief.start"
+                && [
+                    crate::team_work::workspace::NO_SPACE,
+                    crate::team_work::workspace::START_SLOW,
+                ]
+                .contains(&message) =>
+        {
+            format!(
+                "Tell the person in one line: {message} Call {label} again with the same key and body until Chief takes the ask: it is delivered at most once."
             )
         }
         ("unavailable" | "internal", Retry::Key) if route.operation == "chief.start" => format!(
