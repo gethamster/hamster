@@ -59,6 +59,8 @@ pub(super) async fn comment(
             "Write the comment in 1 to {COMMENT_CHARS} characters."
         )));
     }
+    // The sandbox knows no Studio address, so a Settings page it names is linked here.
+    let body = crate::system_mcp::links::linkify_settings(body, state.config.origin());
     let addressed = match input.notify.as_deref() {
         None => Vec::new(),
         Some("requester") => vec![requester(state, thread, context.actor_id).await?],
@@ -91,7 +93,7 @@ pub(super) async fn comment(
             kind: "comment",
             subject: None,
             addressed,
-            body: Some(body),
+            body: Some(body.as_str()),
             data,
             operation: format!("sandbox-comment:{thread}:{}", input.operation_id),
         },
@@ -156,7 +158,7 @@ pub(super) async fn record_step_up(
             kind: "comment",
             subject: None,
             addressed: Vec::new(),
-            body: Some(&body),
+            body: Some(body.as_str()),
             data: json!({"agent": AGENT, "mediaIds": [], "stepUp": step_up}),
             operation: format!("sandbox-step-up:{thread}:{generation}"),
         },

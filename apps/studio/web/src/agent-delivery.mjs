@@ -30,6 +30,8 @@ function refusal(data) {
     return { code: reason, reason: MODEL_REFUSALS[reason], next: "", retryable: refusals.retryable[reason] === true };
   if (data?.message === MODEL_ACCESS_UNAVAILABLE)
     return { code: MODEL_ACCESS_UNAVAILABLE, ...READER_SENTENCES[MODEL_ACCESS_UNAVAILABLE], retryable: true };
+  const known = Object.keys(MODEL_REFUSALS).find((code) => MODEL_REFUSALS[code] === data?.message);
+  if (known) return { code: known, reason: data.message, next: "", retryable: refusals.retryable[known] === true };
   if (STUDIO_SENTENCES.has(data?.message))
     return { code: "model_access_refused", reason: data.message, next: "", retryable: false };
   return undefined;
