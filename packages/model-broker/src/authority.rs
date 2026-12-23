@@ -43,6 +43,18 @@ pub(crate) fn refusal(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
         .filter(reqwest::StatusCode::is_client_error)
 }
 
+/// What the billing authority's error means to the caller. Only "no credit" (402, or the
+/// account site's 409) is a 402: the person is told to add credit. Any other refusal is a
+/// 403, because the same request is refused again. A failure of the authority is a 503.
+pub(crate) fn billing_status(error: &anyhow::Error) -> reqwest::StatusCode {
+    use reqwest::StatusCode;
+    match refusal(error) {
+        Some(StatusCode::PAYMENT_REQUIRED | StatusCode::CONFLICT) => StatusCode::PAYMENT_REQUIRED,
+        Some(_) => StatusCode::FORBIDDEN,
+        None => StatusCode::SERVICE_UNAVAILABLE,
+    }
+}
+
 /// Why a claim that reached Studio got no lease, for the broker's log: Studio's status,
 /// no reply in time, or a reply the broker could not use. Only the kind is named. The
 /// client's own error text carries the request URL, and Studio's body is not read.
