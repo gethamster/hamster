@@ -1,5 +1,6 @@
 //! Isolated owning Pg + mocked native history; no model/provider or Run effects.
 use super::*;
+use crate::intelligence::projects_smoke::create_project;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -89,20 +90,36 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
 }
 
 /// The repositories a conversation has read are checked last, after its records. Chief still
-/// gets nothing when only that check fails.
+/// gets nothing when only that check fails. This conversation belongs to no project, so no
+/// repository can be open to it; `history_smoke` loses one that was open.
 async fn a_lost_repository_closes_the_conversation(
     state: &AppState,
     ctx: &ExecutionContext,
 ) -> anyhow::Result<()> {
+    let (org, reader) = (ctx.organization_id, ctx.actor_id);
+    let closed = create_project(&state.pool, org, reader, "Closed", "closed", true, false).await?;
+    assert!(
+        matches!(
+            state.authz.check(reader, org, closed, "read").await,
+            Err(AppError::Forbidden)
+        ),
+        "the reader can open the closed project"
+    );
     let repository = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO intelligence_repository_sources(conversation_id,repository_id,provider,access_project_id) VALUES($1,$2,'our_git',$3)")
-        .bind(ctx.conversation_id).bind(&repository).bind(Uuid::new_v4())
+        .bind(ctx.conversation_id).bind(&repository).bind(closed)
         .execute(&state.pool).await?;
     assert_eq!(callback(state, ctx).await?, StatusCode::FORBIDDEN);
     sqlx::query("DELETE FROM intelligence_repository_sources WHERE repository_id=$1")
         .bind(&repository)
         .execute(&state.pool)
         .await?;
+    for sql in [
+        "DELETE FROM resources WHERE id=$1",
+        "DELETE FROM projects WHERE id=$1",
+    ] {
+        sqlx::query(sql).bind(closed).execute(&state.pool).await?;
+    }
     assert_eq!(callback(state, ctx).await?, StatusCode::OK);
     Ok(())
 }
