@@ -177,6 +177,46 @@ async fn postgres_a_stream_of_shared_checks_does_not_keep_a_withdrawal_waiting()
     .await
 }
 
+/// The media a message shows is checked before the message locks the organization, so it needs no
+/// second connection while others wait for that lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_message_that_shows_media_needs_only_one_connection() -> anyhow::Result<()> {
+    on_studio_pool("message_media", 1, |world| async move {
+        let grant = crate::agent_access::Grant {
+            id: Uuid::new_v4(),
+            actor_id: world.owner,
+            org_id: world.org,
+            project_id: world.project,
+            client_id: "test".into(),
+        };
+        let at = Instant::now();
+        let sent = crate::team_messages::execute(
+            &world.state,
+            &grant,
+            "messages.send",
+            &json!({
+                "operationId": "media",
+                "memberId": Uuid::new_v4(),
+                "body": "See this.",
+                "mediaIds": [Uuid::new_v4()],
+            }),
+        )
+        .await;
+        anyhow::ensure!(
+            matches!(&sent, Err(AppError::Invalid(said)) if said.contains("not an uploaded item")),
+            "{sent:?}"
+        );
+        let waited = at.elapsed();
+        anyhow::ensure!(
+            waited < Duration::from_secs(5),
+            "the check waited {waited:?} for a second connection"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// A publication staged on a head that has moved publishes nothing, and staged again it does so
 /// once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

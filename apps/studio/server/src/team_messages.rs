@@ -53,6 +53,8 @@ pub(crate) async fn execute(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    // Each item is checked on a connection of its own, so before this one locks anything.
+    shown_media(state, grant, &named_media(operation, args)?).await?;
     let mut tx = state.pool.begin().await?;
     let discovery =
         operation == "teammates.list" && args.get("grantors").is_some_and(|value| !value.is_null());
@@ -562,6 +564,19 @@ impl Send {
         }
         Ok(ids)
     }
+
+    /// The body as it is stored, and the media it shows. Media is stored by id, never by a
+    /// link: a link acts as the sender and expires.
+    fn shown(&self) -> (String, Vec<Uuid>) {
+        let (body, linked) = crate::thread_conversation::media_references(&self.body);
+        let mut media = self.media_ids.clone().unwrap_or_default();
+        for id in linked {
+            if !media.contains(&id) {
+                media.push(id);
+            }
+        }
+        (body, media)
+    }
 }
 
 /// A new message, or a reply when `reply_to` is set, from the grant's member.
@@ -622,15 +637,7 @@ async fn send(
                 .into(),
         ));
     }
-    // Media is stored by id, never by a link: a link acts as the sender and expires.
-    let (body, linked) = crate::thread_conversation::media_references(&input.body);
-    let mut media = input.media_ids.clone().unwrap_or_default();
-    for id in linked {
-        if !media.contains(&id) {
-            media.push(id);
-        }
-    }
-    shown_media(state, grant, &media).await?;
+    let (body, media) = input.shown();
     let draft = Draft {
         project_id: grant.project_id,
         operation_id: &input.operation_id,
@@ -657,6 +664,18 @@ async fn send(
 
 /// The most media items one message shows.
 pub const MEDIA_MAX: usize = 8;
+
+/// The media that this operation's message shows; none for a read.
+fn named_media(operation: &str, args: &Value) -> AppResult<Vec<Uuid>> {
+    Ok(match operation {
+        "messages.send" => parse::<Send>(args)?.shown().1,
+        "messages.respond" => parse::<Respond>(args)?
+            .body
+            .map(|body| crate::thread_conversation::media_references(&body).1)
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    })
+}
 
 /// A message shows media its sender can open now: each recipient later opens it with their
 /// own links, after their own access check.
@@ -1244,9 +1263,6 @@ async fn respond(
         .body
         .as_deref()
         .map(crate::thread_conversation::media_references);
-    if let Some((_, media)) = &rewritten {
-        shown_media(state, grant, media).await?;
-    }
     let Some((body, reply_media)) = rewritten else {
         sqlx::query("UPDATE team_message_recipients SET state='acknowledged',responded_at=now(),acknowledged_connection=$3 WHERE message_id=$1 AND recipient_id=$2 AND state='pending'")
             .bind(input.message_id).bind(grant.actor_id).bind(grant.id).execute(&mut **conn).await?;
