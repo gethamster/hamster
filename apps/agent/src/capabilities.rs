@@ -291,6 +291,15 @@ where
                     })
                 })
                 .map_err(|error| {
+                    let session = ctx.session();
+                    crate::telemetry::failures::record(
+                        crate::telemetry::failures::CallKey {
+                            session: session.id.clone(),
+                            turn: session.turn.id.clone(),
+                            call: ctx.call_id().to_owned(),
+                        },
+                        crate::telemetry::failures::code(&error),
+                    );
                     crate::redaction::error(crate::web_research::recovery(name, error))
                 })
             })
@@ -689,7 +698,7 @@ fn native_tool_definitions(
         "knowledge_files",
         "knowledge.read",
         Artifacts,
-        "Search shared OKF documents and private edits in this conversation. Use search for phrases, grep for line regex, glob for paths, list for folder prefixes, read for paths or IDs. Pass next as after to continue. Draft only changes. Checkpoint retains untouched files, publishes without accepting and returns each changed document's studioUrl. Keep one-off fixes out of shared knowledge. Propose only real team choices. Write new and revised decisions for a newcomer. Aim for about 100 words in a few short paragraphs. Link to a page for detail. Explain the problem, choice, alternatives, reasons and impact on people. Set supabuild.status proposed, rationale, applies_to, and typed links. Add deciders (user IDs) only when named. Edit accepted guidance in place for a pending version. Explain changes in supabuild.change_note, never in rationale. Use supabuild.supersedes only for a different decision. If the requesting member explicitly chose the replacement, record it with decision_record after publication without asking again. Cite exact base revisions; on conflict reconcile explicitly."
+        "Search shared OKF documents and private edits in this conversation. Use search for phrases, grep for line regex, glob for paths, list for folder prefixes, read for paths or IDs. Read also finds documents of other projects this conversation can read, and lists under missing what it did not find. Pass next as after to continue. Draft only changes. Checkpoint retains untouched files, publishes without accepting and returns each changed document's studioUrl. Keep one-off fixes out of shared knowledge. Propose only real team choices. Write new and revised decisions for a newcomer. Aim for about 100 words in a few short paragraphs. Link to a page for detail. Explain the problem, choice, alternatives, reasons and impact on people. Set supabuild.status proposed, rationale, applies_to, and typed links. Add deciders (user IDs) only when named. Edit accepted guidance in place for a pending version. Explain changes in supabuild.change_note, never in rationale. Use supabuild.supersedes only for a different decision. If the requesting member explicitly chose the replacement, record it with decision_record after publication without asking again. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief's workspace only; a delivery sandbox gets its media placed read-only.
     if !crate::minion::thread_minion() {
@@ -729,7 +738,14 @@ fn native_tool_definitions(
             "search",
             "projects.search",
             Research,
-            "Search knowledge (including decisions with types: [\"decision\"]), threads, and Built-in Git changes across every active project this conversation can search. A thread or change hit needs one word of the query, and hits holding more of the words rank first, so put every topic word in one query. Every hit carries its `[Project Name]` label, `project: {id, name}`, and `studioUrl`; cite each result with its `[Project Name]` label. Note: `kind: \"change\"` covers Built-in Git changes only — for GitHub pull requests, call `source_changes_list` with `projectId`. Use `read_hit` to read a knowledge document or thread hit in full."
+            "Search knowledge (including decisions with types: [\"decision\"]), threads, and Built-in Git changes across every active project this conversation can search. Every call needs query: put the topic words there before any filter. A thread or change hit needs one word of the query, and hits holding more of the words rank first, so put every topic word in one query. Every hit carries its `[Project Name]` label, `project: {id, name}`, and `studioUrl`; cite each result with its `[Project Name]` label. Note: `kind: \"change\"` covers Built-in Git changes only — for GitHub pull requests, call `source_changes_list` with `projectId`. Use `read_hit` to read a knowledge document or thread hit in full."
+        );
+        tool!(
+            RecentWork,
+            "recent_work",
+            "projects.search",
+            Research,
+            "List every thread and Built-in Git change that changed since a date, newest first, across every active project this conversation can search. Use it for questions about a time window that name no topic, such as what the team shipped in the last five days. A merged change is shipped work; its `mergedAt` says when. Hits look like `search` hits: cite each with its `[Project Name]` label. For GitHub pull requests, call `source_changes_list` with `projectId`."
         );
         tool!(
             ProjectsRead,
@@ -757,7 +773,7 @@ fn native_tool_definitions(
             "research_search",
             "research.search",
             Research,
-            "Search one authorized repository. Use it when the member wants the answer itself: a question about the code, or discovery work whose result goes back to them. Do not use it when the request ends in a change to the code, even when it asks you to investigate first: finding a bug's cause, or what a change broke, is the thread's first step, done with the checkout in front of it. Mode lines returns matching lines with path and line number; files returns the paths of files that contain a match; paths finds files by name, or lists a directory. The query is literal text unless regex is true; path limits the search to a directory or glob. Find the place first, then read only those lines with research_read. Search additional repositories by their source IDs when comparing code across the project. Results cite the commit."
+            "Search one authorized repository. Use it when the member wants the answer itself: a question about the code, or discovery work whose result goes back to them. Do not use it when the request ends in a change to the code, even when it asks you to investigate first: finding a bug's cause, or what a change broke, is the thread's first step, done with the checkout in front of it. Mode lines returns matching lines with path and line number; files returns the paths of files that contain a match; paths finds files by name, or lists a directory. Every call needs query. The query is literal text unless regex is true; path limits the search to a directory or glob. Find the place first, then read only those lines with research_read. Search additional repositories by their source IDs when comparing code across the project. Results cite the commit."
         );
         tool!(
             crate::knowledge_files::Delegate,
