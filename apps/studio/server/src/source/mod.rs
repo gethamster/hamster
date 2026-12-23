@@ -41,9 +41,10 @@ pub(crate) mod readiness;
 mod revisions;
 mod selection;
 pub(crate) use changes::{
-    ThreadChange, approve_as_member, change_as_member, change_for_actor, changes_as_member,
-    changes_for_actor, github_thread_merge, keep_branch_heads, keep_change_counts, owning_project,
-    raise_as_member, reject_as_member, submit_as_member, submit_thread_head, thread_changes,
+    CHANGE_STATES, ThreadChange, approve_as_member, change_as_member, change_for_actor,
+    changes_as_member, changes_for_actor, github_thread_merge, keep_branch_heads,
+    keep_change_counts, known_states, owning_project, raise_as_member, reject_as_member,
+    submit_as_member, submit_thread_head, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
 mod first_run;
