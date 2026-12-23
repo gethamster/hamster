@@ -4,6 +4,7 @@
 //! exports it, and says where the key goes. The key itself stays sealed in Hamster
 //! (`telemetry::setups`), never in Slack.
 mod incidents;
+mod told;
 mod watch;
 
 use super::*;
@@ -863,6 +864,7 @@ pub(super) async fn submit(
             " I could not check `{readable}` for OpenTelemetry code."
         ));
     }
+    let direct = install.provider.private_conversation(&channel);
     let mut message = setup_reply(&ReplyFacts {
         project: &project_name,
         name: &setup.name,
@@ -873,13 +875,14 @@ pub(super) async fn submit(
         thread,
         key_link: &telemetry::telemetry_link(state, project),
         endpoint: &telemetry_endpoint(state),
+        told: told::read_line(state, org, project, &setup, direct).await,
     });
     // The application is in place, so the hand-off comes last and cannot undo it.
     let chosen = serde_json::from_value(fields["incidents"].clone()).unwrap_or_default();
     if let Some(line) =
         incidents::apply(state, install, event_id, grant, chosen, &project_name).await
     {
-        if install.provider.private_conversation(&channel) {
+        if direct {
             message = format!("{message}\n\n{line}");
         } else {
             incidents::keep(state, install, event_id, &line).await?;
@@ -1170,6 +1173,8 @@ pub(crate) struct ReplyFacts<'a> {
     pub thread: Option<String>,
     pub key_link: &'a str,
     pub endpoint: &'a str,
+    /// Who hears about an incident ([`told::read_line`]).
+    pub told: Option<String>,
 }
 
 /// The reply after Set it up: what was added, the thread, and where the variables go. It
@@ -1216,8 +1221,10 @@ pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
             lines.push("2. Set these where your app runs:".into());
         }
     }
+    let told = facts.told.as_ref();
+    let told = told.map(|line| format!("{line}\n\n")).unwrap_or_default();
     format!(
-        "{}{env}I'll reply here when the first batch arrives.",
+        "{}{env}{told}I'll reply here when the first batch arrives.",
         lines.join("\n")
     )
 }
