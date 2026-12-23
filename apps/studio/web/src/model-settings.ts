@@ -2,7 +2,7 @@ import { post, request } from './api';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
 /** The jobs Settings chooses a model for. A thread's delivery runs on the Discovery model. */
-export type ModelRole = 'system' | 'discovery' | 'coding' | 'decisions';
+export type ModelRole = 'system' | 'discovery' | 'decisions';
 export type ModelDefault = { role: ModelRole; scope: ProviderScope; connectionId: string; modelId: string };
 export type EffectiveModel = { provider: string; modelId: string; source: ProviderScope | 'installation' };
 /** A connected provider that cannot serve Studio's agent; `category` comes from the provider library. */
@@ -15,8 +15,6 @@ export type ModelSettings = { defaults: ModelDefault[]; decisions: DecisionOptio
   chiefHasModel?: boolean;
   /** Active administrators in a shared organization who can choose Chief's model, populated for non-admins when Chief has no model. */
   administrators?: string[];
-  /** Why built-in coding cannot start on these settings; null or absent when it can. */
-  codingProblem?: string | null;
   reasoning: ReasoningSetting[]; reasoningOptions: Record<ProviderScope, ReasoningOptions>;
   /** The member's preferred coding agent; null is automatic. */
   codingAgent: CodingAgent | null };

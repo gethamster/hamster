@@ -1,7 +1,7 @@
 //! The session's model calls, by [`super::Route`]: through the sandbox relay, each reserved in
 //! Studio's `coding` budget class (`model_broker::coding_stream`); through OpenShell's Vertex
 //! provider; or to the provider with the credential the sandbox holds for it. The model is the
-//! one the team chose for built-in coding, else the installation's own.
+//! team's Default, else the installation's own.
 use crate::client::StudioClient;
 use crate::execution::ModelProvider;
 use crate::model_broker::{self, CodingFailure};
@@ -40,21 +40,21 @@ pub(crate) const TOO_LARGE: &str = "The built-in coding session's conversation i
     one model call, so it stopped. Start a new round of delivery with a smaller task.";
 
 pub(crate) const OUT_OF_CREDIT: &str = "The account that pays for the built-in coding model is \
-    out of credit. Ask an admin to add credit with the provider or to choose another model in \
+    out of credit. Ask an admin to add credit with the provider or to choose another Default model in \
     Settings → Instance → Inference, or connect a coding subscription in \
     Settings → Personal → Inference.";
 pub(crate) const KEY_REFUSED: &str = "The key for the built-in coding model no longer works. Ask \
     an admin to reconnect the provider in Settings → Instance → Inference, or connect a coding \
     subscription in Settings → Personal → Inference.";
 pub(crate) const NOT_OFFERED: &str = "The built-in coding model is no longer offered by its \
-    provider, or not with tool calls. Ask an admin to choose another model in Settings → Instance → \
+    provider, or not with tool calls. Ask an admin to choose another Default model in Settings → Instance → \
     Inference, or connect a coding subscription in Settings → Personal → Inference.";
 const BILLING_REFUSED: &str = "This installation's model billing refused the built-in coding \
     call. Ask an admin to check billing, or connect a coding subscription in \
     Settings → Personal → Inference.";
 /// The session's model could not be set up, for a cause the log holds.
 pub(crate) const UNREACHABLE: &str = "The built-in coding session could not reach its model. Ask an \
-    instance administrator to check the Built-in coding model in Settings → Instance → Inference → \
+    instance administrator to check the Default model in Settings → Instance → Inference → \
     Models, or connect a coding subscription in Settings → Personal → Inference.";
 
 /// Studio's reason why no session can run on the team's model, written for the thread.

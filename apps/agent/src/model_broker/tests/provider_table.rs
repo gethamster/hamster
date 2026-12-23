@@ -221,7 +221,7 @@ enum Class {
     Chat,
     /// Built-in coding on the installation's own model.
     Coding,
-    /// Built-in coding on the model the team chose for it.
+    /// Built-in coding on the team's Default model.
     Chosen,
 }
 

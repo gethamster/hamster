@@ -135,7 +135,7 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
         assert!(matches!(broker, Err(AppError::Forbidden)), "{broker:?}");
         // The thread's own choice: refused before anything reads the hosted configuration,
         // which this process does not have (that would answer 503, not 403). Only the
-        // Built-in coding choice pays for coding.
+        // team's Default serves coding.
         let selection = crate::provider_models::Selection {
             transport: None,
             provider: crate::provider_models::ModelProvider::OpenRouter,
@@ -450,7 +450,7 @@ async fn choose(pool: &PgPool, role: &str, connection: Uuid, model: &str) -> any
     Ok(())
 }
 
-/// A coding call as an agent sends it: `current` ones say their model came from the coding job.
+/// A coding call as an agent sends it: `current` ones say that Studio named their model.
 fn coding_call(scope: &Value, provider: &str, model: &str, current: bool) -> Value {
     let mut args = request(scope, Some("coding"));
     args["provider"] = json!(provider);
@@ -474,8 +474,8 @@ fn wire_claim(permit: &Value, provider: &str, model: &str) -> Value {
         "wire_sha256":"b".repeat(64),"input_bytes":900,"max_output_tokens":512})
 }
 
-/// Hosted built-in coding runs on the team's Default or its own choice, never Chief's, and
-/// on the installation's model only when the team chose nothing.
+/// Hosted built-in coding runs on the team's Default, never Chief's choice, and on the
+/// installation's model only when the team has no Default.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_hosted_coding_follows_the_teams_choice_and_not_chiefs() -> anyhow::Result<()> {
@@ -502,14 +502,16 @@ async fn postgres_hosted_coding_follows_the_teams_choice_and_not_chiefs() -> any
         let lease = permits::claim(&state, &admission, &wire_claim(&permit, platform::ROUTER, PARTICLE)).await?;
         assert_eq!(lease["provider_credential"], "fixture-team-key");
 
-        choose(&pool, "coding", team, "vendor/coder").await?;
+        // Another Default: the next session uses it.
+        sqlx::query("UPDATE provider_model_defaults SET model_id='vendor/coder' WHERE role='system'")
+            .execute(&pool).await?;
         let own = coding_call(&thread, platform::ROUTER, "vendor/coder", true);
         call(&state, &own).await?;
         assert_eq!(payer(&pool, &own).await?, (false, Some(team)));
         // The model changed under a running session: its next call is refused, not moved.
         let stale = coding_call(&thread, platform::ROUTER, PARTICLE, true);
         assert!(matches!(call(&state, &stale).await, Err(AppError::Forbidden)));
-        // An agent from before the coding job still runs on the installation's model.
+        // An agent that names its own model still runs on the installation's model.
         let older = coding_call(&thread, vertex::PROVIDER, vertex::MODEL, false);
         call(&state, &older).await?;
         assert_eq!(payer(&pool, &older).await?, (true, None));

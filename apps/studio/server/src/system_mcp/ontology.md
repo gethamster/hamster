@@ -1199,7 +1199,7 @@ private memory, and offer updates.
 ## models
 
 The model each job runs on. As Settings → Personal → Inference / Instance → Inference (Models tab) shows, the jobs are `system` (Default, used
-by every job without its own choice), `discovery` (Chief and every thread's delivery agent), `coding` (built-in coding, which writes a thread's code when no Claude, Codex or Cursor subscription is connected; instance only) and `decisions` (which OpenRouter key Jev decisions use, instance only; `decisions` in the result lists its options). There is no `delivery` job: a delivery runs on the Discovery model, and a Delivery choice saved before is ignored. A `personal` choice is the person's own
+by every job without its own choice), `discovery` (Chief and every thread's delivery agent) and `decisions` (which OpenRouter key Jev decisions use, instance only; `decisions` in the result lists its options). There is no `delivery` job: a delivery runs on the Discovery model, and a Delivery choice saved before is ignored. A `personal` choice is the person's own
 and comes before the `instance` one. Every member changes their own; only an installation
 administrator changes the instance's (`canManageInstance`). Use the scope the person named;
 ask when unknown. Take `connection` from `connections` whose `state` is `active`, with `selected` and
@@ -1211,7 +1211,7 @@ person gives. To read or change a choice, use the Inference models settings (see
 |---|---|---|---|
 | read | `models` | none | `defaults` (each `role`, `scope`, `connectionId`, `modelId`), `connections`, `unusable` providers and why, `canManageInstance`, `installationDefault` and `decisions` (the platform choice, the instance connections that can serve a decision model, and the models). |
 | read | `models/connections/<connectionId>/catalog` | none | The model IDs that connection offers; empty when it takes any exact ID. |
-| update | `models/defaults/<job>?scope=personal\|instance&connection=<connectionId>` | the exact model ID | Sets that job's model. `instance` needs an instance provider. The `coding` job takes only `scope=instance` and a model that can call tools; without a choice it uses the instance's Default, never the Discovery model. The `decisions` job (which key Jev decisions use) takes only `scope=instance`; its `connection` is `decisions.platformConnectionId` from `read models` (Hamster's platform key, billed) or an instance OpenRouter connection (the team's own key, unbilled), and the body is a model from `decisions.models`. |
+| update | `models/defaults/<job>?scope=personal\|instance&connection=<connectionId>` | the exact model ID | Sets that job's model. `instance` needs an instance provider. The `decisions` job (which key Jev decisions use) takes only `scope=instance`; its `connection` is `decisions.platformConnectionId` from `read models` (Hamster's platform key, billed) or an instance OpenRouter connection (the team's own key, unbilled), and the body is a model from `decisions.models`. |
 | update | `models/defaults/<job>/removal?scope=personal\|instance` | none | Clears that job's choice, so it falls back to Default, then the instance, then the installation default. |
 
 ## notifications

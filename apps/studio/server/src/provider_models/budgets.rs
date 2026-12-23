@@ -82,7 +82,7 @@ pub(crate) async fn try_execute_scoped(
             Ok(None)
         };
     }
-    // Built-in coding has its own model choice, never the thread's or Chief's.
+    // Built-in coding runs on the team's Default, never the thread's choice or Chief's.
     if capability == "budget.reserve" && args["class"] == "coding" && args["hostedBroker"] == true {
         return coding::reserve(state, args, pre_scoped).await;
     }

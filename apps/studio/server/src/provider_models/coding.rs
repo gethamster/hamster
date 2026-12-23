@@ -1,29 +1,30 @@
-//! The Built-in coding job: which model a delivery writes code with when no Claude, Codex or
-//! Cursor subscription is connected. An administrator chooses it for the whole instance. With
-//! no choice of its own it uses the instance's Default (`system`), and with no Default the
-//! installation's model.
+//! Which model built-in coding uses: the coding session a delivery runs when no Claude, Codex
+//! or Cursor subscription is connected. It is the instance's Default (`system`) with the
+//! connection saved there, and with no Default the installation's model.
 //!
-//! It never reads the Discovery choice (Chief's model) or a person's own choice. A chosen
-//! model that cannot be used is refused with a sentence for the thread: no other model takes
-//! its place, because the team chose who is paid and which model writes its code.
+//! It never reads the Discovery choice (Chief's model) or a person's own choice. A Default
+//! that cannot write code is refused with a sentence for the thread: no other model takes its
+//! place, because the team chose who is paid.
 //!
 //! This module answers only "which model". What runs the coding loop on it is the agent's.
 use super::*;
 use crate::model_access::denied;
 use selection::{Selection, from_row, hosted_provider_unusable_reason};
 
+/// The work a coding selection serves, and the name of it in `model.selection` (`job`). It is not
+/// a setting.
 pub(crate) const ROLE: &str = "coding";
 /// The smallest context the coding loop works in: its history is trimmed to 128 KiB at the
 /// least (about 44,000 tokens of code), and each call asks for 16,384 tokens of output.
-pub(super) const MIN_CONTEXT_TOKENS: u64 = 64_000;
+const MIN_CONTEXT_TOKENS: u64 = 64_000;
 
-const CHOOSE: &str = "An instance administrator can choose another model for built-in coding in Settings → Instance → Inference → Models.";
-const DISCONNECTED: &str = "The provider connection chosen for built-in coding is disconnected. An instance administrator can reconnect it in Settings → Instance → Inference, or choose another model for built-in coding.";
-const REPLACED: &str = "Your own provider connection takes the place of the team’s in this thread, so built-in coding cannot use the team’s model. Disconnect yours in Settings → Personal → Inference, or connect a coding subscription there.";
-const NOT_CHOSEN: &str = "No model is chosen for built-in coding. An instance administrator can choose a Default or a Built-in coding model in Settings → Instance → Inference → Models.";
+const CHOOSE: &str = "Ask an instance administrator to choose another Default model in Settings → Instance → Inference → Models, or connect a coding subscription in Settings → Personal → Inference.";
+const DISCONNECTED: &str = "Built-in coding uses the instance’s Default model, and the provider connection of that model is disconnected. Ask an instance administrator to reconnect it in Settings → Instance → Inference, or connect a coding subscription in Settings → Personal → Inference.";
+const REPLACED: &str = "Your own provider connection takes the place of the team’s in this thread, so built-in coding cannot use the team’s Default model. Disconnect yours in Settings → Personal → Inference, or connect a coding subscription there.";
+const NOT_CHOSEN: &str = "Built-in coding has no model. Ask an instance administrator to choose a Default model in Settings → Instance → Inference → Models, or connect a coding subscription in Settings → Personal → Inference.";
 
 /// What the team's settings say about built-in coding.
-pub(super) enum Choice {
+enum Choice {
     /// Nothing is chosen: the installation's own model serves.
     Installation,
     Selected(Selection),
@@ -48,18 +49,13 @@ fn codes(provider: ModelProvider) -> bool {
     }
 }
 
-/// The team's current choice, read through `conn` alone. `context` is the thread's work;
-/// Settings has none, so it cannot see what a member's own connection changes there.
-pub(super) async fn choice(
-    conn: &mut sqlx::PgConnection,
-    context: Option<&ExecutionContext>,
-) -> AppResult<Choice> {
+/// The team's current choice, read through `conn` alone.
+async fn choice(conn: &mut sqlx::PgConnection, context: &ExecutionContext) -> AppResult<Choice> {
     if !selection::registry(conn).await? {
         return Ok(Choice::Installation);
     }
-    let Some(row) = sqlx::query("SELECT d.connection_id,d.model_id,d.scope AS chosen_scope,p.tenant_id,p.library_id,p.public_config,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.scope='instance' AND d.role IN ($2,'system') ORDER BY d.role=$2 DESC LIMIT 1")
+    let Some(row) = sqlx::query("SELECT d.connection_id,d.model_id,d.scope AS chosen_scope,p.tenant_id,p.library_id,p.public_config,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.scope='instance' AND d.role='system'")
         .bind(tenant()?)
-        .bind(ROLE)
         .fetch_optional(&mut *conn)
         .await?
     else {
@@ -74,9 +70,14 @@ pub(super) async fn choice(
     {
         return Ok(Choice::Unusable(DISCONNECTED.into()));
     }
+    if compatible(&library) == Some(ModelProvider::ChatGpt) {
+        return Ok(unusable(
+            "The instance’s Default model runs on a ChatGPT sign-in, which built-in coding cannot use.",
+        ));
+    }
     if !compatible(&library).is_some_and(codes) {
         return Ok(unusable(
-            "Built-in coding cannot run on the provider that is chosen for it.",
+            "Built-in coding cannot run on the provider of the instance’s Default model.",
         ));
     }
     if !selection::model_for_library(&library, &model) {
@@ -87,10 +88,7 @@ pub(super) async fn choice(
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
         return Ok(unusable(reason.message()));
     }
-    if let Some(context) = context
-        && !hosted_transport()?
-        && !sandbox_holds(conn, context, &row, &library).await?
-    {
+    if !hosted_transport()? && !sandbox_holds(conn, context, &row, &library).await? {
         return Ok(Choice::Unusable(REPLACED.into()));
     }
     match from_row(&row) {
@@ -100,7 +98,7 @@ pub(super) async fn choice(
         })),
         Err(AppError::Invalid(why)) => Ok(unusable(why)),
         Err(AppError::Forbidden) => Ok(unusable(
-            "The endpoint chosen for built-in coding cannot be reached from a thread.",
+            "The endpoint of the instance’s Default model cannot be reached from a thread.",
         )),
         Err(error) => Err(error),
     }
@@ -134,7 +132,7 @@ pub(super) async fn selected_on(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
 ) -> AppResult<Option<Selection>> {
-    Ok(match choice(conn, Some(context)).await? {
+    Ok(match choice(conn, context).await? {
         Choice::Selected(selection) => Some(selection),
         Choice::Installation | Choice::Unusable(_) => None,
     })
@@ -142,12 +140,7 @@ pub(super) async fn selected_on(
 
 /// Why a model cannot write code here, from what the model index says about it. A model the
 /// index does not list is allowed: the provider then answers for it.
-pub(super) async fn unsuitable(provider: ModelProvider, model: &str) -> Option<String> {
-    if !codes(provider) {
-        return Some(format!(
-            "Built-in coding cannot run on this provider. {CHOOSE}"
-        ));
-    }
+async fn unsuitable(provider: ModelProvider, model: &str) -> Option<String> {
     let provider = provider.as_str();
     if catalog::advertised_tools(provider, model).await == Some(false) {
         return Some(format!(
@@ -170,33 +163,18 @@ pub(super) async fn answer(
     args: &Value,
 ) -> AppResult<Value> {
     let mut conn = state.pool.acquire().await?;
-    let choice = choice(&mut conn, Some(context)).await?;
+    let choice = choice(&mut conn, context).await?;
     drop(conn);
-    let mut answer = resolve(choice).await?;
+    let mut answer = match choice {
+        Choice::Installation => installation().await?,
+        Choice::Unusable(why) => json!({ "refusal": why }),
+        Choice::Selected(selection) => chosen(selection).await?,
+    };
     answer["job"] = json!(ROLE);
     if args["webSearchCapable"] == true {
         answer["webSearch"] = json!(crate::web_research::builtin_enabled(state).await?);
     }
     Ok(answer)
-}
-
-/// Why built-in coding cannot start on the current settings, so that Settings says it before
-/// a thread does. `None` when it can.
-pub(super) async fn problem(state: &AppState) -> AppResult<Option<String>> {
-    let mut conn = state.pool.acquire().await?;
-    let choice = choice(&mut conn, None).await?;
-    drop(conn);
-    Ok(resolve(choice).await?["refusal"]
-        .as_str()
-        .map(str::to_owned))
-}
-
-async fn resolve(choice: Choice) -> AppResult<Value> {
-    match choice {
-        Choice::Installation => installation().await,
-        Choice::Unusable(why) => Ok(json!({"refusal": why})),
-        Choice::Selected(selection) => chosen(selection).await,
-    }
 }
 
 async fn chosen(selection: Selection) -> AppResult<Value> {
@@ -250,7 +228,7 @@ pub(super) async fn reserve(
         }
     };
     let mut conn = state.pool.acquire().await?;
-    let choice = choice(&mut conn, Some(context)).await?;
+    let choice = choice(&mut conn, context).await?;
     drop(conn);
     let selection = match choice {
         Choice::Installation => return Ok(None),

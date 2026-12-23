@@ -104,7 +104,7 @@ pub(crate) async fn settings_for(
             .fetch_one(&state.pool)
             .await?;
     let has_model = chief_has_model(&state.pool).await?;
-    let mut payload = json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":has_model,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?,"codingProblem":coding::problem(state).await?});
+    let mut payload = json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":has_model,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?});
     if !has_model && !can_manage_instance {
         payload["administrators"] = json!(model_administrators(&state.pool, user).await?);
     }
@@ -306,12 +306,7 @@ pub(crate) async fn save_default(
     if input.role == "delivery" {
         return Err(invalid(REMOVED_DELIVERY));
     }
-    if input.role == coding::ROLE && input.scope != "instance" {
-        return Err(invalid(
-            "Built-in coding uses one choice for the whole instance. Choose Instance.",
-        ));
-    }
-    if !matches!(input.role.as_str(), "system" | "discovery" | coding::ROLE)
+    if !matches!(input.role.as_str(), "system" | "discovery")
         || !matches!(input.scope.as_str(), "personal" | "instance")
     {
         return Err(invalid("Choose a model role and access scope."));
@@ -346,12 +341,6 @@ pub(crate) async fn save_default(
                 selection::hosted_provider_unusable_reason(&row.get::<String, _>("library_id"))?
             {
                 return Err(reason.error());
-            }
-            if input.role == coding::ROLE
-                && let Some(provider) = compatible(&row.get::<String, _>("library_id"))
-                && let Some(why) = coding::unsuitable(provider, &model).await
-            {
-                return Err(invalid(&why));
             }
             sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,owner_user_id,role,connection_id,model_id,updated_by) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(tenant_id,scope,owner_user_id,role) DO UPDATE SET connection_id=EXCLUDED.connection_id,model_id=EXCLUDED.model_id,updated_by=EXCLUDED.updated_by,updated_at=now()")
                 .bind(tenant()?).bind(input.scope).bind(owner).bind(input.role).bind(id).bind(model).bind(user).execute(&state.pool).await?;

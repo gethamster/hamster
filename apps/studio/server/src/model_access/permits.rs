@@ -103,11 +103,11 @@ pub(crate) async fn reserve_selected_scoped(
     selection: &crate::provider_models::Selection,
     pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Value> {
-    // Only the Built-in coding choice pays for coding, never Chief's or the thread's.
+    // Only the team's Default serves coding, never Chief's choice or the thread's.
     let coding = selection.work == crate::provider_models::coding::ROLE && coding::switched_on();
     if !coding && BudgetClass::of(args)? == BudgetClass::Coding {
         return Err(denied(
-            "reserve: coding class needs the model chosen for built-in coding",
+            "reserve: coding class needs the model that built-in coding uses",
         ));
     }
     if args["hostedBroker"] != true {

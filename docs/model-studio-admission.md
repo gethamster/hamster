@@ -169,8 +169,8 @@ or the installation default, which is not a Settings choice) asks for 16,384
 ### Coding budget class
 
 A delivery sandbox's built-in coding session (coding harness `native`) runs inside the
-agent, on the model chosen for
-[Built-in coding](#connections). Studio sends `hostedCoding: true` in a thread's desired
+agent, on the model of
+[built-in coding](#connections). Studio sends `hostedCoding: true` in a thread's desired
 environment only when the off-switch is not set and the installation is one of these:
 
 - it has an installation model (Bedrock or OpenRouter) on the hosted transport;
@@ -199,7 +199,7 @@ The coding session's `budget.reserve` carries `"class": "coding"`. Without `clas
 reservation is a conversation call, as before. Any other value is refused (403), and
 so is `class: "coding"` in three cases: the off-switch is set; the conversation is
 not a thread's delivery conversation (it has no `team_work` row); or the path is none of
-the team's Built-in coding model, the installation's model (Bedrock or OpenRouter) and
+the team's Default model, the installation's model (Bedrock or OpenRouter) and
 brokered Vertex.
 
 The agent reads its coding model from `model.selection` with `"job": "coding"`. The answer
@@ -328,13 +328,13 @@ row, and a Delivery choice saved before it was removed is not read or shown (sav
 one is refused). The delivery agent keeps its own fixed reasoning level. **Default**
 (the role `system`) is what Discovery uses when it has no choice of its own or its
 saved provider was since switched or revoked (or no longer offers its model), and
-what a thread's work outside a thread environment uses. **Built-in coding** (the role
-`coding`, instance only) is the model that writes code in a thread when no Claude, Codex
-or Cursor subscription is connected. With no choice of its own it uses the instance's
-Default, then the installation model; it never uses the Discovery choice or a personal one.
-A choice that cannot be used (its connection is gone, or the model calls no tools or reads
-fewer than 64,000 tokens at once) stops the session with a sentence and is not replaced by
-another model. Settings shows the same sentence (`codingProblem`) before a job starts. With the hosted model
+what a thread's work outside a thread environment uses. Built-in coding, which writes the code
+in a thread when no Claude, Codex or Cursor subscription is connected, has no row: it uses
+the instance's Default and the connection saved there, then the installation model. It
+never uses the Discovery choice or a personal one. A Default that cannot write code (its
+connection is gone, it is a ChatGPT sign-in, or the model calls no tools or reads fewer
+than 64,000 tokens at once) stops the session with a sentence in the thread and is not
+replaced by another model. With the hosted model
 transport and no `STUDIO_PROVIDER_CREDENTIALS_CONFIG`, no row can be saved.
 Personal role choices inherit the personal System default, then instance
 role and System defaults, then the installation model. Instance choices inherit

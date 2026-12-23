@@ -2383,7 +2383,7 @@ async fn the_built_in_coding_session_is_chosen_only_when_nothing_else_is_named_o
 }
 
 /// A connected subscription always goes before built-in coding, also when OpenRouter serves both
-/// the hosted model and the model chosen for built-in coding, so its key is in the sandbox.
+/// the hosted model and the team's Default, so its key is in the sandbox.
 #[tokio::test(start_paused = true)]
 async fn a_connected_subscription_is_used_before_built_in_coding_on_openrouter() {
     const CLAUDE: &str = "CLAUDE_CODE_OAUTH_TOKEN";

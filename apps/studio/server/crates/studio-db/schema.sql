@@ -7296,13 +7296,6 @@ ALTER TABLE ONLY public.provider_model_calls
     ADD CONSTRAINT provider_model_calls_pkey PRIMARY KEY (id);
 
 --
--- Name: provider_model_defaults provider_model_defaults_coding_instance_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE public.provider_model_defaults
-    ADD CONSTRAINT provider_model_defaults_coding_instance_check CHECK (((role <> 'coding'::text) OR (scope = 'instance'::text))) NOT VALID;
-
---
 -- Name: provider_model_defaults provider_model_defaults_decisions_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7328,7 +7321,7 @@ ALTER TABLE ONLY public.provider_model_defaults
 --
 
 ALTER TABLE public.provider_model_defaults
-    ADD CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text, 'decisions'::text, 'coding'::text]))) NOT VALID;
+    ADD CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text, 'decisions'::text]))) NOT VALID;
 
 --
 -- Name: provider_model_defaults provider_model_defaults_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
