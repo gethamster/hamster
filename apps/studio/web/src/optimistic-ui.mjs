@@ -36,7 +36,7 @@ export function applyOptimisticThreadClosure(thread, action, payload = {}, actor
           state: "Done",
           status: {
             key: "closed",
-            label: "Closed",
+            label: CLOSURE_REASON_LABELS[reason],
             detail,
             waitingOn: null,
             action: null,

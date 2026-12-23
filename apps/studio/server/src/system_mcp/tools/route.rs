@@ -384,7 +384,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 161] = [
+pub(super) static ROUTES: [Route; 162] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1745,6 +1745,21 @@ pub(super) static ROUTES: [Route; 161] = [
                 },
             ],
             signals::TRACE,
+        )
+    },
+    Route {
+        query: &[START_AT, END_AT, SCOPE, ENVIRONMENT],
+        ..base(
+            &[
+                Seg::Lit("signals"),
+                Seg::Lit("traces"),
+                Seg::Name {
+                    name: "traceId",
+                    arg: "traceId",
+                },
+                Seg::Lit("errors"),
+            ],
+            signals::TRACE_ERRORS,
         )
     },
     Route {

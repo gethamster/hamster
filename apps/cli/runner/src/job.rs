@@ -262,6 +262,17 @@ impl Session {
         }
         extract(&root.join("source.tar"), &source)?;
         verify_tree(&source, &manifest.tree_sha)?;
+        for item in &manifest.files {
+            let Some(name) = item.name.strip_suffix(".bundle") else {
+                continue;
+            };
+            let commit = match &job.sources {
+                _ if name == "source" => &job.source,
+                Some(sources) => sources.get(name).context("Unknown source history.")?,
+                None => continue,
+            };
+            verify_bundle(&bundles.join(&item.name), commit)?;
+        }
         if manifest.has(|name| name == ARTIFACT_INPUTS) {
             let artifacts = root.join("artifact-inputs");
             fs::create_dir(&artifacts)?;
@@ -593,21 +604,35 @@ fn follow(root: &Path, link: &Path) -> Result<()> {
     Ok(())
 }
 
+fn git(folder: &Path, args: &[&str]) -> Result<String> {
+    let out = Command::new("/usr/bin/git")
+        .args(args)
+        .current_dir(folder)
+        .env_clear()
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("PATH", "/usr/bin:/bin")
+        .output()?;
+    ensure!(out.status.success());
+    Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+}
+
+/// The history a build may read is the approved commit and nothing beside it. Git computes
+/// every object's name again when the build clones the bundle, so the commit fixes the content.
+fn verify_bundle(bundle: &Path, commit: &str) -> Result<()> {
+    let folder = bundle.parent().context("The bundle has no folder.")?;
+    let name = bundle.to_str().context("Invalid bundle path.")?;
+    ensure!(
+        git(folder, &["bundle", "list-heads", name])? == format!("{commit} HEAD"),
+        "The source history differs from the approved commit."
+    );
+    Ok(())
+}
+
 // Reproduce Releases' accepted tree from the credential-free archive. Neither
 // global filters nor an inherited Git directory may influence the comparison.
 fn verify_tree(source: &Path, expected: &str) -> Result<()> {
-    let git = |args: &[&str]| -> Result<String> {
-        let out = Command::new("/usr/bin/git")
-            .args(args)
-            .current_dir(source)
-            .env_clear()
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("PATH", "/usr/bin:/bin")
-            .output()?;
-        ensure!(out.status.success());
-        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
-    };
+    let git = |args: &[&str]| git(source, args);
     git(&["init", "--quiet"])?;
     git(&["add", "--all", "--force", "--", "."])?;
     ensure!(git(&["write-tree"])? == expected);
@@ -659,6 +684,8 @@ struct Job {
     operation_id: Uuid,
     runner_id: Uuid,
     source: String,
+    /// The approved commit of each pinned source. Releases before this field did not name them.
+    sources: Option<BTreeMap<String, String>>,
     build_id: String,
     manifest: Manifest,
 }

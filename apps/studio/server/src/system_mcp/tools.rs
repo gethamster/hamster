@@ -1075,6 +1075,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             schema["required"] = json!(["traceId"]);
             schema
         }),
+        (signals::TRACE_ERRORS, {
+            let mut schema = filters(&[crate::telemetry::TRACE_ERRORS_QUERY]);
+            schema["properties"]["traceId"] =
+                json!({"type":"string","pattern":"^[0-9A-Fa-f]{32}$"});
+            schema["required"] = json!(["traceId"]);
+            schema
+        }),
         (signals::METRICS, filters(&[crate::telemetry::METRIC_QUERY])),
         (signals::SERIES, {
             let mut schema = filters(&[crate::telemetry::SERIES_QUERY]);
@@ -1846,6 +1853,9 @@ pub fn thread_next_step(status: &Value) -> String {
         ),
         _ => {
             let attention = &status["attention"];
+            if let Some(label) = crate::team_work::status::closed_label(attention) {
+                return format!("{label}.{unread} {PRODUCT_NAME}: {studio}");
+            }
             let label = link(&attention["state"]).unwrap_or("Working");
             match link(&attention["stage"]) {
                 Some(stage) => format!("{label}: {stage}.{unread} {PRODUCT_NAME}: {studio}"),

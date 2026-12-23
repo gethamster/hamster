@@ -45,6 +45,9 @@ pub(crate) struct Selection {
     /// The window the model advertises; absent when no catalog advertises one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
+    /// The model list could not be read. The agent then keeps the last limit it saw.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_window_unavailable: bool,
     pub connection_id: Uuid,
     pub connection_revision: i64,
     /// The work this selection serves (`discovery`, `delivery` or `system`). The saved row
@@ -412,6 +415,7 @@ pub(super) async fn for_scope(
         base_url,
         transport,
         context_window_tokens: None,
+        context_window_unavailable: false,
         model_id: model,
         connection_id: row.get("connection_id"),
         connection_revision: row.get("revision"),
@@ -450,10 +454,14 @@ async fn resolve_reasoning(
 
 fn packaged_response(
     window: Option<u64>,
+    unavailable: bool,
     applied: Option<super::reasoning::Applied>,
     web_search: Option<bool>,
 ) -> Value {
     let mut response = json!({"selection":null,"contextWindowTokens":window});
+    if unavailable {
+        response["contextWindowUnavailable"] = json!(true);
+    }
     if let Some(applied) = applied {
         if let Some(effort) = applied.effort {
             response["reasoningEffort"] = json!(effort);
@@ -489,8 +497,10 @@ pub(crate) async fn native(
             }
             endpoints::require().await?;
         }
-        selected.context_window_tokens =
+        let window =
             super::catalog::advertised_window(selected.provider.as_str(), &selected.model_id).await;
+        selected.context_window_tokens = window.tokens();
+        selected.context_window_unavailable = window.unreadable();
         let applied = resolve_reasoning(
             state,
             context,
@@ -516,7 +526,8 @@ pub(crate) async fn native(
         let applied = resolve_reasoning(state, context, work, personal, provider, &model).await?;
         let window = super::catalog::advertised_window(provider, &model).await;
         let mut response = json!({"selection": {
-            "provider": provider, "modelId": model, "contextWindowTokens": window,
+            "provider": provider, "modelId": model, "contextWindowTokens": window.tokens(),
+            "contextWindowUnavailable": window.unreadable(),
             "reasoningEffort": applied.effort, "maxOutputTokens": applied.max_output_tokens
         }});
         if args["webSearchCapable"] == true {
@@ -544,7 +555,14 @@ pub(crate) async fn native(
         } else {
             None
         };
-        return Ok(packaged_response(window, applied, web_search));
+        // An older agent refuses a reply with a field it does not know.
+        let unavailable = args["contextWindowStateCapable"] == true && window.unreadable();
+        return Ok(packaged_response(
+            window.tokens(),
+            unavailable,
+            applied,
+            web_search,
+        ));
     }
     let mut response = json!({"selection":selection});
     if args["webSearchCapable"] == true {
@@ -552,7 +570,7 @@ pub(crate) async fn native(
     }
     Ok(response)
 }
-fn compatible_provider(provider: &str) -> bool {
+pub(super) fn compatible_provider(provider: &str) -> bool {
     matches!(
         provider,
         "openrouter" | "tuara" | "openai" | "anthropic" | "chatgpt" | "vertex" | "bedrock"
@@ -695,17 +713,23 @@ mod hosted_coding_tests {
         use serde_json::json;
 
         // Without opt-in (`applied: None`), older agents never see unknown top-level fields.
-        let legacy = packaged_response(Some(1_048_576), None, Some(false));
+        let legacy = packaged_response(Some(1_048_576), false, None, Some(false));
         assert_eq!(
             legacy,
             json!({"selection": null, "contextWindowTokens": 1_048_576, "webSearch": false})
         );
         assert!(legacy.get("reasoningEffort").is_none());
         assert!(legacy.get("maxOutputTokens").is_none());
+        let unreadable = packaged_response(None, true, None, None);
+        assert_eq!(
+            unreadable,
+            json!({"selection": null, "contextWindowTokens": null, "contextWindowUnavailable": true})
+        );
 
         // With opt-in and an explicit/auto effort, both fields are emitted.
         let capable = packaged_response(
             Some(1_048_576),
+            false,
             Some(Applied {
                 effort: Some("low".into()),
                 max_output_tokens: 12_288,
@@ -726,6 +750,7 @@ mod hosted_coding_tests {
         // With opt-in and no resolved effort (e.g. model default), only `maxOutputTokens` is emitted.
         let default_only = packaged_response(
             Some(1_048_576),
+            false,
             Some(Applied {
                 effort: None,
                 max_output_tokens: 32_768,
