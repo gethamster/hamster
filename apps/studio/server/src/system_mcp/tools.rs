@@ -1853,6 +1853,9 @@ pub fn thread_next_step(status: &Value) -> String {
         ),
         _ => {
             let attention = &status["attention"];
+            if let Some(label) = crate::team_work::status::closed_label(attention) {
+                return format!("{label}.{unread} {PRODUCT_NAME}: {studio}");
+            }
             let label = link(&attention["state"]).unwrap_or("Working");
             match link(&attention["stage"]) {
                 Some(stage) => format!("{label}: {stage}.{unread} {PRODUCT_NAME}: {studio}"),

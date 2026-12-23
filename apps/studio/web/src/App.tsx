@@ -5,7 +5,7 @@ import { leavesSettingsToPageBeneath, recordSettingsLinkReturn, settingsPageFrom
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
 import { readThreadGroup, saveThreadGroup } from "./list-preferences.mjs";
-import { statusGroup, statusGroupOrder, threadListPresentation, threadRows } from "./thread-list-presentation.mjs";
+import { statusGroup, statusGroupOrder, statusTone, threadListPresentation, threadRows } from "./thread-list-presentation.mjs";
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
@@ -27,7 +27,7 @@ import { CreateProjectDialog } from "./components/CreateProjectDialog";
 import { PageShell } from "./components/PageShell";
 import { PageContent } from "./components/PageContent";
 import { PageHeader } from "./components/PageHeader";
-import { StatusPill, type StatusTone } from "./components/StatusPill";
+import { StatusPill } from "./components/StatusPill";
 import { ThreadBackButton } from "./components/ThreadNavigation";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { StandaloneLoadingShell } from "./components/LoadingShell";
@@ -921,7 +921,7 @@ function WorkspaceApp() {
                   const owner=itemById.get(t.ownerId);
                   // A successful end reads as the list status (Done, Closed…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
                   const activity=owner?.teamWork?.activity&&(!t.statusKey||t.statusKey==="in_progress")&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversationById.get(t.id)!,owner}):null;
-                  return {id:t.id,title:t.title,status:t.status,statusKey:t.statusKey,detail:t.detail,action:t.action,statusContext:t.statusContext,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined,canClose:owner?.closure?.canClose,projectId:owner?.projectId};
+                  return {id:t.id,title:t.title,status:t.status,statusKey:t.statusKey,detail:t.detail,action:t.action,statusContext:t.statusContext,closed:t.closed,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined,canClose:owner?.closure?.canClose,projectId:owner?.projectId};
                 }) }))} />}
               {/* A failure reads in place where the table shows no rows: a refusal, nothing loaded, or an Open list holding only finished rows. */}
               {listFailure && (listFailure.refused || !visible.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
@@ -1048,10 +1048,6 @@ function WorkspaceApp() {
   );
 }
 
-const SEEDED_TONES: Record<string, StatusTone> = {
-  needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", closed: "ended", stopped: "ended",
-};
-
 /** Immediate header seeded from the Threads list summary while GET /api/v1/threads/:id loads. */
 function SeededThreadDetail({ node, summary, nodes, onOpenThread }: {
   node: ConversationNode;
@@ -1064,7 +1060,6 @@ function SeededThreadDetail({ node, summary, nodes, onOpenThread }: {
   const project = session.projects.find(item => item.id === summary.projectId)?.name || summary.project;
   const status = summary.teamWork?.attention?.status;
   const statusLabel = status?.label || summary.stage || summary.state;
-  const statusTone = SEEDED_TONES[status?.key ?? ""];
   const meta = [project, summary.creator].filter(Boolean).join(" · ");
   return (
     <article className="thread-detail flow-detail flex h-full min-h-0 flex-1 flex-col">
@@ -1082,7 +1077,7 @@ function SeededThreadDetail({ node, summary, nodes, onOpenThread }: {
           actions={
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               {meta && <span className="hidden truncate sm:inline">{meta}</span>}
-              {statusLabel && <StatusPill tone={statusTone}>{statusLabel}</StatusPill>}
+              {statusLabel && <StatusPill tone={statusTone(status?.key, status?.closed)}>{statusLabel}</StatusPill>}
             </div>
           }
         />

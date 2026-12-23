@@ -45,6 +45,7 @@ const RECENT_COMMENTS = 5;
 
 function statusToneDotClass(tone: WhereWereAtTone): string {
   if (tone === "done") return "bg-success";
+  if (tone === "ended") return "bg-muted-foreground/60";
   if (tone === "wait") return "bg-warning";
   return "bg-info";
 }

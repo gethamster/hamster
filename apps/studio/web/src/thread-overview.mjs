@@ -162,14 +162,16 @@ export function deriveWhereWereAt(thread, milestones = []) {
   const pendingDecisions = remainingMilestones.filter(item => item.kind === 'decision').length;
 
   if (attention?.status?.closed) {
+    const { reason } = attention.status.closed;
+    const lead = `Thread ${reason || 'closed'}`;
     const settled = mergedChanges > 0
       ? `${plural(mergedChanges, 'change')} merged`
       : `${plural(doneMilestones.length, 'milestone')} settled`;
     return {
-      tone: 'done',
+      tone: reason === 'finished' ? 'done' : 'ended',
       sentence: doneMilestones.length > 0 || mergedChanges > 0
-        ? `Thread closed — ${settled}.`
-        : 'Thread closed.',
+        ? `${lead} — ${settled}.`
+        : `${lead}.`,
     };
   }
 

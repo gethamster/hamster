@@ -23,7 +23,7 @@ test("applyOptimisticThreadClosure closes and reopens without mutating the snaps
   const closed = applyOptimisticThreadClosure(original, "close", { reason: "finished", note: "Shipped" }, { id: "u-1", name: "Edwin" });
   assert.equal(closed.state, "Done");
   assert.equal(closed.teamWork.attention.status.key, "closed");
-  assert.equal(closed.teamWork.attention.status.label, "Closed");
+  assert.equal(closed.teamWork.attention.status.label, "Finished");
   assert.equal(closed.teamWork.attention.status.detail, "Shipped");
   assert.equal(closed.teamWork.attention.status.closed.reason, "finished");
   assert.equal(original.teamWork.attention.status.key, "in_progress", "original snapshot stays intact for rollback");
