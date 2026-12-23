@@ -2123,6 +2123,10 @@ async fn route_message(
         .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"))
         .or_else(|| alignment_card.as_ref().map(|card| card.project_id))
         .or(card_project);
+    let pinned_project = match pinned_project {
+        Some(project) => Some(project),
+        None => super::incident_thread::project_of(&state.pool, install, &message).await?,
+    };
     let renamed_project = if let Some(pinned) = pinned_project.filter(|_| card_project.is_none()) {
         let readable =
             super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
@@ -3273,6 +3277,7 @@ async fn prepare_chief_message(
     }
     let mut chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
     chat[super::telemetry_guess::EVENT] = json!(event_id);
+    super::incident_thread::mark(&mut chat, install, message);
     Ok(PreparedChief::Send {
         text,
         media_ids,
@@ -11851,6 +11856,45 @@ pub(in crate::chat) mod tests {
                 Ok(())
             })
             .await
+        })
+    }
+
+    /// A question under an incident message is about that incident's project, and the agent gets
+    /// the incident's link. Naming another project still moves the question there.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_reply_under_an_incident_message_is_about_its_project() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let api = coalesce_slack_api(Default::default());
+            super::slack_fixture::with_linked_member("incident_reply", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, org, project: system, actor, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1").bind(install).bind(system).execute(&pool).await?;
+                let zephyr = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Zephyr','zephyr')").bind(zephyr).bind(org).execute(&pool).await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(zephyr).bind(org).bind(actor).execute(&pool).await?;
+                sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'active',1)").bind(zephyr).bind(org).execute(&pool).await?;
+                sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) SELECT $1,$2,1,'test2','test2',route_url FROM team_workspace_bindings WHERE project_id=$3").bind(Uuid::new_v4()).bind(zephyr).bind(system).execute(&pool).await?;
+                let mut tx = pool.begin().await?;
+                state.authz.grant_owner_in_tx(&mut tx, org, zephyr, actor).await?;
+                tx.commit().await?;
+                for (n, (text, project)) in [("what happened here?", zephyr), ("what is broken in the System project?", system)].into_iter().enumerate() {
+                    let (id, incident, root) = (format!("incident-{n}"), Uuid::new_v4(), format!("2000.{n}"));
+                    sqlx::query("INSERT INTO chat_channel_posts(install_id,channel_id,kind,target_id,project_id,message_ts,state) VALUES($1,'C_TEAM','incident',$2,$3,$4,'posted')")
+                        .bind(install).bind(incident).bind(zephyr).bind(&root).execute(&pool).await?;
+                    let event = json!({"type": "event_callback", "team_id": "T_TEST", "api_app_id": "A_TEST", "event_id": id, "event_time": 1_800_000_000,
+                        "event": {"type": "app_mention", "channel": "C_TEAM", "user": "U_MEMBER", "text": format!("<@U_BOT> {text}"), "ts": format!("2001.{n}"), "thread_ts": root}});
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&id).bind(event).execute(&pool).await?;
+                    assert!(super::next_event(&state).await?);
+                    finish_open_asks(&state, &harness).await?;
+                    let home: Uuid = sqlx::query_scalar("SELECT c.project_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id WHERE a.last_event_id=$1")
+                        .bind(&id).fetch_one(&pool).await?;
+                    assert_eq!(home, project, "{text}");
+                    let sent = harness.messages.lock().unwrap().last().unwrap().to_string();
+                    assert!(sent.contains(&format!("/projects/{zephyr}/incidents/{incident}")), "{sent}");
+                }
+                Ok(())
+            }).await
         })
     }
 
