@@ -3,8 +3,9 @@
 //! Every entry is durable Eve `context`: it stays in the session's history, so the cached
 //! prompt prefix keeps matching on the next turn. Entries that hold for the whole session (who is
 //! asking, the conversation, its thread's opening) are sent once per session and again only when
-//! they change. Facts about one message are sent with that message, and only when it is not the
-//! member's own typed words. Nothing per message (such as its operation ID) enters model text.
+//! they change. Facts about one message are sent with that message. The last entry is there for
+//! every message: it says that the ask follows, and whether the member typed it. Nothing per
+//! message (such as its operation ID) enters model text.
 //!
 //! Every entry starts with [`PREFIX`], Adam's reserved host-context tag, which the Eve channel
 //! rewrites when a user types it. Chief's static instructions say only tagged text is from Studio.
@@ -300,8 +301,8 @@ fn chat_place(platform: &str, chat: &Value) -> Option<String> {
 
 /// The entry just before every ask. The model gets recalled notes, these entries and the ask
 /// as one kind of message, and takes a short statement such as "I prefer short answers" for
-/// one more note unless it is told where the notes end. `own_words` for a message nothing
-/// else was said about: the member typed it.
+/// one more note unless it is told where the notes end. `own_words` is the model's only sign
+/// that the member typed the message, so it follows what `memory.remember` accepts.
 fn ask_follows(own_words: bool) -> String {
     let whose = if own_words {
         ", in the member's own words"
@@ -311,6 +312,12 @@ fn ask_follows(own_words: bool) -> String {
     format!(
         "{PREFIX} The background ends here. The next message is the ask of this turn{whose}. Answer it, also when it is one short statement and not a question."
     )
+}
+
+/// Whether the member typed this message in Hamster: the rule `memory.remember` checks an
+/// explicit fact by (`newest_human_message`).
+fn is_own_words(source_kind: &str, provenance: Option<&Value>) -> bool {
+    source_kind == "human" && provenance.is_none_or(Value::is_null)
 }
 
 /// Facts about this one message, and at last that the ask follows. A member's own typed
@@ -399,7 +406,7 @@ pub(crate) fn message(
     if let Some(unknown) = chat.and_then(|c| unknown_project_entry(&c["unknownProject"])) {
         entries.push(unknown);
     }
-    entries.push(ask_follows(source_kind == "human" && entries.is_empty()));
+    entries.push(ask_follows(is_own_words(source_kind, provenance)));
     entries
 }
 
@@ -790,38 +797,67 @@ mod tests {
         let stable = stable(Uuid::nil(), Uuid::nil(), Uuid::nil(), None, &[], &[]);
         let slack = json!({"place":"channel","speaker":"Ann"});
         let typed = json!({"place":"hamster","speaker":"Ann"});
-        for (what, kind, client, chat) in [
-            ("typed in Hamster", "human", None, None),
+        let choices = json!({"place":"hamster","projectChoices":["A","B"]});
+        let forwarded = json!({"sourceId":"s","destinationId":"d","deliveryId":"op-1"});
+        let agent = "external_agent";
+        // Last: whether Studio accepts the message as the member's own words for an explicit fact.
+        for (what, kind, client, from, chat, own) in [
+            ("typed in Hamster", "human", None, None, None, true),
+            (
+                "typed, provenance null",
+                "human",
+                None,
+                Some(&Value::Null),
+                None,
+                true,
+            ),
             (
                 "typed in Hamster in a Slack thread",
                 "human",
                 None,
+                None,
                 Some(&typed),
+                true,
             ),
             (
+                "typed, with projects to choose",
+                "human",
+                None,
+                None,
+                Some(&choices),
+                true,
+            ),
+            ("forwarded", "human", None, Some(&forwarded), None, false),
+            (
                 "asked in Slack",
-                "external_agent",
+                agent,
                 Some("slack"),
+                None,
                 Some(&slack),
+                false,
             ),
             (
                 "asked in Slack, no place",
-                "external_agent",
+                agent,
                 Some("slack"),
                 None,
+                None,
+                false,
             ),
-            ("asked in Teams", "external_agent", Some("teams"), None),
+            ("asked in Teams", agent, Some("teams"), None, None, false),
             (
                 "asked by an agent",
-                "external_agent",
+                agent,
                 Some("claude-code"),
                 None,
+                None,
+                false,
             ),
-            ("a System task", "system", None, None),
+            ("a System task", "system", None, None, None, false),
         ] {
             for before in [Vec::new(), stable.clone()] {
                 let mut told = before;
-                told.extend(message(kind, client, None, chat));
+                told.extend(message(kind, client, from, chat));
                 let last = told
                     .last()
                     .unwrap_or_else(|| panic!("{what}: nothing said"));
@@ -830,6 +866,11 @@ mod tests {
                     last.contains("The next message is the ask of this turn"),
                     "{what}: {last}"
                 );
+                let signals = told
+                    .iter()
+                    .filter(|t| t.contains("in the member's own words"))
+                    .count();
+                assert_eq!(signals, usize::from(own), "{what}: {told:?}");
                 assert_eq!(
                     told.iter()
                         .filter(|t| t.contains("is the ask of this turn"))
@@ -849,10 +890,7 @@ mod tests {
     ) -> Vec<String> {
         let mut entries = message(source_kind, chat_client, provenance, chat);
         let last = entries.pop().expect("a closing entry");
-        assert_eq!(
-            last,
-            ask_follows(source_kind == "human" && entries.is_empty())
-        );
+        assert_eq!(last, ask_follows(is_own_words(source_kind, provenance)));
         entries
     }
 
