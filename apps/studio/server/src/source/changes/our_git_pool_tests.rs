@@ -315,6 +315,83 @@ async fn one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_an_approval_needs_only_the_connection_it_holds() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("our_git_approval", approval_on_one_connection).await
+}
+
+/// The approval holds the organization's row, and every other connection may wait for that row.
+/// So it must finish with the one connection it has: a thread's own change, and one raised from
+/// a member's branch on a thread that checked nothing out.
+async fn approval_on_one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let one = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(Duration::from_secs(3))
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await?;
+    let state = AppState {
+        pool: one.clone(),
+        authz: std::sync::Arc::new(crate::authz::Authorization::new(one).await?),
+        ..fixture.state.clone()
+    };
+    for (name, raised) in [("own.md", false), ("raised.md", true)] {
+        let (thread, head) = fixture.thread(name).await?;
+        let submission = fixture.submit(thread, &head, "pending").await?;
+        if raised {
+            sqlx::query("UPDATE source_submissions SET source_branch=$2 WHERE id=$1")
+                .bind(submission)
+                .bind(format!("threads/{thread}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query("DELETE FROM thread_source_bindings WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&pool)
+                .await?;
+        }
+        let approve = |head_sha: String| {
+            approve_as(
+                &state,
+                fixture.actor,
+                fixture.org,
+                fixture.project,
+                submission,
+                Approval { head_sha },
+            )
+        };
+        // As strict as before: only the exact head is approved.
+        anyhow::ensure!(
+            matches!(
+                approve("0".repeat(40)).await,
+                Err(AppError::Conflict(_) | AppError::ConflictWithRecovery { .. })
+            ),
+            "{name}: another head was approved"
+        );
+        anyhow::ensure!(fixture.row(submission).await?.0 == "pending");
+        approve(head.clone())
+            .await
+            .map_err(|error| anyhow::anyhow!("{name}: {error}"))?;
+        anyhow::ensure!(fixture.row(submission).await? == ("approved".to_owned(), head));
+        // The next change to the organization gets its row right after.
+        let mut next = pool.begin().await?;
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            fixture.state.authz.check_in_tx(
+                &mut next,
+                fixture.actor,
+                fixture.org,
+                fixture.project,
+                "git_merge",
+            ),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("{name}: the approval kept the organization's row"))??;
+    }
+    fixture.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_a_change_decided_during_its_push_ends_as_decided() -> anyhow::Result<()> {
     studio_db::test_util::isolated("our_git_pushed_race", decided_during_push).await
 }
