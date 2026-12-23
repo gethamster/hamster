@@ -9,12 +9,12 @@ use crate::{
     thread_conversation::{Entry, Subject, record},
 };
 
-fn environment() {
+pub(in crate::chat::slack::views) fn environment() {
     // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
     unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
 }
 
-async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
+pub(in crate::chat::slack::views) async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
     let install = Install {
         id: Uuid::new_v4(),
         provider: Provider::Slack,
@@ -29,7 +29,7 @@ async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
 }
 
 /// A link with no saved Slack profile, as a new member has.
-async fn link(
+pub(in crate::chat::slack::views) async fn link(
     pool: &sqlx::PgPool,
     install: &Install,
     user: &str,
@@ -46,7 +46,7 @@ async fn save(pool: &sqlx::PgPool, of: &Grant, profile: &str) -> anyhow::Result<
     Ok(())
 }
 
-async fn thread(state: &AppState, of: &Grant, title: &str) -> anyhow::Result<Uuid> {
+pub(in crate::chat::slack::views) async fn thread(state: &AppState, of: &Grant, title: &str) -> anyhow::Result<Uuid> {
     let made = crate::workspace::create_thread_as(
         state,
         of.actor_id,

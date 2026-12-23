@@ -23,7 +23,7 @@ const REQUEST: &str = "delivery_request_changes";
 const STOP: &str = "delivery_stop";
 const RETRY: &str = "delivery_retry";
 const SUBMIT: &str = "delivery_submit";
-const CLOSE: &str = "delivery_close_thread";
+pub(in crate::chat) const CLOSE: &str = "delivery_close_thread";
 const REOPEN: &str = "delivery_reopen_thread";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -676,12 +676,66 @@ struct Interaction {
     operation: Uuid,
 }
 
+/// The thread of a card's Close thread button, and the click as `show_closed` reads it once the
+/// close form saved.
+pub(in crate::chat) async fn close_click(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    team: &str,
+    user: &str,
+    raw: &Value,
+) -> AppResult<(Uuid, Value)> {
+    let text = |value: &Value| words(value).map(str::to_owned).ok_or(AppError::Forbidden);
+    let click = LifecycleInteraction {
+        user: user.to_owned(),
+        channel: text(&raw["channel"]["id"])?,
+        ts: text(&raw["message"]["ts"])?,
+        thread_ts: words(&raw["message"]["thread_ts"]).map(str::to_owned),
+        token: text(&raw["actions"][0]["value"])?
+            .parse()
+            .map_err(|_| AppError::Forbidden)?,
+        action: LifecycleAction::Close,
+        operation: Uuid::new_v4(),
+    };
+    let thread = sqlx::query_scalar(
+        "SELECT t.resource_id FROM intelligence_channel_threads t \
+         JOIN chat_installs i ON t.connection_id=i.id AND i.org_id=t.org_id \
+         WHERE i.id=$1 AND i.workspace_id=$2 AND t.origin_channel=$3 \
+           AND t.notice_card->>'ts'=$4 AND t.notice_card->'lifecycle'->>'token'=$5",
+    )
+    .bind(install.id)
+    .bind(team)
+    .bind(&click.channel)
+    .bind(&click.ts)
+    .bind(click.token.to_string())
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    Ok((thread, json!(click)))
+}
+
+/// Shows on its delivery card that the close form closed the thread.
+pub(in crate::chat) async fn show_closed(
+    state: &AppState,
+    install: &Install,
+    team: &str,
+    click: Value,
+) {
+    let shown = async {
+        let click = serde_json::from_value(click).map_err(anyhow::Error::from)?;
+        execute_lifecycle(state, install, &click, team).await
+    }
+    .await;
+    if let Err(error) = shown {
+        tracing::warn!(%error, "delivery card not redrawn after a close");
+    }
+}
+
 pub(in crate::chat) fn click(click: &SlackBlockActionsPayload, action: &str) -> Option<Value> {
     if let Some(lifecycle) = match action {
         STOP => Some(LifecycleAction::Stop),
         RETRY => Some(LifecycleAction::Retry),
         SUBMIT => Some(LifecycleAction::Submit),
-        CLOSE => Some(LifecycleAction::Close),
         REOPEN => Some(LifecycleAction::Reopen),
         _ => None,
     } {
@@ -1171,24 +1225,12 @@ async fn execute_lifecycle(
             .await?;
         }
         LifecycleAction::Close => {
-            let reason = if matches!(lifecycle.stage.as_str(), "completed" | "merged") {
-                "finished"
-            } else {
-                "dropped"
-            };
-            let mut tx = state.pool.begin().await?;
-            crate::workspace::lifecycle::close_in_tx(
-                state,
-                &mut tx,
-                grant.org_id,
-                grant.actor_id,
-                thread,
-                &format!("slack-close-{}", request.operation),
-                &json!({"reason": reason}),
-            )
-            .await?;
-            tx.commit().await?;
-            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
+            // The close form (`slack/views/close.rs`) closed the thread; the card shows it.
+            let mut conn = state.pool.acquire().await?;
+            let reason = crate::workspace::lifecycle::closed_as(&mut conn, thread)
+                .await?
+                .ok_or_else(|| AppError::Conflict("This thread is open.".into()))?;
+            drop(conn);
             let mut data = lifecycle.to_event_data("closed", None);
             data["closedAs"] = json!(reason);
             origin.controls =
@@ -1467,11 +1509,17 @@ mod tests {
                 "actions": [{"action_id": action_id, "action_ts": "4.1", "type": "button", "value": token}]
             });
             let (_, event) = parse(click).expect("lifecycle click must parse");
-            assert!(worker::is_fast_event(&event));
-            let parsed: LifecycleInteraction =
-                serde_json::from_value(event["lifecycle"].clone()).unwrap();
-            assert_eq!(parsed.action, expected_action);
-            assert_eq!(parsed.token, token);
+            if expected_action == LifecycleAction::Close {
+                // Close opens a form that asks for the reason.
+                assert_eq!(event["kind"], slack::views::INTERACTION);
+                assert_eq!(event["action"], CLOSE);
+            } else {
+                assert!(worker::is_fast_event(&event));
+                let parsed: LifecycleInteraction =
+                    serde_json::from_value(event["lifecycle"].clone()).unwrap();
+                assert_eq!(parsed.action, expected_action);
+                assert_eq!(parsed.token, token);
+            }
 
             let data = if stage_name == "blocked" {
                 json!({

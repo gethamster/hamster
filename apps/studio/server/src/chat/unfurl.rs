@@ -132,10 +132,9 @@ impl FlexpaneChangeClick {
     }
 }
 
-/// Queued Close or Reopen thread button click from Slack's Work Object Flexpane.
+/// Queued Reopen thread button click from Slack's Work Object Flexpane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlexpaneThreadLifecycleClick {
-    pub action: String,
     pub user: String,
     pub trigger_id: String,
     pub thread_id: Uuid,
@@ -148,15 +147,14 @@ impl FlexpaneThreadLifecycleClick {
         if envelope["kind"].as_str() != Some(Self::KIND) {
             return None;
         }
-        let action = envelope["action"].as_str()?;
-        if !matches!(action, "close" | "reopen") {
+        // Close asks for a reason in a form (`slack/views/close.rs`), so it is never saved from here.
+        if envelope["action"] != "reopen" {
             return None;
         }
         let user = envelope["user"].as_str().filter(|s| !s.is_empty())?;
         let trigger_id = envelope["triggerId"].as_str().filter(|s| !s.is_empty())?;
         let thread_id = Uuid::parse_str(envelope["threadId"].as_str()?).ok()?;
         Some(Self {
-            action: action.to_owned(),
             user: user.to_owned(),
             trigger_id: trigger_id.to_owned(),
             thread_id,
@@ -2699,7 +2697,7 @@ async fn handle_flexpane_change_inner(
     }
 }
 
-/// Handles a Close or Reopen thread button click from Slack's Work Object Flexpane.
+/// Handles a Reopen thread button click from Slack's Work Object Flexpane.
 pub(crate) async fn handle_flexpane_thread_lifecycle(
     state: &AppState,
     install: &Install,
@@ -2713,7 +2711,6 @@ pub(crate) async fn handle_flexpane_thread_lifecycle(
             tracing::warn!(
                 %error,
                 thread = %click.thread_id,
-                action = %click.action,
                 "Flexpane thread lifecycle action failed unexpectedly"
             );
             present_entity_error_best_effort(
@@ -2729,6 +2726,38 @@ pub(crate) async fn handle_flexpane_thread_lifecycle(
             Ok(true)
         }
     }
+}
+
+/// Shows a thread in the side panel again after a click or a form changed it.
+pub(crate) async fn show_flexpane_thread(
+    state: &AppState,
+    install: &Install,
+    grant: &crate::agent_access::Grant,
+    trigger_id: &str,
+    thread_id: Uuid,
+) {
+    let product = studio_core::product_name!();
+    let origin = super::public_origin(state);
+    let metadata = match flexpane_thread(state, grant.org_id, grant.actor_id, &origin, thread_id)
+        .await
+    {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            tracing::warn!(%error, thread = %thread_id, "Flexpane thread metadata load failed after lifecycle commit");
+            None
+        }
+    };
+    present_entity_details_or_error(
+        &install.token,
+        trigger_id,
+        metadata,
+        "Thread updated",
+        &format!(
+            "The thread was updated, but {product} could not refresh this view. Open it in {product}."
+        ),
+        "flexpane_thread_post_commit",
+    )
+    .await;
 }
 
 async fn handle_flexpane_thread_lifecycle_inner(
@@ -2828,52 +2857,22 @@ async fn handle_flexpane_thread_lifecycle_inner(
         return Ok(true);
     }
 
-    let payload = if click.action == "close" {
-        json!({ "reason": "finished", "note": "Closed from Slack Flexpane." })
-    } else {
-        json!({ "reason": "Reopened from Slack Flexpane." })
-    };
     let outcome = crate::workspace::execute_command(
         state,
         grant.actor_id,
         click.thread_id,
         crate::workspace::Command {
-            operation_id: format!("flexpane-{}-{event_id}", click.action),
+            operation_id: format!("flexpane-reopen-{event_id}"),
             expected_version: None,
-            action: click.action.clone(),
-            payload,
+            action: "reopen".into(),
+            payload: json!({ "reason": "Reopened from Slack Flexpane." }),
         },
     )
     .await;
 
     match outcome {
         Ok(_) => {
-            let metadata = match flexpane_thread(
-                state,
-                install_org_id,
-                grant.actor_id,
-                &public_origin,
-                click.thread_id,
-            )
-            .await
-            {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    tracing::warn!(%error, thread = %click.thread_id, "Flexpane thread metadata load failed after lifecycle commit");
-                    None
-                }
-            };
-            present_entity_details_or_error(
-                &install.token,
-                &click.trigger_id,
-                metadata,
-                "Thread updated",
-                &format!(
-                    "The thread was updated, but {product} could not refresh this view. Open it in {product}."
-                ),
-                "flexpane_thread_post_commit",
-            )
-            .await;
+            show_flexpane_thread(state, install, &grant, &click.trigger_id, click.thread_id).await;
             Ok(true)
         }
         Err(crate::error::AppError::Forbidden) => {
@@ -3627,7 +3626,6 @@ async fn flexpane_thread(
                 "text": "Close thread",
                 "action_id": super::slack::FLEXPANE_THREAD_CLOSE_ACTION_ID,
                 "value": thread_id.to_string(),
-                "processing_state": { "enabled": true },
             }));
         }
     }
@@ -8828,7 +8826,10 @@ mod tests {
                         owner_primary[1]["action_id"],
                         super::super::slack::FLEXPANE_THREAD_CLOSE_ACTION_ID
                     );
-                    assert_eq!(owner_primary[1]["processing_state"]["enabled"], true);
+                    assert!(
+                        owner_primary[1].get("processing_state").is_none(),
+                        "Close opens a form, so it must omit processing_state"
+                    );
                     assert_eq!(
                         owner_meta["entity_payload"]["actions"]["overflow_actions"][0]["text"],
                         "Open in Hamster"
@@ -8843,7 +8844,7 @@ mod tests {
                     assert_eq!(reader_primary.len(), 1);
                     assert_eq!(reader_primary[0]["text"], "Open in Hamster");
 
-                    // ── 2. Thread 1-click Close & Reopen + fail-closed ACLs ───────────
+                    // ── 2. Thread Reopen + fail-closed ACLs ───────────────────────────
                     // Cross-org thread fails closed.
                     calls.lock().unwrap().clear();
                     assert!(
@@ -8851,7 +8852,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
                                 user: "U_OWNER".into(),
                                 trigger_id: "TRIG_XORG".into(),
                                 thread_id: other_thread,
@@ -8872,7 +8872,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
                                 user: "U_UNLINKED".into(),
                                 trigger_id: "TRIG_UNL".into(),
                                 thread_id,
@@ -8892,7 +8891,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
                                 user: "U_GUEST".into(),
                                 trigger_id: "TRIG_GUEST".into(),
                                 thread_id,
@@ -8912,22 +8910,30 @@ mod tests {
                         "custom_partial_view"
                     );
 
-                    // Proven owner closes thread -> Flexpane refreshes in-place to Finished + Reopen thread.
+                    // The close form saved -> Flexpane refreshes in-place to Finished + Reopen thread.
                     calls.lock().unwrap().clear();
-                    assert!(
-                        handle_flexpane_thread_lifecycle(
-                            &state,
-                            &install,
-                            FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
-                                user: "U_OWNER".into(),
-                                trigger_id: "TRIG_CLOSE".into(),
-                                thread_id,
-                            },
-                            "ev_th_close",
+                    crate::workspace::execute_command(
+                        &state,
+                        owner,
+                        thread_id,
+                        crate::workspace::Command {
+                            operation_id: "close-form".into(),
+                            expected_version: None,
+                            action: "close".into(),
+                            payload: json!({"reason":"finished"}),
+                        },
+                    )
+                    .await?;
+                    let super::super::worker::FlexpaneGrant::Granted(owner_grant) =
+                        super::super::worker::flexpane_grant_for_project(
+                            &state, install.id, "U_OWNER", project,
                         )
                         .await?
-                    );
+                    else {
+                        panic!("the owner is linked");
+                    };
+                    show_flexpane_thread(&state, &install, &owner_grant, "TRIG_CLOSE", thread_id)
+                        .await;
                     {
                         let rec = calls.lock().unwrap();
                         let det = rec
@@ -8952,7 +8958,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "reopen".into(),
                                 user: "U_OWNER".into(),
                                 trigger_id: "TRIG_REOPEN".into(),
                                 thread_id,

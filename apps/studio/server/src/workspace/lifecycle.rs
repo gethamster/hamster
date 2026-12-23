@@ -9,7 +9,7 @@ use super::*;
 
 const NOTE_MAX: usize = 500;
 const REASONS: [&str; 3] = ["finished", "replaced", "dropped"];
-const NOT_ALLOWED: &str =
+pub(crate) const NOT_ALLOWED: &str =
     "Only the thread's owner or an admin of its project can close or reopen it.";
 pub(super) const REOPENED_STOP_SQL: &str = "w.state IS NOT DISTINCT FROM 'stopped' \
     AND k.state IS NOT DISTINCT FROM 'reopened' AND k.set_at>=w.updated_at";
