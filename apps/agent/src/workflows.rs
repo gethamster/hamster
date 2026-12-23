@@ -258,11 +258,37 @@ pub enum ResearchSearchMode {
     Paths,
 }
 
+/// Tells the model `query` is required, as plain text with no default. Studio refuses a search
+/// without one, and a model that is told the field is optional leaves it out again and again.
+/// The Rust type still accepts a call without it, so that call gets Studio's explanation.
+fn require_query(schema: &mut schemars::Schema) {
+    let Some(schema) = schema.as_object_mut() else {
+        return;
+    };
+    if let Some(query) = schema
+        .get_mut("properties")
+        .and_then(|properties| properties.get_mut("query"))
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        query.remove("default");
+        query.insert("type".into(), "string".into());
+    }
+    let required = schema
+        .entry("required")
+        .or_insert_with(|| serde_json::json!([]));
+    if let Some(required) = required.as_array_mut()
+        && !required.iter().any(|name| name == "query")
+    {
+        required.push("query".into());
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = require_query)]
 pub struct ResearchSearch {
     pub source_id: String,
-    /// Text on one line. Literal unless `regex` is true. Optional only in `paths` mode.
+    /// Text to find, on one line. Literal unless `regex` is true. Always send it; use an empty string only in `paths` mode, to list every file under `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     /// What to return: `lines` when omitted.
@@ -667,14 +693,32 @@ pub struct ThreadAnswerQuestion {
     pub answer: String,
 }
 
+// The states Studio gives a change. Studio's filter compares names and answers an unknown one
+// with an empty list, which reads as "nothing is waiting", so the schema offers only these.
+// A plain comment: a doc comment would be sent to the model with every request.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum SourceChangeState {
+    Pending,
+    Held,
+    Draft,
+    Available,
+    Approved,
+    Merged,
+    Rejected,
+    Closed,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceChangesList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
-    /// Optional state filter (e.g. `open`, `awaiting_review`, `merged`, `rejected`).
+    /// Only changes in these states; omit for all. `pending` waits for approval, `held` is
+    /// blocked, `draft` is a draft pull request, `available` is pushed but not raised.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub states: Option<Vec<String>>,
+    pub states: Option<Vec<SourceChangeState>>,
     /// Maximum changes to return (default 25, max 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -739,12 +783,24 @@ pub struct OrganizationRename {
     pub expected_version: i64,
 }
 
+// The standings of a knowledge document. As with `SourceChangeState`, Studio answers an
+// unknown one with an empty list.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum KnowledgeStanding {
+    Accepted,
+    Proposed,
+    Historical,
+    Reference,
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GoalsList {
-    /// Optional standing filter: `accepted`, `proposed`, `historical`, or `reference`.
+    /// Only documents of this standing; omit for all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing: Option<String>,
+    pub standing: Option<KnowledgeStanding>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, JsonSchema)]
@@ -770,11 +826,13 @@ pub struct ResearchList {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = require_query)]
 pub struct ProjectsSearch {
-    /// Search words (up to 200 characters). A thread or change hit needs one of them, and hits holding more rank first. Optional when `since` is given.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    // The wording says nothing about an empty string: Particle-1 then sent one without `since`.
+    /// Search words (up to 200 characters): the topic of the question. A thread or change hit needs one of them, and hits holding more rank first.
+    #[serde(default)]
     pub query: String,
-    /// Optional: only threads and changes changed at or after this date (`YYYY-MM-DD`, counted from when that day begins anywhere) or RFC 3339 time, for questions about a time window such as "shipped in the last five days". Knowledge is matched by words only.
+    /// Optional: of the threads and changes that match, only those changed at or after this date (`YYYY-MM-DD`, counted from when that day begins anywhere) or RFC 3339 time. Knowledge is matched by words only. For everything since a date, whatever its topic, use `recent_work`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
     /// Optional subset of `knowledge`, `thread`, and `change` (Built-in Git changes only; use `source_changes_list` with `projectId` for GitHub pull requests). Defaults to all three.
@@ -794,6 +852,37 @@ pub struct ProjectsSearch {
     pub limit: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum RecentKind {
+    Thread,
+    Change,
+}
+
+// Studio lists by date when `projects.search` has a date and no words. That is its own tool
+// because words became required in `search`: Particle-1 then stopped sending a date at all, and
+// guessed words such as "shipped release merge" that few titles hold. Letting `search` take an
+// empty query brought back searches with neither.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecentWork {
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
+    query: &'static str,
+    /// The first day to list, `YYYY-MM-DD` (counted from when that day begins anywhere), or an RFC 3339 time.
+    pub since: String,
+    /// `thread`, `change`, or both; omit for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<RecentKind>>,
+    /// Project IDs to narrow the list; omit for every project this conversation can search.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Maximum hits to return (1 to 25, default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProjectsRead {
@@ -803,6 +892,127 @@ pub struct ProjectsRead {
     pub kind: String,
     /// Document or thread UUID from `search`.
     pub id: String,
+}
+
+#[cfg(test)]
+mod search_query_tests {
+    use super::*;
+
+    /// A list by date needs only the date, and reaches Studio as a search without words.
+    #[test]
+    fn recent_work_lists_by_date_without_words() {
+        let schema = schemars::schema_for!(RecentWork);
+        assert_eq!(schema.as_value()["required"], json!(["since"]));
+        assert!(schema.as_value()["properties"].get("query").is_none());
+        let sent = |input| {
+            serde_json::from_value::<RecentWork>(input).map(|r| serde_json::to_value(r).unwrap())
+        };
+        assert_eq!(
+            sent(json!({"since": "2026-12-18", "kinds": ["change"], "limit": 25})).unwrap(),
+            json!({"query": "", "since": "2026-12-18", "kinds": ["change"], "limit": 25})
+        );
+        assert!(sent(json!({"kinds": ["change"]})).is_err());
+        assert!(sent(json!({"since": "2026-12-18", "query": "slack"})).is_err());
+    }
+
+    #[test]
+    fn both_searches_tell_the_model_the_query_is_required() {
+        for (name, schema) in [
+            ("search", schemars::schema_for!(ProjectsSearch)),
+            ("research_search", schemars::schema_for!(ResearchSearch)),
+        ] {
+            let required = schema.as_value()["required"].as_array().unwrap();
+            assert!(required.iter().any(|field| field == "query"), "{name}");
+            let query = &schema.as_value()["properties"]["query"];
+            assert_eq!(query["type"], "string", "{name}");
+            assert!(query.get("default").is_none(), "{name}");
+        }
+        // Only what Studio needs: every filter stays optional.
+        let search = schemars::schema_for!(ProjectsSearch);
+        assert_eq!(search.as_value()["required"], json!(["query"]));
+        let research = schemars::schema_for!(ResearchSearch);
+        assert_eq!(
+            research.as_value()["required"],
+            json!(["sourceId", "query"])
+        );
+    }
+
+    /// Studio, not a parse error, answers a call without a query, and an empty query is sent
+    /// as the model wrote it.
+    #[test]
+    fn a_query_is_never_dropped_on_the_way_to_studio() {
+        let sent = |input: serde_json::Value| {
+            serde_json::to_value(serde_json::from_value::<ProjectsSearch>(input).unwrap()).unwrap()
+        };
+        assert_eq!(sent(json!({"kinds": ["thread"]}))["query"], "");
+        assert_eq!(
+            sent(json!({"query": "", "since": "2026-12-01"})),
+            json!({"query": "", "since": "2026-12-01"})
+        );
+        let listing: ResearchSearch = serde_json::from_value(
+            json!({"sourceId": "s", "query": "", "mode": "paths", "path": "apps"}),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(listing).unwrap()["query"], "");
+    }
+}
+
+#[cfg(test)]
+mod list_filter_tests {
+    use super::*;
+
+    fn property(schema: schemars::Schema, name: &str) -> serde_json::Value {
+        schema.as_value()["properties"][name].clone()
+    }
+
+    /// Chief once offered `open` and `awaiting_review`. Studio has neither, so a change that
+    /// waited for approval was reported as no change at all.
+    #[test]
+    fn a_list_offers_only_the_filter_words_studio_has() {
+        let states = property(schemars::schema_for!(SourceChangesList), "states");
+        assert_eq!(
+            states["items"]["enum"],
+            json!([
+                "pending",
+                "held",
+                "draft",
+                "available",
+                "approved",
+                "merged",
+                "rejected",
+                "closed"
+            ])
+        );
+        assert!(states["items"].get("description").is_none(), "{states}");
+        let standing = property(schemars::schema_for!(GoalsList), "standing");
+        for word in ["accepted", "proposed", "historical", "reference"] {
+            assert!(
+                standing["enum"].as_array().unwrap().contains(&json!(word)),
+                "{word}: {standing}"
+            );
+        }
+        for unknown in ["open", "awaiting_review"] {
+            assert!(
+                serde_json::from_value::<SourceChangesList>(json!({"states": [unknown]})).is_err()
+            );
+        }
+        assert!(serde_json::from_value::<GoalsList>(json!({"standing": "active"})).is_err());
+    }
+
+    /// Studio receives the same words as before, and an omitted filter still means all.
+    #[test]
+    fn a_filter_is_sent_as_written_and_may_be_left_out() {
+        let sent = |input| {
+            serde_json::to_value(serde_json::from_value::<SourceChangesList>(input).unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            sent(json!({"states": ["pending", "held"]})),
+            json!({"states": ["pending", "held"]})
+        );
+        assert_eq!(sent(json!({"states": null})), json!({}));
+        assert_eq!(sent(json!({})), json!({}));
+    }
 }
 
 #[cfg(test)]

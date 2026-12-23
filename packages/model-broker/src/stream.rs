@@ -47,7 +47,10 @@ pub(crate) fn relay(
     mut timing: crate::telemetry::RequestTrace,
     hold: Option<crate::billing::Hold>,
 ) -> impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static {
-    let (send, mut receive) = mpsc::channel(2);
+    let (send, mut receive) = mpsc::channel(3);
+    // One place is kept for the error that interrupts a body. Without it a client slower
+    // than the provider had a full queue, the error was dropped, and the body ended cleanly.
+    let interrupt = send.clone().try_reserve_owned();
     let stream_ceiling = written::stream_ceiling(lease.max_output_tokens);
     tokio::spawn(async move {
         let _capacity = capacity;
@@ -157,8 +160,11 @@ pub(crate) fn relay(
         // reported it, and one the broker stopped at a limit finishes as a length finish.
         // Any other unfinished body is interrupted, which the client cannot
         // tell from a dropped connection: its outcome is unknown and it is never replayed.
-        if !matches!(outcome, Outcome::Completed) && !ended {
-            let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
+        if !matches!(outcome, Outcome::Completed)
+            && !ended
+            && let Ok(interrupt) = interrupt
+        {
+            interrupt.send(Err(io::Error::other("Model stream interrupted.")));
         }
         let timed_out =
             matches!(outcome, Outcome::Cancelled) && proxy::now_ms() >= lease.deadline_unix_ms;

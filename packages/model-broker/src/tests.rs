@@ -991,8 +991,8 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
 
 /// A platform-funded call reserves payment after its claim. A billing authority that is
 /// down at that moment (a restart landing between the two hops) is a 503 like Studio
-/// down during the claim, and so is one that fails or refuses the broker itself. Only "no
-/// credit" (402, or the account site's 409) is a 402, which tells the person to add credit.
+/// down during the claim, and so is one that fails. Only "no credit" (402, or the account
+/// site's 409) is a 402, which tells the person to add credit. Any other refusal is a 403.
 /// In every case the claimed lease settles as failed and nothing reaches the provider.
 #[tokio::test]
 async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_failure_is_unavailable()
@@ -1005,7 +1005,7 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
         (Billing::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
         (Billing::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
         (Billing::Answers(500), StatusCode::SERVICE_UNAVAILABLE),
-        (Billing::Answers(403), StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::Answers(403), StatusCode::FORBIDDEN),
         (Billing::Answers(402), StatusCode::PAYMENT_REQUIRED),
         (Billing::Answers(409), StatusCode::PAYMENT_REQUIRED),
     ] {
@@ -3231,6 +3231,121 @@ async fn a_paid_call_that_ends_without_usage_releases_its_hold() {
             ["/api/internal/billing/reservations/release"],
             "{case}"
         );
+    }
+}
+
+/// Billing frees the credit of a call it heard nothing about 35 minutes after it was held.
+/// That is safe only because no paid call outlives its lease, and because no lease runs
+/// longer than 30 minutes from before the hold. So wherever a call stands when its lease
+/// ends, it ends too, and a longer lease is refused before anything is held.
+#[tokio::test]
+async fn a_paid_call_never_outlives_its_lease_and_a_longer_lease_holds_nothing() {
+    use std::time::Duration;
+    const LEASE_MS: u64 = 1_500;
+    const PART: &[u8] = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n";
+    for case in [
+        "the provider never answers",
+        "the provider never stops sending",
+        "the provider goes silent",
+        "the client reads nothing",
+        "the lease is longer than 30 minutes",
+    ] {
+        let mut f = Fixture::new().await;
+        let authority = MockServer::start().await;
+        let outbox = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let provider = axum::Router::new().route(
+            "/v1/responses",
+            axum::routing::post(move || async move {
+                if case == "the provider never answers" {
+                    std::future::pending::<()>().await;
+                }
+                let stream = async_stream::stream! {
+                    loop {
+                        yield Ok::<_, std::io::Error>(bytes::Bytes::from_static(PART));
+                        if case == "the provider goes silent" {
+                            std::future::pending::<()>().await;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                };
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                )
+            }),
+        );
+        let provider = tokio::spawn(async move { axum::serve(listener, provider).await });
+        let tenant = only_tenant(&mut f.broker);
+        tenant.binding.connections[0].platform_funded = true;
+        tenant.binding.connections[0].endpoint = format!("http://{address}/v1/responses");
+        tenant.billing = Some(Arc::new(super::billing::Billing {
+            authority: super::authority::Authority {
+                client: reqwest::Client::new(),
+                base: authority.uri(),
+                token: zeroize::Zeroizing::new("billing-only".to_owned()),
+            },
+            outbox: Arc::new(
+                super::outbox::Outbox::open(
+                    outbox.path().to_path_buf(),
+                    super::outbox::Settled::Archive,
+                )
+                .unwrap(),
+            ),
+            tenant: "one".to_owned(),
+        }));
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&authority)
+            .await;
+        Mock::given(path("/internal/models/authorize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"authorized":true})))
+            .mount(&f.studio)
+            .await;
+        let mut lease = f.lease();
+        lease["max_output_bytes"] = (16 * 1024 * 1024).into();
+        let long = case == "the lease is longer than 30 minutes";
+        let lasts = if long {
+            super::policy::MAX_LEASE_MS + 60_000
+        } else {
+            LEASE_MS
+        };
+        lease["deadline_unix_ms"] = (super::proxy::now_ms() + lasts).into();
+        f.claim(lease).await;
+        f.completion().await;
+
+        let started = std::time::Instant::now();
+        let answer = f.broker.clone().router().oneshot(f.request());
+        let response = tokio::time::timeout(Duration::from_secs(10), answer)
+            .await
+            .unwrap_or_else(|_| panic!("{case}: the call outlived its lease"))
+            .unwrap();
+        if long {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let asked = authority.received_requests().await.unwrap();
+            assert!(asked.is_empty(), "{case}: billing was asked for a hold");
+            provider.abort();
+            continue;
+        }
+        // The client keeps its side open, so only the lease can end the call.
+        let (parts, body) = response.into_parts();
+        let _unread = if case == "the client reads nothing" {
+            Some(body)
+        } else {
+            let _ = tokio::time::timeout(Duration::from_secs(10), to_bytes(body, 1 << 20)).await;
+            None
+        };
+        let released = outbox.path().join(format!("{}.settled", f.call));
+        while !released.exists() && started.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let ended = started.elapsed();
+        println!("{case}: {} ended after {ended:?}", parts.status);
+        assert!(released.exists(), "{case}: the call outlived its lease");
+        assert!(ended >= Duration::from_millis(LEASE_MS - 100), "{case}");
+        assert!(ended < Duration::from_millis(LEASE_MS + 1_000), "{case}");
+        provider.abort();
     }
 }
 
