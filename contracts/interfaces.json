@@ -94,7 +94,7 @@
       "consumers": {}
     },
     "releases-release-holds": {
-      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds, beside the settings they already read; a failed read keeps the last read's holds until their own expiry. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
+      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds. A failed read keeps the last good read's holds until their own expiry; after 4 hours, releases that change that repository's components wait (contracts/v1/README.md). Only Foundry acts on holds today. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
       "provider": "releases",
       "consumers": {}
     },
