@@ -8,8 +8,7 @@
 //! bad deploy does not use up their hourly prompt limit. Channel posts use the same bucket
 //! (`channel.rs`). Nothing is sent on recovery: only `signal.incident.opened.v1` calls [`notify`].
 //!
-//! A route (`routes.rs`) replaces these destinations for one service. In a project with its own
-//! Signals connection only routes tell anyone.
+//! A route (`routes.rs`) replaces these destinations for one service.
 
 use crate::{
     AppState,
@@ -35,20 +34,9 @@ pub(crate) const KEEP_DAYS: i32 = 30;
 /// Customer-written values (service, route, error type) are cleaned and cut to this length.
 const VALUE_MAX: usize = 80;
 
-/// Where a project's incidents come from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// The instance's Signals, shared by its projects.
-    Shared,
-    /// The project's own Signals connection.
-    Own,
-}
-
-/// The one production rule: an incident whose environment is `production` or `prod`, in scope
-/// `product`, or `system` when the project has its own Signals connection.
-pub(crate) fn is_production(source: Source, scope: &str, environment: &str) -> bool {
-    let told = scope == "product" || (source == Source::Own && scope == "system");
-    told && production_environment(environment)
+/// The one production rule: a product incident whose environment is `production` or `prod`.
+pub(crate) fn is_production(scope: &str, environment: &str) -> bool {
+    scope == "product" && production_environment(environment)
 }
 
 pub(crate) fn production_environment(environment: &str) -> bool {
@@ -88,10 +76,10 @@ fn in_words(error_type: &str) -> Option<String> {
 }
 
 /// What failed, from the incident's own evidence: `HTTP 5xx on <route>` or the first error type,
-/// each customer-written value in a code span. In a project with its own Signals connection an
-/// error type such as `workspace_setup_failed` reads "Workspace setup failed".
+/// each customer-written value in a code span. For a service with a route, an error type such as
+/// `workspace_setup_failed` reads "Workspace setup failed".
 /// Never the error message, stack trace, log body or trace id.
-pub(crate) fn what_failed(source: Source, incident: &Value) -> String {
+pub(crate) fn what_failed(routed: bool, incident: &Value) -> String {
     let service = cleaned(incident["service"].as_str()).unwrap_or_else(|| "a service".into());
     let product = &incident["evidence"]["product"];
     let route = cleaned(product["route"].as_str());
@@ -100,7 +88,7 @@ pub(crate) fn what_failed(source: Source, incident: &Value) -> String {
             .iter()
             .filter_map(|e| e["error_type"].as_str())
             .find_map(|name| {
-                let words = (source == Source::Own).then(|| in_words(name)).flatten();
+                let words = routed.then(|| in_words(name)).flatten();
                 words.or_else(|| cleaned(Some(name)))
             })
     });
@@ -407,18 +395,16 @@ pub(crate) fn held(detail: &Value) -> Option<i64> {
 }
 
 /// Tells each chosen destination about one opened production incident, once. The route of the
-/// incident's service decides when there is one. Without one, a project on shared Signals tells
-/// its usual destinations and a project with its own Signals connection tells nobody.
+/// incident's service decides when there is one; without one the project's usual destinations do.
 pub(crate) async fn notify(
     state: &AppState,
     org: Uuid,
     project: Uuid,
-    source: Source,
     incident: &Value,
 ) -> AppResult<()> {
     let scope = incident["scope"].as_str().unwrap_or_default();
     let environment = incident["environment"].as_str().unwrap_or_default();
-    if !is_production(source, scope, environment) {
+    if !is_production(scope, environment) {
         return Ok(());
     }
     let service = incident["service"].as_str().unwrap_or_default().trim();
@@ -426,9 +412,6 @@ pub(crate) async fn notify(
         .await?
         .into_iter()
         .find(|route| route.service == service);
-    if route.is_none() && source == Source::Own {
-        return Ok(());
-    }
     let Some(incident_id) = incident["id"]
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok())
@@ -448,7 +431,7 @@ pub(crate) async fn notify(
     let facts = Facts {
         incident: incident_id,
         project_name,
-        what: what_failed(source, incident),
+        what: what_failed(route.is_some(), incident),
         opened_at: opened_at(incident),
     };
     let origin = state.config.origin().trim_end_matches('/').to_owned();

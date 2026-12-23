@@ -199,14 +199,12 @@ fn incident_channel_fits(read: &Value, fields: &serde_json::Map<String, Value>) 
         || ids_in(told, "channels").contains(channel)
 }
 
-/// Whether someone still hears about an incident. In a project with its own Signals connection
-/// (`onlyRoutes`) only a route tells anyone.
-fn someone_told(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
-    let routed = fields["routes"].as_array().is_some_and(|r| !r.is_empty());
-    let usual = fields["notifyAdmins"] == true
+/// Whether someone still hears about an incident.
+fn someone_told(fields: &serde_json::Map<String, Value>) -> bool {
+    fields["notifyAdmins"] == true
         || fields["notifyAdders"] == true
-        || !fields["channel"].is_null();
-    routed || (usual && read["incidentDestinations"]["onlyRoutes"] != true)
+        || !fields["channel"].is_null()
+        || fields["routes"].as_array().is_some_and(|r| !r.is_empty())
 }
 
 /// Text an outsider wrote can reach an agent, so an agent can't silence every incident.
@@ -2428,16 +2426,14 @@ pub(super) const PAGES: &[Page] = &[
                 method: Method::PUT,
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
                 send: Send::Form {
-                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none","routes":"the whole list of routes, which replaces the saved one: send the saved ones to keep them, [] for none. Each is {\"service\": the service name, \"people\": [member ids], \"channel\": true to also post in the channel}. A route alone decides who hears about its service. When onlyRoutes is true only routes tell anyone. Someone must stay told"}"#,
+                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none","routes":"the whole list of routes, which replaces the saved one: send the saved ones to keep them, [] for none. Each is {\"service\": the service name, \"people\": [member ids], \"channel\": true to also post in the channel}. A route alone decides who hears about its service. Someone must stay told"}"#,
                     fixed: None,
                     fits: incident_channel_fits,
                     whole: true,
                 },
                 offered: incident_destinations_offered,
                 extra: Extra {
-                    own: Some(|read, fields, _| {
-                        (!someone_told(read, fields)).then_some(NOBODY_TOLD)
-                    }),
+                    own: Some(|_, fields, _| (!someone_told(fields)).then_some(NOBODY_TOLD)),
                     ..Extra::NONE
                 },
             },
@@ -3742,17 +3738,14 @@ mod tests {
 
     #[test]
     fn an_agent_never_leaves_an_incident_untold() {
-        let told = |only_routes: bool, admins: bool, routes: Value| {
-            let read = json!({"incidentDestinations": {"onlyRoutes": only_routes}});
+        let told = |admins: bool, routes: Value| {
             let fields = json!({"notifyAdmins": admins, "notifyAdders": false, "channel": null, "routes": routes});
-            someone_told(&read, fields.as_object().unwrap())
+            someone_told(fields.as_object().unwrap())
         };
         let route = json!([{"service": "jobs", "people": [], "channel": true}]);
-        assert!(told(false, true, json!([])));
-        assert!(told(false, false, route.clone()));
-        assert!(told(true, false, route));
-        assert!(!told(false, false, json!([])));
-        assert!(!told(true, true, json!([])));
+        assert!(told(true, json!([])));
+        assert!(told(false, route));
+        assert!(!told(false, json!([])));
     }
 
     /// A route that answers every request with 401, as an identity route does when the

@@ -6,7 +6,7 @@
 use super::worker::{event_head, event_page, project_binding};
 use crate::{
     AppState,
-    chat::incident_notice::{self, Source},
+    chat::incident_notice,
     error::{AppError, AppResult},
     integrations::clients::Clients,
     repeated_warning::Repeats,
@@ -172,16 +172,10 @@ async fn read_project(state: &AppState, org: Uuid, project: Uuid) -> AppResult<(
         Ok(false) | Err(AppError::Forbidden) => return Ok(()),
         enabled => enabled?,
     };
-    let source = if client.uses_private_signals(&backend, &tenant)? {
-        Source::Own
-    } else {
-        Source::Shared
-    };
     let Some(mut held) = claim(state, &client, (&tenant, &backend), project).await? else {
         return Ok(());
     };
-    let binding = (tenant.as_str(), backend.as_str());
-    let result = read_pages(state, &client, binding, (org, project), source, &mut held).await;
+    let result = read_pages(state, &client, (&tenant, &backend), org, project, &mut held).await;
     release(state, project, &held).await?;
     result
 }
@@ -190,8 +184,8 @@ async fn read_pages(
     state: &AppState,
     client: &Clients,
     (tenant, backend): (&str, &str),
-    (org, project): (Uuid, Uuid),
-    source: Source,
+    org: Uuid,
+    project: Uuid,
     held: &mut Held,
 ) -> AppResult<()> {
     for _ in 0..PAGES_PER_PASS {
@@ -235,7 +229,7 @@ async fn read_pages(
             if !advance(state, project, held, &cursor).await? {
                 return Ok(());
             }
-            incident_notice::notify(state, org, project, source, &incident).await?;
+            incident_notice::notify(state, org, project, &incident).await?;
         }
         if !advance(state, project, held, &page.next_cursor).await? {
             return Ok(());

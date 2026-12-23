@@ -18,7 +18,6 @@ use crate::{
         },
     },
     error::{AppError, AppResult},
-    integrations::clients::Clients,
 };
 use axum::{
     Json, Router,
@@ -124,20 +123,6 @@ async fn choosable(
     Ok(mine)
 }
 
-/// Whether the project has its own Signals connection, where only routes tell anyone.
-async fn only_routes(state: &AppState, org: Uuid, project: Uuid) -> bool {
-    let scope = crate::integrations::telemetry_scope(&state.pool, org, project).await;
-    let Ok((tenant, backend)) = scope else {
-        return false;
-    };
-    Clients::configured(org)
-        .and_then(|client| {
-            let client = client.within_signals_project(project);
-            client.uses_private_signals(&backend, &tenant)
-        })
-        .unwrap_or(false)
-}
-
 /// The routes with each person's name.
 async fn shown_routes(state: &AppState, project: Uuid) -> AppResult<Vec<Value>> {
     let routes = routes::load(&state.pool, project).await?;
@@ -205,7 +190,6 @@ async fn view(
         "channel": channel,
         "channelStopped": chosen.as_ref().is_some_and(|c| c.stopped),
         "routes": routes,
-        "onlyRoutes": only_routes(state, org, project).await,
         "canManage": can_manage,
         "slackConnected": install.is_some(),
         "channels": channels.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>(),

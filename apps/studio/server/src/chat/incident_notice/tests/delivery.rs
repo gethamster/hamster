@@ -261,7 +261,6 @@ impl World {
             &self.state,
             self.owner.org_id,
             self.owner.project_id,
-            Source::Shared,
             &incident(id, environment),
         )
         .await?;
@@ -386,23 +385,44 @@ fn job_failure(id: Uuid, scope: &str, service: &str, error_type: &str) -> Value 
             "stacktrace": "secret text"}]}}})
 }
 
+/// The next incident starts a new message instead of joining the last one.
+async fn past_the_storm(pool: &PgPool) -> anyhow::Result<()> {
+    for table in ["chat_prompts", "chat_channel_posts"] {
+        sqlx::query(&format!("UPDATE {table} SET created_at=created_at-interval '1 hour',detail=jsonb_set(detail,'{{postedAt}}',to_jsonb(now()-interval '1 hour'))"))
+            .execute(pool)
+            .await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_a_project_with_its_own_signals_tells_only_its_routes() -> anyhow::Result<()> {
+async fn postgres_two_routes_tell_their_people_in_an_ordinary_project() -> anyhow::Result<()> {
+    two_routes("incident_two_routes", false).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_two_routes_tell_their_people_with_own_signals() -> anyhow::Result<()> {
+    two_routes("incident_two_routes_own", true).await
+}
+
+/// The same product failures are told the same way, wherever the project's Signals is.
+async fn two_routes(schema: &'static str, own_signals: bool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
-    studio_db::test_util::isolated("incident_own_signals", |pool| async move {
+    studio_db::test_util::isolated(schema, |pool| async move {
         let world = world(&pool).await?;
         let (org, project) = (world.owner.org_id, world.owner.project_id);
         let signals = std::env::var("STUDIO_SIGNALS_URL")?;
+        let mut grant = json!({"organizationId": org, "tenantId": TENANT,
+            "repo": "/repositories/app.git", "signalsToken": "fixture-operator"});
+        if own_signals {
+            grant["signalsConnection"] =
+                json!({"studioProjectId": project, "url": signals, "token": "fixture-own"});
+        }
         // SAFETY: as in Stub::start.
         unsafe {
-            std::env::set_var(
-                "STUDIO_BACKEND_CREDENTIALS_JSON",
-                json!({BACKEND: {"organizationId": org, "tenantId": TENANT,
-                    "repo": "/repositories/app.git", "signalsToken": "fixture-operator",
-                    "signalsConnection": {"studioProjectId": project, "url": signals, "token": "fixture-own"}}})
-                .to_string(),
-            );
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({BACKEND: grant}).to_string());
         }
         sqlx::query("UPDATE projects SET backend_tenant_id=$2,backend_project_id=$3 WHERE id=$1")
             .bind(project)
@@ -418,10 +438,9 @@ async fn postgres_a_project_with_its_own_signals_tells_only_its_routes() -> anyh
             json!({"service": service, "channel": channel, "people":
                 [world.owner.actor_id, world.editor.actor_id, stranger.actor_id, unlinked.actor_id]})
         };
-        // The usual destinations keep their defaults: with its own Signals only a route tells anyone.
         sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,routes) VALUES($1,$2)")
             .bind(project)
-            .bind(json!([route("setup-jobs", true), route("billing-jobs", false)]))
+            .bind(json!([route("platform-lifecycle", true), route("platform-billing", false)]))
             .execute(&pool)
             .await?;
         // The next pass is a restarted server's: it knows only what the database holds.
@@ -438,13 +457,13 @@ async fn postgres_a_project_with_its_own_signals_tells_only_its_routes() -> anyh
 
         // Turned on while an incident is open: it is not told, then or later.
         let failure = |scope, service, error_type| job_failure(Uuid::new_v4(), scope, service, error_type);
-        world.stub.opens(failure("system", "setup-jobs", "workspace_setup_failed"));
+        world.stub.opens(failure("product", "platform-lifecycle", "workspace_setup_failed"));
         pass().await?;
         pass().await?;
         assert_eq!(everywhere(), [0; 4]);
 
         // One message for each person who can be reached, and one post in the channel.
-        world.stub.opens(failure("system", "setup-jobs", "workspace_setup_failed"));
+        world.stub.opens(failure("product", "platform-lifecycle", "workspace_setup_failed"));
         pass().await?;
         assert_eq!(everywhere(), [1, 1, 0, 1]);
         pass().await?;
@@ -461,27 +480,36 @@ async fn postgres_a_project_with_its_own_signals_tells_only_its_routes() -> anyh
             assert!(!shown.contains("secret"), "{conversation}: {shown}");
         }
         assert!(
-            world.stub.shown("DOWNER").contains("Workspace setup failed in `setup-jobs` (production)"),
+            world.stub.shown("DOWNER").contains("Workspace setup failed in `platform-lifecycle` (production)"),
             "{}",
             world.stub.shown("DOWNER")
         );
 
         // Past the storm window, a route without the channel posts only to its people. What opened
         // while no server ran is told too.
-        sqlx::query("UPDATE chat_prompts SET created_at=created_at-interval '1 hour',detail=jsonb_set(detail,'{postedAt}',to_jsonb(now()-interval '1 hour'))")
-            .execute(&pool)
-            .await?;
-        world.stub.opens(failure("system", "billing-jobs", "billing_step_failed"));
+        past_the_storm(&pool).await?;
+        world.stub.opens(failure("product", "platform-billing", "billing_step_failed"));
         pass().await?;
         assert_eq!(everywhere(), [2, 2, 0, 1]);
-        assert!(world.stub.shown("DEDITOR").contains("Billing step failed in `billing-jobs`"));
+        assert!(world.stub.shown("DEDITOR").contains("Billing step failed in `platform-billing`"));
 
-        // Model incidents, and services no route names, tell nobody.
-        world.stub.opens(failure("inference", "setup-jobs", "timeout"));
-        world.stub.opens(failure("system", "other-jobs", "workspace_setup_failed"));
+        // Only product failures in production are told.
+        past_the_storm(&pool).await?;
+        for scope in ["system", "inference"] {
+            world.stub.opens(failure(scope, "platform-lifecycle", "workspace_setup_failed"));
+        }
+        let mut staging = failure("product", "platform-lifecycle", "workspace_setup_failed");
+        staging["environment"] = json!("staging");
+        world.stub.opens(staging);
         pass().await?;
         assert_eq!(everywhere(), [2, 2, 0, 1]);
-        assert_eq!(world.stub.shown("DOWNER").matches("production incidents opened").count(), 0);
+
+        // A service without a route keeps the usual destinations: the admin, whoever added the
+        // application, and the channel.
+        world.stub.opens(failure("product", "shop", "workspace_setup_failed"));
+        pass().await?;
+        assert_eq!(everywhere(), [3, 3, 0, 2]);
+        assert!(world.stub.shown("DOWNER").contains("`workspace_setup_failed` in `shop`"));
         Ok(())
     })
     .await
@@ -689,7 +717,7 @@ fn names_that_slack_would_link_stay_plain_text() {
         "*x*",
     ] {
         let incident = json!({"service": name, "kind": "service.http_5xx", "evidence": {"product": {"route": name}}});
-        let what = what_failed(Source::Shared, &incident);
+        let what = what_failed(false, &incident);
         let shown = name.replace('`', "ˋ");
         assert_eq!(
             what,
