@@ -1,5 +1,5 @@
 //! Short-lived Vertex access. Inference goes directly through OpenShell.
-use crate::{config::Tenant, proxy::Broker};
+use crate::{authority::BillingDenied, config::Tenant, proxy::Broker};
 use axum::{
     Json,
     extract::State,
@@ -94,27 +94,34 @@ pub(crate) fn tenant(broker: &Broker, headers: &HeaderMap) -> Result<Arc<Tenant>
 pub(crate) async fn issue(State(broker): State<Broker>, headers: HeaderMap) -> Response {
     match credential(&broker, &headers).await {
         Ok(value) => ([("cache-control", "no-store")], Json(value)).into_response(),
-        Err(status) => (status, Json(json!({"error":"model_session_unavailable"}))).into_response(),
+        Err((status, error)) => (status, Json(json!({ "error": error }))).into_response(),
     }
 }
 
 /// The billing authority's read-only credit check for `tenant`, before any platform-funded
-/// model call: no credit is `402`, any other refusal `403`, and no billing authority, or one
-/// that does not answer, `503`.
-pub(crate) async fn credits(tenant: &Tenant) -> Result<(), StatusCode> {
-    billing(tenant)?
+/// model call. No billing authority is [`BillingDenied::Unavailable`].
+pub(crate) async fn credits(tenant: &Tenant) -> Result<(), BillingDenied> {
+    billing(tenant)
+        .map_err(|_| BillingDenied::Unavailable)?
         .post::<_, Value>(
             "/api/internal/billing/model-session",
             &json!({"resourceId":tenant.binding.id}),
         )
         .await
         .map(drop)
-        .map_err(|error| crate::authority::billing_status(&error, tenant.limits.holding()))
+        .map_err(|error| BillingDenied::of(&error, tenant.limits.holding()))
 }
 
-async fn credential(broker: &Broker, headers: &HeaderMap) -> Result<Value, StatusCode> {
-    let tenant = tenant(broker, headers)?;
-    credits(&tenant).await?;
+async fn credential(
+    broker: &Broker,
+    headers: &HeaderMap,
+) -> Result<Value, (StatusCode, &'static str)> {
+    let unavailable = |status| (status, "model_session_unavailable");
+    let tenant = tenant(broker, headers).map_err(unavailable)?;
+    credits(&tenant).await.map_err(|denied| match denied {
+        BillingDenied::Ended => (denied.status(), crate::contract::CLASS_BILLING_ENDED),
+        _ => unavailable(denied.status()),
+    })?;
     let source = tenant
         .sources
         .iter()
@@ -122,11 +129,11 @@ async fn credential(broker: &Broker, headers: &HeaderMap) -> Result<Value, Statu
             crate::config::CredentialSource::Google(source) => Some(source),
             _ => None,
         })
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+        .ok_or(unavailable(StatusCode::SERVICE_UNAVAILABLE))?;
     let (token, expires) = source
         .issue(&CancellationToken::new())
         .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        .map_err(|_| unavailable(StatusCode::SERVICE_UNAVAILABLE))?;
     Ok(json!({"access_token":token.as_str(),"token_type":"Bearer","expires_in":expires}))
 }
 

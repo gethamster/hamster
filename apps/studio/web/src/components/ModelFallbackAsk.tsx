@@ -5,6 +5,7 @@ import { Button } from "./ui/button";
 
 const LONG_LASTING = new Set([
   "installation_model_billing",
+  "installation_billing_ended",
   "team_model_out_of_credit",
   "team_model_key_invalid",
   "team_model_not_offered",
@@ -14,8 +15,8 @@ const LONG_LASTING = new Set([
 ]);
 
 const MODELS = "#settings/instance-inference?tab=models";
-/** The account site's Billing page, the one link outside Settings. */
-const BILLING = /^https?:\/\/[^\s?#]+\/(billing|accounts)$/;
+/** The account site's Billing page or this instance's page, the only links outside Settings. */
+const ACCOUNT_SITE = /^https?:\/\/[^\s?#]+\/(billing|accounts|tenants\/[^\s/?#]+\/settings)$/;
 const PERSONAL = new Set([
   "#settings/personal-inference?tab=connections",
   "#settings/personal-inference?tab=models",
@@ -32,7 +33,7 @@ type Offer = {
 export type RetryReceipt = { agentSessionId?: string; text?: string };
 
 function settingsHref(url: string, admin: boolean): string | undefined {
-  if (admin && BILLING.test(url)) return url;
+  if (admin && ACCOUNT_SITE.test(url)) return url;
   const hash = url.includes("#") ? url.slice(url.indexOf("#")) : url;
   return PERSONAL.has(hash) || (admin && hash === MODELS) ? hash : undefined;
 }

@@ -14,7 +14,11 @@ provider, hosted, or Vertex admission configuration is present. An operator can
 override the local limits with that variable; provider and model selection stays
 in Settings → Models.
 
-Hosted production tenants, release-test tenants and the self-hosted profile use the
+Hosted instances on AWS use Particle-1 through OpenRouter: `STUDIO_OPENROUTER_BINDING_JSON`
+beside the `STUDIO_MODEL_*` values below
+([Model broker contract](model-broker-contract.md)). They have no Vertex binding.
+
+The self-hosted profile, and an instance whose blueprint applies the `vertex` provider, use the
 brokered Vertex binding (`STUDIO_VERTEX_BINDING_JSON` with
 `STUDIO_VERTEX_TRANSPORT=broker`, see [Native Vertex model access](native-vertex-models.md#hosted-and-self-hosted-installations)).
 Its `STUDIO_VERTEX_POLICY_JSON` takes the policy shape below. Studio adds the
@@ -34,13 +38,13 @@ it does not start its new pod; the previous pod keeps serving, and the instance
 heals when its track carries the newer Studio. Those last two facts are read from
 the tenant blueprint and manager code, not run.
 
-The `STUDIO_MODEL_*` hosted mode serves connections an operator enrolls through the
-broker. Production runs it until the switch to the derived Vertex binding (oss-sre
-`model-broker/README.md`, "Install order", step 4); after the switch nothing sets it.
+The `STUDIO_MODEL_*` hosted mode carries the authority and policy of the OpenRouter and
+Bedrock bindings. Without a binding it serves connections an operator enrolls through the
+broker, and the hosted blueprint never sets it that way.
 For every instance the platform job (oss-sre's tenant sync) renders, the broker's
-entry holds only that instance's derived Vertex connection, so no operator-enrolled
+entry holds only that instance's derived platform connection, so no operator-enrolled
 OpenAI or Anthropic connection is served through the hosted broker for it. An entry
-the job cannot render is kept as it was written. After the switch the enroll route
+the job cannot render is kept as it was written. The enroll route
 below has no hosted caller. The mode cannot run beside the Vertex
 binding and requires all three values:
 
@@ -502,7 +506,8 @@ and a model the person's own default chose on a team connection also fails as
 `personal_model_not_offered`; Studio's reservation says which (`personalConnection`,
 `personalModel`). A personal failure never sends an admin a message. A brief class is
 retried, then fails as `team_model_provider_problems` or `team_model_unreachable`. The
-broker's own billing 402 fails as `installation_model_billing`. An old broker sends no
+broker's own billing 402 fails as `installation_model_billing`, and its 403 of class
+`billing_ended` as `installation_billing_ended`, which needs `agent-harness` level 10. An old broker sends no
 class, so the Agent keeps today's retry and the reader shows the generic sentence. The
 harness neither retries nor reissues a typed refusal. Before `agent-harness` level 7 a call
 still rate limited after the wait failed as `model_call_not_started`, which every reader
@@ -538,6 +543,7 @@ share names no Settings step, because another model shares the same limit.
 | `team_model_not_offered` | The team's chosen model is no longer offered | An instance admin: choose another model |
 | `team_model_unreachable` | The Agent cannot reach the model after retries | Nobody: a later message works |
 | `installation_model_billing` | This installation's model billing refused the call | An instance admin: check installation billing |
+| `installation_billing_ended` | Billing has ended for this instance while it still runs, so the broker refused the call | An instance admin: suspend and resume the instance in the Dashboard, which starts billing again. The admin gets a link to the instance's page there; anyone else is told to ask an organization admin |
 | `personal_model_out_of_credit` | The person's own provider is out of credit | That person: restore credit, or change their provider in their Inference settings |
 | `personal_model_key_invalid` | The key of the person's own provider no longer works | That person: replace it in their Inference settings |
 | `personal_model_not_offered` | The model the person's own settings chose is no longer offered | That person: choose another in their Inference settings |
