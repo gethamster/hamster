@@ -405,17 +405,29 @@ pub(crate) async fn connected_repositories(
 
 /// Named project admins only. A failed query is logged; the copy then says "A project admin".
 pub(crate) async fn admin_names(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> Vec<String> {
+    names_with(pool, org, project, &["manage_access"], NAMED_ADMINS).await
+}
+
+/// Named members who hold every one of `actions` on the project, at most `limit`.
+pub(crate) async fn names_with(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    actions: &[&str],
+    limit: i64,
+) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT btrim(u.name) FROM users u
          JOIN memberships m ON m.user_id=u.id
          WHERE m.org_id=$1 AND m.active AND u.active AND NULLIF(btrim(u.name), '') IS NOT NULL
          AND authz_member_valid($1,u.id)
-         AND authz_permission_valid($1,u.id,$2,'manage_access',false,ARRAY[]::uuid[])
+         AND (SELECT bool_and(authz_permission_valid($1,u.id,$2,action,false,ARRAY[]::uuid[])) FROM unnest($4::text[]) action)
          ORDER BY btrim(u.name),u.id LIMIT $3",
     )
     .bind(org)
     .bind(project)
-    .bind(NAMED_ADMINS)
+    .bind(limit)
+    .bind(actions)
     .fetch_all(pool)
     .await
     .unwrap_or_else(|error| {

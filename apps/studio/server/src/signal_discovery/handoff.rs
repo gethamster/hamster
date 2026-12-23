@@ -29,6 +29,9 @@ use uuid::Uuid;
 
 const OPERATOR_SET: &str = "This installation's operator set the incident hand-off for this project, so it cannot be changed here.";
 const NO_REPOSITORY: &str = "Select a repository in Source to start work automatically.";
+const ALREADY_ON: &str = "The incident hand-off is already on for this project.";
+/// What a member needs to turn the hand-off on.
+pub(crate) const TURN_ON: [&str; 3] = ["manage_access", "create", "execute"];
 
 const SIGNALS_READ: Duration = Duration::from_secs(3);
 
@@ -57,7 +60,12 @@ fn operator_set(project: Uuid) -> AppResult<Option<Uuid>> {
 /// Whether the member is active and may still run the hand-off: read the project, create its
 /// threads and run its agents. A hand-off connection is only made or replaced then. A failed
 /// read is an error, never a refusal.
-async fn may_run(state: &AppState, org: Uuid, project: Uuid, member: Uuid) -> AppResult<bool> {
+pub(crate) async fn may_run(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    member: Uuid,
+) -> AppResult<bool> {
     let active: Option<bool> = sqlx::query_scalar("SELECT active FROM users WHERE id=$1")
         .bind(member)
         .fetch_optional(&state.pool)
@@ -225,13 +233,28 @@ pub(super) async fn turn_on(
     user: CurrentUser,
     Path((org, project)): Path<(Uuid, Uuid)>,
 ) -> AppResult<Response> {
-    let actor = user.user_id;
-    crate::telemetry::scope(&state, actor, org, project, true).await?;
+    enable(&state, user.user_id, org, project, true).await?;
+    Ok(private(view(&state, user.user_id, org, project).await?))
+}
+
+/// [`turn_on`] for Settings and Slack. Without `take_over`, a hand-off that is already on stays
+/// as it is and this is a `Conflict`.
+pub(crate) async fn enable(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    take_over: bool,
+) -> AppResult<()> {
+    crate::telemetry::scope(state, actor, org, project, true).await?;
     for action in ["create", "execute"] {
         state.authz.check(actor, org, project, action).await?;
     }
     if operator_set(project)?.is_some() {
         return Err(AppError::Conflict(OPERATOR_SET.into()));
+    }
+    if !take_over && !matches!(saved(state, org, project).await?, Saved::Off) {
+        return Err(AppError::Conflict(ALREADY_ON.into()));
     }
     let held: Option<Uuid> = sqlx::query_scalar(
         "SELECT s.grant_id FROM signals_discovery_settings s
@@ -244,15 +267,9 @@ pub(super) async fn turn_on(
     .fetch_optional(&state.pool)
     .await?;
     let (grant, made) = match held {
-        Some(id)
-            if agent_access::active_grant(&state, id, project)
-                .await
-                .is_ok() =>
-        {
-            (id, false)
-        }
+        Some(id) if agent_access::active_grant(state, id, project).await.is_ok() => (id, false),
         _ => (
-            agent_access::create_internal(&state, actor, project, CLIENT, LABEL)
+            agent_access::create_internal(state, actor, project, CLIENT, LABEL)
                 .await?
                 .id,
             true,
@@ -266,20 +283,27 @@ pub(super) async fn turn_on(
         .bind(project)
         .fetch_optional(&mut *tx)
         .await?;
-        sqlx::query(
+        let written = sqlx::query(
             "INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by)
          VALUES($1,$2,$3,$4)
          ON CONFLICT (project_id) DO UPDATE
          SET grant_id=EXCLUDED.grant_id,updated_by=EXCLUDED.updated_by,updated_at=now(),
              start_work=signals_discovery_settings.start_work
-                 AND signals_discovery_settings.updated_by=EXCLUDED.updated_by",
+                 AND signals_discovery_settings.updated_by=EXCLUDED.updated_by
+         WHERE $5",
         )
         .bind(project)
         .bind(org)
         .bind(grant)
         .bind(actor)
+        .bind(take_over)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        // Someone turned it on since the check above.
+        if written == 0 {
+            return Err(AppError::Conflict(ALREADY_ON.into()));
+        }
         // A takeover reads on from the hand-off's cursor with the incidents it has not ended.
         match previous {
             Some(previous) if previous != grant => {
@@ -303,7 +327,44 @@ pub(super) async fn turn_on(
         }
         return Err(error);
     }
-    Ok(private(view(&state, actor, org, project).await?))
+    Ok(())
+}
+
+/// Who the project's hand-off runs as, as saved. It says nothing about whether it runs: that
+/// read can take `SIGNALS_READ`, too long for a Slack dialog.
+pub(crate) enum Saved {
+    Off,
+    Operator,
+    On {
+        by: Uuid,
+        name: String,
+        start_work: bool,
+    },
+}
+
+pub(crate) async fn saved(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Saved> {
+    if operator_set(project)?.is_some() {
+        return Ok(Saved::Operator);
+    }
+    let row: Option<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT s.updated_by,u.name,s.start_work
+         FROM signals_discovery_settings s JOIN users u ON u.id=s.updated_by
+         WHERE s.project_id=$1 AND s.org_id=$2",
+    )
+    .bind(project)
+    .bind(org)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(row.map_or(Saved::Off, |(by, name, start_work)| Saved::On {
+        by,
+        name,
+        start_work,
+    }))
+}
+
+/// Whether the project has a repository selected in Source, which Start work needs.
+pub(crate) async fn source_selected(state: &AppState, org: Uuid, project: Uuid) -> AppResult<bool> {
+    super::source_selected(state, org, project).await
 }
 
 /// Gives each member's hand-off a new connection Studio holds for the member when its
@@ -413,15 +474,26 @@ pub(super) async fn set_start_work(
     Path((org, project)): Path<(Uuid, Uuid)>,
     Json(input): Json<StartWork>,
 ) -> AppResult<Response> {
-    let actor = user.user_id;
-    crate::telemetry::scope(&state, actor, org, project, true).await?;
+    start_work(&state, user.user_id, org, project, input.on).await?;
+    Ok(private(view(&state, user.user_id, org, project).await?))
+}
+
+/// [`set_start_work`] for Settings and Slack.
+pub(crate) async fn start_work(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    on: bool,
+) -> AppResult<()> {
+    crate::telemetry::scope(state, actor, org, project, true).await?;
     for action in ["create", "execute"] {
         state.authz.check(actor, org, project, action).await?;
     }
     if operator_set(project)?.is_some() {
         return Err(AppError::Conflict(OPERATOR_SET.into()));
     }
-    if input.on && !super::source_selected(&state, org, project).await? {
+    if on && !source_selected(state, org, project).await? {
         return Err(AppError::Conflict(NO_REPOSITORY.into()));
     }
     let member: Option<Uuid> = sqlx::query_scalar(
@@ -430,7 +502,7 @@ pub(super) async fn set_start_work(
     )
     .bind(project)
     .bind(org)
-    .bind(input.on)
+    .bind(on)
     .bind(actor)
     .fetch_optional(&state.pool)
     .await?;
@@ -447,7 +519,7 @@ pub(super) async fn set_start_work(
         }
         Some(_) => {}
     }
-    Ok(private(view(&state, actor, org, project).await?))
+    Ok(())
 }
 
 /// Turns the hand-off off, ending its connection unless thread work was started under it

@@ -85,6 +85,69 @@ async fn postgres_registered_dispatch() -> anyhow::Result<()> {
         let taken=mac(&machine_token,executor,Action::Take).await?.0;
         assert_eq!(first["job"],taken);
         assert!(mac(&machine_token,Uuid::new_v4(),Action::Take).await.is_err());
+        // The Mac lost the build and asks for work again: it gets the same build, and every
+        // call of the earlier attempt is refused.
+        let earlier=executor;
+        let next=|owner|machine(State(state.clone()),auth(&machine_token),
+            Json(MachineRequest{operation_id:None,executor:owner,action:Action::Next}));
+        let away=|minutes:i32| sqlx::query("UPDATE build_runner_jobs SET contacted_at=now()-make_interval(mins=>$1)")
+            .bind(minutes).execute(&pool);
+        away(5).await?;
+        let _=mac(&machine_token,earlier,Action::Check).await?;
+        assert!(next(Uuid::new_v4()).await?.0.is_null(),"no build is handed out without its controller");
+        away(11).await?;
+        assert!(mac(&machine_token,earlier,Action::Check).await.is_err());
+        assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],1);
+        let _=send(json!({"type":"poll"})).await?;
+        assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],0);
+        let failed=json!({"payload":json!({"job_sha384":hex::encode(Sha384::digest(field(&taken,"payload")?)),
+            "execution":{"build_id":"1".repeat(64),"logs":[],"outcome":{"status":"failed","code":"earlier"}}}).to_string()});
+        let failed=json!({"payload":failed["payload"],"signature":
+            hex::encode(key.sign(&rng,field(&failed,"payload")?.as_bytes()).unwrap().as_ref())});
+        let _=mac(&machine_token,earlier,Action::Result{result:failed.clone()}).await?;
+        let executor=Uuid::new_v4();
+        let again=next(executor).await?.0;
+        assert_eq!((&again["operation_id"],&again["signing_key"]),(&json!(operation),&first["signing_key"]));
+        assert_eq!(again,next(executor).await?.0);
+        for action in [Action::Check,Action::Take,Action::Finish,Action::Result{result:failed},
+            Action::Input{sha384:digest.clone(),offset:0},
+            Action::Output{sha384:digest.clone(),offset:0,data:STANDARD.encode(b"source")}] {
+            assert!(mac(&machine_token,earlier,action).await.is_err());
+        }
+        assert_eq!(mac(&machine_token,executor,Action::Take).await?.0,taken);
+        assert!(sqlx::query_scalar::<_,bool>("SELECT result IS NULL AND given=1 FROM build_runner_jobs JOIN build_runner_handouts USING(operation_id)")
+            .fetch_one(&pool).await?);
+        // Three times is the limit. Then the controller hears it, and the Mac is free.
+        assert!(!next(Uuid::new_v4()).await?.0.is_null());
+        assert!(!next(Uuid::new_v4()).await?.0.is_null());
+        assert_eq!(send(json!({"type":"poll"})).await?.0["lost"],false);
+        assert!(next(Uuid::new_v4()).await?.0.is_null());
+        assert!(next(Uuid::new_v4()).await?.0.is_null());
+        assert_eq!(send(json!({"type":"poll"})).await?.0["lost"],true);
+        assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],1);
+        let restore=||sqlx::query("WITH h AS (UPDATE build_runner_handouts SET given=1) UPDATE build_runner_jobs SET executor=$1").bind(executor).execute(&pool);
+        restore().await?;
+        // The build of an archived project ends at once, and one whose stored job cannot be read.
+        let damage=|sql:&'static str|sqlx::query(sql).execute(&pool);
+        for (broken,repaired) in [
+            ("UPDATE projects SET archived_at=now()","UPDATE projects SET archived_at=NULL"),
+            ("UPDATE build_runner_jobs SET job=job||'{\"payload\":\"{}\"}',signing_key=job->>'payload'||'|'||signing_key",
+             "UPDATE build_runner_jobs SET signing_key=split_part(signing_key,'|',2),job=job||jsonb_build_object('payload',split_part(signing_key,'|',1))"),
+        ] {
+            damage(broken).await?;
+            assert!(next(Uuid::new_v4()).await?.0.is_null(),"{broken}");
+            damage(repaired).await?;
+            assert_eq!(send(json!({"type":"poll"})).await?.0["lost"],true,"{broken}");
+            restore().await?;
+        }
+        // A commit that lost its approval is not handed out again: the build ends at once.
+        let approve=|state:&'static str|sqlx::query("UPDATE source_merged_revisions SET approval_reference=$1")
+            .bind(format!("our_git:{state}")).execute(&pool);
+        approve("export-import:test").await?;
+        assert!(next(Uuid::new_v4()).await?.0.is_null());
+        assert_eq!(send(json!({"type":"poll"})).await?.0["lost"],true);
+        assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],1);
+        restore().await?;
         let fresh="c".repeat(96);
         sqlx::query("UPDATE build_runner_sessions SET session_id=$2,token_hash=$3 WHERE runner_id=$1")
             .bind(runner).bind(Uuid::new_v4()).bind(Sha384::digest(&fresh).to_vec()).execute(&pool).await?;
@@ -98,6 +161,11 @@ async fn postgres_registered_dispatch() -> anyhow::Result<()> {
         altered["payload"]=json!(format!("{payload} "));
         assert!(mac(&fresh,executor,Action::Result{result:altered}).await.is_err());
         let _=mac(&fresh,executor,Action::Result{result}).await?;
+        // A paused Mac gets nothing, also not the build it had.
+        sqlx::query("UPDATE build_runner_projects SET allow_releases=false").execute(&pool).await?;
+        for (id,owner,action) in [(None,Uuid::new_v4(),Action::Next),(Some(operation),executor,Action::Check)] {
+            assert!(machine(State(state.clone()),auth(&fresh),Json(MachineRequest{operation_id:id,executor:owner,action})).await.is_err());
+        }
         let mut tx=pool.begin().await?;
         crate::providers::runner_sessions::revoke_runner(&mut tx,runner).await?;
         tx.commit().await?;

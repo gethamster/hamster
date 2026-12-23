@@ -327,6 +327,9 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     if telemetry_setup::acts_inline(action) {
         return telemetry_setup::act(state, &install, user, action, raw).await;
     }
+    if action == telemetry_setup::ENVIRONMENT {
+        return telemetry_setup::environment_changed(state, &install, user, raw).await;
+    }
     if !matches!(
         action,
         GLOBAL
