@@ -159,8 +159,10 @@ pub(super) fn list(
         return blocks;
     }
     let mut hidden = 0;
-    // The top line, and two blocks kept free for the fold line and the "not shown" line.
-    room.blocks = room.blocks.saturating_sub(3);
+    // The top line and the "not shown" line. Older messages also keep a divider, their heading
+    // and the fold line, so "Show" stays however full the list is.
+    let folds = !expanded && rows.iter().any(|r| r.older);
+    room.blocks = room.blocks.saturating_sub(if folds { 5 } else { 2 });
     for group in Group::ALL {
         let mine = |older: bool| -> Vec<&Row> {
             rows.iter()
@@ -176,14 +178,15 @@ pub(super) fn list(
             continue;
         }
         let items: Vec<Item> = members.iter().map(|r| item(r, now, project)).collect();
-        // A divider and the header come with at least one whole row.
+        let fold = !expanded && !folded.is_empty();
+        // A divider and the header come with at least one whole row, or with the fold line.
         let mut left = Room {
-            blocks: room.blocks.saturating_sub(2),
+            blocks: room.blocks.saturating_sub(if fold { 0 } else { 2 }),
             ..room
         };
         let (rows, shown) = layouts(&items, &mut left);
         hidden += items.len() - shown;
-        if room.blocks < 2 || (shown == 0 && !items.is_empty()) {
+        if shown == 0 && !fold {
             continue;
         }
         room = left;
@@ -192,7 +195,7 @@ pub(super) fn list(
         }
         blocks.push(json!({"type":"header","text":plain(&format!("{} · {count}", group.label()))}));
         blocks.extend(rows);
-        if !expanded && !folded.is_empty() {
+        if fold {
             blocks.push(json!({"type":"section",
                 "text":mrkdwn(&format!("{} older than 14 days", folded.len())),
                 "accessory":{"type":"button","action_id":MORE,"text":plain("Show"),"value":OLDER}}));
@@ -417,6 +420,50 @@ mod tests {
             "Max  ·  +212 −40  ·  no evidence yet  ·  5 h"
         );
         assert_eq!(bylines[7..], ["Decision  ·  3 h", "Decision"]);
+    }
+
+    #[test]
+    fn a_full_list_still_offers_older_messages_and_counts_every_item() {
+        let room = |chars| Room { blocks: 95, chars };
+        for (reviews, space) in (30..=60).map(|n| (n, ROOM.chars)).chain([(10, 4_000)]) {
+            let mut rows: Vec<Row> = (0..reviews)
+                .map(|i| at(Kind::Change, &format!("c:{i}"), i, Primary::Review))
+                .collect();
+            rows.push(at(Kind::Message, "i:new", 1, Primary::Reply));
+            rows.extend(
+                (0..4).map(|i| at(Kind::Message, &format!("i:{i}"), 24 * 20, Primary::Reply)),
+            );
+            for expanded in [false, true] {
+                let case = format!("{reviews} reviews, expanded {expanded}");
+                let blocks = list(
+                    &rows,
+                    expanded,
+                    Utc::now(),
+                    Uuid::nil(),
+                    "none",
+                    false,
+                    room(space),
+                );
+                let layouts = blocks.iter().filter(|b| b["type"] == "layout").count();
+                let drawn = drawn(&blocks);
+                assert!(drawn.len() + layouts <= 95, "{case}");
+                let shown = drawn.iter().filter(|b| b["type"] == "actions").count();
+                let show = blocks
+                    .iter()
+                    .filter(|b| b["accessory"]["action_id"] == MORE)
+                    .count();
+                let all = texts(&blocks);
+                assert_eq!(show, usize::from(!expanded), "{case}");
+                assert_eq!(all.contains("4 older than 14 days"), !expanded, "{case}");
+                let folded = if expanded { 0 } else { 4 };
+                let hidden = rows.len() - shown - folded;
+                assert_eq!(
+                    all.contains(&format!("\"{hidden} more not shown")),
+                    hidden > 0,
+                    "{case}: {hidden}"
+                );
+            }
+        }
     }
 
     #[test]
