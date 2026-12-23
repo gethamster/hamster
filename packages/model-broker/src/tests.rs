@@ -508,6 +508,49 @@ async fn an_older_agents_safety_identifier_never_refuses_the_call() {
     }
 }
 
+/// An ordinary OpenAI or OpenRouter connection gets the very bytes the agent wrote: the
+/// broker rewrites a body only to place an identifier that would refuse the call.
+#[tokio::test]
+async fn an_ordinary_connection_gets_the_request_byte_for_byte() {
+    let digest = "a".repeat(64);
+    let openai = r#""store":false,  "stream":true,"max_output_tokens":12,"input":"hello","tools":[{"type":"function","name":"b","parameters":{"z":1,"a":2}}],"model":"gpt-test""#;
+    for (route, path, sent) in [
+        (Route::OpenAiResponses, "/openai/v1/responses", format!("{{ {openai}}}")),
+        (
+            Route::OpenAiResponses,
+            "/openai/v1/responses",
+            format!(r#"{{ "safety_identifier":"{digest}",{openai}}}"#),
+        ),
+        (
+            Route::OpenRouter,
+            "/openrouter/v1/chat/completions",
+            r#"{ "stream_options":{"include_usage":true},  "stream":true,"max_completion_tokens":12,"tools":[{"type":"function","function":{"name":"b","parameters":{"z":1,"a":2}}}],"messages":[{"role":"user","content":"hello"}],"model":"gpt-test"}"#.into(),
+        ),
+    ] {
+        let mut f = Fixture::new().await;
+        let mut lease = f.lease();
+        let mut reply = TERMINAL;
+        if matches!(route, Route::OpenRouter) {
+            lease["provider"] = json!("openrouter.chat");
+            reply = CHAT_REPLY;
+        }
+        only_tenant(&mut f.broker).binding.connections[0].route = route;
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(reply).await;
+        let mut request = f.request();
+        *request.uri_mut() = path.parse().unwrap();
+        *request.body_mut() = Body::from(sent.clone());
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{sent}");
+        to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        let received = f.upstream.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(String::from_utf8_lossy(&received[0].body), sent);
+    }
+}
+
 /// Placing the identifier must not hide a repeated key from the strict check.
 #[tokio::test]
 async fn a_repeated_safety_identifier_is_still_refused() {
