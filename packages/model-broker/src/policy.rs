@@ -870,6 +870,7 @@ fn reject_content(value: &Value, depth: usize) -> anyhow::Result<()> {
                             "output_text",
                             "text",
                             "reasoning",
+                            "reasoning_text",
                             "summary_text",
                             "function_call",
                             "function_call_output",
