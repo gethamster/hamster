@@ -225,7 +225,7 @@ try {
         t.state = closed ? 'Done' : 'Open';
         t.teamWork.attention.state = closed ? 'Done' : 'Open';
         t.teamWork.attention.status = closed
-          ? { key: 'closed', label: 'Closed', detail: 'Finished', waitingOn: null, action: null, closed: { reason: 'finished', note: null } }
+          ? { key: 'closed', label: 'Finished', detail: 'Finished', waitingOn: null, action: null, closed: { reason: 'finished', note: null } }
           : { key: 'in_progress', label: 'In progress', detail: null, waitingOn: null, action: null, closed: null };
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(t) });
       }

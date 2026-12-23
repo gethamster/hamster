@@ -11,8 +11,8 @@ const row = (id, key, detail, action = null) => {
   return { ...snapshot, id, title: `${id} thread`, creator: 'Edwin Chow', creatorId: 'owner', updatedAt: '2026-11-26T12:00:00Z',
     closure: { canClose: true }, teamWork: { ...snapshot.teamWork, attention: {
       stage: 'Working', state: key === 'done' ? 'Done' : 'Working', waitingFor: key === 'waiting' ? { message: question } : null,
-      status: { key, label: key === 'waiting' ? 'Waiting on Max Tuzzolino, Edwin Chow and 2 others' : key === 'closed' ? 'Closed' : 'Done',
-        detail, action, waitingOn: key === 'waiting' ? { id: 'max', members: people.map((name, id) => ({ id: String(id), name })) } : null },
+      status: { key, label: key === 'waiting' ? 'Waiting on Max Tuzzolino, Edwin Chow and 2 others' : key === 'closed' ? 'Finished' : 'Done',
+        detail, action, waitingOn: key === 'waiting' ? { id: 'max', members: people.map((name, id) => ({ id: String(id), name })) } : null, ...(key === 'closed' ? { closed: { reason: 'finished', note: null } } : {}) },
     } } };
 };
 const nudge = { kind: 'nudge', recipientId: 'max', recipientName: 'Max Tuzzolino' };
@@ -67,7 +67,7 @@ try {
   await page.getByRole('combobox', { name: 'Filter thread status', exact: true }).click();
   await page.getByRole('option', { name: 'All statuses', exact: true }).click();
   await page.keyboard.press('Escape');
-  const reopen = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Closed thread', exact: true }) }).getByRole('button', { name: 'Thread status: Closed', exact: true });
+  const reopen = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Closed thread', exact: true }) }).getByRole('button', { name: 'Thread status: Finished', exact: true });
   await reopen.click();
   await page.getByRole('menuitem', { name: 'Reopen thread', exact: true }).click();
   const reopenDialog = page.getByRole('dialog', { name: 'Reopen this thread' });

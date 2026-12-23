@@ -51,7 +51,7 @@ fn cleaned(value: Option<&str>) -> Option<String> {
 }
 
 /// A name as a Slack code span, where Slack makes no mention, channel, link or formatting of it.
-fn code(name: &str) -> String {
+pub(crate) fn code(name: &str) -> String {
     format!("`{}`", name.trim().replace('`', "ˋ"))
 }
 
@@ -487,12 +487,12 @@ pub(crate) fn guide_line(
         (None, Some(channel)) => format!("I will post in #{channel}"),
         (None, None) => {
             return format!(
-                "Hamster opens an incident when errors repeat in a production application. Nobody is told about it now; you see it on {signals}. Change this in {settings}."
+                "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts, and nobody gets them now. You see incidents on {signals}. Change this in {settings}."
             );
         }
     };
     format!(
-        "Hamster opens an incident when errors repeat in a production application. When an incident opens, {told}. Change this in {settings}."
+        "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts. When one opens, {told}. Change this in {settings}."
     )
 }
 

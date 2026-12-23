@@ -642,6 +642,54 @@ async fn customer_diagnosis_fails_before_mutation_on_an_old_signals_server() {
 }
 
 #[tokio::test]
+async fn only_an_older_signals_makes_error_details_unavailable() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(|request: axum::extract::Request| async move {
+                let (status, error) = match request.uri().path() {
+                    path if path.contains("/busy") => (503, "telemetry_unavailable"),
+                    path if path.contains("/refused") => (400, "invalid_trace_query"),
+                    _ => (400, "invalid_trace_id"),
+                };
+                (
+                    StatusCode::from_u16(status).unwrap(),
+                    Json(json!({ "error": error })),
+                )
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    let project = Uuid::new_v4();
+    let client = instance_clients(&origin, project);
+    let name = project.to_string();
+    let read = |segments: &'static [&'static str]| {
+        client.signals_read_query(&name, "workspace", segments, &[("scope", "product")])
+    };
+    let older = read(&["v1", "telemetry", "traces", "old", "errors"])
+        .await
+        .unwrap();
+    assert_eq!(older["available"], false);
+    assert!(matches!(
+        read(&["v1", "telemetry", "traces", "busy", "errors"]).await,
+        Err(super::AppError::Unavailable(_))
+    ));
+    for segments in [
+        &["v1", "telemetry", "traces", "refused", "errors"][..],
+        &["v1", "telemetry", "traces", "old"],
+    ] {
+        assert!(matches!(
+            read(segments).await,
+            Err(super::AppError::Invalid(_))
+        ));
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn an_unavailable_signals_read_gives_read_recovery_guidance() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());

@@ -119,6 +119,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
       return reply(route, { trace_id: traceId, spans: [
         trace, { ...trace, operation: "Generate response", span_id: childId, parent_span_id: spanId, attributes: { "inference.first_token_ms": "20", "gen_ai.request.model": "model-a" } },
       ] });
+    case `/traces/${traceId}/errors`: return reply(route, { available: true, items: [], truncated: false });
     case "/errors":
       assert.equal(params.q, undefined, "Error search is client-side");
       return reply(route, { items: [{ event_id: "error-1", component: "queue", operation: "lease.renew", error_code: "lock_renewal_failed", message: "mutation lock could not be renewed", count: 2, first_seen: timestamp, last_seen: timestamp, scope, environment }] });
@@ -133,6 +134,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
           { timestamp: new Date(Date.parse(params.start) + 120000).toISOString(), value: null },
           { timestamp: new Date(Date.parse(params.start) + 180000).toISOString(), value: 35 },
         ] }] });
+    case "/handoff": return reply(route, { on: true, operator: true, canManage: false, active: true, stopped: null });
     case "/investigate": {
       const input = route.request().postDataJSON();
       assert.equal(input.kind, "metric");

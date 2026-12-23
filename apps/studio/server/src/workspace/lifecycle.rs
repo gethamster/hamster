@@ -9,7 +9,7 @@ use super::*;
 
 const NOTE_MAX: usize = 500;
 const REASONS: [&str; 3] = ["finished", "replaced", "dropped"];
-const NOT_ALLOWED: &str =
+pub(crate) const NOT_ALLOWED: &str =
     "Only the thread's owner or an admin of its project can close or reopen it.";
 pub(super) const REOPENED_STOP_SQL: &str = "w.state IS NOT DISTINCT FROM 'stopped' \
     AND k.state IS NOT DISTINCT FROM 'reopened' AND k.set_at>=w.updated_at";
@@ -23,7 +23,7 @@ pub(crate) fn closed_as_sql() -> String {
 }
 
 /// Why a thread is closed, or none when it is open. A stopped delivery with no Reopen after it
-/// reads Closed (dropped), as `team_work/status.rs` maps it.
+/// reads Dropped, as `team_work/status.rs` maps it.
 pub(crate) async fn closed_as(
     conn: &mut sqlx::PgConnection,
     thread: Uuid,
@@ -232,7 +232,7 @@ pub(crate) async fn close_in_tx(
 }
 
 /// A member's stop of a thread that never had delivery work: there is nothing to end, so the stop
-/// is a Close as dropped, with who and why, and the thread reads Closed. Closing a closed thread
+/// is a Close as dropped, with who and why, and the thread reads Dropped. Closing a closed thread
 /// again records nothing; a Reopen lets a later stop close it once more.
 pub(crate) async fn close_workless_in_tx(
     tx: &mut Transaction<'_, Postgres>,
