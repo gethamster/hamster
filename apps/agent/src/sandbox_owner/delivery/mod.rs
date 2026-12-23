@@ -280,7 +280,7 @@ impl Owner {
         prior: &Record,
         error: anyhow::Error,
     ) -> Result<()> {
-        if !self.start_keeps_failing(thread, Instant::now()) {
+        if !self.start_keeps_failing(thread, Instant::now(), STARTUP_WINDOW) {
             return Err(error);
         }
         let sandbox = prior.sandbox_id.as_deref().context("no recorded sandbox")?;
@@ -305,17 +305,6 @@ impl Owner {
                 "error": format!("{error:#}").chars().take(200).collect::<String>()}));
         }
         Ok(())
-    }
-
-    /// Counts one more refused start of the thread's existing sandbox; true once the
-    /// refusals span the startup window and number at least three.
-    pub(super) fn start_keeps_failing(&mut self, thread: &str, now: Instant) -> bool {
-        let (since, count) = self
-            .start_failing
-            .entry(thread.to_owned())
-            .or_insert((now, 0));
-        *count += 1;
-        *count >= 3 && now.duration_since(*since) >= STARTUP_WINDOW
     }
 
     /// The thread's Settings > Delivery, as Studio last handed it over. Chief's team

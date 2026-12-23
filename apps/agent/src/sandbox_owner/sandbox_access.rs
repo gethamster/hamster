@@ -4,7 +4,9 @@
 //! authorization context of the thread or team workspace it serves. Access
 //! admits only operator-pinned templates with their exact policies and asks Studio to approve
 //! each operation; the owner holds no gateway credential.
-use super::placement::{Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox};
+use super::placement::{
+    Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox, Trouble,
+};
 use crate::openshell::{config, rpc::Rpc, wire};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -121,6 +123,8 @@ struct Condition {
     status: String,
     #[prost(string, tag = "3")]
     reason: String,
+    #[prost(string, tag = "4")]
+    message: String,
 }
 #[derive(Clone, PartialEq, Message)]
 struct PlacedResponse {
@@ -251,6 +255,11 @@ impl SandboxAccess {
             }
         };
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
+        // No node ever has room for a sandbox whose disk is gone.
+        ensure!(
+            sandbox.trouble != Some(Trouble::DiskLost),
+            "the volume behind the sandbox's disk no longer exists"
+        );
         if sandbox.unschedulable {
             return Err(super::backoff::no_capacity(
                 "OpenShell readiness wait returned",
@@ -1192,6 +1201,7 @@ mod readiness_tests {
                         r#type: "PodScheduled".into(),
                         status: "False".into(),
                         reason: "Unschedulable".into(),
+                        message: String::new(),
                     }],
                 }),
             }),
@@ -1457,16 +1467,68 @@ fn unschedulable(conditions: &[Condition]) -> bool {
     })
 }
 
+/// What the scheduler says of a pod whose claim is bound to a volume that was deleted.
+/// The claim itself is not looked at: the sandbox controller creates a missing one.
+const VOLUME_GONE: &str = "bound to non-existent";
+
+/// The cause the provider names in the sandbox's conditions, if the owner acts on it.
+fn trouble(conditions: &[Condition]) -> Option<Trouble> {
+    let disk_lost = conditions.iter().any(|condition| {
+        condition.r#type == "PodScheduled"
+            && condition.status == "False"
+            && condition.message.contains(VOLUME_GONE)
+    });
+    if disk_lost {
+        return Some(Trouble::DiskLost);
+    }
+    conditions
+        .iter()
+        .filter(|condition| condition.r#type == "Ready" && condition.status == "False")
+        .find_map(|condition| match condition.reason.as_str() {
+            "ImagePreparationTimedOut" | "ProvisioningTimedOut" => Some(Trouble::StartTimedOut),
+            "BackendResourceMissing" | "ComputeResourceMissing" => Some(Trouble::Gone),
+            _ => None,
+        })
+}
+
 #[cfg(test)]
 mod scheduling_tests {
-    use super::{Condition, unschedulable};
+    use super::{Condition, Trouble, trouble, unschedulable};
 
     fn condition(r#type: &str, status: &str, reason: &str) -> Condition {
         Condition {
             r#type: r#type.into(),
             status: status.into(),
             reason: reason.into(),
+            message: String::new(),
         }
+    }
+
+    #[test]
+    fn a_start_timeout_a_lost_sandbox_and_a_lost_disk_are_told_apart() {
+        let ready = |reason| [condition("Ready", "False", reason)];
+        for reason in ["ImagePreparationTimedOut", "ProvisioningTimedOut"] {
+            assert_eq!(trouble(&ready(reason)), Some(Trouble::StartTimedOut));
+        }
+        for reason in ["BackendResourceMissing", "ComputeResourceMissing"] {
+            assert_eq!(trouble(&ready(reason)), Some(Trouble::Gone));
+        }
+        assert_eq!(trouble(&ready("ContainerExited")), None);
+        assert_eq!(trouble(&[]), None);
+        let unscheduled = |message: &str| {
+            [Condition {
+                message: message.into(),
+                ..condition("PodScheduled", "False", "Unschedulable")
+            }]
+        };
+        assert_eq!(trouble(&unscheduled("0/3 nodes: Insufficient memory.")), None);
+        assert_eq!(
+            trouble(&unscheduled(
+                "0/1 nodes are available: persistentvolumeclaim \"workspace-tw-1\" bound to \
+                 non-existent persistentvolume \"pvc-1\"."
+            )),
+            Some(Trouble::DiskLost)
+        );
     }
 
     #[test]
@@ -1914,6 +1976,7 @@ impl Placement for SandboxAccess {
             id,
             phase: phase(status.phase),
             unschedulable: unschedulable(&status.conditions),
+            trouble: trouble(&status.conditions),
         }))
     }
 
@@ -1994,6 +2057,7 @@ impl Placement for SandboxAccess {
                 id,
                 phase: Phase::Ready,
                 unschedulable: false,
+                trouble: None,
             },
             start_image,
         ))
@@ -2068,6 +2132,7 @@ impl Placement for SandboxAccess {
                 id: id.to_owned(),
                 phase: Phase::Stopped,
                 unschedulable: false,
+                trouble: None,
             });
         }
         let mut steps = super::step_timing::Steps::new("stop_sandbox", name);
