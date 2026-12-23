@@ -51,22 +51,17 @@ impl Application {
         })
     }
 
-    fn production(&self) -> bool {
+    pub(super) fn production(&self) -> bool {
         production_environment(&self.environment)
     }
 
-    fn sentence(&self) -> String {
+    pub(super) fn sentence(&self) -> String {
         let name: String = self.name.split_whitespace().collect::<Vec<_>>().join(" ");
         let name = match name.chars().take(NAME_MAX).collect::<String>() {
             name if name.is_empty() => "an unnamed application".into(),
             name => code(&name),
         };
-        let environment: String = self
-            .environment
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || "._:-".contains(*c))
-            .take(NAME_MAX)
-            .collect();
+        let environment = plain_environment(&self.environment);
         let app = if environment.is_empty() {
             name
         } else {
@@ -87,6 +82,14 @@ impl Application {
             Status::Sending => format!("{app} is sending telemetry, last received {at}."),
         }
     }
+}
+
+/// An environment name without anything Slack or Markdown reads as formatting.
+pub(super) fn plain_environment(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "._:-".contains(*c))
+        .take(NAME_MAX)
+        .collect()
 }
 
 /// The live applications in Signals' credential records: production first, then what is silent.
