@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
 
@@ -77,8 +77,8 @@ test("a step that could not be prepared says what failed and that the work befor
 // fit its context. The reader learns whether a new conversation helps, or only another model does.
 test("a conversation that does not fit says what helps", () => {
   for (const [code, sentence] of [
-    ["conversation_too_long", "This conversation does not fit in the model's context. Start a new conversation with a short message, or select a model with a larger context."],
-    ["model_context_too_small", "This model's context is too small for Hamster. Select another model with a larger context."],
+    ["conversation_too_long", "This conversation does not fit in the model's context. Start a new conversation with a short message, or choose a model with a larger context in Settings."],
+    ["model_context_too_small", "This model's context is too small for Hamster. Choose a model with a larger context in Settings."],
     ["model_request_refused", "The model refused this request. Start a new conversation, or select another model."],
   ]) {
     const failure = { type: "turn.failed", data: { code: "COMPACTION_FAILED", message: UPSTREAM,
@@ -86,6 +86,25 @@ test("a conversation that does not fit says what helps", () => {
     assert.equal(agentFailureReason(failure), sentence);
     assert.equal(turnFailure(failure).retryable, false);
   }
+});
+
+test("a conversation that does not fit links to the model choice, or names an administrator", () => {
+  for (const [code, link, asks] of [
+    ["conversation_too_long", "choose a model with a larger context in Settings",
+      "This conversation does not fit in the model's context. Start a new conversation with a short message, or ask an administrator to choose a model with a larger context."],
+    ["model_context_too_small", "Choose a model with a larger context in Settings",
+      "This model's context is too small for Hamster. Ask an administrator to choose a model with a larger context."],
+  ]) {
+    const sentence = line(turnFailures.failures[code]);
+    const parts = failureParts(sentence, "#settings/instance-inference?tab=models");
+    assert.deepEqual(parts.filter(part => part.href), [{ text: link, href: "#settings/instance-inference?tab=models" }]);
+    assert.equal(parts.map(part => part.text).join(""), sentence);
+    assert.equal(askAdministrator(sentence), asks);
+    assert.deepEqual(failureParts(asks), [{ text: asks }]);
+  }
+  // A rate limit's own choice always serves the person, so its sentence never changes.
+  const limited = refusals.sentences.model_provider_rate_limited;
+  assert.equal(askAdministrator(limited), limited);
 });
 
 // Foundry, 17 December 2026 (error 20384375-…): OpenRouter rate limited particle-1 until the

@@ -18,6 +18,16 @@ use crate::error::ModelRefusal;
 struct Sentences {
     reason: String,
     next: String,
+    /// The part of `next` that a person takes in Settings.
+    settings: Option<SettingsStep>,
+}
+
+/// A step in Settings: the words that link to the page, and what a person who cannot change
+/// it there reads in their place.
+#[derive(serde::Deserialize)]
+struct SettingsStep {
+    link: String,
+    ask: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -151,6 +161,28 @@ impl TurnFailure {
             Some(id) => format!("{} (Error {id})", self.sentence()),
             None => self.sentence(),
         }
+    }
+
+    /// The words of `next` that link to the model choice in Settings, when it names that step.
+    pub fn settings_words(&self) -> Option<&'static str> {
+        self.settings_step().map(|step| step.link.as_str())
+    }
+
+    /// Names an administrator in place of the Settings step, for a reader whose own choice does
+    /// not reach the model that failed.
+    pub fn ask_administrator(&mut self) {
+        if let Some(step) = self.settings_step() {
+            self.next = self.next.replacen(&step.link, &step.ask, 1);
+        }
+    }
+
+    fn settings_step(&self) -> Option<&'static SettingsStep> {
+        READER
+            .failures
+            .get(&self.code)?
+            .settings
+            .as_ref()
+            .filter(|step| self.next.contains(&step.link))
     }
 
     /// The machine fields every client reads.
@@ -722,24 +754,34 @@ mod tests {
     /// conversation helps, or only another model does.
     #[test]
     fn a_conversation_that_does_not_fit_says_what_helps() {
-        for (code, sentence) in [
+        for (code, sentence, asks) in [
             (
                 "conversation_too_long",
                 "This conversation does not fit in the model's context. Start a new conversation \
-                 with a short message, or select a model with a larger context.",
+                 with a short message, or choose a model with a larger context in Settings.",
+                Some(
+                    "This conversation does not fit in the model's context. Start a new \
+                     conversation with a short message, or ask an administrator to choose a model \
+                     with a larger context.",
+                ),
             ),
             (
                 "model_context_too_small",
-                "This model's context is too small for Hamster. Select another model with a \
-                 larger context.",
+                "This model's context is too small for Hamster. Choose a model with a larger \
+                 context in Settings.",
+                Some(
+                    "This model's context is too small for Hamster. Ask an administrator to choose \
+                     a model with a larger context.",
+                ),
             ),
             (
                 "model_request_refused",
                 "The model refused this request. Start a new conversation, or select another \
                  model.",
+                None,
             ),
         ] {
-            let failure = TurnFailure::from_event(&turn_failed(json!({
+            let mut failure = TurnFailure::from_event(&turn_failed(json!({
                 "code": "COMPACTION_FAILED",
                 "message": "private detail",
                 "failure": {"success": false, "code": code, "reason": "The agent's sentence.",
@@ -749,6 +791,11 @@ mod tests {
             assert_eq!(failure.code, code);
             assert_eq!(failure.sentence(), sentence);
             assert!(!failure.retryable);
+            // The words that link to Settings give way to an administrator, and only there.
+            assert_eq!(failure.settings_words().is_some(), asks.is_some());
+            failure.ask_administrator();
+            assert_eq!(failure.sentence(), asks.unwrap_or(sentence));
+            assert_eq!(failure.settings_words(), None);
         }
     }
 

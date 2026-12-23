@@ -150,21 +150,39 @@ export function namedModel(sentence, reference, name) {
 }
 
 /** The words of a rate limit's sentence that link to the model choice in Settings. */
-export const SETTINGS_LINK_TEXT = "choose another model in Settings";
+const SETTINGS_LINK_TEXT = "choose another model in Settings";
+/** Every step that links to the model choice: its words in a sentence (`link`), and what a person
+ * who cannot change the model reads in their place (`ask`). */
+const SETTINGS_STEPS = [{ link: SETTINGS_LINK_TEXT, ask: "" },
+  ...Object.values(READER_SENTENCES).flatMap(sentence => "settings" in sentence ? [sentence.settings] : [])];
+const settingsStep = sentence => SETTINGS_STEPS.find(step => sentence.includes(step.link));
+
+/** Whether the sentence names the model choice in Settings. */
+export function offersSettings(sentence) {
+  return Boolean(settingsStep(sentence));
+}
+
+/** The sentence for a person who cannot change the model: it names an administrator in place of
+ * the Settings step. A rate limit has no such words and stays as it is. */
+export function askAdministrator(sentence) {
+  const step = settingsStep(sentence);
+  return step?.ask ? sentence.replace(step.link, step.ask) : sentence;
+}
+
 /** The model choice a member's link opens; an administrator's opens the instance's (Studio
  * answers which with the model's name). */
 export const PERSONAL_MODELS = "#settings/personal-inference?tab=models";
 
-/** A failure sentence in parts, each a plain `text` or a link with its `href`: a rate limit's
- * Settings step links to `href`, the person's model choice. */
+/** A failure sentence in parts, each a plain `text` or a link with its `href`: its Settings step
+ * links to `href`, the person's model choice. */
 export function failureParts(sentence, href = PERSONAL_MODELS) {
-  const link = sentence.includes(SETTINGS_LINK_TEXT) ? { text: SETTINGS_LINK_TEXT, href } : undefined;
+  const link = settingsStep(sentence)?.link;
   if (!link) return [{ text: sentence }];
-  const at = sentence.indexOf(link.text);
+  const at = sentence.indexOf(link);
   return [
     { text: sentence.slice(0, at) },
-    { text: link.text, href: link.href },
-    { text: sentence.slice(at + link.text.length) },
+    { text: link, href },
+    { text: sentence.slice(at + link.length) },
   ].filter(part => part.text);
 }
 

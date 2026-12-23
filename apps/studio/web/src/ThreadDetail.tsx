@@ -1253,7 +1253,7 @@ export function Detail({
                   {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
                 </Fragment>
               ))}
-              <FailedTurn message={failedTurn} />
+              <FailedTurn message={failedTurn} conversationId={agentId} />
               <ModelFallbackAsk conversationId={agentId} reason={failedReason} reasonSentence={failedTurn} />
               {agentRefusal && <p role="alert">{agentRefusal}</p>}
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
@@ -1294,7 +1294,7 @@ export function Detail({
                       {message.notice && <p className={UNDELIVERED} role="status">{message.notice}</p>}
                     </Fragment>
                   ))}
-                  {surfaceMode === "overview" && <FailedTurn message={failedTurn} />}
+                  {surfaceMode === "overview" && <FailedTurn message={failedTurn} conversationId={agentId} />}
                   {surfaceMode === "overview" && <ModelFallbackAsk conversationId={agentId} reason={failedReason} reasonSentence={failedTurn} />}
                   {surfaceMode === "overview" && agentRefusal && <p role="alert">{agentRefusal}</p>}
                 </PageContent>

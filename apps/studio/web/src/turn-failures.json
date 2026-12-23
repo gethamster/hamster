@@ -42,11 +42,19 @@
     },
     "conversation_too_long": {
       "reason": "This conversation does not fit in the model's context.",
-      "next": "Start a new conversation with a short message, or select a model with a larger context."
+      "next": "Start a new conversation with a short message, or choose a model with a larger context in Settings.",
+      "settings": {
+        "link": "choose a model with a larger context in Settings",
+        "ask": "ask an administrator to choose a model with a larger context"
+      }
     },
     "model_context_too_small": {
       "reason": "This model's context is too small for Hamster.",
-      "next": "Select another model with a larger context."
+      "next": "Choose a model with a larger context in Settings.",
+      "settings": {
+        "link": "Choose a model with a larger context in Settings",
+        "ask": "Ask an administrator to choose a model with a larger context"
+      }
     },
     "model_configuration_invalid": {
       "reason": "The model settings on this installation are not valid.",

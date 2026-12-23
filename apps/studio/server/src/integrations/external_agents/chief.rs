@@ -725,18 +725,24 @@ pub(super) fn failed_error(failed: &TurnFailure) -> Value {
     json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
-/// A rate-limited ask's `error`: the model named as Settings names it, and in `failure` the
-/// absolute link (`settings`, `{"label","url"}`) to the model choice its sentence names, so
-/// an agent can give it to the person and Slack can draw it.
-async fn rate_limited_error(
+/// The `error` of a failed ask that another model helps: a rate limit's model named as Settings
+/// names it, and in `failure` the absolute link (`settings`, `{"label","url"}`) to the model
+/// choice its sentence names, so an agent can give it to the person and Slack can draw it.
+async fn model_choice_error(
     state: &AppState,
     actor: Uuid,
-    origin: &str,
+    conversation: Uuid,
     mut failed: TurnFailure,
 ) -> Value {
     crate::provider_models::rate_limit_hint::name_model(&mut failed).await;
-    let link =
-        crate::provider_models::rate_limit_hint::settings_link(state, actor, origin, &failed).await;
+    let link = crate::provider_models::rate_limit_hint::settings_link(
+        state,
+        actor,
+        state.config.origin(),
+        conversation,
+        &mut failed,
+    )
+    .await;
     with_settings_link(failed_error(&failed), link)
 }
 
@@ -1557,9 +1563,11 @@ async fn invocation_with(
         }
         ("failed", error) => {
             let error = match TurnFailure::latest(events) {
-                Some(failed) if failed.model.is_some() => Some(
-                    rate_limited_error(state, grant.actor_id, state.config.origin(), failed).await,
-                ),
+                Some(failed)
+                    if crate::provider_models::rate_limit_hint::link_text(&failed).is_some() =>
+                {
+                    Some(model_choice_error(state, grant.actor_id, id, failed).await)
+                }
                 _ => error,
             };
             for (field, content) in failure(events, state.config.origin(), error) {
@@ -3455,7 +3463,11 @@ mod tests {
         ])
         .unwrap();
         failed.name_model("Anthropic: Claude Sonnet 4.6");
-        let link = crate::provider_models::rate_limit_hint::link_on("https://studio.example", true);
+        let link = crate::provider_models::rate_limit_hint::link_on(
+            "https://studio.example",
+            true,
+            crate::provider_models::rate_limit_hint::LINK_TEXT,
+        );
         let error = with_settings_link(failed_error(&failed), Some(link));
         assert_eq!(
             error["message"],
@@ -3467,5 +3479,24 @@ mod tests {
                 "url":"https://studio.example/#settings/instance-inference?tab=models"})
         );
         assert!(with_settings_link(failed_error(&failed), None)["failure"]["settings"].is_null());
+    }
+
+    /// An ask that does not fit in the model's context carries the same link, for the words of
+    /// its own sentence.
+    #[test]
+    fn an_ask_that_does_not_fit_carries_the_settings_link() {
+        let failed = TurnFailure::from_event(&json!({"type":"turn.failed","data":{
+            "failure":{"code":"conversation_too_long","retryable":false}}}))
+        .unwrap();
+        let label = crate::provider_models::rate_limit_hint::link_text(&failed).unwrap();
+        let link =
+            crate::provider_models::rate_limit_hint::link_on("https://studio.example", true, label);
+        let error = with_settings_link(failed_error(&failed), Some(link));
+        assert!(error["message"].as_str().unwrap().contains(label));
+        assert_eq!(
+            error["failure"]["settings"],
+            json!({"label":"choose a model with a larger context in Settings",
+                "url":"https://studio.example/#settings/instance-inference?tab=models"})
+        );
     }
 }

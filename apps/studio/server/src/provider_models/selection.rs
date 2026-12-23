@@ -119,10 +119,47 @@ async fn thread_work(
 /// on another member's personal provider. Admission checked the sender may take the turn.
 async fn personal_chief(
     conn: &mut sqlx::PgConnection,
-    context: &ExecutionContext,
+    conversation: Option<Uuid>,
+    organization: Uuid,
 ) -> AppResult<bool> {
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND c.thread_id IS NULL AND NOT c.isolated AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions n WHERE n.conversation_id=c.id))")
-        .bind(context.conversation_id).bind(context.organization_id).fetch_one(&mut *conn).await?)
+        .bind(conversation).bind(organization).fetch_one(&mut *conn).await?)
+}
+
+/// Whether `actor`'s own model choice serves their next turn in `conversation`, by the rule
+/// [`work_scope`] applies to a call: their thread's delivery, and their Chief where calls go
+/// through the hosted transport. Everything else runs on the instance's choice.
+pub(super) async fn own_choice_serves(
+    pool: &sqlx::PgPool,
+    conversation: Uuid,
+    actor: Uuid,
+) -> AppResult<bool> {
+    let mut conn = pool.acquire().await?;
+    let delivery: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_work w
+                       JOIN team_delivery_environments e ON e.thread_id=w.thread_id
+                       WHERE w.conversation_id=$1 AND w.actor_id=$2)",
+    )
+    .bind(conversation)
+    .bind(actor)
+    .fetch_one(&mut *conn)
+    .await?;
+    if delivery || !hosted_transport()? {
+        return Ok(delivery);
+    }
+    let organization: Option<Uuid> = sqlx::query_scalar(
+        "SELECT c.org_id FROM agent_conversations c
+         JOIN memberships m ON m.org_id=c.org_id AND m.user_id=$2 AND m.active
+         WHERE c.id=$1",
+    )
+    .bind(conversation)
+    .bind(actor)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match organization {
+        Some(organization) => personal_chief(&mut conn, Some(conversation), organization).await,
+        None => Ok(false),
+    }
 }
 
 /// Whether model calls go through the hosted transport (the broker) instead of credentials
@@ -272,7 +309,9 @@ async fn work_scope(
     // which resolves its credential per call. Without it, Chief runs in the project's
     // shared workspace, which never carries personal credentials, so the choice could
     // never run there: use the instance default instead.
-    let private = delivery || (hosted_transport()? && personal_chief(conn, context).await?);
+    let private = delivery
+        || (hosted_transport()?
+            && personal_chief(conn, context.conversation_id, context.organization_id).await?);
     // System has two agents, Chief and a thread's delivery agent.
     let role = if delivery {
         "delivery"

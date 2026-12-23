@@ -4502,7 +4502,7 @@ fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
     let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
     if !next.is_empty() {
         text.push(' ');
-        text.push_str(next);
+        text.push_str(&settings_link(next, &failure["settings"]));
     }
     if let Some(id) = failure["errorId"].as_str() {
         text.push_str(&format!(" Error `{id}`."));
@@ -4604,22 +4604,22 @@ async fn model_fallback_click(
     Ok(true)
 }
 
-/// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
-/// carries one (`settings`, a rate limit's way to choose another model). A label the reason
-/// does not hold, or a URL that is not a plain web address, leaves the reason as it is.
-fn settings_link(reason: &str, settings: &Value) -> String {
+/// `sentence` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
+/// carries one (`settings`, the way to choose another model). A label the sentence does not
+/// hold, or a URL that is not a plain web address, leaves the sentence as it is.
+fn settings_link(sentence: &str, settings: &Value) -> String {
     let (Some(label), Some(url)) = (settings["label"].as_str(), settings["url"].as_str()) else {
-        return reason.to_owned();
+        return sentence.to_owned();
     };
     let plain = |text: &str| !text.contains(['<', '>', '|', '\n']);
-    if !reason.contains(label)
+    if !sentence.contains(label)
         || !plain(label)
         || !plain(url)
         || !(url.starts_with("https://") || url.starts_with("http://"))
     {
-        return reason.to_owned();
+        return sentence.to_owned();
     }
-    reason.replacen(label, &format!("<{url}|{label}>"), 1)
+    sentence.replacen(label, &format!("<{url}|{label}>"), 1)
 }
 
 /// The ask's original linked account, while its explicit delegation remains live. Never
@@ -7633,32 +7633,47 @@ pub(in crate::chat) mod tests {
     }
 
     /// A conversation that does not fit stays that way, so Slack does not invite a reply in
-    /// the same thread: it says what helps.
+    /// the same thread: it links to the model choice, or names an administrator for a person
+    /// whose own choice does not reach the model.
     #[test]
     fn a_conversation_that_does_not_fit_says_what_helps_in_slack() {
-        for (code, expected) in [
+        for (code, linked, asks) in [
             (
                 "conversation_too_long",
-                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or select a model with a larger context. Error `01JDXV`.",
+                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or <https://studio.example/#settings/instance-inference?tab=models|choose a model with a larger context in Settings>. Error `01JDXV`.",
+                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or ask an administrator to choose a model with a larger context. Error `01JDXV`.",
             ),
             (
                 "model_context_too_small",
-                "Hamster could not finish this ask. This model's context is too small for Hamster. Select another model with a larger context. Error `01JDXV`.",
+                "Hamster could not finish this ask. This model's context is too small for Hamster. <https://studio.example/#settings/instance-inference?tab=models|Choose a model with a larger context in Settings>. Error `01JDXV`.",
+                "Hamster could not finish this ask. This model's context is too small for Hamster. Ask an administrator to choose a model with a larger context. Error `01JDXV`.",
             ),
         ] {
-            let failure = studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
-                "type":"turn.failed", "data":{
-                    "code":"MODEL_CALL_FAILED", "message":"private detail",
-                    "details":{"errorId":"01JDXV"},
-                    "failure":{"success":false,"code":code,"reason":"The agent's sentence.",
-                        "effect":"none","retryable":false,"next":"The agent's next step."}
-                }
-            }))
-            .unwrap();
-            let text =
-                super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
+            let mut failure =
+                studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
+                    "type":"turn.failed", "data":{
+                        "code":"MODEL_CALL_FAILED", "message":"private detail",
+                        "details":{"errorId":"01JDXV"},
+                        "failure":{"success":false,"code":code,"reason":"The agent's sentence.",
+                            "effect":"none","retryable":false,"next":"The agent's next step."}
+                    }
+                }))
+                .unwrap();
+            let mut error = serde_json::json!({"failure":failure.to_json()});
+            error["failure"]["settings"] = crate::provider_models::rate_limit_hint::link_on(
+                "https://studio.example",
+                true,
+                crate::provider_models::rate_limit_hint::link_text(&failure).unwrap(),
+            );
+            let text = super::failed_ask(&error, false, false);
             println!("Slack does not fit: {text}");
-            assert_eq!(text, expected);
+            assert_eq!(text, linked);
+
+            failure.ask_administrator();
+            let error = serde_json::json!({"failure":failure.to_json()});
+            let text = super::failed_ask(&error, false, false);
+            println!("Slack does not fit, member: {text}");
+            assert_eq!(text, asks);
         }
     }
 
