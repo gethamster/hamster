@@ -623,6 +623,68 @@ async fn postgres_a_public_channel_hears_of_a_project_every_member_reads() -> an
 
         world.open_to_all().await?;
         assert!(ask("C2").await?.starts_with("1 open incident"));
+
+        // A guest of the organization can never read a project. The public channel does not count
+        // them, also for a project that is not the conversation's own.
+        let guest = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Guest')")
+            .bind(guest)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'guest')")
+            .bind(world.owner.org_id)
+            .bind(guest)
+            .execute(&pool)
+            .await?;
+        assert!(ask("C2").await?.starts_with("1 open incident"));
+        world.opens(OTHER_BACKEND, "production");
+        let payroll = json!({"projectId": world.other});
+        let mut away = world.asks(&world.owner, Some(("C2", "1.1")), false).await?;
+        sqlx::query("UPDATE chat_ask_audiences SET fallback=true")
+            .execute(&pool)
+            .await?;
+        // The editor, a full member, cannot read Payroll.
+        assert_eq!(
+            world.says(&away, "incidents.list", payroll.clone()).await?,
+            RESTRICTED
+        );
+        sqlx::query("UPDATE memberships SET active=false WHERE user_id=$1")
+            .bind(world.editor.actor_id)
+            .execute(&pool)
+            .await?;
+        let said = world.says(&away, "incidents.list", payroll).await?;
+        assert!(said.starts_with("1 open incident in Payroll"), "{said}");
+        sqlx::query("UPDATE memberships SET active=true WHERE user_id=$1")
+            .bind(world.editor.actor_id)
+            .execute(&pool)
+            .await?;
+        (away.actor_id, away.audience) = (guest, vec![guest]);
+        assert_eq!(world.broken(&away).await?, NO_ACCESS, "a guest asks");
+        // Cards, alerts and link previews still count the guest, and so does a private channel.
+        let (org, project) = (world.owner.org_id, world.owner.project_id);
+        assert!(
+            !audience::resource_permission_for_all_active_members(
+                &world.state,
+                org,
+                project,
+                "read"
+            )
+            .await?
+        );
+        is(json!({}));
+        world.stub.members.lock().unwrap().push("USTRANGER");
+        let install = crate::chat::install(&world.state, world.install)
+            .await?
+            .unwrap();
+        let card = check_post_audience(&world.state, &install, org, project, "C6").await?;
+        assert!(matches!(card, AudienceVerdict::Refused(_)), "{card:?}");
+        assert_eq!(ask("C6").await?, NOT_HERE);
+        world.stub.members.lock().unwrap().pop();
+        sqlx::query("DELETE FROM memberships WHERE user_id=$1")
+            .bind(guest)
+            .execute(&pool)
+            .await?;
+
         for other in [
             "is_shared",
             "is_ext_shared",

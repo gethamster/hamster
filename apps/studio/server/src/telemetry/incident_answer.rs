@@ -119,26 +119,28 @@ async fn open(
 ) -> AppResult<Result<Open, String>> {
     let (actor, org) = (context.actor_id, context.organization_id);
     let readers = incident_thread::readers(&state.pool, context).await?;
-    let allowed = AllowedProjects::load(state, context).await?;
-    let Some(found) = allowed.get(project).cloned() else {
-        let refusal = match readers {
-            Readers::Channel(..) | Readers::Unknown
-                if audience::actor_reads_project(state, actor, org, project).await? =>
-            {
-                channel_refusal(state, org, project, &readers)
-                    .await?
-                    .unwrap_or(NOT_HERE)
-            }
-            _ => NO_ACCESS,
-        };
-        return Ok(Err(refusal.into()));
-    };
+    let mut allowed = AllowedProjects::load(state, context).await?;
+    if !allowed.contains(project) {
+        let channel = matches!(readers, Readers::Channel(..) | Readers::Unknown);
+        if !channel || !audience::actor_reads_project(state, actor, org, project).await? {
+            return Ok(Err(NO_ACCESS.into()));
+        }
+    }
     if readers == Readers::Others && context.project_id != Some(project) {
         return Ok(Err(NOT_WITH_OTHERS.into()));
     }
-    if let Some(refusal) = channel_refusal(state, org, project, &readers).await? {
-        return Ok(Err(refusal.into()));
+    let public = match channel_rule(state, org, project, &readers).await? {
+        Ok(public) => public,
+        Err(refusal) => return Ok(Err(refusal.into())),
+    };
+    // A guest in the organization keeps every project but the conversation's own out of `allowed`
+    // in a public channel. Its rule counts full members only, and they and the asker read this one.
+    if !allowed.contains(project) && !(public && allowed.admit(&state.pool, project).await?) {
+        return Ok(Err(NOT_HERE.into()));
     }
+    let Some(found) = allowed.get(project).cloned() else {
+        return Ok(Err(NOT_HERE.into()));
+    };
     let state = allowed.state_for(state, project)?;
     let (tenant, backend) = match scope(&state, actor, org, project, false).await {
         Ok(scope) => scope,
@@ -169,50 +171,50 @@ async fn open(
     }))
 }
 
-/// Why a channel may not see the project's incidents. A public channel of this workspace has the
-/// rule of link previews: every active member of the organization reads the project. A private
-/// channel has the incident card's rule: everyone there is linked and reads the project, or, for a
-/// project that every member reads, one person there does. So a person who is not linked to Hamster
-/// can see such a project's answer in a private channel, as they see its card.
-async fn channel_refusal(
+/// Whether a public channel of this workspace may see the project's incidents (`true`) or other
+/// readers may (`false`), or what to say instead. A public channel may when every active full
+/// member of the organization reads the project. A private channel has the incident card's rule:
+/// everyone there is linked and reads the project, or, for a project that every active member
+/// reads, one person there does. So a person who is not linked to Hamster can see such a project's
+/// answer in a private channel, as they see its card.
+async fn channel_rule(
     state: &AppState,
     org: Uuid,
     project: Uuid,
     readers: &Readers,
-) -> AppResult<Option<&'static str>> {
+) -> AppResult<Result<bool, &'static str>> {
     let (install, channel) = match readers {
-        Readers::Asker | Readers::Others => return Ok(None),
-        Readers::Unknown => return Ok(Some(UNCHECKED)),
+        Readers::Asker | Readers::Others => return Ok(Ok(false)),
+        Readers::Unknown => return Ok(Err(UNCHECKED)),
         Readers::Channel(install, channel) => (*install, channel),
     };
     let checked = async {
         let Some(install) = crate::chat::install(state, install).await? else {
-            return Ok(Some(UNCHECKED));
+            return Ok(Err(UNCHECKED));
         };
         // Asked each time, so a channel that was made public is not still read as private.
         Ok(
             match classify_answer_channel(&install.token, channel).await? {
                 UnfurlChannel::OrgPublic => {
-                    let all = audience::resource_permission_for_all_active_members(
-                        state, org, project, "read",
-                    )
-                    .await?;
-                    (!all).then_some(RESTRICTED)
+                    audience::resource_permission_for_all_full_members(state, org, project, "read")
+                        .await?
+                        .then_some(true)
+                        .ok_or(RESTRICTED)
                 }
                 UnfurlChannel::ClosedPrivate => {
                     match check_post_audience(state, &install, org, project, channel).await? {
-                        AudienceVerdict::Allow => None,
-                        AudienceVerdict::Refused(_) => Some(NOT_HERE),
-                        AudienceVerdict::Stopped(_) => Some(UNCHECKED),
+                        AudienceVerdict::Allow => Ok(false),
+                        AudienceVerdict::Refused(_) => Err(NOT_HERE),
+                        AudienceVerdict::Stopped(_) => Err(UNCHECKED),
                     }
                 }
-                UnfurlChannel::Ineligible | UnfurlChannel::DirectIm => Some(NOT_THIS_CHANNEL),
+                UnfurlChannel::Ineligible | UnfurlChannel::DirectIm => Err(NOT_THIS_CHANNEL),
             },
         )
     };
     checked.await.or_else(|error: AppError| {
         tracing::warn!(%error, %project, "could not check who reads an incident answer");
-        Ok(Some(UNCHECKED))
+        Ok(Err(UNCHECKED))
     })
 }
 
