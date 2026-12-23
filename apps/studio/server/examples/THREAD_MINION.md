@@ -411,7 +411,10 @@ has no automatic Studio project or Chief workspace. The privileged lifecycle act
 Members talk to Chief with `conversations.create` and `conversations.message`;
 Chief delegates delivery with `create_thread`. A workspace whose agent stops serving
 is recorded `workspace_lost` and booted in place as its next generation; drafts
-restore from checkpoints after replacement.
+restore from checkpoints after replacement. A healthy workspace the owner restarts itself,
+for a new agent, image or grant, is recorded `workspace_restarting` in its journal: its
+files stay. Studio is told of both with the `workspace_lost` action, which ends the
+generation.
 
 When idle sleep is configured, Studio copies bounded transcripts before stopping
 compute. A silent running turn protects its workspace for at most 30 minutes from

@@ -176,8 +176,10 @@ struct Owner {
     ///   STARTUP_WINDOW (`exec_failed`).
     /// - `Loss::Uncounted` is a loss the owner decides or cures itself: a stale binding
     ///   (its leftover boot is cleared), a generation no boot of this process runs, a
-    ///   changed image or grant, a sandbox stopped, deleting or gone, or a team
-    ///   workspace's sandbox that waits to start.
+    ///   sandbox stopped, deleting or gone, or a team workspace's sandbox that waits to
+    ///   start.
+    /// - `Loss::Planned` is no loss: the owner restarts a healthy workspace itself for a
+    ///   new agent, image or grant.
     /// - A refusal by the gateway or Access itself (`backoff::refused_by_caller`) is no
     ///   loss: it says nothing about the sandbox, so the owner backs off and keeps the
     ///   generation.
@@ -369,6 +371,9 @@ enum Readiness {
 enum Loss {
     Counted,
     Uncounted,
+    /// Nothing is lost: the owner ends a workspace's healthy generation to restart it with
+    /// a new agent, image or grant, and its files stay. Recorded as `workspace_restarting`.
+    Planned,
 }
 
 /// The gateway's answer to a replayed create whose first admission never succeeded.
@@ -2231,7 +2236,7 @@ impl Owner {
                     && self.booted_under_other_grant(&record, signed_revision)
                 {
                     let reason = "organization execution grant changed";
-                    self.lose(key, &record, generation, reason, Loss::Uncounted)
+                    self.lose(key, &record, generation, reason, Loss::Planned)
                         .await;
                     return false;
                 }
@@ -2460,13 +2465,19 @@ impl Owner {
                 );
                 event
             }
+            Ok(_) if loss == Loss::Planned => "workspace_restarting",
             Ok(_) => event,
             Err(error) if format!("{error:#}").contains("409") => "loss_refused",
             Err(_) => "loss_report_pending",
         };
-        self.store.record(json!({"event": outcome, "subject": key,
+        let mut ended = json!({"event": outcome, "subject": key,
             "sandboxId": record.sandbox_id, "generation": generation, "reason": reason,
-            "counted": loss == Loss::Counted}));
+            "counted": loss == Loss::Counted});
+        if outcome == "workspace_restarting" {
+            ended["level"] = json!("info");
+            ended["filesKept"] = json!(true);
+        }
+        self.store.record(ended);
         accepted
     }
 

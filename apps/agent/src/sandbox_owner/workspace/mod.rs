@@ -530,7 +530,7 @@ impl Owner {
         let reason = "installed agent changed while the workspace was quiet";
         // The mark stays whatever Studio answers: a lost answer can hide an accepted end,
         // and the next start moves to the installed agent in any case.
-        self.lose(key, &record, generation, reason, Loss::Uncounted)
+        self.lose(key, &record, generation, reason, Loss::Planned)
             .await;
         true
     }

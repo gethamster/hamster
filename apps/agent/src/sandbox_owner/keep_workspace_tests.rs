@@ -700,6 +700,24 @@ async fn an_agent_update_waits_until_its_mark_is_saved() {
     h.owner.converge(&work).await.unwrap();
     assert_eq!(h.sent("workspace_lost").await.len(), 1);
     assert!(h.owner.store.get(&key).unwrap().agent_update);
+    // Nothing was lost, and the journal does not say so.
+    let journal = journal(&h);
+    let restarting = events(&journal, "workspace_restarting");
+    assert_eq!(restarting.len(), 1);
+    assert_eq!(restarting[0]["level"], "info");
+    assert_eq!(restarting[0]["filesKept"], true);
+    assert!(events(&journal, "workspace_lost").is_empty());
+}
+
+/// A sandbox stopped by someone else did fail its people.
+#[tokio::test]
+async fn an_unplanned_end_is_still_recorded_as_a_loss() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("workspace_lost", 200)]).await;
+    serving_workspace(&mut h);
+    h.owner.converge(&active_workspace()).await.unwrap();
+    let journal = journal(&h);
+    assert_eq!(events(&journal, "workspace_lost").len(), 1);
+    assert!(events(&journal, "workspace_restarting").is_empty());
 }
 
 #[tokio::test]
