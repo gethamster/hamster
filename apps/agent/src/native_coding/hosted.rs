@@ -39,17 +39,19 @@ pub(crate) const REPLACED: &str = "Studio no longer takes this built-in coding s
 pub(crate) const TOO_LARGE: &str = "The built-in coding session's conversation is too large for \
     one model call, so it stopped. Start a new round of delivery with a smaller task.";
 
-pub(crate) const OUT_OF_CREDIT: &str = "The account that pays for the built-in coding model has \
-    no credit left, so the session stopped. Ask an instance administrator to add credit with the \
-    provider, or to choose another model in Settings → Instance → Inference → Models.";
-pub(crate) const KEY_REFUSED: &str = "The provider refused the key for the built-in coding model, \
-    so the session stopped. Ask an instance administrator to reconnect the provider in \
-    Settings → Instance → Inference.";
-pub(crate) const NOT_OFFERED: &str = "The provider does not offer the built-in coding model, or not \
-    with tool calls, so the session stopped. Ask an instance administrator to choose another \
-    model in Settings → Instance → Inference → Models.";
-const BILLING_REFUSED: &str = "This installation's model billing refused the call, so the built-in \
-    coding session stopped. Ask the people who run this Hamster installation to check it.";
+pub(crate) const OUT_OF_CREDIT: &str = "The account that pays for the built-in coding model is \
+    out of credit. Ask an admin to add credit with the provider or to choose another model in \
+    Settings → Instance → Inference, or connect a coding subscription in \
+    Settings → Personal → Inference.";
+pub(crate) const KEY_REFUSED: &str = "The key for the built-in coding model no longer works. Ask \
+    an admin to reconnect the provider in Settings → Instance → Inference, or connect a coding \
+    subscription in Settings → Personal → Inference.";
+pub(crate) const NOT_OFFERED: &str = "The built-in coding model is no longer offered by its \
+    provider, or not with tool calls. Ask an admin to choose another model in Settings → Instance → \
+    Inference, or connect a coding subscription in Settings → Personal → Inference.";
+const BILLING_REFUSED: &str = "This installation's model billing refused the built-in coding \
+    call. Ask an admin to check billing, or connect a coding subscription in \
+    Settings → Personal → Inference.";
 /// The session's model could not be set up, for a cause the log holds.
 pub(crate) const UNREACHABLE: &str = "The built-in coding session could not reach its model. Ask an \
     instance administrator to check the Built-in coding model in Settings → Instance → Inference → \
@@ -135,7 +137,18 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         } if over_context(&message) => Failure::TooLarge,
         ModelError::Aborted => Failure::Stopped,
         // Throttles, overloads and transport failures (408, 429, 5xx, network).
-        other if other.is_retryable() => Failure::Transient(other.to_string()),
+        // The provider's own words stay in the log; Hamster's own sentence is kept.
+        other if other.is_retryable() => {
+            tracing::warn!(error = %other, "a coding model call failed");
+            Failure::Transient(match (other.status_code(), other) {
+                (_, ModelError::CallFailed { message, .. }) => message,
+                (Some(429), _) => "The model is busy.".into(),
+                (Some(status), _) => {
+                    format!("The model provider is having problems (status {status}).")
+                }
+                (None, _) => "The connection to the model failed.".into(),
+            })
+        }
         ModelError::CallFailed {
             effect: adam_protocol::FailureEffect::Unknown,
             ..
@@ -460,16 +473,17 @@ impl Hosted for Relay<'_> {
         )
         .await
         .map_err(|failure| match failure {
-            CodingFailure::Unavailable => Failure::Transient(
-                "Studio or the hosted model broker did not take the call.".into(),
-            ),
+            CodingFailure::Unavailable(why) => Failure::Transient(why),
             CodingFailure::Failed(error) => classify(error),
         })?;
         adam::model::collect_stream(stream)
             .await
             .map_err(|error| match error {
                 // Inside a stream, `Other` is only the provider's own error event.
-                ModelError::Other(message) => Failure::Interrupted(message),
+                ModelError::Other(message) => {
+                    tracing::warn!(%message, "the provider broke off a coding model call");
+                    Failure::Interrupted("The model provider broke off its answer.".into())
+                }
                 error => classify(error),
             })
     }

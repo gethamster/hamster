@@ -451,3 +451,46 @@ async fn every_provider_carries_chat_and_coding_or_says_why_not() {
     assert_eq!(refused.unwrap_err(), Failed::Other(expected));
     assert!(studio.received_requests().await.unwrap().is_empty());
 }
+
+/// The session shows why a call failed, never the provider's own words.
+#[test]
+fn a_coding_failure_keeps_its_reason_in_plain_words() {
+    use system_model_federation as class;
+    let shown = |status, class: &str| {
+        let answer = ModelError::ApiCall {
+            provider: "openrouter.chat".into(),
+            status,
+            message: "sk-secret".into(),
+            body: "sk-secret".into(),
+            data: Some(json!({"error":{"class":class,"message":"sk-secret"}})),
+            retryable: None,
+        };
+        match coding_failure(broker_error(answer, true)) {
+            CodingFailure::Failed(error) => hosted::classify(error),
+            CodingFailure::Unavailable(why) => Failure::Transient(why),
+        }
+    };
+    for (status, class, part) in [
+        (502, class::CLASS_PROVIDER, "having problems"),
+        (502, class::CLASS_OTHER, "did not accept"),
+        (502, class::CLASS_BUSY, "busy"),
+        (503, "", "unavailable"),
+        (502, "", "status 502"),
+    ] {
+        let Failure::Transient(why) = shown(status, class) else {
+            panic!("{status} {class} is sent again");
+        };
+        assert!(why.contains(part) && !why.contains("secret"), "{why}");
+    }
+    for (class, part) in [
+        (class::CLASS_CREDIT, "out of credit"),
+        (class::CLASS_KEY, "key"),
+        (class::CLASS_MODEL_NOT_FOUND, "no longer offered"),
+    ] {
+        let Failure::End(why) = shown(502, class) else {
+            panic!("{class} ends the session");
+        };
+        assert!(why.contains(part) && !why.contains("secret"), "{why}");
+        assert!(why.contains("Settings → Personal → Inference"), "{why}");
+    }
+}
