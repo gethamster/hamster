@@ -11,6 +11,35 @@ fn fixture() -> Result<(Session, Job)> {
     fixture_with(&[])
 }
 
+/// The commit of `history` and a bundle of it. The bundle names HEAD, and `more` if given.
+fn history(text: &str, more: Option<&str>) -> Result<(String, Vec<u8>)> {
+    let folder = tempfile::tempdir()?;
+    let git = |args: &[&str]| -> Result<String> {
+        let out = Command::new("/usr/bin/git")
+            .current_dir(folder.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .output()?;
+        ensure!(out.status.success());
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    };
+    git(&["init", "--quiet"])?;
+    git(&["commit", "--quiet", "--allow-empty", "-m", text])?;
+    let mut create = vec!["bundle", "create", "--quiet", "out.bundle", "HEAD"];
+    if let Some(name) = more {
+        git(&["branch", name])?;
+        create.push(name);
+    }
+    git(&create)?;
+    Ok((
+        git(&["rev-parse", "HEAD"])?,
+        fs::read(folder.path().join("out.bundle"))?,
+    ))
+}
+
 /// A job with more signed files. Its build records the two input variables.
 fn fixture_with(extra: &[(&str, Vec<u8>)]) -> Result<(Session, Job)> {
     let source = tempfile::tempdir()?;
@@ -133,7 +162,7 @@ fn fixture_with(extra: &[(&str, Vec<u8>)]) -> Result<(Session, Job)> {
     };
     let job = serde_json::from_value(
         json!({"runner_id":Uuid::new_v4(),"operation_id":operation,"build_id":"a".repeat(64),
-        "source":"b".repeat(40),"manifest":{"recipe":".dagger/recipe.json","platform":platform(),
+        "source":history("approved", None)?.0,"manifest":{"recipe":".dagger/recipe.json","platform":platform(),
         "required_checks":["test"],"variables":{},"tree_sha":tree,"files":rows}}),
     )?;
     Ok((session, job))
@@ -320,7 +349,7 @@ fn artifact_inputs_are_unpacked_for_the_build() -> Result<()> {
     let root = tempfile::tempdir()?;
     let seen = inputs(
         &[
-            ("source.bundle", b"bundle".to_vec()),
+            ("source.bundle", history("approved", None)?.1),
             ("artifact-inputs.tar", tar),
         ],
         root.path(),
@@ -342,10 +371,47 @@ fn jobs_without_artifact_inputs_are_unchanged() -> Result<()> {
     assert!(!root.path().join("artifact-inputs").exists());
 
     let root = tempfile::tempdir()?;
-    let seen = inputs(&[("source.bundle", b"bundle".to_vec())], root.path())?;
+    let seen = inputs(
+        &[("source.bundle", history("approved", None)?.1)],
+        root.path(),
+    )?;
     let bundles = root.path().canonicalize()?.join("bundles");
     assert_eq!(seen, ["unset", bundles.to_str().unwrap()]);
     assert!(!root.path().join("artifact-inputs").exists());
+    Ok(())
+}
+
+#[test]
+fn a_bundle_with_any_other_history_fails_the_job() -> Result<()> {
+    for bundle in [
+        history("another", None)?.1,
+        history("approved", Some("more"))?.1,
+        b"bundle".to_vec(),
+    ] {
+        let root = tempfile::tempdir()?;
+        assert!(inputs(&[("source.bundle", bundle)], root.path()).is_err());
+        assert!(!root.path().join("source/out").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pinned_source_has_the_commit_that_the_job_names() -> Result<()> {
+    let (commit, bundle) = history("pinned", None)?;
+    for (sources, builds) in [
+        (None, true), // From a Releases that does not name them yet.
+        (Some(json!({"sdk": commit})), true),
+        (Some(json!({"sdk": "b".repeat(40)})), false),
+        (Some(json!({"other": commit})), false),
+    ] {
+        let (mut session, mut job) = fixture_with(&[("sdk.bundle", bundle.clone())])?;
+        job.sources = sources.clone().map(serde_json::from_value).transpose()?;
+        let root = tempfile::tempdir()?;
+        let result = session.build(&job, root.path(), &mut BTreeMap::new(), &mut vec![]);
+        session.stop.store(true, Ordering::Release);
+        assert_eq!(result.is_ok(), builds, "{sources:?}");
+        assert_eq!(root.path().join("source/out").exists(), builds);
+    }
     Ok(())
 }
 
