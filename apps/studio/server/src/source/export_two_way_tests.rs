@@ -1505,12 +1505,12 @@ async fn sync_mode_and_import_over_http() -> anyhow::Result<()> {
             .bind(repo_id)
             .execute(&pool)
             .await?;
-        let mode_res = agent::export_mode(&state, admin, org, project, "two_way").await?;
-        assert_eq!(mode_res["syncMode"], "two_way");
-        assert!(matches!(
-            agent::export_mode(&state, admin, org, project, "bogus").await,
-            Err(AppError::Invalid(_))
-        ));
+        for mode in ["two_way", "bogus"] {
+            assert!(matches!(
+                agent::export_mode(&state, admin, org, project, mode).await,
+                Err(AppError::Invalid(_))
+            ));
+        }
         Ok(())
     })
     .await

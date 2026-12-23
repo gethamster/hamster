@@ -30,13 +30,28 @@ pub(crate) fn needs_sign_in(answer: &serde_json::Value) -> bool {
 }
 pub(crate) const OPERATIONS: &[&str] = &[SEARCH, READ, UPDATE];
 
+/// Whether `setting` is `key` or a change or row under it.
+fn names(key: &str, setting: &str) -> bool {
+    setting
+        .strip_prefix(key)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// `label` is what Activity shows. `setting` is the path as the agent sent it, which can hold
+/// anything, so nothing publishes it.
 pub(crate) fn audit_subject(
     scope: &str,
     setting: &str,
 ) -> serde_json::Map<String, serde_json::Value> {
+    let label = pages::label(scope, setting).or_else(|| {
+        definitions()
+            .find(|row| row.scope.as_str() == scope && names(row.key, setting))
+            .map(|row| row.label)
+    });
     serde_json::Map::from_iter([
         ("scope".into(), serde_json::json!(scope)),
         ("setting".into(), serde_json::json!(setting)),
+        ("label".into(), serde_json::json!(label)),
     ])
 }
 
@@ -308,12 +323,9 @@ fn row_entry(definition: &Definition, row: Row) -> AppResult<Entry> {
     let value = match &row.availability {
         Availability::Readable { value }
         | Availability::Changeable { value }
-        | Availability::NeedsPerson { value, .. } => Some(value),
-        _ => None,
+        | Availability::NeedsPerson { value, .. } => value,
     };
-    if matches!(row.kind, ValueKind::Secret)
-        && value.is_some_and(|value| !matches!(value, SafeValue::SecretPresence { .. }))
-    {
+    if matches!(row.kind, ValueKind::Secret) && !matches!(value, SafeValue::SecretPresence { .. }) {
         return Err(AppError::Internal(anyhow::anyhow!(
             "Secret setting returned something other than presence"
         )));

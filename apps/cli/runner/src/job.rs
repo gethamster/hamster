@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{Read, Write},
-    os::unix::process::CommandExt,
+    os::unix::{fs::symlink, process::CommandExt},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -324,7 +324,7 @@ impl Session {
             let mut command = Command::new(program);
             let home = PathBuf::from(std::env::var_os("HOME").context("No Mac user home.")?);
             command.args(arguments).current_dir(root.join("source")).env_clear()
-                .env("PATH",format!("{}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",home.display()))
+                .env("PATH",format!("{}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/nix/var/nix/profiles/default/bin",home.display()))
                 .env("RUSTUP_HOME",home.join(".rustup")).env("HOME",root.join("home"))
                 .env("CARGO_HOME",root.join("cargo")).env("TMPDIR",root.join("tmp"))
                 .env("CARGO_TARGET_DIR",root.join("target")).env("CARGO_BUILD_JOBS","2").env("CARGO_INCREMENTAL","0")
@@ -417,17 +417,81 @@ fn safe(name: &str) -> bool {
 
 fn extract(path: &Path, root: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(File::open(path)?);
+    // Two names can be one file on a Mac. The second must fail, not replace the first.
+    archive.set_overwrite(false);
     let mut remaining = MAX;
+    let mut links = Vec::new();
     for (i, item) in archive.entries()?.enumerate() {
         let mut entry = item?;
         let kind = entry.header().entry_type();
-        ensure!(i < 100_000 && entry.size() <= remaining && (kind.is_dir() || kind.is_file()));
+        ensure!(
+            i < 100_000
+                && entry.size() <= remaining
+                && (kind.is_dir() || kind.is_file() || kind.is_symlink())
+        );
         ensure!(entry.path()?.components().all(
             |part| matches!(part,Component::Normal(value) if !value.eq_ignore_ascii_case(".git"))
         ));
         remaining -= entry.size();
-        ensure!(entry.unpack_in(root)?);
+        if kind.is_dir() {
+            // Its mode is ignored: a read-only folder could not be removed after the job.
+            fs::create_dir_all(root.join(entry.path()?))?;
+        } else if kind.is_symlink() {
+            let target = entry.link_name()?.context("A link has no target.")?;
+            links.push((entry.path()?.into_owned(), target.into_owned()));
+        } else {
+            ensure!(entry.unpack_in(root)?);
+        }
     }
+    // Links come after every file and folder, so nothing is written through one. Their own
+    // folders are made before the first link: a path through a link's name finds a real
+    // folder there, and creating that link then fails, as it does for any used name.
+    for (path, _) in &links {
+        fs::create_dir_all(root.join(path).parent().context("A link has no folder.")?)?;
+    }
+    for (path, target) in &links {
+        symlink(target, root.join(path))?;
+    }
+    for (path, _) in &links {
+        follow(root, path)?;
+    }
+    Ok(())
+}
+
+/// Follows a link as the system does and fails at the first step outside `root`. Checking only
+/// where it ends would accept a target that leaves the folder and comes back by its name.
+fn follow(root: &Path, link: &Path) -> Result<()> {
+    let mut place = root.to_owned();
+    let mut links = 0;
+    // The next step is last.
+    let mut steps: Vec<PathBuf> = Vec::new();
+    let add = |steps: &mut Vec<PathBuf>, path: &Path| {
+        steps.extend(path.components().rev().map(|step| step.as_os_str().into()));
+    };
+    add(&mut steps, link);
+    while let Some(step) = steps.pop() {
+        match step.components().next() {
+            None | Some(Component::CurDir) => {}
+            Some(Component::ParentDir) => {
+                ensure!(place != root, "A link leaves its folder.");
+                place.pop();
+            }
+            Some(Component::Normal(name)) => {
+                ensure!(!name.eq_ignore_ascii_case(".git"), "A link names .git.");
+                let next = place.join(name);
+                if fs::symlink_metadata(&next)?.is_symlink() {
+                    links += 1;
+                    ensure!(links <= 32, "A link does not end.");
+                    add(&mut steps, &fs::read_link(&next)?);
+                } else {
+                    place = next;
+                }
+            }
+            Some(_) => bail!("A link has an absolute target."),
+        }
+    }
+    // Opening it must work too. The steps above accept `file/..`, which the system refuses.
+    fs::metadata(root.join(link))?;
     Ok(())
 }
 
