@@ -52,21 +52,26 @@ mod tests {
 
     /// Sends what the model wrote, as the tool does, to a Studio that refuses `repository` with
     /// `refusal`, or takes it. Returns every request and the result.
-    async fn sent(input: Value, refusal: Option<&str>) -> (Vec<Value>, anyhow::Result<Value>) {
+    async fn sent(
+        input: Value,
+        refusal: Option<(u16, &str)>,
+    ) -> (Vec<Value>, anyhow::Result<Value>) {
         let query: SetupHelpQuery = serde_json::from_value(input).unwrap();
         let requests = Mutex::new(Vec::new());
         let result = read(serde_json::to_value(query).unwrap(), |args| {
             requests.lock().unwrap().push(args.clone());
             async move {
                 match refusal {
-                    Some(message) if args.get("repository").is_some() => Err(CapabilityError {
-                        capability: "workspace.setup_help".into(),
-                        status: reqwest::StatusCode::BAD_REQUEST,
-                        message: message.into(),
-                        code: None,
-                        retryable: None,
+                    Some((status, message)) if args.get("repository").is_some() => {
+                        Err(CapabilityError {
+                            capability: "workspace.setup_help".into(),
+                            status: reqwest::StatusCode::from_u16(status).unwrap(),
+                            message: message.into(),
+                            code: None,
+                            retryable: None,
+                        }
+                        .into())
                     }
-                    .into()),
                     _ => Ok(json!({"answer": "guide"})),
                 }
             }
@@ -98,17 +103,19 @@ mod tests {
     async fn an_older_studio_answers_without_the_repository() {
         for refusal in OLDER {
             let named = json!({"topic": "telemetry", "repository": "acme/checkout"});
-            let (requests, result) = sent(named.clone(), Some(refusal)).await;
+            let (requests, result) = sent(named.clone(), Some((400, refusal))).await;
             assert_eq!(requests, [named, json!({"topic": "telemetry"})]);
             assert_eq!(result.unwrap(), json!({"answer": "guide"}));
         }
     }
 
     #[tokio::test]
-    async fn a_current_studio_refusal_is_returned_not_retried() {
-        let named = json!({"topic": "telemetry", "repository": "acme/checkout"});
-        let (requests, result) = sent(named, Some(CURRENT)).await;
-        assert_eq!(requests.len(), 1);
-        assert!(result.is_err());
+    async fn another_refusal_is_returned_not_retried() {
+        for refusal in [(400, CURRENT), (403, OLDER[0])] {
+            let named = json!({"topic": "telemetry", "repository": "acme/checkout"});
+            let (requests, result) = sent(named, Some(refusal)).await;
+            assert_eq!(requests.len(), 1, "{refusal:?}");
+            assert!(result.is_err(), "{refusal:?}");
+        }
     }
 }

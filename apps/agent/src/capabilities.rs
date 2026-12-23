@@ -1696,7 +1696,7 @@ mod chief_catalog_tests {
                             "conversationId": self.conv_id,
                             "audience": [],
                             "policyRevision": rev as i64,
-                            "capabilities": ["projects.list", "team.progress"]
+                            "capabilities": ["projects.list", "team.progress", "workspace.setup_help"]
                         }))
                     }
                     Some("projects.list") => {
@@ -1710,6 +1710,14 @@ mod chief_catalog_tests {
                     Some("team.progress") => {
                         self.write_hits.fetch_add(1, Ordering::AcqRel);
                         ResponseTemplate::new(200).set_body_json(json!({"ok": true}))
+                    }
+                    // A Studio before studio-agent-api level 49.
+                    Some("workspace.setup_help") if body["arguments"].get("repository").is_some() => {
+                        ResponseTemplate::new(400).set_body_json(json!({"error":
+                            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry)."}))
+                    }
+                    Some("workspace.setup_help") => {
+                        ResponseTemplate::new(200).set_body_json(json!({"answer": "guide"}))
                     }
                     other => panic!("unexpected capability: {other:?}"),
                 }
@@ -1733,6 +1741,16 @@ mod chief_catalog_tests {
             .await;
 
         let groups = Capabilities::new([ToolGroup::Goals, ToolGroup::Collaboration]);
+        let setup_tool = definition::<SetupHelpQuery>(
+            "workspace_setup_help",
+            "workspace.setup_help",
+            "setup",
+            groups.clone(),
+            ToolGroup::Goals,
+        );
+        let ToolExecution::Inline(exec_setup) = &setup_tool.execution else {
+            panic!("inline setup tool");
+        };
         let read_tool = definition::<Empty>(
             "list_projects",
             "projects.list",
@@ -1801,6 +1819,11 @@ mod chief_catalog_tests {
             fail_read_403.store(false, Ordering::Release);
             exec_read(json!({}), ctx.clone()).await.unwrap();
             assert_eq!(context_hits.load(Ordering::Acquire), 3);
+
+            // An older Studio refuses the named repository; the tool still answers.
+            let named = json!({"topic": "telemetry", "repository": "acme/checkout"});
+            let setup = exec_setup(named, ctx.clone()).await;
+            assert!(setup.is_ok(), "{:?}", setup.err());
         })
         .await;
     }
