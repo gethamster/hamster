@@ -33,6 +33,7 @@ mod drain;
 mod exec_status_tests;
 mod identity_wait;
 mod ingress;
+mod kept_disks;
 mod model_relay;
 mod placement;
 mod presence;
@@ -154,6 +155,8 @@ struct Owner {
     provider_refreshes: providers::RefreshPacing,
     /// Provider installation waits must not hold up another project's startup.
     provider_updates: HashMap<String, providers::Pending>,
+    /// Disks of replaced workspaces to tell people about (`kept_disks.rs`).
+    kept_disks: kept_disks::KeptDisks,
     /// Providers to detach from sandboxes that were replaced (`replaced_releases.rs`).
     replaced_releases: replaced_releases::ReplacedReleases,
     /// When each environment was first seen not serving once placed on a node
@@ -540,6 +543,7 @@ impl Owner {
             served: HashMap::new(),
             provider_refreshes: providers::RefreshPacing::default(),
             provider_updates: HashMap::new(),
+            kept_disks: Default::default(),
             replaced_releases: Default::default(),
             starting_since: HashMap::new(),
             unschedulable_since: HashMap::new(),
