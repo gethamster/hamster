@@ -91,5 +91,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     request_resume(&mut tx, thread).await?;
     tx.commit().await?;
     assert!(!given_up().await?);
+
+    // Bringing it back may take longer than 15 minutes: it is never retired for that.
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '40 minutes' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    // `team.retry` and a message put the work back in the queue.
+    sqlx::query("UPDATE team_work SET state='queued' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let desired = lifecycle_action(&state, &json!({"action":"desired"})).await?;
+    let environment = desired["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|env| env["threadId"] == json!(thread))
+        .unwrap();
+    assert_eq!(environment["want"], "run", "{environment}");
     Ok(())
 }

@@ -280,6 +280,38 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(want(&state, second).await?, "stop");
     assert_eq!(want(&state, unfinished).await?, "stop");
 
+    // A finished thread whose wake waits for a running slot keeps its sandbox for as long as
+    // that takes: stopped, never retired. It wakes once there is room.
+    let finished = thread(&pool, scope, "completed", "suspended", Some(24 * 60)).await?;
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '3 hours' WHERE thread_id=$1")
+        .bind(finished)
+        .execute(&pool)
+        .await?;
+    unsafe {
+        std::env::set_var(RUNNING_VAR, "1");
+        std::env::set_var(RETAINED_VAR, "9");
+    }
+    assert_eq!(
+        want(&state, finished).await?,
+        "stop",
+        "a wake queued for hours keeps its sandbox"
+    );
+    let waits = queued(&mut *pool.acquire().await?).await?;
+    assert!(waits.contains(&finished));
+    unsafe {
+        std::env::set_var(RUNNING_VAR, "2");
+    }
+    assert_eq!(
+        want(&state, finished).await?,
+        "run",
+        "and it is the first to wake"
+    );
+    // Out of the way of the cases below.
+    sqlx::query("UPDATE team_delivery_environments SET phase='retired',wake_requested_at=NULL WHERE thread_id=$1")
+        .bind(finished)
+        .execute(&pool)
+        .await?;
+
     // Leave storage room for both queued starts; isolate the running-slot boundary.
     unsafe {
         std::env::set_var(RETAINED_VAR, "4");
