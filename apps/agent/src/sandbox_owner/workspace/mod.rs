@@ -5,6 +5,7 @@
 pub(super) mod image;
 pub(super) mod lifecycle;
 pub(super) mod ready_watch;
+pub(super) mod start_wait;
 
 use super::*;
 
@@ -16,6 +17,11 @@ pub(super) const WORKSPACE_PORT_OFFSET: u16 = 40;
 /// `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 pub(super) const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+
+/// How long a workspace's sandbox must keep failing to start, for a cause the provider
+/// does not name as a timeout or a loss, before its disk counts as unusable and the
+/// project gets a fresh workspace.
+const UNSTARTABLE_AFTER: Duration = Duration::from_secs(15 * 60);
 
 /// How long a team workspace has been quiet, for moving it to a newly installed agent
 /// or workspace image. The agent's clock takes precedence over Studio's: it tracks
@@ -181,10 +187,21 @@ impl Owner {
                 presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
-            failed = matches!(presence, Presence::Failed(_));
+            failed = presence == Presence::Failed(Failure::Other) && !record.agent_update;
             match presence {
                 Presence::Unschedulable => {
                     return Err(backoff::no_capacity("OpenShell placement returned"));
+                }
+                Presence::DiskLost
+                    if !self.start_keeps_failing(&key, Instant::now(), STARTUP_WINDOW) =>
+                {
+                    return Err(backoff::StartWait { room: false }.into());
+                }
+                Presence::DiskLost | Presence::Failed(Failure::Gone) => {
+                    self.store
+                        .record(json!({"event": "workspace_sandbox_lost", "subject": key,
+                        "sandboxId": record.sandbox_id, "presence": format!("{presence:?}")}));
+                    allow_wake = false;
                 }
                 Presence::Deleting => {
                     let id = record
@@ -307,10 +324,17 @@ impl Owner {
         }
     }
 
-    /// After an in-place start or reboot of a workspace failed: replace it only when
-    /// the provider confirms its sandbox is gone or failed. A still-starting sandbox
-    /// may have an admitted driver operation whose effects are not settled; retain
-    /// its runtime state and reconcile that operation instead of replacing it.
+    /// After an in-place start or reboot of a workspace failed: whether a fresh one may
+    /// take its place. Its files are on the sandbox's disk and nothing copies them, so
+    /// that is allowed only when
+    /// - the cluster no longer has the sandbox,
+    /// - the volume behind its disk no longer exists, for STARTUP_WINDOW, or
+    /// - it fails to start for another cause for UNSTARTABLE_AFTER, and no agent update
+    ///   is under way that could be that cause.
+    ///
+    /// No room and a start that timed out are waited out on the same sandbox
+    /// (`start_wait`). A still-starting sandbox may have an admitted driver operation
+    /// whose effects are not settled; it is reconciled too.
     pub(super) async fn replaceable(&mut self, key: &str, error: anyhow::Error) -> Result<()> {
         if backoff::permanent(&error) || backoff::refused_by_caller(&error) {
             return Err(error);
@@ -322,8 +346,27 @@ impl Owner {
             "presence": format!("{presence:?}"),
             "error": format!("{error:#}").chars().take(200).collect::<String>()}),
         );
+        let slow = error
+            .downcast_ref::<tonic::Status>()
+            .is_some_and(|status| status.code() == tonic::Code::DeadlineExceeded);
+        let now = Instant::now();
         match presence {
-            Presence::Missing(_) | Presence::Failed(_) => Ok(()),
+            Presence::Missing(_) | Presence::Failed(Failure::Gone) => Ok(()),
+            Presence::DiskLost if self.start_keeps_failing(key, now, STARTUP_WINDOW) => Ok(()),
+            Presence::Failed(Failure::Other)
+                if self.start_keeps_failing(key, now, UNSTARTABLE_AFTER)
+                    && !record.agent_update =>
+            {
+                Ok(())
+            }
+            Presence::Unschedulable => Err(backoff::no_capacity("OpenShell placement returned")),
+            Presence::Failed(Failure::StartTimedOut) => {
+                let project = key.strip_prefix("workspace:").unwrap_or(key);
+                let room = self.start_waits.for_room(project);
+                Err(backoff::StartWait { room }.into())
+            }
+            Presence::DiskLost => Err(backoff::StartWait { room: false }.into()),
+            Presence::Starting(_) if slow => Err(backoff::StartWait { room: false }.into()),
             other => {
                 Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
             }
@@ -469,9 +512,37 @@ impl Owner {
             "quietSeconds": env["quietSeconds"], "agentQuietSeconds": agent_quiet,
             "behindSeconds": behind}));
         let reason = "installed agent changed while the workspace was quiet";
-        self.lose(key, &record, generation, reason, Loss::Uncounted)
+        let ended = self
+            .lose(key, &record, generation, reason, Loss::Uncounted)
             .await;
+        if ended {
+            let _ = self.store.update(key, |record| Record {
+                agent_update: true,
+                ..record
+            });
+        }
         true
+    }
+
+    /// Reports a workspace that starts empty although its predecessor held files. A
+    /// predecessor that never ran an agent held none.
+    fn report_empty_replacement(&self, key: &str, prior: Option<&Record>, name: &str) {
+        let Some(prior) = prior.filter(|p| p.agent_digest.is_some() || p.generation.is_some())
+        else {
+            return;
+        };
+        self.store
+            .record(json!({"event": "workspace_replaced_empty", "subject": key,
+            "sandboxName": name, "replacedName": prior.name,
+            "replacedSandboxId": prior.sandbox_id}));
+        self.alerts.send(
+            "workspace_replaced_empty",
+            key,
+            &format!(
+                "an empty team workspace ({name}) takes over from sandbox {}, whose files were not copied; its disk is not deleted",
+                prior.name
+            ),
+        );
     }
 
     pub(super) async fn create_workspace(
@@ -499,6 +570,7 @@ impl Owner {
                 let replaced: Vec<Value> = match &prior {
                     Some(prior) => {
                         self.unforward(&key).await;
+                        self.start_failing.remove(&key);
                         // A fresh create copies nothing: the predecessor is never
                         // deleted when its successor serves (`delete_replaced`).
                         let retired = serde_json::to_value(Record {
@@ -542,6 +614,9 @@ impl Owner {
             ..record
         };
         self.store.put(&key, record.clone())?;
+        if !uncertain {
+            self.report_empty_replacement(&key, prior.as_ref(), &record.name);
+        }
         // The predecessor is already revoked and journaled. Preserve its disk,
         // but release its compute before asking the provider for another slot.
         if !self.stop_replaced_workspace_compute(&key).await? {
@@ -656,15 +731,22 @@ impl Owner {
             let authority = old.authority.clone().or(record.authority.clone());
             let deleted = match (&old.sandbox_id, authority) {
                 (Some(id), Some(authority)) => {
-                    self.placement.delete(&authority, &old.name, id).await
+                    cleanup::delete_found(self.placement.as_ref(), &authority, &old.name, id).await
                 }
-                _ => Ok(()),
+                _ => Ok(cleanup::Found::Missing),
             };
             match deleted {
-                Ok(()) => self
-                    .store
-                    .record(json!({"event": "workspace_replaced_deleted",
-                    "sandboxName": old.name, "sandboxId": old.sandbox_id})),
+                Ok(cleanup::Found::Present) => {
+                    self.store
+                        .record(json!({"event": "workspace_replaced_deleted",
+                        "sandboxName": old.name, "sandboxId": old.sandbox_id}));
+                }
+                Ok(cleanup::Found::Missing) => {
+                    self.store
+                        .record(json!({"event": "workspace_replaced_missing",
+                        "detail": cleanup::SANDBOX_MISSING, "copied": true,
+                        "sandboxName": old.name, "sandboxId": old.sandbox_id}));
+                }
                 Err(error) => {
                     self.store
                         .record(json!({"event": "workspace_replaced_delete_pending",
@@ -690,6 +772,9 @@ impl Owner {
         let key = workspace_key(project);
         let started = std::time::Instant::now();
         let record = self.store.get(&key)?.clone();
+        // Its sandbox runs: whatever kept it from starting is over.
+        self.start_waits.over(project);
+        self.start_failing.remove(&key);
         self.forward(&key).await?;
         let grant = boot::Grant::read(&self.config.root);
         let revision = grant

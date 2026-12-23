@@ -1157,14 +1157,46 @@ async fn postgres_an_ask_whose_delivery_is_uncertain_is_not_queued_as_unsent() -
             .execute(&pool)
             .await?;
         let args = json!({"message":STARTUP_ASK,"idempotencyKey":"startup-uncertain"});
+        let refused = AppError::Unavailable(crate::team_work::workspace::STARTING.into());
         let scoped = super::scoped_state(&s.state, &s.grant);
-        let queued = super::chief::queue(&scoped, &s.grant, &args).await?;
+        let queued = super::chief::queue(&scoped, &s.grant, &args, &refused).await?;
         assert!(queued.is_none(), "nothing was queued, so the ask does not read working: {queued:?}");
         let row: (String, bool) = sqlx::query_as("SELECT state,request ? 'browserAdmission' FROM backend_operations WHERE actor_id=$1 AND action='agent_message'")
             .bind(s.grant.actor_id)
             .fetch_one(&pool)
             .await?;
         assert_eq!(row, ("unknown".to_owned(), false), "an uncertain delivery stays uncertain");
+        s.server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real grant and Pg, mocked workspace route; no model calls"]
+async fn postgres_a_queued_ask_says_why_the_workspace_waits_and_is_sent_once_it_starts()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("startup_ask_waits", |pool| async move {
+        let _identity = crate::identity_fixture::Fixture::start().await?;
+        let _environment = Environment::capture();
+        let s = startup(&pool).await?;
+        sqlx::query("UPDATE team_workspaces SET phase='lost',start_failure_class='capacity',start_retry_at=now()+interval '1 minute' WHERE project_id=$1")
+            .bind(s.grant.project_id)
+            .execute(&pool)
+            .await?;
+        let why = "Chief's workspace is waiting for space to start. It starts by itself when space is free. This can take some minutes. Hamster sends the ask when it is up.";
+        let asked = accepted(s.create("startup-waits").await);
+        assert_eq!(asked["progress"]["summary"], why, "the first answer: {asked}");
+        // A send that finds it still waiting keeps the reason.
+        assert!(!crate::integrations::dispatch_chief_message(&s.state).await?);
+        let read = s.read(&asked["invocationId"]).await?;
+        assert_eq!(read["status"], "working", "{read}");
+        assert_eq!(read["progress"]["summary"], why, "{read}");
+        assert_eq!(read["progress"]["stalled"]["reason"], why, "{read}");
+        assert!(s.sent().is_empty());
+        s.up().await?;
+        assert!(crate::integrations::dispatch_chief_message(&s.state).await?);
+        assert_eq!(s.sent().len(), 1, "sent once the workspace serves");
         s.server.abort();
         Ok(())
     })

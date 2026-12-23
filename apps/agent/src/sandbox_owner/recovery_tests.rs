@@ -126,6 +126,8 @@ struct Scripted {
     /// State visible after the first refused Start, or after a refused Stop.
     start_transition: Mutex<Option<(String, Phase)>>,
     stop_transition: Mutex<Option<(String, Phase, tonic::Code)>>,
+    /// The cause the provider names for every sandbox it reports.
+    trouble: Mutex<Option<placement::Trouble>>,
 }
 
 impl Scripted {
@@ -327,6 +329,7 @@ impl Placement for Scripted {
                 id: id.clone(),
                 phase: *phase,
                 unschedulable: *self.unschedulable.lock().unwrap(),
+                trouble: *self.trouble.lock().unwrap(),
             }))
     }
     async fn admit_create(&self, authority: &Authority, spec: &Create<'_>) -> Result<Admitted> {
@@ -586,6 +589,7 @@ impl Placement for Scripted {
             id,
             phase,
             unschedulable: false,
+            trouble: None,
         })
     }
     async fn delete(&self, _: &Authority, name: &str, _: &str) -> Result<()> {
@@ -6152,21 +6156,10 @@ async fn losses_counted_against_a_replaced_sandbox_do_not_replace_its_successor(
 }
 
 #[tokio::test]
-async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
-    // A running workspace reboots; its start fails. Unanswered lookups (a gateway
-    // refusal) keep it for a retry; a provider-confirmed Failed phase replaces it.
-    for (unanswered, expected) in [
-        (true, vec!["stop tw-project1", "start tw-project1"]),
-        (
-            false,
-            vec![
-                "stop tw-project1",
-                "start tw-project1",
-                "stop tw-project1",
-                "create tw-project1-4",
-            ],
-        ),
-    ] {
+async fn a_failed_start_retries_the_workspaces_own_sandbox() {
+    // A running workspace reboots; its start fails. Neither unanswered lookups (a gateway
+    // refusal) nor one confirmed failure replaces it (`keep_workspace_tests.rs`).
+    for unanswered in [true, false] {
         let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
         standard_workspace(&mut h);
         *h.placement.start_fails.lock().unwrap() = true;
@@ -6175,6 +6168,7 @@ async fn a_workspace_is_replaced_only_when_its_sandbox_is_confirmed_failed() {
         provision_workspace_complete(&mut h, &work).await.unwrap();
         let provisioned = complete_workspace_steps(&mut h, &work).await;
         assert!(provisioned.is_err(), "{unanswered}");
+        let expected = ["stop tw-project1", "start tw-project1"];
         assert_eq!(h.placement.calls(), expected, "unanswered: {unanswered}");
     }
 }
@@ -8002,6 +7996,7 @@ async fn a_stopped_workspace_keeps_the_sandbox_studio_records() {
         .update(&key, |record| {
             let mut kept = record.replaced[0].clone();
             kept["replacedAt"] = json!(eight_days_ago);
+            cleanup::mark_copied(&mut kept);
             let mut older = kept.clone();
             older["name"] = json!("tw-project1-2");
             older["sandboxId"] = json!("older-sandbox");
@@ -8121,6 +8116,7 @@ async fn an_unarchived_workspace_keeps_its_recorded_sandbox_for_a_full_retention
                 .into_iter()
                 .map(|mut old| {
                     old["replacedAt"] = json!(0);
+                    cleanup::mark_copied(&mut old);
                     old
                 })
                 .collect(),
@@ -8178,7 +8174,7 @@ async fn an_unarchived_workspace_keeps_its_recorded_sandbox_for_a_full_retention
     );
 }
 
-/// A replaced workspace's disk is kept, stopped, for the retention period, and then
+/// A replaced workspace's copied disk is kept, stopped, for the retention period, and then
 /// deleted by the paced cleanup on every install; the record forgets it.
 #[tokio::test]
 async fn a_replaced_workspace_is_deleted_after_its_retention() {
@@ -8209,6 +8205,7 @@ async fn a_replaced_workspace_is_deleted_after_its_retention() {
                 .into_iter()
                 .map(|mut old| {
                     old["replacedAt"] = json!(eight_days_ago);
+                    cleanup::mark_copied(&mut old);
                     old
                 })
                 .collect(),
@@ -8240,4 +8237,5 @@ async fn a_replaced_workspace_is_deleted_after_its_retention() {
     );
 }
 
+include!("keep_workspace_tests.rs");
 include!("proof_rotation_tests.rs");

@@ -90,6 +90,7 @@ pub(super) async fn queue(
     state: &AppState,
     grant: &Grant,
     args: &Value,
+    refused: &AppError,
 ) -> AppResult<Option<Value>> {
     let key = args["idempotencyKey"]
         .as_str()
@@ -105,6 +106,7 @@ pub(super) async fn queue(
         grant.actor_id,
         &send,
         grant.id,
+        refused,
     )
     .await?
     {
@@ -1622,11 +1624,12 @@ async fn invocation_with(
                         report["summary"] = json!(line);
                     }
                     if facts.queued {
-                        report["summary"] = json!(match &facts.delivery {
-                            Some((_, at)) => liveness::workspace_starting_summary(
+                        report["summary"] = json!(match (&facts.waiting, &facts.delivery) {
+                            (Some(why), _) => liveness::workspace_waiting_summary(why),
+                            (None, Some((_, at))) => liveness::workspace_starting_summary(
                                 chrono::Utc::now() - (*at).max(facts.asked_at)
                             ),
-                            None => liveness::WORKSPACE_STARTING.to_owned(),
+                            (None, None) => liveness::WORKSPACE_STARTING.to_owned(),
                         });
                     }
                     report["lastActivityAt"] =
@@ -2992,6 +2995,7 @@ mod tests {
             at: chrono::Utc::now(),
             eve: format!("eve:browser:eve:op:{operation}"),
             queued: false,
+            waiting: None,
             withdrawn: false,
         };
         let mut deliveries = liveness::Deliveries {
@@ -3060,6 +3064,7 @@ mod tests {
             at: chrono::Utc::now(),
             eve: eve.into(),
             queued: false,
+            waiting: None,
             withdrawn: false,
         };
         let ask = delivery("eve:browser:eve:op:first");
