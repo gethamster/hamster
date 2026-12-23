@@ -1961,15 +1961,15 @@ async fn local_dashboard_records_only_verified_platform_usage() {
     let config_file = std::env::var("BILLING_QUALIFICATION_CONFIG").unwrap();
     let resource = std::env::var("BILLING_QUALIFICATION_RESOURCE").unwrap();
     assert!(resource.starts_with("billing-local-"));
-    for (label, platform_funded, terminal, settles) in [
-        ("verified", true, TERMINAL, true),
+    for (label, platform_funded, terminal, units) in [
+        ("verified", true, TERMINAL, Some(5)),
         (
             "unknown",
             true,
             "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
-            false,
+            None,
         ),
-        ("customer-funded", false, TERMINAL, false),
+        ("customer-funded", false, TERMINAL, None),
     ] {
         let mut f = Fixture::new().await;
         let config: crate::billing::Config =
@@ -2020,18 +2020,19 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         // this iteration's servers go back to wiremock's pool.
         f.receipt().await;
         let settled = outbox.join(format!("{}.settled", f.call));
-        if settles {
+        if platform_funded {
             tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 while !settled.exists() {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             })
             .await
-            .expect("Dashboard acknowledged the verified receipt");
+            .expect("Dashboard acknowledged the usage, or the release of the hold");
             let receipt: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(settled).unwrap()).unwrap();
-            assert_eq!(receipt["units"], 5);
             assert_eq!(receipt["resourceId"], resource);
+            assert_eq!(receipt["units"].as_u64(), units);
+            assert_eq!(receipt["reservationId"], json!(f.call));
         } else {
             assert!(!settled.exists());
             assert!(!outbox.join(format!("{}.json", f.call)).exists());
