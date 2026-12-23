@@ -1486,6 +1486,9 @@ mod ended_session_answer_smoke;
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;
+#[cfg(test)]
+#[path = "teammate_question_smoke.rs"]
+mod teammate_question_smoke;
 
 /// Refuses `answers`, `(request, answer)` to questions of one conversation, when `actor` may not
 /// give one of them in their own words, so none of them is recorded.
