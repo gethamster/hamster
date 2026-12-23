@@ -12,7 +12,8 @@ fixture.set({ ...base, records: { ...base.records, events: [
 ] } });
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
-  const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 }, timezoneId: 'America/Los_Angeles' })).newPage();
+  const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: 'en-US', timezoneId: 'America/Los_Angeles' })).newPage();
+  await page.clock.setFixedTime('2026-12-22T20:00:00Z');
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));

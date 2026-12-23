@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { awaitsDecision, changeNotice, decidedElsewhere, settledLine } from "./decision-freshness.mjs";
+import { dateAndTime } from "./reader-dates.mjs";
 
 const max = "69af003d-30a3-4454-b630-4ef581bcc05e";
 const edwin = "b36e6888-6843-43b4-a83d-2ce0755ca8cc";
@@ -23,7 +24,7 @@ test("a proposal, or accepted text with pending changes, waits for a decision", 
 
 test("a decided document names who decided it and when, never asks again", () => {
   const line = settledLine(view({ standing: "accepted", receipts: [accepted(edwin, "Edwin Chow")] }), max);
-  assert.match(line, /^Edwin Chow accepted this on Nov 2[56](, 2026)?, \d+:24 (AM|PM)\.$/);
+  assert.equal(line, `Edwin Chow accepted this on ${dateAndTime("2026-11-25T20:24:00Z")}.`);
   assert.match(settledLine(view({ standing: "accepted", receipts: [accepted(max, "Max Tuzzolino")] }), max), /^You accepted this/);
   assert.equal(settledLine(view({ receipts: [accepted(edwin, "Edwin Chow")] }), max), null, "a proposal is not settled");
   const rejected = { ...accepted(edwin, "Edwin Chow"), action: "reject" };
