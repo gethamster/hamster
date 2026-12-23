@@ -67,11 +67,22 @@ model broker before the call reaches a provider
 ([Coding budget class](#coding-budget-class)).
 
 A turn is stopped only when the agent repeats itself (`apps/agent/src/budgets/stuck.rs`): the
-same tool with the same input and the same result, or a failure again. After 3 such steps in a
-row the model is told so. After 10 the turn ends, its work so far stays, and the person reads "I
+same tool with the same input and the same result, or a failure again. The same refusal from the
+same tool also counts, whatever the input (for `bash` the input must be the same, because a
+command fails with the same bare exit code for many reasons). Capitals, spaces, punctuation, the
+operation ID and the length of a `sleep` make no new input; a number or an ID does. From the
+third such step of the turn on, the model is told so in its next call, also when useful steps
+stand between them. After 10 in a row the turn ends, its work so far stays, and the person reads "I
 stopped because I kept repeating the same step. Tell me what to try next." Each stop writes an
 `agent.stuck` event with the tool's name and the count, never its input. Long work with
-different steps is never stopped, and neither is waiting for a coding session.
+different steps is never stopped. A result that differs only in an ID, a time or a duration
+brought nothing new. Different words that all find nothing are not caught: the guard cannot tell
+them from an honest search.
+
+A check on work elsewhere repeats on purpose: a thread, a change, a coding session, a shell
+command (`WAITING_TOOLS` names the tools). It has its own limits: the model is told after 10
+checks in a row that found nothing new, and the turn ends after 100. A check that is refused
+counts as any other step.
 
 `max_input_bytes` (1 KiB–64 MiB) and `max_output_tokens` (1–65536) are required and unknown
 fields are rejected. The other fields are optional, so a policy written for an earlier Studio

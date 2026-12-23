@@ -260,7 +260,7 @@ use wiremock::{
 pub(crate) struct Fixture {
     pub(crate) broker: Broker,
     pub(crate) studio: MockServer,
-    upstream: MockServer,
+    pub(crate) upstream: MockServer,
     call: Uuid,
     connection: Uuid,
 }
@@ -991,8 +991,8 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
 
 /// A platform-funded call reserves payment after its claim. A billing authority that is
 /// down at that moment (a restart landing between the two hops) is a 503 like Studio
-/// down during the claim, and so is one that fails. Only "no credit" (402, or the account
-/// site's 409) is a 402, which tells the person to add credit. Any other refusal is a 403;
+/// down during the claim, and so is one that fails or refuses for a fault of ours. Only a
+/// lack of credit is a 402, which tells the person to add credit. Any other refusal is a 403;
 /// one because billing has ended says so in its class, and nothing else of its body is passed.
 /// In every case the claimed lease settles as failed and nothing reaches the provider.
 #[tokio::test]
@@ -1003,54 +1003,61 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
         RefusesConnection,
     }
     let oversized: &'static str = format!(
-        "{{\"code\":\"billing_ended\",\"x\":\"{}\"}}",
+        "{{\"code\":\"no_credit\",\"x\":\"{}\"}}",
         "x".repeat(20_000)
     )
     .leak();
+    let oversized_ended = oversized.replace("no_credit", "billing_ended").leak();
     let ended = r#"{"error":"private text","code":"billing_ended"}"#;
-    for (billing, expected, class) in [
+    let gone = StatusCode::PAYMENT_REQUIRED;
+    let down = StatusCode::SERVICE_UNAVAILABLE;
+    let refused = StatusCode::FORBIDDEN;
+    for (billing, expected) in [
+        (Billing::Answers(503, ""), down),
+        (Billing::RefusesConnection, down),
+        (Billing::Answers(500, r#"{"code":"no_credit"}"#), down),
+        (Billing::Answers(503, ended), down),
+        (Billing::Answers(500, ended), down),
+        (Billing::Answers(403, ""), refused),
+        (Billing::Answers(403, r#"{"code":"another"}"#), refused),
+        (Billing::Answers(403, oversized_ended), refused),
+        (Billing::Answers(403, ended), refused),
+        (Billing::Answers(400, ""), refused),
+        (Billing::Answers(402, ended), gone),
+        (Billing::Answers(402, ""), gone),
+        (Billing::Answers(409, r#"{"code":"no_credit"}"#), gone),
+        // An account site from before the code.
         (
-            Billing::Answers(503, ended),
-            StatusCode::SERVICE_UNAVAILABLE,
-            None,
+            Billing::Answers(409, r#"{"error":"Add funds before starting paid work."}"#),
+            gone,
         ),
         (
-            Billing::RefusesConnection,
-            StatusCode::SERVICE_UNAVAILABLE,
-            None,
+            Billing::Answers(409, r#"{"error":"Add funds.","code":"credit_held"}"#),
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        // The same status for a reservation number it already has.
+        (
+            Billing::Answers(409, r#"{"error":"Reservation request was already used."}"#),
+            down,
         ),
         (
-            Billing::Answers(500, ended),
-            StatusCode::SERVICE_UNAVAILABLE,
-            None,
+            Billing::Answers(409, r#"{"error":"Add funds.","code":"other"}"#),
+            down,
         ),
-        (Billing::Answers(403, ""), StatusCode::FORBIDDEN, None),
-        (
-            Billing::Answers(403, r#"{"code":"another"}"#),
-            StatusCode::FORBIDDEN,
-            None,
-        ),
-        (
-            Billing::Answers(403, oversized),
-            StatusCode::FORBIDDEN,
-            None,
-        ),
-        (
-            Billing::Answers(403, ended),
-            StatusCode::FORBIDDEN,
-            Some("billing_ended"),
-        ),
-        (
-            Billing::Answers(402, ended),
-            StatusCode::PAYMENT_REQUIRED,
-            Some("billing"),
-        ),
-        (
-            Billing::Answers(409, ""),
-            StatusCode::PAYMENT_REQUIRED,
-            Some("billing"),
-        ),
+        (Billing::Answers(409, oversized), down),
+        (Billing::Answers(409, ""), down),
+        // Our credential, our address, our pace.
+        (Billing::Answers(401, ""), down),
+        (Billing::Answers(404, ""), down),
+        (Billing::Answers(408, ""), down),
+        (Billing::Answers(429, ""), down),
     ] {
+        let class = match &billing {
+            Billing::Answers(402, _) => Some("billing"),
+            Billing::Answers(409, _) if expected == gone => Some("billing"),
+            Billing::Answers(403, body) if *body == ended => Some("billing_ended"),
+            _ => None,
+        };
         let mut f = Fixture::new().await;
         let authority = MockServer::start().await;
         let (base, case) = match billing {
@@ -1060,7 +1067,10 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
                     .expect(1)
                     .mount(&authority)
                     .await;
-                (authority.uri(), format!("billing answers {status}"))
+                (
+                    authority.uri(),
+                    format!("billing answers {status} {body:.60}"),
+                )
             }
             Billing::RefusesConnection => (
                 format!("http://{REFUSED}"),
@@ -1674,25 +1684,39 @@ async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
 
 /// A tenant that uses every place it has is refused its next call, and another tenant goes
 /// on as if it were alone. A finished call gives its place back.
-#[tokio::test]
-async fn one_tenants_full_share_holds_up_no_other() {
+#[test]
+fn one_tenants_full_share_holds_up_no_other() {
     use super::{config, proxy::throttle};
     let full = config::Tenant::fixture("one", "http://studio".to_owned());
     let other = config::Tenant::fixture("two", "http://studio".to_owned());
     let mut running = Vec::new();
     for _ in 0..config::CALLS_AT_ONCE {
-        running.push(throttle(&full).await.unwrap());
+        running.push(throttle(&full).unwrap());
     }
-    assert_eq!(
-        throttle(&full).await.unwrap_err(),
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    assert_eq!(throttle(&full).unwrap_err(), StatusCode::TOO_MANY_REQUESTS);
     let mut others = Vec::new();
     for _ in 0..config::CALLS_AT_ONCE {
-        others.push(throttle(&other).await.unwrap());
+        others.push(throttle(&other).unwrap());
     }
     running.pop();
-    assert!(throttle(&full).await.is_ok());
+    assert!(throttle(&full).is_ok());
+}
+
+/// An account site without codes says only that too little credit is free. While another
+/// call of the tenant holds some, that is no lack of credit.
+#[test]
+fn credit_that_a_running_call_holds_is_not_used_up() {
+    let tenant = super::config::Tenant::fixture("one", "http://studio".to_owned());
+    assert!(!tenant.limits.holding());
+    let unpaid = super::proxy::throttle(&tenant).unwrap();
+    assert!(!tenant.limits.holding(), "a call on a key of its own");
+    let mut paid = super::proxy::throttle(&tenant).unwrap();
+    paid.hold();
+    paid.hold();
+    assert!(tenant.limits.holding());
+    drop(paid);
+    assert!(!tenant.limits.holding());
+    drop(unpaid);
 }
 
 #[tokio::test]
@@ -2384,6 +2408,16 @@ impl std::io::Write for LogWriter {
 }
 impl Logs {
     pub(crate) fn capture() -> Self {
+        // With one subscriber alive, a log line that another test's thread reaches first is
+        // switched off for all threads. A second one makes tracing ask every subscriber.
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing::Dispatch::new(
+                tracing_subscriber::fmt()
+                    .with_writer(std::io::sink)
+                    .finish(),
+            )
+        });
+        std::sync::LazyLock::force(&SECOND);
         let written = Arc::new(std::sync::Mutex::new(Vec::new()));
         let writer = written.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -2454,9 +2488,27 @@ async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
     for (credit_status, code, expected, error) in [
         (200, "", StatusCode::OK, ""),
         (
-            409,
+            402,
             "",
             StatusCode::PAYMENT_REQUIRED,
+            "model_session_unavailable",
+        ),
+        (
+            409,
+            "no_credit",
+            StatusCode::PAYMENT_REQUIRED,
+            "model_session_unavailable",
+        ),
+        (
+            409,
+            "credit_held",
+            StatusCode::TOO_MANY_REQUESTS,
+            "model_session_unavailable",
+        ),
+        (
+            409,
+            "",
+            StatusCode::SERVICE_UNAVAILABLE,
             "model_session_unavailable",
         ),
         (403, "", StatusCode::FORBIDDEN, "model_session_unavailable"),

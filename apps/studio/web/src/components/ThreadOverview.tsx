@@ -18,7 +18,8 @@ import { AboutPill } from "./MessageAbout";
 import { milestoneDotClass } from "./MilestoneBadge";
 import { MarkdownView } from "../MarkdownView";
 import type { MediaTileImage } from "../media-card.mjs";
-import { shortDate, type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
+import { type MilestoneTarget, type ThreadMilestone } from "../thread-milestones.mjs";
+import { shortDate } from "../reader-dates.mjs";
 import { eventTime } from "../thread-timeline.mjs";
 import {
   canSplitBeforeAfterPair,

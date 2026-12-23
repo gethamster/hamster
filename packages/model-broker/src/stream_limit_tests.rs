@@ -33,10 +33,7 @@ async fn relayed(route: Route, limits: (u64, u64), stream: &str, size: usize) ->
         .collect();
     let response =
         axum::http::Response::new(reqwest::Body::wrap_stream(futures::stream::iter(chunks)));
-    let capacity = Arc::new(tokio::sync::Semaphore::new(1))
-        .acquire_owned()
-        .await
-        .unwrap();
+    let capacity = crate::proxy::throttle(&tenant).unwrap();
     let body = relay(
         response.into(),
         tenant,
@@ -188,6 +185,37 @@ async fn an_endless_stream_without_content_stops_at_the_ceiling() {
     assert_eq!(relayed.receipt["outcome"], "failed");
     // The provider sent something, so this counts as a call.
     assert_eq!(relayed.receipt["output_bytes"], 1);
+}
+
+/// The cut falls between two events, so a character of several bytes is never split, also when
+/// the network splits it.
+#[tokio::test]
+async fn a_cut_never_splits_a_character() {
+    let piece = "日本語のテキスト🌱é";
+    let stream = answer(piece).repeat(20);
+    for size in [1, 7, 4_096] {
+        let relayed = relayed(OPENROUTER, (100, 64), &stream, size).await;
+        let shown: String = events(&relayed.body.unwrap())
+            .iter()
+            .filter_map(|event| event["choices"][0]["delta"]["content"].as_str())
+            .collect();
+        let pieces = 100 / piece.len() + 1;
+        assert_eq!(shown, piece.repeat(pieces), "{size}");
+    }
+}
+
+/// An endpoint that opens tool calls without end is stopped before their names fill memory.
+#[tokio::test]
+async fn too_many_open_tool_calls_stop_the_stream() {
+    let stream: String = (0..2_000)
+        .map(|index| openrouter(json!({"tool_calls":[{"index":index,"function":{}}]})))
+        .collect();
+    let relayed = relayed(OPENROUTER, (RESERVED, TOKENS), &stream, 65_536).await;
+    let last = written::MAX_OPEN;
+    let body = relayed.body.unwrap();
+    assert!(body.contains(&format!("\"index\":{last}")));
+    assert!(!body.contains(&format!("\"index\":{}", last + 1)));
+    assert_eq!(relayed.receipt["outcome"], "failed");
 }
 
 /// Each provider's stream ends in its own form, with a started tool call closed unreadable.

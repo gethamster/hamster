@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mergeJoins, timelineEvents, timeSpan } from './thread-timeline.mjs';
+import { mergeJoins, timelineEvents } from './thread-timeline.mjs';
 import { foldRuns, foldSummary } from './timeline-fold.mjs';
 
 // Foundry, 24 November 2026: Edwin's "Slack ambient engagement" thread (cfe07b07). Every change
@@ -82,12 +82,6 @@ test('a fold counts the nudges it holds', () => {
   const at = '2026-11-24T10:00:00Z';
   const events = [{ entry: 'participant_added', actor: 'Ana Ruiz', at }, { entry: 'nudge', actor: 'Ana Ruiz', at }, { entry: 'nudge', actor: 'Ana Ruiz', at }];
   assert.match(foldSummary(events, new Date('2026-11-24T12:00:00Z')), /^Ana Ruiz: 1 person added, 2 nudges · /);
-});
-
-test('a span says a shared day and AM or PM once', () => {
-  const now = new Date('2026-11-24T12:00:00');
-  assert.equal(timeSpan('2026-11-24T07:09:00', '2026-11-24T07:12:00', now).replace(/\s/g, ' '), '7:09 → 7:12 AM');
-  assert.equal(timeSpan('2026-11-23T21:43:00', '2026-11-24T00:05:00', now).replace(/\s/g, ' '), 'Nov 23, 9:43 PM → 12:05 AM');
 });
 
 test('an overlap entry is a full line that names the other thread', () => {

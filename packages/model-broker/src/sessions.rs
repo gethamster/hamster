@@ -109,7 +109,7 @@ pub(crate) async fn credits(tenant: &Tenant) -> Result<(), BillingDenied> {
         )
         .await
         .map(drop)
-        .map_err(|error| BillingDenied::of(&error))
+        .map_err(|error| BillingDenied::of(&error, tenant.limits.holding()))
 }
 
 async fn credential(
