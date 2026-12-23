@@ -41,7 +41,7 @@ pub(crate) const USAGE: &str = concat!(
     • `/hamster mute [channel|thread <message link>]` stops unasked replies and answers to mentions, for one day by default. Add a length at the end, as in `/hamster mute for 1d` or `/hamster mute forever`.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
-    • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
+    • `/hamster dm off|on` stops or restarts questions, decisions, teammates' messages and incidents I send you in a direct message.\n\
     • `/hamster pending` shows what waits for you.\n\
     • `/hamster project [<name>]` shows or sets your default direct-message project.\n\
     • `/hamster updates` sends all your ",
@@ -218,7 +218,7 @@ pub(crate) async fn run(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
                 Some(()) if on => dm_on_reply().into(),
-                Some(()) => concat!("I will not send you questions in a direct message. Find them in ", studio_core::product_name!(), ". Run `/hamster dm on` to start again.").into(),
+                Some(()) => concat!("I will not send you questions, decisions, teammates' messages or incidents in a direct message. Find them in ", studio_core::product_name!(), ". Run `/hamster dm on` to start again.").into(),
             },
         );
     }

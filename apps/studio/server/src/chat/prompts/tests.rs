@@ -3380,7 +3380,8 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         link(&pool, install, "U1", &bob).await?;
         let off = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off")
             .expect("app DM dm off");
-        run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        let stopped = run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        assert!(stopped.contains("questions, decisions, teammates' messages or incidents"), "{stopped}");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
         let on = command(b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
             .expect("app DM dm on");
