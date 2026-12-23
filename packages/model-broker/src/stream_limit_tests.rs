@@ -46,6 +46,7 @@ async fn relayed(route: Route, limits: (u64, u64), stream: &str, size: usize) ->
         tokio::spawn(std::future::pending()),
         capacity,
         crate::telemetry::Telemetry::default().request(),
+        None,
     );
     let mut text = Vec::new();
     let mut failed = None;

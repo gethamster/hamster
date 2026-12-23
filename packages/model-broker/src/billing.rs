@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 use tokio::time::Instant;
 
+const RELEASE: &str = "/api/internal/billing/reservations/release";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
@@ -24,6 +26,48 @@ pub(crate) struct Billing {
     pub(crate) outbox: Arc<Outbox>,
     /// The tenant whose receipts this billing delivers: a receipt names it in `resourceId`.
     pub(crate) tenant: String,
+}
+/// The credit billing holds for one call.
+pub(crate) struct Hold {
+    billing: Arc<Billing>,
+    tenant_id: String,
+    call_id: uuid::Uuid,
+    held: bool,
+}
+impl Hold {
+    /// The call has usage: its receipt settles the hold.
+    pub fn charged(mut self) {
+        self.held = false;
+    }
+}
+/// A call can end anywhere, also by its caller leaving, which drops the request where it
+/// stands. The release is stored and sent on a task of its own. For a call billing holds
+/// nothing for, it answers that there is nothing to give back. A process that dies here
+/// sends nothing: billing releases such a hold itself after the longest call.
+impl Drop for Hold {
+    fn drop(&mut self) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        if !self.held {
+            return;
+        }
+        let (billing, call_id) = (self.billing.clone(), self.call_id);
+        let value = json!({"resourceId":self.tenant_id,"reservationId":call_id});
+        runtime.spawn(async move {
+            if let Err(error) = billing
+                .outbox
+                .put(&call_id.to_string(), &value, |existing| existing == &value)
+                .await
+            {
+                tracing::warn!(%call_id, %error, "A credit hold could not be released; billing releases it later");
+                return;
+            }
+            billing
+                .deliver_pending(Instant::now() + crate::reload::ROUND)
+                .await;
+        });
+    }
 }
 /// What a configuration says about a tenant's billing, checked.
 #[derive(PartialEq)]
@@ -82,12 +126,22 @@ impl Billing {
             tracing::warn!("Hosted inference receipt delivery requires retry");
         }
     }
-    pub async fn reserve(&self, lease: &Lease) -> anyhow::Result<()> {
+    /// Asks billing to hold credit for this call. The hold is given back when the returned
+    /// value is dropped before its call was `charged`, however the call ends.
+    pub async fn reserve(self: &Arc<Self>, lease: &Lease) -> anyhow::Result<Hold> {
         let units = lease
             .max_input_bytes
             .checked_add(lease.max_output_tokens)
             .context("token reservation overflow")?;
-        let _: Value = self
+        // Before the request: billing may take the hold although its reply is late or the
+        // caller leaves meanwhile.
+        let mut hold = Hold {
+            billing: self.clone(),
+            tenant_id: lease.tenant_id.clone(),
+            call_id: lease.call_id,
+            held: true,
+        };
+        let reserved: anyhow::Result<Value> = self
             .authority
             .post(
                 "/api/internal/billing/reservations",
@@ -96,8 +150,13 @@ impl Billing {
                     "connectionOwnership":"platform","units":units,
                 }),
             )
-            .await?;
-        Ok(())
+            .await;
+        if let Err(error) = reserved {
+            // A refusal is billing's word that it holds nothing.
+            hold.held = !authority::is_refusal(&error);
+            return Err(error);
+        }
+        Ok(hold)
     }
     /// Stores this call's receipt, then sends what is pending. An error means the receipt
     /// could not be stored; one that fails to deliver stays pending for the next round.
@@ -121,16 +180,19 @@ impl Billing {
             .await;
         Ok(())
     }
-    /// Sends this tenant's pending receipts; a receipt that names another tenant stays.
+    /// Sends this tenant's pending receipts and releases; one that names another tenant stays.
     async fn flush(&self, until: Instant) -> anyhow::Result<()> {
         self.outbox
             .flush(
                 |receipt| receipt["resourceId"] == self.tenant.as_str(),
                 |receipt| async move {
-                    let _: Value = self
-                        .authority
-                        .post("/api/internal/billing/usage", &receipt)
-                        .await?;
+                    // Only a usage receipt is an event; a release names the hold alone.
+                    let path = if receipt.get("eventId").is_some() {
+                        "/api/internal/billing/usage"
+                    } else {
+                        RELEASE
+                    };
+                    let _: Value = self.authority.post(path, &receipt).await?;
                     Ok(())
                 },
                 until,
@@ -201,6 +263,40 @@ mod tests {
         assert!(!pending.exists());
         assert!(pending.with_extension("settled").exists());
         assert!(foreign.exists());
+        server.verify().await;
+    }
+
+    /// Billing is down when a call ends without usage: the release waits, a broker that
+    /// restarts still has it, and billing gets it once.
+    #[tokio::test]
+    async fn a_release_outlasts_a_billing_outage_and_a_broker_restart() {
+        let server = MockServer::start().await;
+        let directory = tempfile::tempdir().unwrap();
+        let call = uuid::Uuid::new_v4();
+        let entry = json!({"resourceId":"one","reservationId":call});
+        let later = || Instant::now() + std::time::Duration::from_secs(60);
+        let down = Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount_as_scoped(&server)
+            .await;
+        let serving = billing(&server, directory.path());
+        serving
+            .outbox
+            .put(&call.to_string(), &entry, |existing| existing == &entry)
+            .await
+            .unwrap();
+        assert!(serving.flush(later()).await.is_err());
+        drop(down);
+        Mock::given(method("POST"))
+            .and(path(RELEASE))
+            .and(wiremock::matchers::body_json(&entry))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"released":true})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let restarted = billing(&server, directory.path());
+        restarted.flush(later()).await.unwrap();
+        restarted.flush(later()).await.unwrap();
         server.verify().await;
     }
 

@@ -3143,6 +3143,97 @@ async fn platform_openrouter_reserves_and_settles_the_tenants_actual_tokens() {
     }
 }
 
+/// Every paid call that ends without usage tells billing once to give its hold back, and no
+/// such call is charged: a failed or refused provider answer, a success that is no stream, a
+/// provider error event, a body that breaks off, a client that goes away, and a hold billing
+/// answered with an error, which it may have taken all the same.
+#[tokio::test]
+async fn a_paid_call_that_ends_without_usage_releases_its_hold() {
+    const PART: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n";
+    const FAILED: &str = "data: {\"type\":\"response.failed\"}\n\n";
+    let stream = |body: &str| ResponseTemplate::new(200).set_body_raw(body, "text/event-stream");
+    for (case, reserve, answer) in [
+        ("provider error status", 200, ResponseTemplate::new(500)),
+        ("provider refuses", 200, ResponseTemplate::new(429)),
+        ("success without a stream", 200, ResponseTemplate::new(200)),
+        ("provider error event", 200, stream(FAILED)),
+        ("the body breaks off", 200, stream(PART)),
+        (
+            "the client goes away",
+            200,
+            stream(TERMINAL).set_delay(std::time::Duration::from_secs(30)),
+        ),
+        ("billing failed to answer", 500, stream(TERMINAL)),
+    ] {
+        let mut f = Fixture::new().await;
+        let authority = MockServer::start().await;
+        let outbox = tempfile::tempdir().unwrap();
+        let tenant = only_tenant(&mut f.broker);
+        tenant.binding.connections[0].platform_funded = true;
+        tenant.billing = Some(Arc::new(super::billing::Billing {
+            authority: super::authority::Authority {
+                client: reqwest::Client::new(),
+                base: authority.uri(),
+                token: zeroize::Zeroizing::new("billing-only".to_owned()),
+            },
+            outbox: Arc::new(
+                super::outbox::Outbox::open(
+                    outbox.path().to_path_buf(),
+                    super::outbox::Settled::Archive,
+                )
+                .unwrap(),
+            ),
+            tenant: "one".to_owned(),
+        }));
+        Mock::given(path("/api/internal/billing/reservations"))
+            .respond_with(ResponseTemplate::new(reserve).set_body_json(json!({})))
+            .mount(&authority)
+            .await;
+        Mock::given(path("/api/internal/billing/reservations/release"))
+            .and(header("authorization", "Bearer billing-only"))
+            .and(wiremock::matchers::body_json(
+                json!({"resourceId":"one","reservationId":f.call}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"released":true})))
+            .mount(&authority)
+            .await;
+        f.claim(f.lease()).await;
+        f.completion().await;
+        Mock::given(path("/v1/responses"))
+            .respond_with(answer)
+            .mount(&f.upstream)
+            .await;
+        let call = f.broker.clone().router().oneshot(f.request());
+        if case == "the client goes away" {
+            // The provider has the request and the client stops waiting for it.
+            let gone = tokio::time::timeout(std::time::Duration::from_millis(500), call).await;
+            assert!(gone.is_err(), "{case}");
+        } else {
+            let _ = to_bytes(call.await.unwrap().into_body(), 8192).await;
+        }
+        let settled = outbox.path().join(format!("{}.settled", f.call));
+        for _ in 0..200 {
+            if settled.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let sent: Vec<_> = authority
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.path().to_owned())
+            .filter(|path| path != "/api/internal/billing/reservations")
+            .collect();
+        assert_eq!(
+            sent,
+            ["/api/internal/billing/reservations/release"],
+            "{case}"
+        );
+    }
+}
+
 /// A provider's 401 for a key someone entered says the key is refused. Hamster's own OpenRouter
 /// key is not the team's to fix, so its 401 is a provider problem. Neither is tried again.
 #[tokio::test]

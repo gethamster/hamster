@@ -396,11 +396,12 @@ async fn admit(
         // Only the billing authority's own "no credit" is a 402: the person is told to add
         // credit. Any other failure is a 503, like an unreachable claim: the lease settles
         // as failed below and the caller may reserve a fresh call. Neither reaches a provider.
+        let mut hold = None;
         if connection.platform_funded
             && tenant.billing_enabled(wire)
             && let Some(billing) = &tenant.billing
         {
-            billing.reserve(&lease).await.map_err(|error| {
+            let reserved = billing.reserve(&lease).await.map_err(|error| {
                 match crate::authority::refusal(&error) {
                     Some(StatusCode::PAYMENT_REQUIRED | StatusCode::CONFLICT) => {
                         StatusCode::PAYMENT_REQUIRED
@@ -408,13 +409,15 @@ async fn admit(
                     _ => StatusCode::SERVICE_UNAVAILABLE,
                 }
             })?;
+            hold = Some(reserved);
         }
-        Ok::<_, StatusCode>(connection)
+        Ok::<_, StatusCode>((connection, hold))
     }
     .await;
     // Nothing reached upstream, so every rejection after the claim settles as failed.
-    let connection = match admitted {
-        Ok(connection) => connection,
+    // Every return below drops the hold, which gives the credit back.
+    let (connection, hold) = match admitted {
+        Ok(admitted) => admitted,
         Err(status) => {
             let (outcome, code) = match status {
                 StatusCode::SERVICE_UNAVAILABLE => ("failed", "billing_unavailable"),
@@ -670,7 +673,7 @@ async fn admit(
     }
     cancel_guard.disarm();
     let body = stream::relay(
-        response, tenant, lease, wire, cancel, watchdog, capacity, timing,
+        response, tenant, lease, wire, cancel, watchdog, capacity, timing, hold,
     );
     Ok((
         [
