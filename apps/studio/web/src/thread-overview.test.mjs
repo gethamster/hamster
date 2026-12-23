@@ -712,6 +712,49 @@ test('deriveVisualAids excludes standalone evidence.html posterId images while p
   assert.equal(aids.asBuilt?.scenarios[0].after?.key, pairedPoster);
 });
 
+test('deriveVisualAids shows picture pages on a change as before/after pairs, and never a report', () => {
+  const change = { id: 'chg-1', state: 'merged', title: 'Closed threads say why', headSha: 'abc1234', approvedAt: t(9) };
+  const changes = [{ changeId: 'chg-1', headSha: 'abc1234' }];
+  const page = (n, caption, extra) => ({ id: uuid(n), kind: 'html', caption, at: t(8 + n / 1000), changes, ...extra });
+  const pictures = [
+    page(601, 'Before, live: a finished thread reads Closed on the Slack card'),
+    page(602, 'After, live: the Slack card reads Finished'),
+    page(603, 'Before, live: the web thread page reads Closed'),
+    page(604, 'After, live: the web thread page reads Finished'),
+    page(605, 'After, live: Slack asks for the reason and the replacing thread'),
+    page(606, 'After, live: the Slack side panel after closing'),
+  ];
+  const reports = [
+    page(607, 'evidence.html'),
+    page(608, 'After: verification report'),
+    page(609, 'Everything that ran, in numbers'),
+    page(610, 'After the run we counted everything'),
+    page(611, 'After: a page on no change', { changes: undefined }),
+  ];
+  const aidsFor = media => deriveVisualAids({ media, teamWork: { sourceChanges: [change] } }).asBuilt;
+
+  const shown = aidsFor([...pictures, ...reports]).scenarios;
+  assert.deepEqual(
+    shown.map(s => [s.kind, s.before?.key ?? null, (s.after ?? s.tile).key]).sort(),
+    [
+      ['before_after', uuid(601), uuid(602)],
+      ['before_after', uuid(603), uuid(604)],
+      ['single', null, uuid(605)],
+      ['single', null, uuid(606)],
+    ],
+  );
+  assert.ok(shown.every(s => (s.after ?? s.tile).kind === 'html'));
+  assert.equal(shown.find(s => s.before?.key === uuid(603)).label, 'the web thread page reads Finished');
+  assert.equal(aidsFor(reports), null);
+
+  // An explicit side and pair is used before the words of the caption.
+  const [pair] = aidsFor([
+    page(612, 'Card', { side: 'before', pair: 'card' }),
+    page(613, 'Another name', { side: 'after', pair: 'card' }),
+  ]).scenarios;
+  assert.deepEqual([pair.kind, pair.before.key, pair.after.key], ['before_after', uuid(612), uuid(613)]);
+});
+
 test('deriveVisualAids guards against empty scenarioKey collisions when >2 untitled light/dark scenarios exist', () => {
   const aids = deriveVisualAids({
     media: [
