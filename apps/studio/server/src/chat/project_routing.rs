@@ -1058,6 +1058,8 @@ const PROJECT_READ_TOOLS: &[&str] = &[
     "signals_inspect",
     "signals_investigate",
     "signals_lookup_error",
+    "incidents_list",
+    "incident_get",
 ];
 
 /// Searches every project the conversation can search: with no hits it read no project.
@@ -2517,7 +2519,7 @@ mod tests {
                 "listing projects must not show a project footer"
             );
             // Code changes, progress, orientation and telemetry are project data too.
-            for (n, tool) in ["source_changes_list", "source_change_get", "team_progress", "orient", "signals_inspect", "signals_investigate", "signals_lookup_error"].into_iter().enumerate() {
+            for (n, tool) in ["source_changes_list", "source_change_get", "team_progress", "orient", "signals_inspect", "signals_investigate", "signals_lookup_error", "incidents_list", "incident_get"].into_iter().enumerate() {
                 let start = turn_start - chrono::Duration::seconds(10 - n as i64);
                 tool_result(tool, json!({"items": []}), start + chrono::Duration::milliseconds(500)).await?;
                 assert_eq!(
