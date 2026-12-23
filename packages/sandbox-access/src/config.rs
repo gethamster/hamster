@@ -99,6 +99,10 @@ pub enum SandboxResourceProfile {
     /// One owner-placed thread or team environment: the Standard size.
     #[serde(rename = "owner-4cpu-8gib")]
     Owner4Cpu8Gib,
+    /// The Standard size on shared hosted servers: it may use 4 vCPU and 8 GiB, but
+    /// reserves only 1 vCPU and 4 GiB, so that more sandboxes fit on one server.
+    #[serde(rename = "owner-4cpu-8gib-reserve-1cpu-4gib")]
+    Owner4Cpu8GibReserve1Cpu4Gib,
     /// The Small size of an owner placement, declared through its `sizes`.
     #[serde(rename = "owner-2cpu-4gib")]
     Owner2Cpu4Gib,
@@ -115,7 +119,7 @@ impl SandboxResourceProfile {
             Self::Hosted2Cpu4Gib => ("2", "4Gi"),
             Self::Local1Cpu2Gib => ("1", "2Gi"),
             Self::Standalone32Cpu128Gib => ("32", "128Gi"),
-            Self::Owner4Cpu8Gib => ("4", "8Gi"),
+            Self::Owner4Cpu8Gib | Self::Owner4Cpu8GibReserve1Cpu4Gib => ("4", "8Gi"),
             Self::Owner2Cpu4Gib => ("2", "4Gi"),
             Self::Owner8Cpu16Gib => ("8", "16Gi"),
             Self::Owner8Cpu32Gib => ("8", "32Gi"),
@@ -125,6 +129,11 @@ impl SandboxResourceProfile {
             memory: memory.into(),
             gpu: None,
         }
+    }
+
+    /// The vCPU and memory to reserve when that is less than the limit.
+    pub(crate) fn reservation(self) -> Option<(&'static str, &'static str)> {
+        (self == Self::Owner4Cpu8GibReserve1Cpu4Gib).then_some(("1", "4Gi"))
     }
 }
 
@@ -626,12 +635,15 @@ impl Config {
             // A standalone host sizes every Kata guest from its one operator VM profile.
             ensure!(
                 placement.resources == SandboxResourceProfile::Owner4Cpu8Gib
+                    || (placement.resources.reservation().is_some()
+                        && self.deployment_profile == DeploymentProfile::Hosted
+                        && self.selected_runtime == crate::runtime::Runtime::Standard)
                     || (placement.resources == SandboxResourceProfile::Hosted2Cpu4Gib
                         && self.deployment_profile == DeploymentProfile::Hosted
                         && self.selected_runtime == crate::runtime::Runtime::Docker)
                     || (placement.resources == SandboxResourceProfile::Standalone32Cpu128Gib
                         && self.deployment_profile == DeploymentProfile::Standalone),
-                "owner placements require owner-4cpu-8gib, hosted-2cpu-4gib for hosted Docker, or standalone-32cpu-128gib on a standalone host"
+                "owner placements require owner-4cpu-8gib, owner-4cpu-8gib-reserve-1cpu-4gib for the hosted normal runtime, hosted-2cpu-4gib for hosted Docker, or standalone-32cpu-128gib on a standalone host"
             );
             ensure!(
                 placement.policy_file.is_absolute(),
@@ -665,7 +677,8 @@ impl Config {
             );
         }
         ensure!(
-            self.sandbox_resource_profile != SandboxResourceProfile::Owner4Cpu8Gib,
+            self.sandbox_resource_profile != SandboxResourceProfile::Owner4Cpu8Gib
+                && self.sandbox_resource_profile.reservation().is_none(),
             "the owner profile is only for owner placements"
         );
         for provider in &self.owner_installation_providers {
@@ -1134,6 +1147,28 @@ mod tests {
                 .to_string()
                 .contains("owner placements require")
         );
+    }
+
+    #[tokio::test]
+    async fn only_the_hosted_normal_runtime_may_reserve_less_than_the_limit() {
+        let fixture = crate::test_fixture::fixture().await;
+        let mut config = fixture.app.config.as_ref().clone();
+        let shared: super::SandboxResourceProfile =
+            serde_json::from_str("\"owner-4cpu-8gib-reserve-1cpu-4gib\"").expect("profile");
+        for owner in &mut config.owner_placements {
+            owner.resources = shared;
+        }
+        let refusal = |config: &super::Config| {
+            config
+                .validate()
+                .expect_err("whole reservation required")
+                .to_string()
+        };
+        assert!(refusal(&config).contains("owner placements require"));
+        config.selected_runtime = crate::runtime::Runtime::Standard;
+        config.validate().expect("hosted normal runtime");
+        config.sandbox_resource_profile = shared;
+        assert!(refusal(&config).contains("only for owner placements"));
     }
 
     #[test]
