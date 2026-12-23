@@ -90,16 +90,22 @@ impl Application {
 }
 
 /// The live applications in Signals' credential records: production first, then what is silent.
+/// A revoked key makes no application, but its last batch is still the application's: an app that
+/// kept the old token has stopped, and did not "never send".
 pub(crate) fn applications(items: &[Value], now: DateTime<Utc>) -> Vec<Application> {
-    let mut found: Vec<Application> = Vec::new();
-    for item in items {
-        let last_received = match reading(item) {
-            Reading::Revoked => continue,
-            Reading::Waiting => None,
-            Reading::Received(at) => at.parse().ok(),
-        };
+    let key = |item: &Value| {
         let text = |field: &str| item[field].as_str().unwrap_or_default().trim().to_owned();
-        let (name, environment) = (text("name"), text("environment"));
+        (text("name"), text("environment"))
+    };
+    let received =
+        |item: &Value| -> Option<DateTime<Utc>> { item["last_received_at"].as_str()?.parse().ok() };
+    let (revoked, live): (Vec<&Value>, Vec<&Value>) = items
+        .iter()
+        .partition(|item| reading(item) == Reading::Revoked);
+    let mut found: Vec<Application> = Vec::new();
+    for item in live {
+        let (name, environment) = key(item);
+        let last_received = received(item);
         match found
             .iter_mut()
             .find(|app| !name.is_empty() && app.name == name && app.environment == environment)
@@ -114,11 +120,21 @@ pub(crate) fn applications(items: &[Value], now: DateTime<Utc>) -> Vec<Applicati
         }
     }
     for app in &mut found {
-        app.state = match app.last_received {
-            None => Status::NeverSent,
-            Some(at) if now - at >= STOPPED_AFTER => Status::Stopped,
-            Some(_) => Status::Sending,
-        };
+        if app.last_received.is_some_and(|at| now - at < STOPPED_AFTER) {
+            app.state = Status::Sending;
+            continue;
+        }
+        let replaced = revoked
+            .iter()
+            .filter(|item| {
+                !app.name.is_empty() && key(item) == (app.name.clone(), app.environment.clone())
+            })
+            .filter_map(|item| received(item))
+            .max();
+        app.last_received = app.last_received.max(replaced);
+        if app.last_received.is_some() {
+            app.state = Status::Stopped;
+        }
     }
     found.sort_by_key(|app| (!app.production(), app.state));
     found
@@ -142,10 +158,14 @@ pub(crate) fn summary(project: &str, apps: &[Application], telemetry: &str) -> S
         more => sentences.push(format!("{telemetry} shows {more} more applications.")),
     }
     if production == 0 {
-        sentences.push(
-            "None of them is a production application, and Hamster messages people about production incidents only."
-                .into(),
-        );
+        let who = if apps.len() == 1 {
+            "It is not"
+        } else {
+            "None of them is"
+        };
+        sentences.push(format!(
+            "{who} a production application, and Hamster messages people about production incidents only."
+        ));
     }
     format!("In {project}, {}", sentences.join(" "))
 }
@@ -204,6 +224,48 @@ mod tests {
                 ("staging", Status::NeverSent)
             ]
         );
+    }
+
+    /// The app may still use the old token, so it did not "never send", and it does not send now.
+    #[test]
+    fn a_batch_with_a_replaced_token_means_the_application_stopped() {
+        let revoked = |environment: &str, at: &str| {
+            let mut item = app("shop", environment, at);
+            item["revoked_at"] = json!("2026-12-23T14:30:00Z");
+            item
+        };
+        let old = revoked("production", "2026-12-23T14:00:00Z");
+        let live = |at: &str| applications(&[app("shop", "production", at), old.clone()], now());
+        assert_eq!(
+            summary("Checkout", &live(""), TELEMETRY),
+            "In Checkout, `shop` (production) has sent nothing since 23 Dec 2026, 14:00 UTC. If that app still runs, check that its token and endpoint are still set."
+        );
+        assert_eq!(production_state(&live("")), "stopped");
+        // The new token's own batches decide whether it sends; the time is the last one of both.
+        assert_eq!(live("2026-12-23T14:59:00Z")[0].state, Status::Sending);
+        let both_old = live("2026-12-20T09:00:00Z");
+        assert_eq!(both_old[0].state, Status::Stopped);
+        assert_eq!(both_old[0].json()["lastReceivedAt"], "2026-12-23T14:00:00Z");
+        // Another environment's token says nothing about this one, and a revoked one that never
+        // got a batch says nothing at all.
+        for other in [
+            revoked("staging", "2026-12-23T14:00:00Z"),
+            revoked("production", ""),
+        ] {
+            let apps = applications(&[other, app("shop", "production", "")], now());
+            assert_eq!(apps.len(), 1);
+            assert_eq!(apps[0].state, Status::NeverSent);
+        }
+    }
+
+    #[test]
+    fn one_application_that_is_not_production_is_said_in_the_singular() {
+        let text = summary(
+            "Shop",
+            &applications(&[app("dev", "development", "")], now()),
+            TELEMETRY,
+        );
+        assert!(text.ends_with(" It is not a production application, and Hamster messages people about production incidents only."), "{text}");
     }
 
     #[test]
