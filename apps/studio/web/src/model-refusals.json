@@ -20,7 +20,9 @@
     "installation_billing_ended": "I can't run this right now: billing has ended for this instance.",
     "personal_model_out_of_credit": "I can't run this right now: the personal model provider used for this is out of credit.",
     "personal_model_key_invalid": "I can't run this right now: the key for the personal model provider used for this no longer works.",
-    "personal_model_not_offered": "I can't run this right now: the model chosen in personal settings is no longer offered."
+    "personal_model_not_offered": "I can't run this right now: the model chosen in personal settings is no longer offered.",
+    "outside_agent_not_allowed": "This agent is not allowed to work here.",
+    "outside_agent_check_failed": "The check whether this agent may work here did not work. Send the message again."
   },
   "earlierSentences": [
     "The hosted model budget is exhausted.",
@@ -58,6 +60,8 @@
     "installation_billing_ended": false,
     "personal_model_out_of_credit": false,
     "personal_model_key_invalid": false,
-    "personal_model_not_offered": false
+    "personal_model_not_offered": false,
+    "outside_agent_not_allowed": false,
+    "outside_agent_check_failed": true
   }
 }
