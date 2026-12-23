@@ -406,7 +406,7 @@ async fn place(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> A
     tx.commit().await?;
     let mut hold = view(state, &row);
     hold["guidance"] = json!(
-        "The hold is placed and the thread's owner heard of it. It counts from the next promotion pass and keeps the target where it is until the hold ends: when the thread closes or its release check passes, when it is lifted, or at expires_at, a backstop. Holds work on Foundry only for now: on another instance a hold is recorded but stops nothing, and a rollout hold does not reach installs outside Foundry. Renew it with a reason to keep it longer."
+        "The hold is placed and the thread's owner heard of it. Where this instance's release controller reads holds, it counts from the next promotion pass and keeps the target where it is until the hold ends: when the thread closes or its release check passes, when it is lifted, or at expires_at, a backstop. Most controllers do not read holds yet. If you cannot tell, treat the hold as a notice and do not rely on it to stop a release. A rollout hold does not reach other installs yet. Renew it with a reason to keep it longer."
     );
     Ok(hold)
 }
