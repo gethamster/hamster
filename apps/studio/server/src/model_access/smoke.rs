@@ -397,6 +397,18 @@ async fn model_refusals_answer_their_code_and_sentence() {
             false,
             "I can't run this right now: the model chosen in personal settings is no longer offered.",
         ),
+        (
+            OutsideAgentNotAllowed,
+            "outside_agent_not_allowed",
+            false,
+            "This agent is not allowed to work here.",
+        ),
+        (
+            OutsideAgentCheckFailed,
+            "outside_agent_check_failed",
+            true,
+            "The check whether this agent may work here did not work. Send the message again.",
+        ),
     ];
     assert_eq!(
         pinned.iter().map(|row| row.0).collect::<Vec<_>>(),
