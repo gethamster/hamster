@@ -10,6 +10,7 @@
 
 use crate::{
     AppState,
+    chat::media::escape,
     error::AppResult,
     platform_telemetry::sanitize_error,
     system_mcp::links::{self, ProjectSettingsPage},
@@ -280,6 +281,46 @@ pub(crate) async fn recipient_names(
     .await?)
 }
 
+/// Who hears about a production incident now: the people a DM reaches, and the incident channel
+/// that gets posts.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Told {
+    pub names: Vec<String>,
+    pub channel: Option<String>,
+}
+
+pub(crate) async fn told(pool: &PgPool, org: Uuid, project: Uuid) -> AppResult<Told> {
+    Ok(Told {
+        names: recipient_names(pool, org, project).await?,
+        channel: channel(pool, project)
+            .await?
+            .live()
+            .map(|(_, c)| c.name.unwrap_or(c.id)),
+    })
+}
+
+impl Told {
+    /// What Hamster does when an incident opens, for every text that says it. `named` is only for
+    /// a text the asker alone reads: any other gives no person's name and no private channel's
+    /// name. `None` when nobody is told.
+    pub(crate) fn phrase(&self, named: bool) -> Option<String> {
+        let names: Vec<String> = self.names.iter().map(|name| escape(name)).collect();
+        let people = match (names.as_slice(), named) {
+            ([], _) => None,
+            ([one], true) => Some(format!("DM {one}")),
+            ([rest @ .., last], true) => Some(format!("DM {} and {last}", rest.join(", "))),
+            ([_], false) => Some("send a direct message to 1 person".into()),
+            (all, false) => Some(format!("send a direct message to {} people", all.len())),
+        };
+        let post = self.channel.as_ref().map(|channel| match named {
+            true => format!("post in #{}", escape(channel)),
+            false => "post in the project's incident channel".into(),
+        });
+        let does: Vec<String> = people.into_iter().chain(post).collect();
+        (!does.is_empty()).then(|| does.join(" and "))
+    }
+}
+
 pub(crate) struct Facts {
     incident: Uuid,
     project_name: String,
@@ -469,31 +510,18 @@ async fn dm(
     Ok(true)
 }
 
-/// One line for the setup guide naming exactly who is told. `settings` is a Markdown link.
-pub(crate) fn guide_line(
-    names: &[String],
-    channel: Option<&str>,
-    settings: &str,
-    signals: &str,
-) -> String {
-    let dm = match names {
-        [] => None,
-        [one] => Some(one.clone()),
-        [rest @ .., last] => Some(format!("{} and {last}", rest.join(", "))),
-    };
-    let told = match (dm, channel) {
-        (Some(dm), Some(channel)) => format!("I will DM {dm} and post in #{channel}"),
-        (Some(dm), None) => format!("I will DM {dm}"),
-        (None, Some(channel)) => format!("I will post in #{channel}"),
-        (None, None) => {
-            return format!(
-                "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts, and nobody gets them now. You see incidents on {signals}. Change this in {settings}."
-            );
+/// One line for the setup guide saying who is told, by name when `named` ([`Told::phrase`]).
+/// `settings` is a Markdown link.
+pub(crate) fn guide_line(told: &Told, named: bool, settings: &str, signals: &str) -> String {
+    let opens = "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts";
+    match told.phrase(named) {
+        Some(told) => {
+            format!("{opens}. When one opens, I will {told}. Change this in {settings}.")
         }
-    };
-    format!(
-        "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts. When one opens, {told}. Change this in {settings}."
-    )
+        None => format!(
+            "{opens}, and nobody gets them now. You see incidents on {signals}. Change this in {settings}."
+        ),
+    }
 }
 
 #[cfg(test)]

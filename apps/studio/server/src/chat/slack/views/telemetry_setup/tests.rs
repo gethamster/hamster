@@ -183,7 +183,10 @@ fn the_button_names_the_project_and_fits_slack() {
     assert_eq!(label("Payments").1, "Set up in Payments");
     let long = label(&"é".repeat(90)).1;
     assert_eq!(long.chars().count(), 75);
-    assert!(long.starts_with("Set up in é") && long.ends_with('…'), "{long}");
+    assert!(
+        long.starts_with("Set up in é") && long.ends_with('…'),
+        "{long}"
+    );
     // The sentence is mrkdwn, so a name there cannot mention anyone.
     let (offer, _) = label("<!channel>");
     assert!(offer.contains("&lt;!channel&gt;"), "{offer}");
@@ -215,7 +218,7 @@ fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
             "card-check",
             environment,
             direct,
-            Some(&told::Told {
+            Some(&crate::chat::incident_notice::Told {
                 names: names.iter().map(|name| (*name).to_owned()).collect(),
                 channel: channel.map(str::to_owned),
             }),
