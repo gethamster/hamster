@@ -178,6 +178,7 @@ impl Owner {
         let mut allow_wake = true;
         let mut running = false;
         let mut failed = false;
+        let mut asleep = false;
         if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
             let presence = if record.pending_deletion.is_some() {
                 Presence::Deleting
@@ -189,6 +190,7 @@ impl Owner {
                 presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
+            asleep = presence == Presence::Asleep;
             failed = presence == Presence::Failed(Failure::Other)
                 && !record.agent_update
                 && takeover::due(record);
@@ -294,6 +296,8 @@ impl Owner {
             // losses alone do not prove its durable sandbox is lost. Replacement
             // also requires a provider-confirmed failure.
             let mode = match self.in_place(&key, running) {
+                // The provider refuses to stop it and repeats its start.
+                _ if asleep => InPlace::Start,
                 InPlace::Replace if !failed => InPlace::Reboot,
                 mode => mode,
             };
@@ -365,6 +369,10 @@ impl Owner {
                 Ok(())
             }
             Presence::Unschedulable => Err(backoff::no_capacity("OpenShell placement returned")),
+            Presence::Asleep => {
+                let project = key.strip_prefix("workspace:").unwrap_or(key);
+                Err(self.start_waits.asleep(project))
+            }
             Presence::Failed(Failure::StartTimedOut) => {
                 let project = key.strip_prefix("workspace:").unwrap_or(key);
                 let wait = if self.start_waits.for_room(project) {
