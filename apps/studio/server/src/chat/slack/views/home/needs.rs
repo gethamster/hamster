@@ -1,7 +1,7 @@
 //! Needs you: one group each for decisions, reviews and messages, newest first. A row has one
 //! button whose label is the same within its group; every other action is in its menu.
 use super::super::{cut, plain};
-use super::blocks::{MORE, REVIEW, ROW, escape};
+use super::blocks::{Item, MORE, REVIEW, ROW, Room, escape, layouts};
 use super::charts::Kind;
 use super::model::{Group, Primary, Row, age};
 use serde_json::{Value, json};
@@ -86,8 +86,9 @@ pub(super) fn menu(row: &Row) -> Value {
     json!({"type":"overflow","action_id":ROW,"options":options})
 }
 
-/// The byline under a title: sender, what it is, the thread it is on and its age. A row with
-/// no sender says its kind, so the byline is never empty: Slack refuses an empty text.
+/// The byline under a title: sender, what it is, the thread a message is on and its age. A
+/// change's thread is named at the top of the form its Review button opens. A row with no
+/// sender says its kind, so the byline is never empty: Slack refuses an empty text.
 fn meta(row: &Row, now: chrono::DateTime<chrono::Utc>) -> String {
     let mut words = vec![match &row.person {
         Some(person) => escape(&person.name),
@@ -97,14 +98,9 @@ fn meta(row: &Row, now: chrono::DateTime<chrono::Utc>) -> String {
     match row.kind {
         Kind::Change => {
             words.extend(row.facts.iter().filter(|f| f.starts_with('+')).cloned());
-            words.push(
-                if row.evidence > 0 {
-                    "evidence attached"
-                } else {
-                    "no evidence yet"
-                }
-                .into(),
-            );
+            if row.evidence == 0 {
+                words.push("no evidence yet".into());
+            }
         }
         Kind::Message => {}
         _ => words.extend(row.facts.iter().map(|f| escape(f))),
@@ -118,25 +114,23 @@ fn meta(row: &Row, now: chrono::DateTime<chrono::Utc>) -> String {
     words.join("  ·  ")
 }
 
-/// One row in two blocks: the title with its one button, then the byline with the row's menu.
-pub(super) fn row(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Vec<Value> {
-    let title = match row.kind {
-        Kind::Message => format!("“{}”", escape(&cut(&row.title, 120))),
-        _ => format!("*{}*", link(&row.url, &cut(&row.title, 120))),
-    };
-    vec![
-        json!({"type":"section","block_id":cut(&format!("needs:{}", row.key), 255),
-            "text":mrkdwn(&title),"accessory":button(row, project)}),
-        json!({"type":"section","block_id":cut(&format!("needs-meta:{}", row.key), 255),
-            "text":mrkdwn(&meta(row, now)),"accessory":menu(row)}),
-    ]
+fn item(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Item {
+    Item {
+        title: match row.kind {
+            Kind::Message => format!("“{}”", escape(&cut(&row.title, 120))),
+            _ => format!("*{}*", link(&row.url, &cut(&row.title, 120))),
+        },
+        byline: meta(row, now),
+        button: Some(button(row, project)),
+        menu: menu(row),
+    }
 }
 
 /// The top line: how many wait, and Mark all seen while any teammate message waits.
 fn top(waiting: usize, messages: usize, default: bool) -> Value {
     let scope = if default { "  ·  your DM project" } else { "" };
     let mut line = json!({"type":"section",
-        "text":mrkdwn(&format!("{waiting} waiting on you  ·  updated just now{scope}"))});
+        "text":mrkdwn(&format!("{waiting} waiting on you{scope}"))});
     if messages > 0 {
         let plural = if messages == 1 { "" } else { "s" };
         line["accessory"] = json!({"type":"button","action_id":SEEN,"text":plain("Mark all seen"),
@@ -147,7 +141,7 @@ fn top(waiting: usize, messages: usize, default: bool) -> Value {
     line
 }
 
-/// The whole tab within `room` blocks: groups in order, older messages folded until "Show".
+/// The whole tab within `room`: groups in order, older messages folded until "Show".
 pub(super) fn list(
     rows: &[Row],
     expanded: bool,
@@ -155,7 +149,7 @@ pub(super) fn list(
     project: Uuid,
     empty: &str,
     default: bool,
-    room: usize,
+    mut room: Room,
 ) -> Vec<Value> {
     let recent: Vec<&Row> = rows.iter().filter(|r| !r.older).collect();
     let messages = rows.iter().filter(|r| r.key.starts_with("i:")).count();
@@ -165,8 +159,8 @@ pub(super) fn list(
         return blocks;
     }
     let mut hidden = 0;
-    // Keep two blocks free for the fold line and the "not shown" line.
-    let fits = |blocks: &Vec<Value>, more: usize| blocks.len() + more + 2 <= room;
+    // The top line, and two blocks kept free for the fold line and the "not shown" line.
+    room.blocks = room.blocks.saturating_sub(3);
     for group in Group::ALL {
         let mine = |older: bool| -> Vec<&Row> {
             rows.iter()
@@ -181,22 +175,23 @@ pub(super) fn list(
         if members.is_empty() && folded.is_empty() {
             continue;
         }
-        // A divider, the header and one whole row.
-        if !fits(&blocks, 4) {
-            hidden += members.len();
+        let items: Vec<Item> = members.iter().map(|r| item(r, now, project)).collect();
+        // A divider and the header come with at least one whole row.
+        let mut left = Room {
+            blocks: room.blocks.saturating_sub(2),
+            ..room
+        };
+        let (rows, shown) = layouts(&items, &mut left);
+        hidden += items.len() - shown;
+        if room.blocks < 2 || (shown == 0 && !items.is_empty()) {
             continue;
         }
+        room = left;
         if blocks.len() > 1 {
             blocks.push(json!({"type":"divider"}));
         }
         blocks.push(json!({"type":"header","text":plain(&format!("{} · {count}", group.label()))}));
-        for r in &members {
-            if fits(&blocks, 2) {
-                blocks.extend(row(r, now, project));
-            } else {
-                hidden += 1;
-            }
-        }
+        blocks.extend(rows);
         if !expanded && !folded.is_empty() {
             blocks.push(json!({"type":"section",
                 "text":mrkdwn(&format!("{} older than 14 days", folded.len())),
@@ -212,6 +207,7 @@ pub(super) fn list(
 
 #[cfg(test)]
 mod tests {
+    use super::super::blocks::drawn;
     use super::super::model::Person;
     use super::*;
     use chrono::{Duration, Utc};
@@ -249,6 +245,11 @@ mod tests {
         vec![decision, review, on_thread, fyi, old]
     }
 
+    const ROOM: Room = Room {
+        blocks: 100,
+        chars: 97_000,
+    };
+
     fn texts(blocks: &[Value]) -> String {
         serde_json::to_string(blocks).unwrap()
     }
@@ -262,7 +263,7 @@ mod tests {
             Uuid::nil(),
             "none",
             false,
-            100,
+            ROOM,
         );
         let headers: Vec<&str> = blocks
             .iter()
@@ -275,32 +276,32 @@ mod tests {
             2,
             "between groups only"
         );
-        assert!(
-            blocks[0]["text"]["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("4 waiting on you")
-        );
+        assert_eq!(blocks[0]["text"]["text"], "4 waiting on you");
         assert_eq!(blocks[0]["accessory"]["action_id"], SEEN);
         assert!(blocks[0]["accessory"]["confirm"].is_object());
-        let labels: Vec<&str> = blocks
-            .iter()
-            .filter(|b| {
-                b["block_id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("needs:"))
-            })
-            .filter_map(|b| b["accessory"]["text"]["text"].as_str())
+        let labels: Vec<&str> = drawn(&blocks)
+            .into_iter()
+            .filter(|b| b["type"] == "actions")
+            .filter_map(|b| b["elements"][0]["text"]["text"].as_str())
             .collect();
         assert_eq!(labels, ["Decide", "Review", "Reply", "Got it"]);
         let all = texts(&blocks);
         assert!(all.contains("“Can you re-check the install?”"));
         assert!(all.contains("on <https://h/t/1|Slack install>"));
-        assert!(all.contains("+212 −40  ·  evidence attached"));
+        assert!(all.contains("Max  ·  +212 −40  ·  5 h"));
+        assert!(!all.contains("evidence"), "said only when there is none");
         assert!(all.contains("Max  ·  FYI"));
         assert!(all.contains("1 older than 14 days"));
         assert!(!all.contains("Title i:c"), "folded until Show");
-        let open = list(&sample(), true, Utc::now(), Uuid::nil(), "none", false, 100);
+        let open = list(
+            &sample(),
+            true,
+            Utc::now(),
+            Uuid::nil(),
+            "none",
+            false,
+            ROOM,
+        );
         assert!(texts(&open).contains("Title i:c"));
     }
 
@@ -321,7 +322,7 @@ mod tests {
             ("Answer", json!("https://h/q:1"))
         );
         let headers = |rows: &[Row]| -> Vec<String> {
-            list(rows, false, Utc::now(), Uuid::nil(), "none", false, 100)
+            list(rows, false, Utc::now(), Uuid::nil(), "none", false, ROOM)
                 .iter()
                 .filter(|b| b["type"] == "header")
                 .map(|b| b["text"]["text"].as_str().unwrap().to_owned())
@@ -384,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn every_row_is_two_blocks_with_a_byline_and_its_menu_beside_it() {
+    fn every_row_has_a_byline_with_its_button_and_menu_beside_it() {
         let mut rows = sample();
         rows.push(at(Kind::Question, "q:1", 2, Primary::Link("Answer")));
         rows.push(at(Kind::Thread, "t:1", 2, Primary::Review));
@@ -398,17 +399,23 @@ mod tests {
         let bylines: Vec<String> = rows
             .iter()
             .map(|r| {
-                let blocks = row(r, now, Uuid::nil());
-                assert_eq!(blocks.len(), 2, "{}", r.key);
-                assert_eq!(blocks[0]["accessory"], button(r, Uuid::nil()));
-                assert_eq!(blocks[1]["type"], "section");
-                assert_eq!(blocks[1]["accessory"], menu(r));
-                let byline = blocks[1]["text"]["text"].as_str().unwrap();
+                let (blocks, shown) = layouts(&[item(r, now, Uuid::nil())], &mut Room { ..ROOM });
+                assert_eq!((blocks.len(), shown), (1, 1), "{}", r.key);
+                let row = drawn(&blocks);
+                assert_eq!(row[1]["elements"], json!([button(r, Uuid::nil()), menu(r)]));
+                let text = row[0]["text"]["text"].as_str().unwrap();
+                let (_, byline) = text.split_once('\n').unwrap();
                 assert!(!byline.trim().is_empty(), "{}", r.key);
                 byline.to_owned()
             })
             .collect();
         assert_eq!(bylines[0], "Max  ·  3 h");
+        // A change says when it has no evidence.
+        rows[1].evidence = 0;
+        assert_eq!(
+            meta(&rows[1], now),
+            "Max  ·  +212 −40  ·  no evidence yet  ·  5 h"
+        );
         assert_eq!(bylines[7..], ["Decision  ·  3 h", "Decision"]);
     }
 
@@ -417,8 +424,23 @@ mod tests {
         let rows: Vec<Row> = (0..80)
             .map(|i| at(Kind::Message, &format!("i:{i}"), i, Primary::Reply))
             .collect();
-        let blocks = list(&rows, true, Utc::now(), Uuid::nil(), "none", false, 70);
-        assert!(blocks.len() <= 70, "{}", blocks.len());
+        let room = Room { blocks: 70, ..ROOM };
+        let blocks = list(&rows, true, Utc::now(), Uuid::nil(), "none", false, room);
+        let layouts = blocks.iter().filter(|b| b["type"] == "layout").count();
+        let used = drawn(&blocks).len() + layouts;
+        assert!((60..=70).contains(&used), "{used}");
         assert!(texts(&blocks).contains("more not shown"));
+        // Slack also refuses a view that is too long: whole rows go before that.
+        let room = Room {
+            chars: 20_000,
+            ..ROOM
+        };
+        let blocks = list(&rows, true, Utc::now(), Uuid::nil(), "none", false, room);
+        let shown = drawn(&blocks)
+            .iter()
+            .filter(|b| b["type"] == "actions")
+            .count();
+        assert!(shown > 5 && texts(&blocks).len() < 21_000, "{shown}");
+        assert!(texts(&blocks).contains(&format!("{} more not shown", 80 - shown)));
     }
 }

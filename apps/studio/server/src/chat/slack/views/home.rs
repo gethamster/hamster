@@ -1,6 +1,6 @@
 //! Rebuild from live, member-scoped records on open, on every click and when something the
 //! member follows changes. Home leads with a short pulse band drawn for this person and
-//! project, then one tab of two-block rows at a time (Needs you, Building, Shipped, My
+//! project, then one tab of one-row items at a time (Needs you, Building, Shipped, My
 //! threads), an ask box, the team board and one footer line. Images are uploaded to Slack and named as `slack_file`, because Slack
 //! cannot fetch from a private instance.
 mod art;
@@ -725,7 +725,6 @@ async fn render_view(
         pulse,
         art: &pictures,
         now: chrono::Utc::now(),
-        offset: slack.offset,
     })
 }
 
@@ -746,7 +745,6 @@ struct Page<'a> {
     pulse: Option<Value>,
     art: &'a blocks::Art,
     now: chrono::DateTime<chrono::Utc>,
-    offset: i32,
 }
 
 /// Home in Block Kit: the pulse band, the tab bar, one scope line, the rows, then the ask box,
@@ -785,11 +783,15 @@ fn compose(page: &Page<'_>) -> Value {
         blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn",
             "text":subtitle(tab, snapshot, Some(project.id) == page.default_project, page.now)}]}));
     }
-    let footer = footer(page);
+    let footer = footer(page.profile);
     let ask = blocks::ask(&project.name, page.question);
     let team = blocks::team_board(&snapshot.team, page.art);
-    // Leave room for the fixed blocks after the list (Slack allows 100).
-    let room = 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + 1);
+    // Leave room for the fixed blocks around the list, and some for its headings.
+    let fixed = json!([&blocks, &ask, &team, &footer]).to_string().len();
+    let room = blocks::Room {
+        blocks: 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + 1),
+        chars: 97_000usize.saturating_sub(fixed),
+    };
     if tab == Tab::Needs {
         blocks.extend(needs::list(
             tab.rows(snapshot),
@@ -819,17 +821,15 @@ fn compose(page: &Page<'_>) -> Value {
         json!({"project":project.id,"connection":page.connection,"tab":tab.key(),"expanded":page.expanded}).to_string()})
 }
 
-/// One line for the direct-message setting and when Home was drawn.
-fn footer(page: &Page<'_>) -> Value {
+/// One line for the direct-message setting.
+fn footer(profile: &str) -> Value {
     let levels = vec![
         option("All updates", "all"),
         option("Balanced", "balanced"),
         option("Home only", "none"),
     ];
-    let at = (page.now + chrono::Duration::seconds(i64::from(page.offset))).format("%H:%M");
-    json!({"type":"section","text":{"type":"mrkdwn",
-        "text":format!("*Direct messages*\nUpdated {at}  ·  redraws when your work changes")},
-        "accessory":select(PROFILE,levels,Some(page.profile))})
+    json!({"type":"section","text":{"type":"mrkdwn","text":"*Direct messages*"},
+        "accessory":select(PROFILE,levels,Some(profile))})
 }
 
 async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
@@ -1323,7 +1323,6 @@ mod tests {
             pulse: Some(json!({"type":"image","slack_file":{"id":"FP"},"alt_text":"pulse"})),
             art,
             now: chrono::Utc::now(),
-            offset: 0,
         }
     }
 
@@ -1343,8 +1342,13 @@ mod tests {
             for expanded in [false, true] {
                 let view = compose(&page(&snapshot, &projects, &art, tab, expanded));
                 let all = view["blocks"].as_array().unwrap();
-                assert!(all.len() < 100, "{tab:?} {expanded}: {}", all.len());
+                // Slack's docs count the blocks inside a layout block too.
+                let layouts = all.iter().filter(|b| b["type"] == "layout").count();
+                let used = blocks::drawn(all).len() + layouts;
+                assert!(used <= 100, "{tab:?} {expanded}: {used}");
                 let text = view.to_string();
+                assert!(text.len() < 100_000, "{tab:?} {expanded}: {}", text.len());
+                assert!(!text.contains("Updated "), "no time in the footer");
                 assert_eq!(crate::chat::slack::markdown::find_quote_indent(&view), None);
                 assert!(!text.contains("Chief"), "{tab:?}");
                 // The pulse leads, then the tab bar with the project picker and menu.
@@ -1365,9 +1369,9 @@ mod tests {
                     assert!(all.iter().any(|b| b["type"] == "header"), "{expanded}");
                     continue;
                 }
-                let rows = all
-                    .iter()
-                    .filter(|b| b["accessory"]["action_id"] == REVIEW)
+                let rows = blocks::drawn(all)
+                    .into_iter()
+                    .filter(|b| b["elements"][0]["action_id"] == REVIEW)
                     .count();
                 let want = if expanded {
                     blocks::MOST
@@ -1611,15 +1615,9 @@ mod tests {
             .contains("Personal work")
         );
         assert!(!other.to_string().contains("Use a private dashboard"));
-        let key = home["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|b| {
-                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
-                found.push(b["accessory"].clone());
-                found
-            })
+        let key = blocks::drawn(home["blocks"].as_array().unwrap())
+            .into_iter()
+            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
             .find(|e| e["action_id"] == REVIEW)
             .and_then(|e| e["value"].as_str().map(str::to_owned))
             .expect("owner's decision row");
@@ -1688,15 +1686,9 @@ mod tests {
             "A stale form cannot reject the revision that replaced it"
         );
         let current = build(&state, &install, "U1", &event).await?;
-        let key = current["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|b| {
-                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
-                found.push(b["accessory"].clone());
-                found
-            })
+        let key = blocks::drawn(current["blocks"].as_array().unwrap())
+            .into_iter()
+            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
             .filter(|e| e["action_id"] == REVIEW)
             .filter_map(|e| e["value"].as_str().map(str::to_owned))
             .find(|key| key.starts_with("d:"))

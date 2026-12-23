@@ -12,13 +12,16 @@ fn len(v: &Value) -> usize {
 fn breaches(view: &Value) -> Vec<String> {
     let mut out = Vec::new();
     let all = view["blocks"].as_array().unwrap();
-    if all.len() > 100 {
-        out.push(format!("blocks: {} > 100", all.len()));
+    // Slack's docs count the blocks inside a layout block too.
+    let layouts = all.iter().filter(|b| b["type"] == "layout").count();
+    let count = layouts + blocks::drawn(all).len();
+    if count > 100 {
+        out.push(format!("blocks: {count} > 100"));
     }
     if view["private_metadata"].as_str().unwrap_or("").len() > 3000 {
         out.push("private_metadata > 3000".into());
     }
-    if view.to_string().len() > 250_000 {
+    if len(&json!(view.to_string())) > 100_000 {
         out.push(format!("view too large: {}", view.to_string().len()));
     }
     let mut ids = HashSet::new();
@@ -31,21 +34,47 @@ fn breaches(view: &Value) -> Vec<String> {
                 out.push(format!("/blocks/{i}: block_id > 255"));
             }
         }
-        let mut actions = HashSet::new();
-        walk(b, &format!("/blocks/{i}"), &mut out, &mut actions);
-        let (n, max) = match b["type"].as_str().unwrap() {
-            "context" => (b["elements"].as_array().unwrap().len(), 10),
-            "actions" => (b["elements"].as_array().unwrap().len(), 25),
-            _ => (1, 1),
-        };
-        if n == 0 || n > max {
-            out.push(format!("/blocks/{i}: {n} elements"));
+        if b["type"] != "layout" {
+            block(b, &format!("/blocks/{i}"), &mut out);
+            continue;
         }
-        if b["type"] == "header" && len(&b["text"]["text"]) > 150 {
-            out.push(format!("/blocks/{i}: header > 150"));
+        let rows = b["rows"].as_array().unwrap();
+        if rows.is_empty() || rows.len() > 5 {
+            out.push(format!("/blocks/{i}: {} rows", rows.len()));
+        }
+        if len(&b["label"]) == 0 || len(&b["label"]) > 150 {
+            out.push(format!("/blocks/{i}: label not 1..=150"));
+        }
+        // An action id is unique within the block that holds it, not within the layout.
+        for (j, inner) in blocks::drawn(std::slice::from_ref(b))
+            .into_iter()
+            .enumerate()
+        {
+            block(inner, &format!("/blocks/{i}/item {j}"), &mut out);
+        }
+        for (j, inner) in b["fallback"].as_array().unwrap().iter().enumerate() {
+            block(inner, &format!("/blocks/{i}/fallback/{j}"), &mut out);
+            if !["section", "context"].contains(&inner["type"].as_str().unwrap()) {
+                out.push(format!("/blocks/{i}/fallback/{j}: not allowed there"));
+            }
         }
     }
     out
+}
+
+fn block(b: &Value, at: &str, out: &mut Vec<String>) {
+    walk(b, at, out, &mut HashSet::new());
+    let (n, max) = match b["type"].as_str().unwrap() {
+        "context" => (b["elements"].as_array().unwrap().len(), 10),
+        "actions" => (b["elements"].as_array().unwrap().len(), 25),
+        _ => (1, 1),
+    };
+    if n == 0 || n > max {
+        out.push(format!("{at}: {n} elements"));
+    }
+    if b["type"] == "header" && len(&b["text"]["text"]) > 150 {
+        out.push(format!("{at}: header > 150"));
+    }
 }
 
 fn walk(v: &Value, at: &str, out: &mut Vec<String>, actions: &mut HashSet<String>) {
@@ -222,7 +251,6 @@ fn home(needs: Vec<Row>, expanded: bool) -> Value {
         pulse: None,
         art: &blocks::Art::default(),
         now: Utc::now(),
-        offset: 0,
     })
 }
 

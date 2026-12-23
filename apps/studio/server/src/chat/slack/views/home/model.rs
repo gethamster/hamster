@@ -98,7 +98,7 @@ pub(super) struct Row {
     pub(super) evidence: usize,
     /// The thread the row is on: its title and its Hamster page.
     pub(super) on: Option<(String, String)>,
-    /// A short word for what the row is, such as "mention" or "FYI".
+    /// A short word for what the row is, such as "looped you in" or "FYI".
     pub(super) tag: Option<&'static str>,
     /// A message older than 14 days: folded into one line on Needs you, its state unchanged.
     pub(super) older: bool,
