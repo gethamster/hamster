@@ -97,7 +97,7 @@ pub(super) async fn require_joined(pool: &PgPool, thread: Uuid, actor: Uuid) -> 
         return Err(refused(
             "You have not joined this thread, so you can't raise a pull request on it.".into(),
             format!(
-                "Join it first: create threads/{thread}/participants?key=<key>&repository=<name>&branch=<branch>. The join runs the overlap check. Then raise the pull request again."
+                "Join it first: create threads/{thread}/participants?key=<key>[&repository=<fullName>]&branch=<branch>. Use the checkout's fullName from read source, not its repositoryId. If no repository matches, use the checkout folder name from the kit's join line if it gives one; otherwise omit repository. Omit repository if the name is over 200 bytes; never shorten it. The join runs the overlap check. Then raise the pull request again."
             ),
         ));
     }

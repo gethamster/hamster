@@ -5,6 +5,7 @@
 pub(super) mod image;
 pub(super) mod lifecycle;
 pub(super) mod ready_watch;
+pub(super) mod running_commands;
 pub(super) mod start_wait;
 pub(super) mod takeover;
 
@@ -449,7 +450,8 @@ impl Owner {
 
     /// A running team workspace moves to a newly installed agent once its agent has
     /// made no call through this owner for [`AGENT_UPGRADE_QUIET`]. An in-flight call
-    /// always defers the upgrade. Its generation ends uncounted; the in-place reboot that
+    /// always defers the upgrade, and so does a running command (`running_commands`). Its
+    /// generation ends uncounted; the in-place reboot that
     /// follows keeps its files, starts the installed agent and takes the current
     /// execution grant. Threads keep their agent until their next start: they are
     /// short and stop when settled. A generation with no recorded agent digest runs an
@@ -507,10 +509,7 @@ impl Owner {
             .activity
             .get(key)
             .and_then(|activity| activity.quiet_seconds());
-        let quiet = self
-            .quiet(key)
-            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
-        if !quiet {
+        if self.busy(key, &record, generation).await {
             return false;
         }
         // Without this mark a new agent that does not start would cost the workspace its
@@ -520,6 +519,16 @@ impl Owner {
             self.store
                 .record(json!({"event": "agent_upgrade_deferred", "subject": key,
                 "generation": generation, "error": format!("{error:#}")}));
+            return false;
+        }
+        // Asked again as the last step before the end: a turn may have begun a command.
+        if self.busy(key, &record, generation).await {
+            // A mark that stays when this is not saved only keeps the sandbox from being
+            // replaced by an empty one, until an update succeeds.
+            let _ = self.store.update(key, |saved| Record {
+                agent_update: record.agent_update,
+                ..saved
+            });
             return false;
         }
         self.store
@@ -533,6 +542,14 @@ impl Owner {
         self.lose(key, &record, generation, reason, Loss::Planned)
             .await;
         true
+    }
+
+    /// Whether a new agent must wait: the agent made a call within
+    /// [`AGENT_UPGRADE_QUIET`], or runs a command.
+    async fn busy(&mut self, key: &str, record: &Record, generation: i64) -> bool {
+        let quiet = self.quiet(key);
+        quiet.is_none_or(|quiet| quiet < AGENT_UPGRADE_QUIET.as_secs() as i64)
+            || self.waits_for_command(key, record, generation, quiet).await
     }
 
     /// Saves that the workspace moves to another agent. A mark that was not saved is not
