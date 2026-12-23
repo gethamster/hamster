@@ -2,6 +2,7 @@ use super::*;
 use std::{
     io::{BufRead, BufReader},
     net::TcpListener,
+    os::unix::fs::PermissionsExt,
 };
 
 const CHANGED: &str = "changed on the way";
@@ -159,6 +160,55 @@ fn real_darwin_recipe_and_tampered_tree() -> Result<()> {
     );
     assert!(!other.path().join("source/out").exists());
     session.stop.store(true, Ordering::Release);
+    Ok(())
+}
+
+#[test]
+fn a_new_attempt_stops_and_removes_what_a_crash_left() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let folder = root.path().join("runner");
+    let place = Place::claim(&folder)?;
+    assert!(
+        Place::claim(&folder).is_err(),
+        "a second copy gets no place"
+    );
+    drop(place);
+    // A crash: the step's processes live on, and nothing is cleaned up.
+    let work = folder.join("work");
+    fs::create_dir(&work)?;
+    let log = File::create_new(work.join("build.log"))?;
+    log.lock()?;
+    fs::create_dir_all(work.join("home/read-only/inner"))?;
+    fs::set_permissions(
+        work.join("home/read-only"),
+        fs::Permissions::from_mode(0o500),
+    )?;
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "sleep 60 & echo $!; sleep 60"])
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .process_group(0)
+        .spawn()?;
+    fs::write(work.join("group"), child.id().to_string())?;
+    let started = Instant::now();
+    while fs::read(work.join("build.log"))?.is_empty() {
+        ensure!(started.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let grandchild = fs::read_to_string(work.join("build.log"))?;
+    drop(log);
+    let place = Place::claim(&folder)?;
+    assert!(!child.wait()?.success());
+    assert!(
+        !Command::new("/bin/kill")
+            .args(["-0", grandchild.trim()])
+            .stderr(Stdio::null())
+            .status()?
+            .success()
+    );
+    assert_eq!(fs::read_dir(&place.work)?.count(), 0);
+    drop(place);
+    assert!(!work.exists());
     Ok(())
 }
 

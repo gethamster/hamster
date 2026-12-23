@@ -1016,7 +1016,8 @@ CREATE TABLE public.build_runner_jobs (
     executor uuid,
     result jsonb,
     finished boolean DEFAULT false NOT NULL,
-    cancelled boolean DEFAULT false NOT NULL
+    cancelled boolean DEFAULT false NOT NULL,
+    given bigint DEFAULT 0 NOT NULL
 );
 
 --

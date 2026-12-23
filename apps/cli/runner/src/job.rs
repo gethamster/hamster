@@ -10,9 +10,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha384};
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs::{self, DirBuilder, File},
     io::{Read, Write},
-    os::unix::{fs::symlink, process::CommandExt},
+    os::unix::{
+        fs::{DirBuilderExt, symlink},
+        process::CommandExt,
+    },
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -144,6 +147,8 @@ impl Session {
     }
 
     fn run(mut self, id: Uuid) -> Result<()> {
+        // Before asking for work: a lost build may be handed out again.
+        let place = Place::claim(&std::env::temp_dir().join(format!("com.tryhamster.build.{id}")))?;
         let next = self.call(json!({"type":"next"}))?;
         if next.is_null() {
             return Ok(());
@@ -166,10 +171,9 @@ impl Session {
                 && job.manifest.platform == platform()
         );
         self.check()?;
-        let work = tempfile::tempdir()?;
         let mut files = BTreeMap::new();
         let mut logs = Vec::new();
-        let result = self.build(&job, work.path(), &mut files, &mut logs);
+        let result = self.build(&job, &place.work, &mut files, &mut logs);
         let outcome = match result {
             Ok(value) => value,
             Err(_) => {
@@ -315,6 +319,7 @@ impl Session {
         ensure!(!commands.is_empty());
         let path = root.join(format!("{name}.log"));
         let log = File::create_new(&path)?;
+        log.lock()?; // Every process of the step shares it, see Place.
         let started = Instant::now();
         let sdk = installed_sdk();
         let mut passed = true;
@@ -364,6 +369,7 @@ impl Session {
                 }
             }
             let mut process = Process(command.spawn()?);
+            fs::write(root.join("group"), process.0.id().to_string())?;
             let mut checked = Instant::now();
             loop {
                 ensure!(
@@ -394,15 +400,80 @@ impl Session {
     }
 }
 
+/// The one work folder of this runner. One attempt at a time owns it, also with a second copy
+/// of the program. After a crash the processes of the earlier attempt may still run: each
+/// holds the lock of its step's log, so the recorded group is theirs and not a reused number.
+struct Place {
+    work: PathBuf,
+    _held: File,
+}
+
+impl Place {
+    fn claim(folder: &Path) -> Result<Self> {
+        let private = |path: &Path| DirBuilder::new().recursive(true).mode(0o700).create(path);
+        private(folder)?;
+        let held = File::create(folder.join("held"))?;
+        held.try_lock().context("This Mac already runs a build.")?;
+        let work = folder.join("work");
+        if work.exists() {
+            let group = fs::read_to_string(work.join("group")).unwrap_or_default();
+            for entry in fs::read_dir(&work)? {
+                let path = entry?.path();
+                if path.extension().is_none_or(|kind| kind != "log") {
+                    continue;
+                }
+                let log = File::open(path)?;
+                let started = Instant::now();
+                while log.try_lock().is_err() {
+                    ensure!(
+                        started.elapsed() < Duration::from_secs(10),
+                        "An earlier build still runs on this Mac."
+                    );
+                    if let Ok(group) = group.parse() {
+                        stop(group);
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+            clear(&work)?;
+        }
+        private(&work)?;
+        Ok(Self { work, _held: held })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = clear(&self.work);
+    }
+}
+
+/// Some tools, such as Go, leave read-only folders behind.
+fn clear(work: &Path) -> Result<()> {
+    if fs::remove_dir_all(work).is_err() {
+        let _ = Command::new("/bin/chmod")
+            .args(["-R", "u+rwX"])
+            .arg(work)
+            .stderr(Stdio::null())
+            .status();
+        fs::remove_dir_all(work)?;
+    }
+    Ok(())
+}
+
+fn stop(group: u32) {
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", "--", &format!("-{group}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
 struct Process(Child);
 impl Drop for Process {
     fn drop(&mut self) {
         // The recipe and children share a dedicated process group.
-        let _ = Command::new("/bin/kill")
-            .args(["-KILL", "--", &format!("-{}", self.0.id())])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        stop(self.0.id());
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
