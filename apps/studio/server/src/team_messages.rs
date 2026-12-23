@@ -854,7 +854,7 @@ pub(crate) async fn thread_message_body(
     conn: &mut PgConnection,
     id: Uuid,
 ) -> AppResult<Option<String>> {
-    let row = sqlx::query("SELECT t.id,t.body,t.body_sealed,t.key_version FROM team_messages t WHERE t.id=$1 AND t.thread_id IS NOT NULL")
+    let row = sqlx::query("SELECT t.id,t.body,t.body_sealed,t.key_version,t.created_at FROM team_messages t WHERE t.id=$1 AND t.thread_id IS NOT NULL")
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
@@ -1171,13 +1171,26 @@ pub(crate) fn recipient_json(
 }
 
 /// A message's words: opened from `body_sealed`, or the plain `body` of a message stored
-/// before bodies were sealed.
+/// before bodies were sealed. Words that do not open are replaced by a sentence that says so,
+/// so that the message's sender and date, and the messages around it, still show.
 pub(crate) fn body(id: Uuid, row: &sqlx::postgres::PgRow) -> AppResult<String> {
-    match row.get::<Option<Vec<u8>>, _>("body_sealed") {
-        Some(sealed) => seal::open(row.get("key_version"), id, &sealed),
-        None => Ok(row.get::<Option<String>, _>("body").unwrap_or_default()),
+    let Some(sealed) = row.get::<Option<Vec<u8>>, _>("body_sealed") else {
+        return Ok(row.get::<Option<String>, _>("body").unwrap_or_default());
+    };
+    match seal::open(row.get("key_version"), id, &sealed) {
+        Err(AppError::Internal(_)) => {
+            let sent: DateTime<Utc> = row.get("created_at");
+            let lost = studio_core::column_seal::lost("team_messages", sent.timestamp_millis());
+            Ok(if lost { LOST_BODY } else { UNREADABLE_BODY }.into())
+        }
+        opened => opened,
     }
 }
+
+/// Shown for a message sealed with a key that the restore of this workspace lost.
+pub(crate) const LOST_BODY: &str = "The text of this message could not be restored.";
+/// Shown for any other message that does not open. Correcting the service secret brings it back.
+const UNREADABLE_BODY: &str = "The text of this message cannot be read right now.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

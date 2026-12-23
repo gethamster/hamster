@@ -5,6 +5,7 @@
 //! legacy plaintext columns, the upgrade is one-way: older Studio binaries cannot deliver webhooks
 //! on rollback until Studio rolls forward again, and database restores (including a hosted tenant
 //! database restored into a new namespace) must preserve `STUDIO_HARNESS_SERVICE_SECRET`.
+use super::{chat, thread_list_feed};
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -15,6 +16,17 @@ use studio_core::column_seal::{
 };
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
+
+const TABLE: &str = "mcp_event_subscriptions";
+/// Why nothing is sent for a subscription whose secret the restore of this workspace lost.
+/// Settings shows it with the webhook, and senders learn that its events do not arrive.
+const LOST: &str = "This webhook's secret could not be restored. Set the webhook up again.";
+
+/// Whether `error`, from opening a subscription's columns, means that they are lost for good.
+fn lost(error: &AppError, updated_at: DateTime<Utc>) -> bool {
+    matches!(error, AppError::Internal(_))
+        && column_seal::lost(TABLE, updated_at.timestamp_millis())
+}
 
 /// Subscriptions one grant may hold at once.
 pub const PER_GRANT: i64 = 50;
@@ -94,36 +106,48 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
         new.secret,
     )?;
     let existing = sqlx::query(
-        "SELECT secret, secret_sealed FROM mcp_event_subscriptions WHERE id=$1 FOR UPDATE",
+        "SELECT secret, secret_sealed, updated_at FROM mcp_event_subscriptions WHERE id=$1 FOR UPDATE",
     )
     .bind(new.id)
     .fetch_optional(&mut *tx)
     .await?;
     let created = if let Some(existing) = existing {
-        let current_secret = column_seal::open_required_sealed(
+        let current_secret = match column_seal::open_required_sealed(
             Some(&seal_secret),
             MCP_EVENT_SUBSCRIPTION_SECRET,
             new.id,
             &grant_id_str,
             existing.get("secret"),
             existing.get("secret_sealed"),
-        )?;
-        let rotated = !bool::from(current_secret.as_bytes().ct_eq(new.secret.as_bytes()));
+        ) {
+            Ok(secret) => Some(secret),
+            // Nothing can sign with the lost secret, so the new one takes over at once.
+            Err(error) if lost(&error, existing.get("updated_at")) => None,
+            Err(error) => return Err(error),
+        };
+        let rotated = current_secret
+            .as_ref()
+            .is_none_or(|current| !bool::from(current.as_bytes().ct_eq(new.secret.as_bytes())));
         if rotated {
-            let sealed_previous = column_seal::seal_with(
-                &seal_secret,
-                MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
-                new.id,
-                &grant_id_str,
-                &current_secret,
-            )?;
-            sqlx::query("UPDATE mcp_event_subscriptions SET batch=$2,secret=$3,secret_sealed=$4,previous_secret=NULL,previous_secret_sealed=$5,rotated_at=now(),expires_at=$6,updated_at=now() WHERE id=$1")
+            let sealed_previous = current_secret
+                .map(|current| {
+                    column_seal::seal_with(
+                        &seal_secret,
+                        MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
+                        new.id,
+                        &grant_id_str,
+                        &current,
+                    )
+                })
+                .transpose()?;
+            sqlx::query("UPDATE mcp_event_subscriptions SET batch=$2,secret=$3,secret_sealed=$4,previous_secret=NULL,previous_secret_sealed=$5,rotated_at=now(),expires_at=$6,updated_at=now(),last_delivery_error=nullif(last_delivery_error,$7) WHERE id=$1")
                 .bind(new.id)
                 .bind(new.batch)
                 .bind(MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL)
                 .bind(&sealed_secret)
                 .bind(&sealed_previous)
                 .bind(new.expires_at)
+                .bind(LOST)
                 .execute(&mut *tx)
                 .await?;
         } else {
@@ -331,20 +355,55 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
     ))
     .fetch_all(pool)
     .await?;
-    let subscriptions = rows
-        .iter()
-        .map(subscription)
-        .collect::<AppResult<Vec<_>>>()?;
+    let mut subscriptions = Vec::with_capacity(rows.len());
+    let mut unusable: Vec<String> = Vec::new();
+    for row in &rows {
+        match subscription(row) {
+            Ok(subscription) => subscriptions.push(subscription),
+            Err(error @ AppError::NotConfigured(_)) => return Err(error),
+            // One that does not open is left out; the others still get their events.
+            Err(error) => {
+                if lost(&error, row.get("updated_at")) {
+                    unusable.push(row.get("id"));
+                }
+            }
+        }
+    }
+    if !unusable.is_empty() {
+        sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error=$2 WHERE id=ANY($1) AND last_delivery_error IS DISTINCT FROM $2")
+            .bind(unusable)
+            .bind(LOST)
+            .execute(pool)
+            .await?;
+    }
     Ok((now, subscriptions))
 }
 
-const COLUMNS: &str = "id,grant_id,event,arguments,url,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed,observed_through,created_at,origin,batch";
+const COLUMNS: &str = "id,grant_id,event,arguments,url,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed,observed_through,created_at,updated_at,origin,batch";
 
-/// A subscription row with its sealed columns opened.
+/// A subscription row with its sealed columns opened. Nothing signs a chat member's prompts or
+/// the Slack thread list, so theirs stay closed: they work whatever key sealed them.
 fn subscription(row: &sqlx::postgres::PgRow) -> AppResult<Subscription> {
     let id: String = row.get("id");
     let grant_id: Uuid = row.get("grant_id");
     let grant_id_str = grant_id.to_string();
+    let origin: String = row.get("origin");
+    if matches!(origin.as_str(), chat::ORIGIN | thread_list_feed::ORIGIN) {
+        return Ok(Subscription {
+            id,
+            grant_id,
+            event: row.get("event"),
+            arguments: row.get("arguments"),
+            url: row.get("url"),
+            secret: MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL.into(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: row.get("observed_through"),
+            created_at: row.get("created_at"),
+            origin,
+            batch: row.get("batch"),
+        });
+    }
     let secret = column_seal::open_required_sealed(
         None,
         MCP_EVENT_SUBSCRIPTION_SECRET,
@@ -380,13 +439,13 @@ fn subscription(row: &sqlx::postgres::PgRow) -> AppResult<Subscription> {
         auth_header,
         observed_through: row.get("observed_through"),
         created_at: row.get("created_at"),
-        origin: row.get("origin"),
+        origin,
         batch: row.get("batch"),
     })
 }
 
 /// One live subscription: not expired, with its replaced secret only while it still signs
-/// (`super::ROTATION`). `None` when it was removed or has expired.
+/// (`super::ROTATION`). `None` when it was removed, has expired or lost its secret.
 pub async fn by_id(pool: &PgPool, id: &str) -> AppResult<Option<Subscription>> {
     // A sweep clears a replaced secret past its window; until it runs, it is not used here.
     let signs = "rotated_at>now()-make_interval(mins=>$2)";
@@ -394,14 +453,19 @@ pub async fn by_id(pool: &PgPool, id: &str) -> AppResult<Option<Subscription>> {
         "SELECT id,grant_id,event,arguments,url,secret,secret_sealed,\
          CASE WHEN {signs} THEN previous_secret END AS previous_secret,\
          CASE WHEN {signs} THEN previous_secret_sealed END AS previous_secret_sealed,\
-         auth_header,auth_header_sealed,observed_through,created_at,origin,batch \
+         auth_header,auth_header_sealed,observed_through,created_at,updated_at,origin,batch \
          FROM mcp_event_subscriptions WHERE id=$1 AND (expires_at IS NULL OR expires_at>now())"
     ))
     .bind(id)
     .bind(minutes(super::ROTATION))
     .fetch_optional(pool)
     .await?;
-    row.as_ref().map(subscription).transpose()
+    let Some(row) = row else { return Ok(None) };
+    match subscription(&row) {
+        Ok(subscription) => Ok(Some(subscription)),
+        Err(error) if lost(&error, row.get("updated_at")) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 /// Teammates' messages, and what happens on the threads a member follows, always reach a
@@ -416,7 +480,7 @@ async fn add_message_events(pool: &PgPool) -> AppResult<()> {
 }
 
 async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
-    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.id,s.grant_id,s.url,s.secret,s.secret_sealed,s.auth_header,s.auth_header_sealed,s.batch FROM mcp_event_subscriptions s \
+    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.id,s.grant_id,s.url,s.secret,s.secret_sealed,s.auth_header,s.auth_header_sealed,s.batch,s.updated_at FROM mcp_event_subscriptions s \
         WHERE s.origin='studio' AND NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions m WHERE m.grant_id=s.grant_id AND m.origin='studio' AND m.event=$1) \
         AND (SELECT count(*) FROM mcp_event_subscriptions n WHERE n.grant_id=s.grant_id)<$2 \
         ORDER BY s.grant_id,s.id")
@@ -433,22 +497,33 @@ async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
         let source_id: String = row.get("id");
         let (grant_id, url): (Uuid, String) = (row.get("grant_id"), row.get("url"));
         let grant_id_str = grant_id.to_string();
-        let plain_secret = column_seal::open_required_sealed(
+        let opened = column_seal::open_required_sealed(
             Some(&seal_secret),
             MCP_EVENT_SUBSCRIPTION_SECRET,
             &source_id,
             &grant_id_str,
             row.get("secret"),
             row.get("secret_sealed"),
-        )?;
-        let plain_auth = column_seal::open_optional_sealed(
-            Some(&seal_secret),
-            MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
-            &source_id,
-            &grant_id_str,
-            row.get("auth_header"),
-            row.get("auth_header_sealed"),
-        )?;
+        )
+        .and_then(|secret| {
+            let auth = column_seal::open_optional_sealed(
+                Some(&seal_secret),
+                MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
+                &source_id,
+                &grant_id_str,
+                row.get("auth_header"),
+                row.get("auth_header_sealed"),
+            )?;
+            Ok((secret, auth))
+        });
+        let (plain_secret, plain_auth) = match opened {
+            Ok(opened) => opened,
+            // A webhook that does not open gets no more events; the others still do.
+            Err(error) => {
+                lost(&error, row.get("updated_at"));
+                continue;
+            }
+        };
         let id = super::subscription_id(grant_id, &url, event, &origin);
         let sealed_secret = column_seal::seal_with(
             &seal_secret,
@@ -609,7 +684,7 @@ pub async fn studio_credentials(
     configured_secret: Option<&str>,
 ) -> AppResult<Option<StudioCredentials>> {
     let row = sqlx::query(
-        "SELECT id, url, auth_header, auth_header_sealed, secret, secret_sealed, batch \
+        "SELECT id, url, auth_header, auth_header_sealed, secret, secret_sealed, batch, updated_at \
          FROM mcp_event_subscriptions \
          WHERE grant_id=$1 AND origin='studio' \
          ORDER BY updated_at DESC, id LIMIT 1",
@@ -622,6 +697,13 @@ pub async fn studio_credentials(
     };
     let sub_id: String = row.get("id");
     let owner = grant_id.to_string();
+    let explained = |error: AppError| {
+        if lost(&error, row.get("updated_at")) {
+            AppError::Invalid(LOST.into())
+        } else {
+            error
+        }
+    };
     let secret = column_seal::open_required_sealed(
         configured_secret,
         MCP_EVENT_SUBSCRIPTION_SECRET,
@@ -629,7 +711,8 @@ pub async fn studio_credentials(
         &owner,
         row.get("secret"),
         row.get("secret_sealed"),
-    )?;
+    )
+    .map_err(explained)?;
     let auth_header = column_seal::open_optional_sealed(
         configured_secret,
         MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
@@ -637,7 +720,8 @@ pub async fn studio_credentials(
         &owner,
         row.get("auth_header"),
         row.get("auth_header_sealed"),
-    )?;
+    )
+    .map_err(explained)?;
     Ok(Some(StudioCredentials {
         url: row.get("url"),
         auth_header,

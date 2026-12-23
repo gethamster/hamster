@@ -1,0 +1,346 @@
+//! A workspace restored without its old service secret: every row sealed with that secret is
+//! handled on its own, in each table that holds one. The rest of Studio works.
+use super::tests::{listen, member, state_for};
+use super::*;
+use crate::{alerts::destinations, error::AppResult, team_messages};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sqlx::PgPool;
+use std::collections::BTreeMap;
+use studio_core::column_seal::{self, IDENTITY_LOGIN_FLOW_SESSION_TOKEN};
+
+const OLD: &str = "the-service-secret-of-the-earlier-installation";
+const NEW: &str = "the-service-secret-of-the-restored-installation";
+const LOST: &str = "This webhook's secret could not be restored. Set the webhook up again.";
+
+/// Uses `secret`, in a workspace restored in 2001 if `restored`. Rows from before then are the
+/// earlier installation's.
+fn studio_with(secret: &str, restored: bool) {
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", secret);
+        if restored {
+            std::env::set_var(column_seal::RESTORED_AT, "1000000000000");
+        } else {
+            std::env::remove_var(column_seal::RESTORED_AT);
+        }
+    }
+}
+
+async fn rows(pool: &PgPool, table: &str) -> anyhow::Result<Vec<Value>> {
+    Ok(
+        sqlx::query_scalar(&format!("SELECT to_jsonb(t) FROM {table} t ORDER BY 1"))
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+fn webhook(url: Option<String>) -> settings::Webhook {
+    settings::Webhook {
+        url,
+        authorization: None,
+        clear_authorization: false,
+        label: None,
+        events: vec![MESSAGE_UPDATED.into(), THREAD_ACTIVITY.into()],
+        batch: Some(false),
+    }
+}
+
+async fn client_subscription(state: &AppState, grant: &Grant) -> AppResult<bool> {
+    let secret = format!("whsec_{}", STANDARD.encode([7u8; 32]));
+    store::upsert(
+        &state.pool,
+        store::New {
+            id: "sub_00000000000000000000000000000001",
+            grant_id: grant.id,
+            event: THREAD_UPDATED,
+            arguments: &json!({}),
+            url: "https://receiver.example/client",
+            secret: &secret,
+            expires_at: None,
+            seen: &store::Seen::default(),
+            origin: "client",
+            batch: false,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_restored_subscriptions_work_or_ask_to_be_set_up_again() -> anyhow::Result<()> {
+    studio_with(OLD, false);
+    let result = studio_db::test_util::isolated("restored_subs", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let ana = member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let sender = Sender::loopback();
+        let (url, _callback) = listen(true).await;
+        settings::configure(&state, &ana, webhook(Some(url.clone())), &sender).await?;
+        assert!(client_subscription(&state, &ana).await?);
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3)")
+            .bind(install).bind(ana.org_id).bind(ana.project_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U1',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(bob.actor_id).bind(bob.id).execute(&pool).await?;
+        chat::ensure(&state).await?;
+        sqlx::query("UPDATE mcp_event_subscriptions SET updated_at='2000-01-01'")
+            .execute(&pool)
+            .await?;
+        let origins = |live: Vec<store::Subscription>| {
+            let mut count = BTreeMap::new();
+            for subscription in live {
+                *count.entry(subscription.origin).or_insert(0) += 1;
+            }
+            count
+        };
+        let before = origins(store::live(&pool).await?.1);
+        let slack = before["chat"];
+        assert!(slack >= 4, "{before:?}");
+        assert_eq!((before["studio"], before["client"]), (2, 1));
+        let sealed = rows(&pool, "mcp_event_subscriptions").await?;
+
+        // Another key without the mark: Slack goes on, and no row is touched.
+        studio_with(NEW, false);
+        let live = origins(store::live(&pool).await?.1);
+        assert_eq!(live, BTreeMap::from([("chat".to_owned(), slack)]));
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, sealed);
+        assert!(client_subscription(&state, &ana).await.is_err());
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, sealed);
+
+        // Sealed after the restore, so not lost: also untouched.
+        studio_with(NEW, true);
+        sqlx::query("UPDATE mcp_event_subscriptions SET updated_at=now()")
+            .execute(&pool)
+            .await?;
+        let later = rows(&pool, "mcp_event_subscriptions").await?;
+        assert_eq!(origins(store::live(&pool).await?.1).len(), 1);
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, later);
+
+        // Lost: Slack goes on, the member's webhook and the client's say what to do, once.
+        sqlx::query("UPDATE mcp_event_subscriptions SET updated_at='2000-01-01'")
+            .execute(&pool)
+            .await?;
+        sweep::sweep(&state, &sender).await?;
+        let live = origins(store::live(&pool).await?.1);
+        assert_eq!(live, BTreeMap::from([("chat".to_owned(), slack)]));
+        let marked = rows(&pool, "mcp_event_subscriptions").await?;
+        for (row, old) in marked.iter().zip(&sealed) {
+            assert_eq!(row["secret_sealed"], old["secret_sealed"], "kept");
+            let told = row["last_delivery_error"] == LOST;
+            assert_eq!(told, row["origin"] != "chat", "{row}");
+        }
+        assert_eq!(marked.len(), sealed.len());
+        store::live(&pool).await?;
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, marked);
+        let shown = updates::state(&pool, ana.org_id, ana.actor_id).await?;
+        assert!(shown.to_string().contains(LOST), "{shown}");
+        for refused in [
+            settings::test_connection_with(&state, &ana, &sender).await.err(),
+            settings::configure(&state, &ana, webhook(None), &sender).await.err(),
+        ] {
+            assert!(matches!(refused, Some(AppError::Invalid(why)) if why == LOST));
+        }
+
+        // Set up again by the member, and refreshed by the client.
+        settings::configure(&state, &ana, webhook(Some(url)), &sender).await?;
+        assert!(client_subscription(&state, &ana).await?);
+        let live = store::live(&pool).await?.1;
+        assert!(live.iter().all(|s| s.previous_secret.is_none()));
+        assert_eq!(origins(live), before);
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM mcp_event_subscriptions WHERE last_delivery_error IS NOT NULL",
+        )
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(left, 0);
+        Ok(())
+    })
+    .await;
+    studio_with(NEW, false);
+    result
+}
+
+/// The Slack notices of a restored workspace come back with the new Studio alone: no setting is
+/// given, and the subscription is the one made before the restore.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_old_slack_subscription_still_brings_a_new_message() -> anyhow::Result<()> {
+    studio_with(OLD, false);
+    let result = studio_db::test_util::isolated("restored_slack", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let ana = member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
+            .bind(install).bind(ana.org_id).bind(ana.project_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','balanced')")
+            .bind(bob.org_id).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'UBOB',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(bob.actor_id).bind(bob.id).execute(&pool).await?;
+        // A member's webhook that no longer opens stands beside it.
+        let sender = Sender::loopback();
+        let (url, _callback) = listen(true).await;
+        settings::configure(&state, &ana, webhook(Some(url)), &sender).await?;
+        chat::ensure(&state).await?;
+        let sealed: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id,secret_sealed FROM mcp_event_subscriptions WHERE origin='chat' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await?;
+
+        studio_with(NEW, false);
+        let sent = team_messages::execute(
+            &state,
+            &ana,
+            "messages.send",
+            &json!({"operationId": "k1", "body": "Can you look?", "recipientIds": [bob.actor_id]}),
+        )
+        .await?;
+        sweep::sweep(&state, &sender).await?;
+        let notices: Vec<(String, String)> = sqlx::query_as(
+            "SELECT external_user_id,target_id::text FROM chat_prompts WHERE kind='message'",
+        )
+        .fetch_all(&pool)
+        .await?;
+        let message = sent["messageId"].as_str().expect("id").to_owned();
+        assert_eq!(notices, [("UBOB".to_owned(), message)]);
+        let after: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id,secret_sealed FROM mcp_event_subscriptions WHERE origin='chat' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(after, sealed, "the old subscriptions, not new ones");
+        Ok(())
+    })
+    .await;
+    studio_with(NEW, false);
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_restored_messages_show_their_sender_and_say_the_text_is_lost()
+-> anyhow::Result<()> {
+    studio_with(OLD, false);
+    let result = studio_db::test_util::isolated("restored_messages", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let ana = member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let (thread, _) = tests::work(&pool, &ana).await?;
+        let send = |key: &str, body: &str| {
+            json!({"operationId": key, "body": body, "recipientIds": [bob.actor_id], "threadId": thread})
+        };
+        let old = team_messages::execute(&state, &ana, "messages.send", &send("k1", "Before.")).await?;
+        let old: Uuid = serde_json::from_value(old["messageId"].clone())?;
+        sqlx::query("UPDATE team_messages SET created_at='2000-01-01' WHERE id=$1")
+            .bind(old)
+            .execute(&pool)
+            .await?;
+        let sealed = rows(&pool, "team_messages").await?;
+
+        studio_with(NEW, false);
+        let words = |list: Value| -> Vec<String> {
+            let messages = list["messages"].as_array().expect("messages").clone();
+            assert!(messages.iter().all(|m| m["from"]["name"] == "Ana" && m["sentAt"].is_string()));
+            messages.iter().map(|m| m["body"].as_str().expect("body").to_owned()).collect()
+        };
+        let inbox = team_messages::execute(&state, &bob, "messages.list", &json!({})).await?;
+        assert_eq!(words(inbox), ["The text of this message cannot be read right now."]);
+        assert_eq!(rows(&pool, "team_messages").await?, sealed);
+
+        studio_with(NEW, true);
+        team_messages::execute(&state, &ana, "messages.send", &send("k2", "After.")).await?;
+        for (reader, args) in [(&bob, json!({})), (&ana, json!({"box": "sent"}))] {
+            let list = team_messages::execute(&state, reader, "messages.list", &args).await?;
+            assert_eq!(words(list), ["After.", team_messages::LOST_BODY]);
+        }
+        let one = team_messages::execute(&state, &bob, "messages.get", &json!({"messageId": old})).await?;
+        assert_eq!(one["body"], team_messages::LOST_BODY);
+        assert!(one["sentAt"].as_str().is_some_and(|at| at.starts_with("2000-01-01")));
+        let mut conn = pool.acquire().await?;
+        assert_eq!(
+            team_messages::thread_message_body(&mut conn, old).await?.as_deref(),
+            Some(team_messages::LOST_BODY)
+        );
+        Ok(())
+    })
+    .await;
+    studio_with(NEW, false);
+    result
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_restored_alert_destination_or_sign_in_never_stops_the_others()
+-> anyhow::Result<()> {
+    studio_with(OLD, false);
+    let result = studio_db::test_util::isolated("restored_destinations", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let ana = member(&state, "Ana").await?.actor_id;
+        let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
+        let save = |id: Uuid, name: &'static str, replace: bool| {
+            let state = state.clone();
+            async move {
+                let headers = BTreeMap::from([("X-Key".to_owned(), "value".to_owned())]);
+                destinations::save_for_test(&state, ana, id, name, "https://example.com/alerts", headers, None, replace).await
+            }
+        };
+        save(old, "Before", false).await?;
+        sqlx::query("UPDATE alert_destinations SET updated_at='2000-01-01'")
+            .execute(&pool)
+            .await?;
+        let flow = |secret: &'static str, id: &'static str| {
+            column_seal::seal_with(secret, IDENTITY_LOGIN_FLOW_SESSION_TOKEN, id, "binding", "token")
+        };
+        for (secret, id) in [(OLD, "old"), (NEW, "new")] {
+            sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token) VALUES($1,'binding','session',$2)")
+                .bind(id)
+                .bind(flow(secret, id)?)
+                .execute(&pool)
+                .await?;
+        }
+        let flows = rows(&pool, "identity_login_flows").await?;
+
+        studio_with(NEW, false);
+        save(new, "After", false).await?;
+        let names = |list: Vec<Value>| -> Vec<(String, bool)> {
+            list.iter()
+                .map(|d| (d["name"].as_str().expect("name").into(), d["authConfigured"] == true))
+                .collect()
+        };
+        let both = [("After".to_owned(), true), ("Before".to_owned(), false)];
+        assert_eq!(names(destinations::list_for_test(&state, ana).await?), both);
+        let sealed = rows(&pool, "alert_destinations").await?;
+        assert!(matches!(
+            destinations::load_for_test(&state, ana, old).await,
+            Err(AppError::Internal(_))
+        ));
+        assert!(save(old, "Again", true).await.is_err());
+        assert_eq!(rows(&pool, "alert_destinations").await?, sealed);
+
+        studio_with(NEW, true);
+        assert_eq!(names(destinations::list_for_test(&state, ana).await?), both);
+        assert!(matches!(
+            destinations::load_for_test(&state, ana, old).await,
+            Err(AppError::NotFound)
+        ));
+        destinations::load_for_test(&state, ana, new).await?;
+        save(old, "Again", true).await?;
+        destinations::load_for_test(&state, ana, old).await?;
+
+        // Startup leaves the lost sign-in as it is, and the other one opens.
+        column_seal::backfill(&pool, None).await?;
+        assert_eq!(rows(&pool, "identity_login_flows").await?, flows);
+        let open = |id: &str, stored: &Value| {
+            column_seal::open(None, IDENTITY_LOGIN_FLOW_SESSION_TOKEN, id, "binding", stored.as_str().expect("token"))
+        };
+        for row in &flows {
+            let id = row["id_hash"].as_str().expect("id");
+            assert_eq!(open(id, &row["provider_session_token"]).is_ok(), id == "new");
+        }
+        Ok(())
+    })
+    .await;
+    studio_with(NEW, false);
+    result
+}
