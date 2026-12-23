@@ -63,7 +63,7 @@ fn cleaned(value: Option<&str>) -> Option<String> {
 }
 
 /// A name as a Slack code span, where Slack makes no mention, channel, link or formatting of it.
-fn code(name: &str) -> String {
+pub(crate) fn code(name: &str) -> String {
     format!("`{}`", name.trim().replace('`', "ˋ"))
 }
 
