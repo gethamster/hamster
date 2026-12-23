@@ -43,9 +43,76 @@ pub(crate) fn refusal(error: &anyhow::Error) -> Option<reqwest::StatusCode> {
         .filter(reqwest::StatusCode::is_client_error)
 }
 
+/// What the billing authority's 409 says about the credit for a paid call. Held beside the
+/// [`Refused`] it explains, so it stays a refusal for every reader.
+#[derive(Clone, Copy, Debug)]
+enum Credit {
+    /// None is left.
+    Gone,
+    /// There is some, but calls that still run hold it.
+    Held,
+    /// Too little is free. An account site that sends no code does not say which of the two.
+    Short,
+}
+impl Credit {
+    /// How the account site's text starts when it means credit.
+    const TEXT: &'static str = "Add funds";
+    /// `None` for every other conflict: the same status also answers a reservation number
+    /// that was used before, which no credit helps.
+    fn of(body: &serde_json::Value) -> Option<Self> {
+        match body["code"].as_str() {
+            Some("no_credit") => Some(Self::Gone),
+            Some("credit_held") => Some(Self::Held),
+            Some(_) => None,
+            None => body["error"]
+                .as_str()
+                .filter(|text| text.starts_with(Self::TEXT))
+                .map(|_| Self::Short),
+        }
+    }
+}
+impl std::fmt::Display for Credit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("not enough free credit")
+    }
+}
+
+/// What the billing authority's error means to the caller; `holding` says whether other
+/// calls of the tenant hold credit now.
+///
+/// Only a lack of credit is a 402: the person is told to add credit. Credit that running
+/// calls hold comes back when they end, so that is a 429, as for a full share. A credential,
+/// an address or a pace the authority does not take, and a reservation it already has, are
+/// faults of ours that another try can clear: a 503, like a failure of the authority. Any
+/// other refusal is a 403, because the same request is refused again.
+pub(crate) fn billing_status(error: &anyhow::Error, holding: bool) -> reqwest::StatusCode {
+    use reqwest::StatusCode;
+    match (refusal(error), error.downcast_ref::<Credit>()) {
+        (Some(StatusCode::PAYMENT_REQUIRED), _) | (Some(_), Some(Credit::Gone)) => {
+            StatusCode::PAYMENT_REQUIRED
+        }
+        (Some(_), Some(Credit::Held)) => StatusCode::TOO_MANY_REQUESTS,
+        (Some(_), Some(Credit::Short)) if holding => StatusCode::TOO_MANY_REQUESTS,
+        (Some(_), Some(Credit::Short)) => StatusCode::PAYMENT_REQUIRED,
+        (
+            None
+            | Some(
+                StatusCode::UNAUTHORIZED
+                | StatusCode::NOT_FOUND
+                | StatusCode::REQUEST_TIMEOUT
+                | StatusCode::CONFLICT
+                | StatusCode::TOO_MANY_REQUESTS,
+            ),
+            None,
+        )
+        | (None, Some(_)) => StatusCode::SERVICE_UNAVAILABLE,
+        (Some(_), None) => StatusCode::FORBIDDEN,
+    }
+}
+
 /// Why a claim that reached Studio got no lease, for the broker's log: Studio's status,
 /// no reply in time, or a reply the broker could not use. Only the kind is named. The
-/// client's own error text carries the request URL, and Studio's body is not read.
+/// client's own error text carries the request URL, and Studio's body is not logged.
 pub(crate) fn claim_failure(error: &anyhow::Error) -> String {
     if let Some(refused) = error.downcast_ref::<Refused>() {
         return format!("Studio answered {}", refused.0.as_u16());
@@ -158,7 +225,7 @@ impl Authority {
             None => request,
         };
         // Entire response read is under the deadline, including a stalled body.
-        tokio::time::timeout(Duration::from_secs(5), async {
+        let refused = match tokio::time::timeout(Duration::from_secs(5), async {
             let response = request.send().await.map_err(|error| {
                 if error.is_connect() {
                     anyhow::Error::new(Unavailable(connect_failure(&error)))
@@ -175,22 +242,50 @@ impl Authority {
                 _ => {}
             }
             if !response.status().is_success() {
-                return Err(Refused(response.status()).into());
+                return Ok(Err(response));
             }
-            let mut bytes = Vec::new();
-            let mut stream = response.bytes_stream();
-            while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                ensure!(
-                    bytes.len() + chunk.len() <= 16_384,
-                    "oversized authority reply"
-                );
-                bytes.extend_from_slice(&chunk);
-            }
-            Ok(serde_json::from_slice(&bytes)?)
+            Ok::<_, anyhow::Error>(Ok(serde_json::from_slice(&bounded(response).await?)?))
         })
         .await
-        .map_err(|_| anyhow::Error::new(Late))?
+        .map_err(|_| anyhow::Error::new(Late))??
+        {
+            Ok(reply) => return Ok(reply),
+            Err(refused) => refused,
+        };
+        Err(refused_error(refused).await)
+    }
+}
+
+async fn bounded(response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        ensure!(
+            bytes.len() + chunk.len() <= 16_384,
+            "oversized authority reply"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// The status alone is the refusal. A 409's body is read only to tell credit from every
+/// other conflict; a body that is late, too large or not JSON leaves the plain refusal.
+async fn refused_error(response: reqwest::Response) -> anyhow::Error {
+    let status = response.status();
+    let refused = anyhow::Error::new(Refused(status));
+    if status != reqwest::StatusCode::CONFLICT {
+        return refused;
+    }
+    let body = tokio::time::timeout(Duration::from_secs(1), bounded(response)).await;
+    let credit = body
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|bytes| Credit::of(&serde_json::from_slice(&bytes).ok()?));
+    match credit {
+        Some(credit) => refused.context(credit),
+        None => refused,
     }
 }
 

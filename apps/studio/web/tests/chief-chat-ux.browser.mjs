@@ -320,7 +320,7 @@ try {
   await waitFor(async () => (await page2.evaluate(k => sessionStorage.getItem(k), opKey)) === null);
 
   // 9. HTTP model_request_too_large clears any pending operation and renders Start new conversation.
-  nextMessageError = { status: 409, body: { code: 'model_request_too_large', error: 'This message and the conversation before it are too large for one model call.' } };
+  nextMessageError = { status: 409, body: { code: 'model_request_too_large', error: 'This conversation is too large for the model. Start a new one to continue.' } };
   await page2.reload();
   await composer2.waitFor();
   await composer2.fill('Oversized follow-up');

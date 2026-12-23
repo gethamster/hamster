@@ -148,7 +148,9 @@ fn only_a_turns_own_calls_answer_a_person() {
 
 /// The bodies the model broker writes when it stops a stream at a limit, read by each
 /// provider's own client: the text stays, the finish is a length finish, and a tool call the
-/// limit cut is never one that runs. These clients are the same in an agent without this
+/// limit cut is never one that runs. After a tool call the model goes on, so no sentence is
+/// added. A chat stream does not say that a call is complete, so a complete one does not run
+/// either and the model sends it again. These clients are the same in an agent without this
 /// module, so such an agent is served too.
 #[tokio::test]
 async fn every_client_reads_the_brokers_end_of_a_cut_stream_as_a_length_finish() {
@@ -170,95 +172,100 @@ async fn every_client_reads_the_brokers_end_of_a_cut_stream_as_a_length_finish()
             .collect()
     };
     let auth = || ModelAuth::ApiKey("fixture".into());
-    for arguments in ["", "{\"path\":\"a"] {
-        for form in ["chat", "messages", "responses"] {
-            let server = MockServer::start().await;
-            let (model, body): (Arc<dyn LanguageModel>, String) = match form {
-                "chat" => (
-                    Arc::new(
-                        OpenAiChatModel::new("particle-ai/particle-1", auth())
-                            .with_provider("openrouter.chat", "openrouter")
-                            .with_base_url(server.uri()),
-                    ),
-                    sse(&[
-                        json!({"id":"g","choices":[{"index":0,"delta":{"content":"Half"}}]}),
-                        json!({"id":"g","choices":[{"index":0,"delta":{"tool_calls":[
+    for (arguments, form) in [
+        ("", "chat"),
+        ("", "messages"),
+        ("", "responses"),
+        ("{\"path\":\"a", "chat"),
+        ("{\"path\":\"a", "messages"),
+        ("{\"path\":\"a", "responses"),
+        ("{\"path\":\"a\"}", "chat"),
+    ] {
+        let server = MockServer::start().await;
+        let (model, body): (Arc<dyn LanguageModel>, String) = match form {
+            "chat" => (
+                Arc::new(
+                    OpenAiChatModel::new("particle-ai/particle-1", auth())
+                        .with_provider("openrouter.chat", "openrouter")
+                        .with_base_url(server.uri()),
+                ),
+                sse(&[
+                    json!({"id":"g","choices":[{"index":0,"delta":{"content":"Half"}}]}),
+                    json!({"id":"g","choices":[{"index":0,"delta":{"tool_calls":[
                             {"index":0,"id":"call-1","type":"function",
                                 "function":{"name":"write","arguments":arguments}}]}}]}),
-                        json!({"choices":[{"index":0,"delta":{"tool_calls":[
+                    json!({"choices":[{"index":0,"delta":{"tool_calls":[
                             {"index":0,"id":"call-1","function":{"arguments":MARK}}]},
                             "finish_reason":null}]}),
-                        json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}),
-                    ]) + "data: [DONE]\n\n",
+                    json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}),
+                ]) + "data: [DONE]\n\n",
+            ),
+            "messages" => (
+                Arc::new(
+                    AnthropicModel::new("claude-sonnet-5", auth()).with_base_url(server.uri()),
                 ),
-                "messages" => (
-                    Arc::new(
-                        AnthropicModel::new("claude-sonnet-5", auth()).with_base_url(server.uri()),
-                    ),
-                    sse(&[
-                        json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":7}}}),
-                        json!({"type":"content_block_start","index":0,
+                sse(&[
+                    json!({"type":"message_start","message":{"id":"m","usage":{"input_tokens":7}}}),
+                    json!({"type":"content_block_start","index":0,
                             "content_block":{"type":"text","text":""}}),
-                        json!({"type":"content_block_delta","index":0,
+                    json!({"type":"content_block_delta","index":0,
                             "delta":{"type":"text_delta","text":"Half"}}),
-                        json!({"type":"content_block_stop","index":0}),
-                        json!({"type":"content_block_start","index":1,
+                    json!({"type":"content_block_stop","index":0}),
+                    json!({"type":"content_block_start","index":1,
                             "content_block":{"type":"tool_use","id":"call-1","name":"write","input":{}}}),
-                        json!({"type":"content_block_delta","index":1,
+                    json!({"type":"content_block_delta","index":1,
                             "delta":{"type":"input_json_delta","partial_json":arguments}}),
-                        json!({"type":"content_block_delta","index":1,
+                    json!({"type":"content_block_delta","index":1,
                             "delta":{"type":"input_json_delta","partial_json":MARK}}),
-                        json!({"type":"content_block_stop","index":1}),
-                        json!({"type":"message_delta",
+                    json!({"type":"content_block_stop","index":1}),
+                    json!({"type":"message_delta",
                             "delta":{"stop_reason":"max_tokens","stop_sequence":null},"usage":{}}),
-                        json!({"type":"message_stop"}),
-                    ]),
+                    json!({"type":"message_stop"}),
+                ]),
+            ),
+            _ => (
+                Arc::new(
+                    OpenAiResponsesModel::new("gpt-6.1-sol", auth()).with_base_url(server.uri()),
                 ),
-                _ => (
-                    Arc::new(
-                        OpenAiResponsesModel::new("gpt-6.1-sol", auth())
-                            .with_base_url(server.uri()),
-                    ),
-                    sse(&[
-                        json!({"type":"response.output_item.added","item":{"id":"m","type":"message"}}),
-                        json!({"type":"response.output_text.delta","item_id":"m","delta":"Half"}),
-                        json!({"type":"response.output_item.added","item":{"id":"fc",
+                sse(&[
+                    json!({"type":"response.output_item.added","item":{"id":"m","type":"message"}}),
+                    json!({"type":"response.output_text.delta","item_id":"m","delta":"Half"}),
+                    json!({"type":"response.output_item.added","item":{"id":"fc",
                             "type":"function_call","call_id":"call-1","name":"write","arguments":""}}),
-                        json!({"type":"response.function_call_arguments.delta","item_id":"fc",
+                    json!({"type":"response.function_call_arguments.delta","item_id":"fc",
                             "delta":arguments}),
-                        json!({"type":"response.output_item.done","item":{"id":"fc",
+                    json!({"type":"response.output_item.done","item":{"id":"fc",
                             "type":"function_call","status":"incomplete","call_id":"call-1",
                             "name":"write","arguments":MARK}}),
-                        json!({"type":"response.incomplete","response":{"status":"incomplete",
+                    json!({"type":"response.incomplete","response":{"status":"incomplete",
                             "incomplete_details":{"reason":"max_output_tokens"}}}),
-                    ]),
-                ),
-            };
-            Mock::given(any())
-                .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
-                .mount(&server)
-                .await;
-            let request = ModelRequest::new(vec![adam_protocol::ModelMessage::user_text("Go")]);
-            let result = collect_stream(model.stream(request).await.unwrap())
-                .await
-                .unwrap_or_else(|error| panic!("{form}: {error}"));
-            assert_eq!(result.text(), "Half", "{form}");
-            assert_eq!(result.finish_reason, Some(FinishReason::Length), "{form}");
-            let calls: Vec<_> = result
-                .content
-                .iter()
-                .filter(|part| matches!(part, GeneratedPart::ToolCall { .. }))
-                .collect();
-            assert!(
-                matches!(
-                    calls.as_slice(),
-                    [GeneratedPart::ToolCall {
-                        invalid: Some(_),
-                        ..
-                    }]
-                ),
-                "{form}: {calls:?}"
-            );
-        }
+                ]),
+            ),
+        };
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let request = ModelRequest::new(vec![adam_protocol::ModelMessage::user_text("Go")]);
+        let result = collect_stream(finish(model.stream(request).await.unwrap(), true))
+            .await
+            .unwrap_or_else(|error| panic!("{form}: {error}"));
+        assert_eq!(result.text(), "Half", "{form}");
+        assert_eq!(result.finish_reason, Some(FinishReason::Length), "{form}");
+        let calls: Vec<_> = result
+            .content
+            .iter()
+            .filter(|part| matches!(part, GeneratedPart::ToolCall { .. }))
+            .collect();
+        assert!(
+            matches!(
+                calls.as_slice(),
+                [GeneratedPart::ToolCall {
+                    invalid: Some(_),
+                    ..
+                }]
+            ),
+            "{form}: {calls:?}"
+        );
     }
 }

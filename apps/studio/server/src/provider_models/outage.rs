@@ -22,6 +22,22 @@ pub(crate) const TOLD_YOU: &str = "Only an admin can switch the team to another 
 /// An admin with no name in their profile.
 const UNNAMED: &str = "an admin";
 
+/// The organization has no credit left for hosted models: the broker's own billing refused
+/// the call before it reached the provider.
+const NO_CREDIT: &str = "installation_model_billing";
+
+/// The step after used-up credit: the Billing page for a person who may open it, and for
+/// anyone else whom to ask.
+fn credit_line(page: Option<&str>, slack: bool) -> String {
+    match page {
+        Some(url) => format!(
+            "Add credit on the {} to continue.",
+            link(slack, "Billing page", url)
+        ),
+        None => "Ask an organization admin to add credit.".into(),
+    }
+}
+
 fn models_url(origin: &str) -> String {
     SettingsPage::InstanceInference.tab_url(origin, "models")
 }
@@ -218,6 +234,14 @@ pub(crate) async fn notice_for(
     slack: bool,
     admin_only: bool,
 ) -> AppResult<Option<(String, bool)>> {
+    if reason == NO_CREDIT {
+        let page = if admin_only && administrator(state, viewer).await {
+            crate::team_work::spend::billing_page(state)
+        } else {
+            None
+        };
+        return Ok(Some((credit_line(page.as_deref(), slack), page.is_some())));
+    }
     if !long_lasting_reason(reason) {
         return Ok(None);
     }
@@ -231,11 +255,7 @@ pub(crate) async fn notice_for(
     if outage.personal {
         return Ok(None);
     }
-    let admin = admin_only
-        && crate::auth::identity::installation_administrator(&state.pool, viewer)
-            .await
-            .unwrap_or(false);
-    if admin {
+    if admin_only && administrator(state, viewer).await {
         return Ok(Some((admin_line(slack, state.config.origin()), true)));
     }
     let told = told(&state.pool, &outage).await.unwrap_or_default();
@@ -251,6 +271,13 @@ pub(crate) async fn notice_for(
         .await
         .unwrap_or_else(|_| "an instance admin".into());
     Ok(Some((member_line(false, &names), false)))
+}
+
+/// A failed check reads as a member.
+async fn administrator(state: &AppState, viewer: Uuid) -> bool {
+    crate::auth::identity::installation_administrator(&state.pool, viewer)
+        .await
+        .unwrap_or(false)
 }
 
 /// The long-lasting team-model failure among newly stored events, if any. A failure of a
@@ -395,6 +422,30 @@ mod tests {
     use super::*;
 
     const ORIGIN: &str = "https://studio.example";
+
+    /// Only a person who may open Billing gets its link.
+    #[test]
+    fn used_up_credit_links_to_billing_or_names_whom_to_ask() {
+        let page = "https://account.example/tenants/t/billing";
+        assert_eq!(
+            credit_line(Some(page), false),
+            format!("Add credit on the [Billing page]({page}) to continue.")
+        );
+        assert_eq!(
+            credit_line(Some(page), true),
+            format!("Add credit on the <{page}|Billing page> to continue.")
+        );
+        for slack in [false, true] {
+            assert_eq!(
+                credit_line(None, slack),
+                "Ask an organization admin to add credit."
+            );
+        }
+        // The outage DM is for the team's own provider, never for credit.
+        let event = json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+            "details":{"personFacingReason":NO_CREDIT}}});
+        assert_eq!(stored_failure([&event].into_iter()), None);
+    }
 
     #[test]
     fn the_three_copy_variants_and_the_models_link() {

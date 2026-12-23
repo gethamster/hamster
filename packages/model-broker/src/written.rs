@@ -23,6 +23,10 @@ const STREAM_PER_TOKEN: u64 = 1024;
 /// the call never runs, also when no argument had arrived yet. The model reads it.
 const CUT_TOOL_CALL: &str = " This reply reached its length limit before the tool call was complete so the call did not run";
 
+/// The most tool calls and blocks one stream may leave open, so an endpoint cannot fill the
+/// broker's memory with their names.
+pub(crate) const MAX_OPEN: usize = 1_024;
+
 /// The most raw bytes a call's stream may have: enough for all its output tokens with one
 /// event for each.
 pub(crate) fn stream_ceiling(max_output_tokens: u64) -> u64 {
@@ -58,6 +62,11 @@ impl Written {
     /// Text, reasoning and tool-call bytes so far.
     pub fn bytes(&self) -> u64 {
         self.bytes
+    }
+
+    /// Tool calls and blocks that are not closed.
+    pub fn open(&self) -> usize {
+        self.calls.len() + self.blocks.len()
     }
 
     fn add(&mut self, text: &Value) {
