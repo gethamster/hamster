@@ -3,6 +3,7 @@
 use super::connections_smoke::{World, on_studio_pool};
 use super::*;
 use crate::authz::Authorization;
+use anyhow::Context;
 use std::time::{Duration, Instant};
 
 const HELD: Duration = Duration::from_millis(400);
@@ -198,36 +199,37 @@ struct Reader {
 
 impl Reader {
     async fn new(world: &World) -> anyhow::Result<Self> {
+        // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+        unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
         let teammate = Uuid::new_v4();
         let mut tx = world.state.pool.begin().await?;
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Teammate')")
             .bind(teammate)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .context("setup: add the teammate")?;
         sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
             .bind(world.org)
             .bind(teammate)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .context("setup: make the teammate a member")?;
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
             .bind(Uuid::new_v4())
             .bind(world.org)
             .bind(world.project)
             .bind(teammate)
             .execute(&mut *tx)
-            .await?;
+            .await
+            .context("setup: let the teammate into the project")?;
         tx.commit().await?;
-        let context = || {
-            crate::intelligence::browser_context(
-                &world.state,
-                world.owner,
-                world.org,
-                Some(world.project),
-            )
-        };
+        // The owner alone. Asked for the project, the teammate would be in the audience, and
+        // what belongs to the organization may not reach somebody who reads one project only.
+        let context =
+            || crate::intelligence::browser_context(&world.state, world.owner, world.org, None);
         let skill = crate::intelligence::execute(
             &world.state,
-            &context().await?,
+            &context().await.context("setup: open the owner's context")?,
             "guidance.put",
             json!({
                 "operationId": Uuid::new_v4(),
@@ -238,7 +240,8 @@ impl Reader {
                 "enabled": true,
             }),
         )
-        .await?;
+        .await
+        .context("setup: guidance.put")?;
         let grant = crate::agent_access::Grant {
             id: Uuid::new_v4(),
             actor_id: world.owner,
@@ -252,13 +255,18 @@ impl Reader {
             "messages.send",
             &json!({"operationId": "shared-reads", "memberId": teammate, "body": "Ready."}),
         )
-        .await?;
+        .await
+        .context("setup: messages.send")?;
         Ok(Self {
             // A new skill moves the access rules on, so this one is read last.
-            context: context().await?,
+            context: context()
+                .await
+                .context("setup: open the owner's context again")?,
             grant,
-            skill: serde_json::from_value(skill["id"].clone())?,
-            message: serde_json::from_value(sent["messageId"].clone())?,
+            skill: serde_json::from_value(skill["id"].clone())
+                .context("setup: the id of the new skill")?,
+            message: serde_json::from_value(sent["messageId"].clone())
+                .context("setup: the id of the sent message")?,
         })
     }
 
@@ -287,11 +295,14 @@ async fn postgres_reads_pass_each_other_and_are_refused_after_a_withdrawal() -> 
     on_studio_pool("access_lock_reads", 12, |world| async move {
         let reader = Reader::new(&world).await?;
         let mut other = world.state.pool.begin().await?;
-        check(&world.state.authz.sharing_revision(), &world, &mut other).await?;
+        check(&world.state.authz.sharing_revision(), &world, &mut other)
+            .await
+            .context("the other check, which takes its time")?;
         for operation in READS {
             tokio::time::timeout(Duration::from_secs(3), reader.read(&world, operation))
                 .await
-                .map_err(|_| anyhow::anyhow!("{operation} waited for another check"))??;
+                .with_context(|| format!("{operation} waited for another check"))?
+                .with_context(|| format!("{operation} beside another check"))?;
         }
         let write = tokio::spawn({
             let (world, reader) = (world.clone(), reader.clone());
@@ -312,14 +323,19 @@ async fn postgres_reads_pass_each_other_and_are_refused_after_a_withdrawal() -> 
         );
         other.commit().await?;
         // The sender is no recipient, so the answer is refused, but only after its turn came.
-        let _ = write.await?;
+        let answer = write.await.context("the write ended early")?;
+        anyhow::ensure!(
+            matches!(answer, Err(AppError::NotFound)),
+            "messages.respond after its turn came: {answer:?}"
+        );
 
         let mut withdrawal = world.state.pool.begin().await?;
         sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
             .bind(world.org)
             .bind(world.owner)
             .execute(&mut *withdrawal)
-            .await?;
+            .await
+            .context("the withdrawal: end the membership")?;
         Authorization::bump_in_tx(
             &mut withdrawal,
             world.org,
@@ -328,7 +344,8 @@ async fn postgres_reads_pass_each_other_and_are_refused_after_a_withdrawal() -> 
             "membership.suspended",
             json!({}),
         )
-        .await?;
+        .await
+        .context("the withdrawal: move the access rules on")?;
         let waiting: Vec<_> = READS
             .into_iter()
             .map(|operation| {
@@ -344,9 +361,14 @@ async fn postgres_reads_pass_each_other_and_are_refused_after_a_withdrawal() -> 
                 "{operation} passed a withdrawal in progress"
             );
         }
-        withdrawal.commit().await?;
+        withdrawal
+            .commit()
+            .await
+            .context("the withdrawal: commit")?;
         for (operation, read) in waiting {
-            let answer = read.await?;
+            let answer = read
+                .await
+                .with_context(|| format!("{operation} ended early"))?;
             anyhow::ensure!(
                 matches!(answer, Err(AppError::Forbidden)),
                 "{operation} after the withdrawal: {answer:?}"
