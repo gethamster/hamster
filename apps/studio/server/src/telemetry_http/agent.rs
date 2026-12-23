@@ -24,7 +24,6 @@ pub(crate) fn native_agent(
             system_spans.push(safe);
         }
     }
-    let envelope = |spans: Vec<Value>| json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"system-agent"}}]},"scopeSpans":[{"scope":{"name":"system.agent"},"spans":spans}]}]});
     if !inference_spans.is_empty() && !export_inference(envelope(inference_spans)) {
         return Err(AppError::Unavailable(
             "Agent telemetry export is unavailable.".into(),
@@ -36,6 +35,25 @@ pub(crate) fn native_agent(
         ));
     }
     Ok(())
+}
+
+/// The agent's spans under its own service. The agent is released apart from Studio, so the
+/// resource names the release the spans give, and none when they give no single one.
+pub(super) fn envelope(spans: Vec<Value>) -> Value {
+    let release = |span: &Value| {
+        span["attributes"]
+            .as_array()?
+            .iter()
+            .find(|attribute| attribute["key"] == "source.revision")?["value"]["stringValue"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let first = spans.first().and_then(release);
+    let revision = first.filter(|first| spans.iter().all(|s| release(s).as_ref() == Some(first)));
+    json!({"resourceSpans":[{
+        "resource": super::own::resource_at("system-agent", revision.as_deref()),
+        "scopeSpans":[{"scope":{"name":"system.agent"},"spans":spans}],
+    }]})
 }
 
 /// The batch's spans, each stamped with the caller's own scope, or a refusal for the whole

@@ -89,6 +89,20 @@ fn attribute(key: &str, value: &str) -> Value {
     json!({"key": key, "value": {"stringValue": value}})
 }
 
+/// This owner's source commit, read once: a replaced executable must not lend its own.
+fn revision() -> Option<&'static str> {
+    static REVISION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    REVISION
+        .get_or_init(|| system_service_lifecycle::version::source_commit(option_env!("GIT_SHA")))
+        .as_deref()
+}
+
+fn resource(revision: Option<&str>) -> Value {
+    let mut attributes = vec![attribute("service.name", SERVICE)];
+    attributes.extend(revision.map(|revision| attribute("source.revision", revision)));
+    json!({ "attributes": attributes })
+}
+
 fn nanos(at: std::time::SystemTime) -> String {
     at.duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos())
@@ -108,7 +122,7 @@ fn bounded(message: &str) -> String {
 fn log(code: &str, subject: &str, message: &str, at: std::time::SystemTime) -> Value {
     let nanos = nanos(at);
     json!({"resourceLogs": [{
-        "resource": {"attributes": [attribute("service.name", SERVICE)]},
+        "resource": resource(revision()),
         "scopeLogs": [{"scope": {"name": "hamster.sandbox.owner"}, "logRecords": [{
             "timeUnixNano": nanos, "observedTimeUnixNano": nanos,
             "severityNumber": 17, "severityText": "ERROR",
@@ -130,7 +144,7 @@ fn span(code: &str, subject: &str, message: &str, at: std::time::SystemTime) -> 
     let trace = uuid::Uuid::new_v4().simple().to_string();
     let span_id = trace[..16].to_owned();
     json!({"resourceSpans": [{
-        "resource": {"attributes": [attribute("service.name", SERVICE)]},
+        "resource": resource(revision()),
         "scopeSpans": [{"scope": {"name": "hamster.sandbox.owner"}, "spans": [{
             "traceId": trace, "spanId": span_id, "name": "service.error",
             "startTimeUnixNano": nanos, "endTimeUnixNano": nanos,
@@ -210,6 +224,13 @@ mod tests {
             payload["resourceLogs"][0]["resource"]["attributes"][0]["value"]["stringValue"],
             SERVICE
         );
+    }
+
+    #[test]
+    fn an_alert_names_the_owners_release_only_when_it_is_known() {
+        let known = resource(Some("abc"));
+        assert_eq!(known["attributes"][1], attribute("source.revision", "abc"));
+        assert_eq!(resource(None)["attributes"].as_array().unwrap().len(), 1);
     }
 
     #[tokio::test]
