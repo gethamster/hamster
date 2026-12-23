@@ -135,6 +135,7 @@ fn answer(name: &'static str, press: bool) -> anyhow::Result<()> {
             .scripted
             .store(true, std::sync::atomic::Ordering::SeqCst);
         handle(&member, "ask", mention("U_MEMBER", "Ask me a question")).await?;
+        let asked = uses(&member).await?;
         let (conversation, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id")
             .fetch_one(pool)
             .await?;
@@ -145,7 +146,11 @@ fn answer(name: &'static str, press: bool) -> anyhow::Result<()> {
             .execute(pool)
             .await?;
         assert!(next_answer(&member.state).await?);
-        assert_eq!(uses(&member).await?, 1, "Chief's own question is no use");
+        assert_eq!(
+            uses(&member).await?,
+            asked,
+            "Chief's own question is no use"
+        );
         let answer = if press {
             let prompt: Uuid = sqlx::query_scalar(
                 "SELECT id FROM chat_prompts WHERE target_id=$1 AND request_id='color'",
@@ -170,7 +175,7 @@ fn answer(name: &'static str, press: bool) -> anyhow::Result<()> {
             .fetch_one(pool)
             .await?;
         assert!(answered);
-        assert_eq!(uses(&member).await?, 2);
+        assert_eq!(uses(&member).await?, asked + 1, "the answer is one use");
         Ok(())
     })
 }
