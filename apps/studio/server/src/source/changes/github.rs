@@ -2311,7 +2311,7 @@ async fn record(
     )
     .await?;
     if merged.fresh {
-        crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":reviewed.operation,"headSha":reviewed.head,"actor":format!("{}[bot]",app.slug)})).await?;
+        crate::authz::Authorization::audit_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":reviewed.operation,"headSha":reviewed.head,"actor":format!("{}[bot]",app.slug)})).await?;
     }
     sqlx::query(
         "UPDATE source_review_operations SET claim=NULL,claimed_at=NULL WHERE id=$1 AND claim=$2",

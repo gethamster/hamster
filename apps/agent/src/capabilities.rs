@@ -133,6 +133,8 @@ where
                     anyhow::ensure!(groups.allows_effect(required, effect), outside_role(name));
                     let input = if name == "context" {
                         crate::workflows::sanitize_context_input(input)?
+                    } else if name == "knowledge_files" {
+                        crate::knowledge_input::repair(input)?
                     } else {
                         input
                     };
@@ -205,6 +207,10 @@ where
                         .await
                     } else if name == "decisions_list" {
                         crate::decisions_list::read(args, |args| client.execute(capability, args))
+                            .await
+                            .and_then(|result| crate::delivery_tools::tool_result(name, result))
+                    } else if name == "workspace_setup_help" {
+                        crate::setup_help::read(args, |args| client.execute(capability, args))
                             .await
                             .and_then(|result| crate::delivery_tools::tool_result(name, result))
                     } else if capability == "outreach.prepare" {
@@ -1465,6 +1471,65 @@ mod chief_catalog_tests {
     }
 
     #[tokio::test]
+    async fn knowledge_files_forgives_a_near_miss_and_answers_a_wrong_call_once() {
+        use adam::context::{BuildBaseToolContextInput, ContextContainer, SESSION_KEY, Session};
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            principal_id: "studio".into(),
+            subject: None,
+            issuer: None,
+            attributes: Default::default(),
+        };
+        let groups = Capabilities::new([ToolGroup::Artifacts]);
+        let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
+        else {
+            panic!("Chief's catalog is a map of tools");
+        };
+        let adam::ToolExecution::Inline(execute) = &tools["knowledge_files"].execution else {
+            panic!("knowledge_files runs inline");
+        };
+        let mut container = ContextContainer::new();
+        // Nobody is signed in, so a call whose fields are right stops there.
+        let session = Session {
+            auth: Default::default(),
+            parent: None,
+            session_id: "sess-near-miss".into(),
+            turn: adam_protocol::SessionTurn {
+                id: "turn-1".into(),
+                sequence: 1,
+            },
+        };
+        container.set_virtual_context(&SESSION_KEY, session);
+        adam::context::scoped(adam::context::share(container), async {
+            let call = async |input: JsonValue| {
+                let input_of = BuildBaseToolContextInput {
+                    abort: None,
+                    tool_call_id: "call".into(),
+                    tool_name: "knowledge_files".into(),
+                };
+                let ctx = adam::context::build_base_tool_context(input_of).unwrap();
+                let Err(error) = execute(input, Arc::new(ctx)).await else {
+                    panic!("nobody is signed in");
+                };
+                error.to_string()
+            };
+            let right = call(serde_json::json!({"action":"read","paths":["notes/a.md"]})).await;
+            let near = call(serde_json::json!({"action":"read","path":"notes/a.md"})).await;
+            assert_eq!(near, right);
+            let wrong = call(serde_json::json!({"action":"search","paths":["notes/"]})).await;
+            assert!(
+                wrong.contains("`query` is missing; `paths` is not"),
+                "{wrong}"
+            );
+            let write = call(serde_json::json!({"action":"delete","path":"notes/a.md"})).await;
+            assert!(write.contains("`id` is missing; `path` is not"), "{write}");
+            assert_ne!(right, wrong);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn research_and_signals_tools_fence_and_neutralize_untrusted_model_output() {
         let auth = SessionAuthContext {
             authenticator: "studio-service".into(),
@@ -1692,7 +1757,7 @@ mod chief_catalog_tests {
                             "conversationId": self.conv_id,
                             "audience": [],
                             "policyRevision": rev as i64,
-                            "capabilities": ["projects.list", "team.progress"]
+                            "capabilities": ["projects.list", "team.progress", "workspace.setup_help"]
                         }))
                     }
                     Some("projects.list") => {
@@ -1706,6 +1771,14 @@ mod chief_catalog_tests {
                     Some("team.progress") => {
                         self.write_hits.fetch_add(1, Ordering::AcqRel);
                         ResponseTemplate::new(200).set_body_json(json!({"ok": true}))
+                    }
+                    // A Studio before studio-agent-api level 49.
+                    Some("workspace.setup_help") if body["arguments"].get("repository").is_some() => {
+                        ResponseTemplate::new(400).set_body_json(json!({"error":
+                            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry)."}))
+                    }
+                    Some("workspace.setup_help") => {
+                        ResponseTemplate::new(200).set_body_json(json!({"answer": "guide"}))
                     }
                     other => panic!("unexpected capability: {other:?}"),
                 }
@@ -1729,6 +1802,16 @@ mod chief_catalog_tests {
             .await;
 
         let groups = Capabilities::new([ToolGroup::Goals, ToolGroup::Collaboration]);
+        let setup_tool = definition::<SetupHelpQuery>(
+            "workspace_setup_help",
+            "workspace.setup_help",
+            "setup",
+            groups.clone(),
+            ToolGroup::Goals,
+        );
+        let ToolExecution::Inline(exec_setup) = &setup_tool.execution else {
+            panic!("inline setup tool");
+        };
         let read_tool = definition::<Empty>(
             "list_projects",
             "projects.list",
@@ -1797,6 +1880,11 @@ mod chief_catalog_tests {
             fail_read_403.store(false, Ordering::Release);
             exec_read(json!({}), ctx.clone()).await.unwrap();
             assert_eq!(context_hits.load(Ordering::Acquire), 3);
+
+            // An older Studio refuses the named repository; the tool still answers.
+            let named = json!({"topic": "telemetry", "repository": "acme/checkout"});
+            let setup = exec_setup(named, ctx.clone()).await;
+            assert!(setup.is_ok(), "{:?}", setup.err());
         })
         .await;
     }
