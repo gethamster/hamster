@@ -6,6 +6,7 @@ import { settingsQueryKey } from '@/workspace-query-keys.mjs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PillPicker } from '@/components/PillPicker';
@@ -148,8 +149,11 @@ export function UsagePage({ orgId }: { orgId: string }) {
   const usage = refused || error ? null : (monthQuery.data ?? null);
   const before = prevMonthQuery.data?.billed ? prevMonthQuery.data.total.billedUsd : null;
 
-  const picker = <Input id="usage-month" type="month" aria-label="Month" value={month} max={thisMonth()}
-    onChange={event => event.target.value && setMonth(event.target.value)} className="w-44" />;
+  const picker = <>
+    <Label htmlFor="usage-month" className="text-sm font-normal">UTC</Label>
+    <Input id="usage-month" type="month" aria-label="Month (UTC)" value={month} max={thisMonth()}
+      onChange={event => event.target.value && setMonth(event.target.value)} className="w-44" />
+  </>;
   return <section className="grid min-w-0 gap-5">
     <PanelContentHeader title="Usage" actions={picker} />
     {error && <div role="alert"><SettingsStatus label={error} action={retryable && <Button size="sm" variant="secondary" onClick={() => void monthQuery.refetch()}>Try again</Button>} /></div>}

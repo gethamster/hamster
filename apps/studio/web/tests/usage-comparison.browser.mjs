@@ -53,6 +53,7 @@ const names = months => months.map(month => new Date(`${month}-01T00:00:00Z`).to
 await page.goto(`${server.resolvedUrls.local[0]}#settings/usage`);
 await page.reload();
 await page.getByText('Loading usage…').waitFor({ state: 'detached' });
+assert.equal(await page.getByLabel('Month (UTC)', { exact: true }).inputValue(), monthsAgo(0));
 await pick(nov);
 await page.locator('dl').getByText('$30.00', { exact: true }).waitFor();
 await page.locator('dl').getByText('$7.00', { exact: true }).waitFor();
