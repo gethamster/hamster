@@ -9,7 +9,10 @@ use std::{
     io::Write,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
@@ -27,6 +30,30 @@ const COMMAND_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30 
 const OUTPUT_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
 const DEADLINE_NOTE: &str = "The command did not finish within 30 minutes and was stopped. Run a long command in the background with its output in a file (`command >file 2>&1 &`), then read the file.";
 const OPEN_OUTPUT_NOTE: &str = "The command exited, but a process it started still holds its output open, so output after this point is not shown. Start a background process with its output in a file (`command >file 2>&1 &`).";
+
+static RUNNING: AtomicU32 = AtomicU32::new(0);
+
+/// The shell commands of this agent that have not ended. A process that a command left
+/// running does not count.
+pub fn running() -> u32 {
+    RUNNING.load(Ordering::SeqCst)
+}
+
+/// One running command, until it is dropped, however the command's call ends.
+struct Running(&'static AtomicU32);
+
+impl Running {
+    fn start(count: &'static AtomicU32) -> Self {
+        count.fetch_add(1, Ordering::SeqCst);
+        Self(count)
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 struct Receipt {
@@ -312,6 +339,7 @@ pub fn bash() -> adam::Export {
                             Begin::Replayed(value) | Begin::Interrupted(value) => return Ok(value),
                             Begin::Execute(attempt) => attempt,
                         };
+                    let running = Running::start(&RUNNING);
                     let result = async {
                         let process = sandbox
                             .spawn(adam::SandboxSpawnOptions {
@@ -331,6 +359,7 @@ pub fn bash() -> adam::Export {
                         finish(process.as_ref(), &attempt, COMMAND_DEADLINE, OUTPUT_GRACE).await
                     }
                     .await;
+                    drop(running);
                     attempt.complete(&result)?;
                     result
                 }
@@ -372,6 +401,26 @@ fn shell(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_command_counts_until_its_call_ends_even_when_that_is_given_up() {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = || COUNT.load(Ordering::SeqCst);
+        let first = Running::start(&COUNT);
+        let given_up = tokio::spawn(async {
+            let _second = Running::start(&COUNT);
+            std::future::pending::<()>().await;
+        });
+        while count() < 2 {
+            tokio::task::yield_now().await;
+        }
+        given_up.abort();
+        assert!(given_up.await.unwrap_err().is_cancelled());
+        assert_eq!(count(), 1);
+        drop(first);
+        assert_eq!(count(), 0);
+    }
+
     #[test]
     fn thread_shell_carries_home_egress_trust_and_the_sandbox_defaults() {
         let agent = || {

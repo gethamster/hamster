@@ -62,15 +62,27 @@ pub(crate) struct Setup {
     pub host: Option<String>,
     /// The host page the key goes on, as (label, URL).
     pub host_page: Option<(String, String)>,
+    /// The connected repository the person chose, by its full name.
+    pub repository: Option<String>,
     pub thread: Option<Uuid>,
+    pub revoked: bool,
     /// None once the Slack install it came from is gone.
     pub install: Option<Uuid>,
     pub channel: String,
     pub thread_ts: String,
 }
 
+impl Setup {
+    /// A repository was chosen and no thread came of it: its code already exports telemetry, or
+    /// the thread could not be opened. The person can still open one.
+    pub(crate) fn offers_thread(&self) -> bool {
+        self.repository.is_some() && self.thread.is_none() && !self.revoked
+    }
+}
+
 /// A setup with its application's environment. `s` is the setup row.
-const SELECT: &str = "SELECT s.id,s.org_id,s.project_id,s.credential_id,s.name,a.environment,s.host,s.host_label,s.host_url,s.thread_id,s.install_id,s.channel,s.thread_ts \
+const SELECT: &str = "SELECT s.id,s.org_id,s.project_id,s.credential_id,s.name,a.environment,s.host,s.host_label,s.host_url,s.repository,s.thread_id,s.install_id,s.channel,s.thread_ts, \
+     (s.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL) AS revoked \
      FROM s JOIN telemetry_applications a ON a.credential_id=s.credential_id";
 
 fn from_row(row: &sqlx::postgres::PgRow) -> Setup {
@@ -85,7 +97,9 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Setup {
         host_page: row
             .get::<Option<String>, _>("host_label")
             .zip(row.get::<Option<String>, _>("host_url")),
+        repository: row.get("repository"),
         thread: row.get("thread_id"),
+        revoked: row.get("revoked"),
         install: row.get("install_id"),
         channel: row.get("channel"),
         thread_ts: row.get("thread_ts"),

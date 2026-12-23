@@ -3,7 +3,8 @@
 //!
 //! - The sandbox is there: its disk is kept, and it is named (`workspace_disk_uncopied`).
 //! - The sandbox is gone, or the owner could not look: whether a disk is left is unknown,
-//!   as the owner can ask only for sandboxes (`workspace_disk_unchecked`).
+//!   as the owner can ask only for sandboxes. Nobody has to act on that, so it is a
+//!   notice that opens no incident (`workspace_disk_unchecked`).
 //! - The provider says the volume no longer exists: nothing to look at, so no alert.
 //!
 //! An installation can hold thousands of such records (hosted, December 2026), so each kind
@@ -161,8 +162,12 @@ impl Owner {
             if !named.is_empty() {
                 self.kept_disks.kept_reported = Some(now);
                 let text = uncopied(&named);
-                self.alerts
-                    .send("workspace_disk_uncopied", "installation", &text);
+                self.alerts.send_count(
+                    "workspace_disk_uncopied",
+                    "installation",
+                    &text,
+                    count(&named),
+                );
             }
         }
         if self.kept_disks.due(true, now) {
@@ -173,8 +178,12 @@ impl Owner {
             if !named.is_empty() {
                 self.kept_disks.unchecked_reported = Some(now);
                 let text = unchecked(&named);
-                self.alerts
-                    .send("workspace_disk_unchecked", "installation", &text);
+                self.alerts.notice(
+                    "workspace_disk_unchecked",
+                    "installation",
+                    &text,
+                    count(&named),
+                );
             }
         }
     }

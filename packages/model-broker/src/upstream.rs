@@ -393,8 +393,7 @@ mod tests {
         let anthropic_credit = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."}}"#;
         let anthropic_quote = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.0: Your credit balance is too low"}}"#;
         let moderated = r#"{"error":{"code":403,"message":"Your chosen model requires moderation and your input was flagged"}}"#;
-        let in_flight =
-            r#"{"error":{"metadata":{"provider_code":"openrouter_in_flight_budget"}}}"#;
+        let in_flight = r#"{"error":{"metadata":{"provider_code":"openrouter_in_flight_budget"}}}"#;
         let no_model = r#"{"error":{"code":"model_not_found"}}"#;
         for (provider, status, body, class) in [
             ("openai.responses", 429, openai_quota, CLASS_CREDIT),
