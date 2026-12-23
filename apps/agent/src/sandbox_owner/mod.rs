@@ -1916,6 +1916,8 @@ impl Owner {
                     && delivered != r.agent_digest),
             agent_digest: delivered,
             agent_behind_since: None,
+            // From here an agent can run in it, whatever becomes of this boot.
+            never_started: false,
             ..r
         })?;
         // binding.json is uploaded first and the ready marker (its generation) last: the
