@@ -8,6 +8,7 @@ import { timelineIndex } from './timeline-placement.mjs';
 import { repositoryLabel } from './repository-label.mjs';
 import { changeDescription, changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
 import { memberName } from './member-name.mjs';
+import { clockTime, dateAndTime } from './reader-dates.mjs';
 import { startImageLine } from './start-image.mjs';
 import { recoveryTitle } from './recovery-notice.mjs';
 import { displayTitle } from './display-title.mjs';
@@ -746,13 +747,8 @@ export function timelinePlacements(messages, events) {
 }
 
 /** A line's time as a reader scans it: the time today, else the day and time. */
-export function eventTime(at, now = new Date()) {
-  const date = new Date(at);
-  if (Number.isNaN(date.getTime())) return '';
-  const time = date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
-  if (date.toDateString() === now.toDateString()) return time;
-  const day = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(date.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
-  return `${day}, ${time}`;
+export function eventTime(at, now = new Date(), locale = undefined) {
+  return new Date(at).toDateString() === now.toDateString() ? clockTime(at, locale) : dateAndTime(at, locale, now);
 }
 
 /** "Nov 23, 7:09 AM" as its day ("Nov 23", or "" today) and its time ("7:09 AM"). */

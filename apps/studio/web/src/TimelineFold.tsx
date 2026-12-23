@@ -12,11 +12,11 @@ type Placed = { at?: string | null; node: ReactNode; event?: TimelineEvent };
  * What sits between two messages, as one run on the timeline rail, with each run of four or more system lines
  * folded into one expandable summary ("▸ Edwin: 2 changes merged, 1 dropped · 7:09 AM – 12:06 PM").
  */
-export function foldedNodes(entries: Placed[]): ReactNode[] {
+export function foldedNodes(entries: Placed[], locale?: string): ReactNode[] {
   if (!entries.length) return [];
   const key = entries.map(entry => (entry.node as { key?: string } | null)?.key ?? "").join("|");
   return [<TimelineRun key={`run:${key}`} className="my-3">
-    {foldRuns(entries).map(item => item.fold
+    {foldRuns(entries, undefined, locale).map(item => item.fold
       ? <TimelineFold key={item.fold.key} summary={item.fold.summary}>{item.fold.entries.map(entry => entry.node)}</TimelineFold>
       : item.entry.node)}
   </TimelineRun>];

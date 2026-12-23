@@ -47,7 +47,7 @@ export function revisionEntryId(recordId: string | null | undefined): string | n
 /** The two versions a revision line compares, when it carries them. */
 export function revisionVersions(entry: ConversationEntry | null | undefined): { documentId: string; revision: string; previousDocumentId: string | null; previousRevision: string | null } | null;
 export function timelinePlacements(messages: { at?: string }[], events: TimelineEvent[]): { event: TimelineEvent; index: number }[];
-export function eventTime(at: string, now?: Date): string;
+export function eventTime(at: string, now?: Date, locale?: string): string;
 export function timeSpan(from: string, to: string, now?: Date): string;
 export function mergeJoins<M extends { author?: string; at?: string; metadata?: string | null }>(events: TimelineEvent[], messages: M[]): { events: TimelineEvent[]; messages: M[] };
 export function openingMessage(thread: Pick<ThreadDetail, 'messages' | 'title'> | null | undefined): { id: string; text: string; restatesTitle: boolean } | null;

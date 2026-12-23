@@ -23,7 +23,7 @@ test("a proposal, or accepted text with pending changes, waits for a decision", 
 
 test("a decided document names who decided it and when, never asks again", () => {
   const line = settledLine(view({ standing: "accepted", receipts: [accepted(edwin, "Edwin Chow")] }), max);
-  assert.match(line, /^Edwin Chow accepted this on Nov 2[56]th, \d+:24(AM|PM)\.$/);
+  assert.match(line, /^Edwin Chow accepted this on Nov 2[56](, 2026)?, \d+:24 (AM|PM)\.$/);
   assert.match(settledLine(view({ standing: "accepted", receipts: [accepted(max, "Max Tuzzolino")] }), max), /^You accepted this/);
   assert.equal(settledLine(view({ receipts: [accepted(edwin, "Edwin Chow")] }), max), null, "a proposal is not settled");
   const rejected = { ...accepted(edwin, "Edwin Chow"), action: "reject" };

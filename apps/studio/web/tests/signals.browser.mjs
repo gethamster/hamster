@@ -521,7 +521,7 @@ try {
     for (const dark of [false, true]) {
       await page.locator("html").evaluate((element, dark) => element.classList.toggle("dark", dark), dark);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "Signal activity fits the viewport");
-      assert.match(await activityRail.locator("time").first().innerText(), /^[A-Z][a-z]{2} \d{1,2}(st|nd|rd|th), \d{1,2}:\d{2}(AM|PM)$/);
+      assert.match(await activityRail.locator("time").first().innerText(), /^[A-Z][a-z]{2} \d{1,2}, (\d{4}, )?\d{1,2}:\d{2}:\d{2} (AM|PM)$/);
       if (process.env.ACTIVITY_SCREENSHOTS) {
         await mkdir(process.env.ACTIVITY_SCREENSHOTS, { recursive: true });
         await page.screenshot({ path: `${process.env.ACTIVITY_SCREENSHOTS}/signal-activity-${viewport.width}-${dark ? "dark" : "light"}.png`, animations: "disabled" });
