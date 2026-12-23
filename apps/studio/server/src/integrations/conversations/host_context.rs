@@ -1137,7 +1137,7 @@ mod tests {
         );
         assert!(entries[1].contains("without asking anything"));
         let setup = json!({"place":"channel","speaker":"Edwin Chow","telemetryQuestion":"Set up telemetry"});
-        let entries = message("external_agent", Some("slack"), None, Some(&setup));
+        let entries = facts("external_agent", Some("slack"), None, Some(&setup));
         assert_eq!(entries.len(), 2);
         assert!(entries[1].contains("start no work and ask no question"));
         let named = json!({"place":"channel","speaker":"Edwin Chow","homeFallback":false});
