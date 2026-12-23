@@ -963,12 +963,13 @@ pub(crate) async fn search_project_native_with_storage(
 }
 
 /// Reads one knowledge document in `project_id` under a caller-verified per-project `state`
-/// and `context`, reusing `knowledge.get` + provenance with an explicit [`Storage`].
+/// and `context`, reusing `knowledge.get` + provenance with an explicit [`Storage`]. `args` name
+/// it by `id` or `path`.
 pub(crate) async fn get_project_document_native_with_storage(
     state: &AppState,
     context: &crate::intelligence::ExecutionContext,
     project_id: Uuid,
-    id: Uuid,
+    args: &Value,
     storage: &Storage,
 ) -> AppResult<Value> {
     let authority = Authority {
@@ -978,14 +979,7 @@ pub(crate) async fn get_project_document_native_with_storage(
         grant: None,
         native: Some(context),
     };
-    execute_authorized(
-        state,
-        &authority,
-        "knowledge.get",
-        &json!({ "id": id }),
-        storage,
-    )
-    .await
+    execute_authorized(state, &authority, "knowledge.get", args, storage).await
 }
 
 /// Native history reads use the same project, file and audience authority as

@@ -476,8 +476,8 @@ pub(crate) async fn conversation_project_guess(
     Ok(guess.flatten().unwrap_or(false))
 }
 
-/// Write tools that need a clear project when the Slack home is only a fallback.
-pub(crate) fn fallback_home_write_capability(capability: &str) -> bool {
+/// Writes that need a clear project when the Slack home is only a fallback.
+pub(crate) fn fallback_home_write(capability: &str, args: &serde_json::Value) -> bool {
     matches!(
         capability,
         "team.delegate"
@@ -485,7 +485,7 @@ pub(crate) fn fallback_home_write_capability(capability: &str) -> bool {
             | "knowledge.publish"
             | "knowledge.draft"
             | "knowledge.decide"
-    )
+    ) && !reads_draft(capability, args)
 }
 
 /// Whether a write names the project it should land in.
@@ -496,13 +496,19 @@ pub(crate) fn write_names_project(args: &serde_json::Value) -> bool {
         .is_some_and(|id| Uuid::parse_str(id).is_ok())
 }
 
+/// Whether this call only looks up the member's own private draft. The agent makes it before the
+/// first knowledge read of a conversation, so it is part of reading, not a write.
+fn reads_draft(capability: &str, args: &serde_json::Value) -> bool {
+    capability == "knowledge.draft" && args["action"] == "restore"
+}
+
 /// Whether a fallback home must refuse this write until the person names a project.
 pub(crate) fn fallback_home_guards_write(
     home_fallback: bool,
     capability: &str,
     args: &serde_json::Value,
 ) -> bool {
-    home_fallback && fallback_home_write_capability(capability) && !write_names_project(args)
+    home_fallback && fallback_home_write(capability, args) && !write_names_project(args)
 }
 
 /// Byte-identical to `system_shared::fence_as_data`: wraps text another person wrote so the model
@@ -830,6 +836,29 @@ mod tests {
             "projects.search",
             &unnamed
         ));
+    }
+
+    #[test]
+    fn a_fallback_home_guards_saving_a_draft_but_not_looking_one_up() {
+        // The agent looks for a private draft before the first knowledge read, so refusing it
+        // refused every read, list and search in a Slack thread with no clear project.
+        let restore = json!({"action":"restore","changes":true});
+        assert!(!fallback_home_guards_write(
+            true,
+            "knowledge.draft",
+            &restore
+        ));
+        // A turn that only repeats a question uses the same list, and may still read.
+        assert!(!fallback_home_write("knowledge.draft", &restore));
+        let save = json!({"action":"save","operationId":"autosave-1"});
+        assert!(fallback_home_guards_write(true, "knowledge.draft", &save));
+        // Only the draft lookup is a read: the same argument opens no other write.
+        assert!(fallback_home_guards_write(
+            true,
+            "knowledge.publish",
+            &restore
+        ));
+        assert!(fallback_home_guards_write(true, "team.delegate", &restore));
     }
 
     #[test]

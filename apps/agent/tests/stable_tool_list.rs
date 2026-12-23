@@ -351,6 +351,15 @@ async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &Se
             .all(|p| !p.starts_with("/workspace/knowledge/"))
     );
     let id = peer.lock().unwrap().knowledge[0]["id"].clone();
+    // A document this reader cannot see reads like one that does not exist, and none of its
+    // text comes with the answer.
+    let absent = |read: &Value, texts: &[&str]| {
+        assert_eq!(read["files"], json!([]), "{read}");
+        assert_eq!(read["missing"]["paths"], json!([id]), "{read}");
+        for text in texts {
+            assert!(!read.to_string().contains(text), "{read}");
+        }
+    };
     let execute = |args| {
         system_agent::knowledge_files::execute(
             client.clone(),
@@ -374,11 +383,10 @@ async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &Se
         p.policy += 1;
         p.knowledge.remove(0)
     };
-    assert!(
-        execute(json!({"action":"read","paths":[id]}))
-            .await
-            .is_err()
-    );
+    let gone = execute(json!({"action":"read","paths":[id]}))
+        .await
+        .unwrap();
+    absent(&gone, &["Match this route"]);
     let find = json!({"action":"search","query":"route","prefix":"decisions/"});
     assert_eq!(execute(find.clone()).await.unwrap()["matches"], json!([]));
     {
@@ -407,11 +415,10 @@ async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &Se
         .unwrap();
     assert_eq!(matches["matches"].as_array().unwrap().len(), 1);
     execute(json!({"action":"delete","id":id})).await.unwrap();
-    assert!(
-        execute(json!({"action":"read","paths":[id]}))
-            .await
-            .is_err()
-    );
+    let gone = execute(json!({"action":"read","paths":[id]}))
+        .await
+        .unwrap();
+    absent(&gone, &["Match this route", "Private revision"]);
     let page = execute(json!({"action":"list","limit":1})).await.unwrap();
     assert_eq!(page["next"], "decisions/unrelated.md");
     let next = execute(json!({"action":"list","after":page["next"]}))
