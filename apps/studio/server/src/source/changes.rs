@@ -86,6 +86,35 @@ impl MergeCheck {
     }
 }
 
+/// Every state a change can have, from Our Git and GitHub. Chief's tool offers the same words:
+/// a test in the agent (`list_filter_tests`) reads this list and fails when they differ.
+pub(crate) const CHANGE_STATES: [&str; 8] = [
+    "pending",
+    "held",
+    "draft",
+    "available",
+    "approved",
+    "merged",
+    "rejected",
+    "closed",
+];
+
+/// Refuses a filter on a state no change has. It would match nothing, and an empty list reads
+/// as "nothing is waiting".
+pub(crate) fn known_states(states: &[String]) -> AppResult<()> {
+    match states
+        .iter()
+        .find(|state| !CHANGE_STATES.contains(&state.as_str()))
+    {
+        None => Ok(()),
+        Some(unknown) => Err(AppError::Invalid(format!(
+            "Nothing was listed: no change has the state \"{}\". Use {}. `pending` waits for approval.",
+            unknown.chars().take(40).collect::<String>(),
+            CHANGE_STATES.join(", "),
+        ))),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Change {
@@ -2625,6 +2654,44 @@ fn receipt(change: &Change) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The states Our Git records, as the database allows them.
+    #[test]
+    fn the_listed_states_are_the_ones_changes_have() {
+        let schema = include_str!("../../crates/studio-db/schema.sql");
+        let (_, rule) = schema
+            .split_once("ADD CONSTRAINT source_submissions_state_check CHECK")
+            .unwrap();
+        let recorded: Vec<&str> = rule
+            .lines()
+            .next()
+            .unwrap()
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert!(recorded.len() >= 5, "{recorded:?}");
+        // A thread branch nobody raised yet, and what GitHub adds (`github::project`).
+        let mut emitted = [recorded, vec!["available", "draft", "closed"]].concat();
+        let mut listed = CHANGE_STATES.to_vec();
+        emitted.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(listed, emitted);
+    }
+
+    #[test]
+    fn a_state_no_change_has_is_refused_with_the_ones_there_are() {
+        let states = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(known_states(&[]).is_ok());
+        assert!(known_states(&states(&CHANGE_STATES)).is_ok());
+        let refusal = known_states(&states(&["pending", "awaiting_review"]))
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("\"awaiting_review\""), "{refusal}");
+        for state in CHANGE_STATES {
+            assert!(refusal.contains(state), "{state}: {refusal}");
+        }
+    }
 
     #[test]
     fn thread_submission_accepts_verified_relay_metadata() {

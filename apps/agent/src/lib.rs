@@ -9,6 +9,7 @@ mod client_transport;
 pub mod conversation_auth;
 mod integration_config;
 mod session_proof;
+mod setup_help;
 
 pub mod capabilities;
 pub mod clock;
@@ -31,6 +32,7 @@ mod model_relay;
 mod model_selection;
 mod model_window;
 pub mod provider_environment;
+mod safety_identifier;
 mod vertex;
 
 pub mod guidance;
@@ -75,6 +77,8 @@ pub mod vocabulary;
 pub mod web_research;
 
 pub mod telemetry;
+#[cfg(test)]
+mod tool_schemas;
 
 pub mod command_journal;
 pub mod redaction;

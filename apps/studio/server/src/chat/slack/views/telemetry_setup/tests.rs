@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::incident_notice::{Told, routes::Reached};
 
 const KEY: &str = "Zm9vYmFyLXNlY3JldC1rZXktdGhhdC1tdXN0LW5vdC1sZWFr";
 
@@ -218,9 +219,10 @@ fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
             "card-check",
             environment,
             direct,
-            Some(&crate::chat::incident_notice::Told {
+            Some(&Told {
                 names: names.iter().map(|name| (*name).to_owned()).collect(),
                 channel: channel.map(str::to_owned),
+                routes: vec![],
             }),
             "https://h.example/t",
             "https://h.example/s",
@@ -269,6 +271,43 @@ fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
         assert_eq!(
             said("staging", direct, &two, Some("ops")),
             "I send messages only about production incidents. Incidents in staging show on [Signals](https://h.example/s)."
+        );
+    }
+    // The application may report as a service with its own alerts: the line says these differ.
+    for (names, start) in [
+        (
+            &two[..1],
+            "When errors repeat in *card-check*, I open an incident and DM Maya Lee. Change",
+        ),
+        (
+            &[][..],
+            "When errors repeat in *card-check*, I open an incident, but nobody gets a message",
+        ),
+    ] {
+        let told = Told {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            channel: None,
+            routes: vec![Reached {
+                service: "billing".into(),
+                people: vec!["Zoe Park".into()],
+                channel: true,
+            }],
+        };
+        let line = told::line(
+            "card-check",
+            "production",
+            true,
+            Some(&told),
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+        .expect("a line");
+        assert!(line.starts_with(start), "{line}");
+        assert!(
+            line.ends_with(
+                "/t). A service with its own alerts tells the people chosen for it instead."
+            ),
+            "{line}"
         );
     }
     // A name is words, never a link or a mention.
@@ -1603,6 +1642,13 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
             .bind(project).execute(&pool).await?;
         let nobody = told("V43", "D1", "production").await?;
         assert!(nobody.contains("but nobody gets a message about it now. Choose who is told in"), "{nobody}");
+        assert!(!nobody.contains("its own alerts"), "{nobody}");
+        sqlx::query("UPDATE telemetry_incident_destinations SET routes=$1")
+            .bind(json!([{"service": "jobs", "people": [owner.actor_id], "channel": false}]))
+            .execute(&pool)
+            .await?;
+        let routed = told("V45", "D1", "production").await?;
+        assert!(routed.contains("A service with its own alerts tells the people chosen for it instead."), "{routed}");
         // The list cannot be read: the application is added and its reply goes out without the line.
         sqlx::query("ALTER TABLE telemetry_incident_destinations RENAME TO unreadable").execute(&pool).await?;
         added();

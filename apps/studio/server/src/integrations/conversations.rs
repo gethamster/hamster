@@ -1738,6 +1738,7 @@ async fn send_upstream_once(
         provenance,
         chat.as_ref(),
     ));
+    context.extend(crate::chat::incident_thread::host_entry(state, chat.as_ref()).await?);
     let mut body = json!({"message":message});
     if !context.is_empty() {
         body["context"] = json!(context);

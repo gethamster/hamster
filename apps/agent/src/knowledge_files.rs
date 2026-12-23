@@ -1,5 +1,7 @@
 //! A sparse, conversation-private draft over Chief’s shared published files.
+use crate::channels::outreach;
 use crate::client::StudioClient;
+use crate::contracts::ExecutionContext;
 use crate::knowledge_elsewhere::{self, Elsewhere};
 use crate::project_files::Project;
 use adam::{RuntimeSandboxSession, ToolContext};
@@ -27,6 +29,7 @@ pub struct Decision {
     pub operation_id: String,
     pub id: String,
     pub revision: String,
+    #[schemars(extend("enum" = ["accept", "reject", "retire"]))]
     pub action: String,
     pub rationale: String,
 }
@@ -544,11 +547,6 @@ pub async fn execute(
         "A delivery sandbox has a read-only knowledge copy; ask Chief to change scope"
     );
     let authority = client.context_for_turn().await?;
-    let drafts = authority
-        .capabilities
-        .iter()
-        .any(|c| c == "knowledge.draft");
-    let project = authority.project_id.clone().context("Select a project")?;
     let capability = if matches!(input, Input::Save { .. }) {
         "knowledge.draft"
     } else if matches!(
@@ -563,10 +561,14 @@ pub async fn execute(
     } else {
         "knowledge.read"
     };
-    ensure!(
-        authority.capabilities.iter().any(|c| c == capability),
-        "Filesystem capability unavailable"
-    );
+    let permitted = |authority: &ExecutionContext| {
+        ensure!(
+            authority.capabilities.iter().any(|c| c == capability),
+            "Filesystem capability unavailable"
+        );
+        anyhow::Ok(())
+    };
+    permitted(&authority)?;
     let sandbox = context
         .get_sandbox()
         .await
@@ -581,18 +583,25 @@ pub async fn execute(
         None if crate::minion::active() => crate::minion::operation_lease()?,
         None => anyhow::bail!("Filesystem knowledge requires provider-owned operation fencing"),
     };
-    let mut published = Project::open(&authority).await?;
     // A delivery sandbox has no editable published tree. Suspending its compute
     // must never bootstrap a project index just to record a private checkpoint.
     let suspending_thread = crate::minion::thread_minion() && matches!(input, Input::Suspend {});
-    let shared = if suspending_thread {
-        None
+    let (mut published, authority, shared) = if suspending_thread {
+        (Project::open(&authority).await?, authority, None)
     } else {
         if !crate::project_files::supported(&authority) {
             return older_studio(&client, input).await;
         }
-        published.sync(&client, "knowledge").await?
+        let current = Project::current(&client, authority, "knowledge").await?;
+        // The access can be newer than the one checked above.
+        permitted(&current.authority)?;
+        (current.project, current.authority, current.revision)
     };
+    let drafts = authority
+        .capabilities
+        .iter()
+        .any(|c| c == "knowledge.draft");
+    let project = authority.project_id.clone().context("Select a project")?;
     let shared_revision = shared.as_deref();
     let saved = sandbox
         .read_binary_file(STATE)
@@ -1309,14 +1318,17 @@ pub struct Question {
     pub respondent_id: String,
     /// The question itself, on one line of at most 140 characters, naming the choice the
     /// person makes. Put background in context and links in links; never paste a report here.
+    #[schemars(regex(pattern = r"^[^\r\n]+$"))]
     pub prompt: String,
     /// Two to four answers the person can choose, each a short label of at most 60 characters.
+    #[schemars(length(min = 2, max = 4), inner(length(min = 1)))]
     pub options: Vec<String>,
-    /// Optional background, at most 600 characters, for agents that read the question.
+    /// Optional background for agents that read the question: at most 80 words (600 characters).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<String>,
     /// Up to three links the person opens to decide: the thread, a document or screenshots.
     /// Use only links a tool returned.
+    #[schemars(length(max = 3))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<QuestionLink>,
     /// False for judgment that may remain open while authorized delivery continues.
@@ -1328,7 +1340,8 @@ pub struct Question {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct QuestionLink {
-    /// What the link opens, at most 60 characters.
+    /// What the link opens, in at most 60 characters.
+    #[schemars(length(min = 1))]
     pub label: String,
     pub url: String,
 }
@@ -1336,9 +1349,7 @@ pub struct QuestionLink {
 impl Question {
     /// What is wrong with the question's shape, in words the model can act on.
     pub fn problem(&self) -> Option<String> {
-        use crate::channels::outreach::{
-            CONTEXT_MAX_CHARS, OPTION_LABEL_MAX_CHARS, QUESTION_MAX_CHARS,
-        };
+        use outreach::{CONTEXT_MAX_CHARS, OPTION_LABEL_MAX_CHARS, QUESTION_MAX_CHARS};
         let chars = |text: &str| text.chars().count() as u64;
         let prompt = self.prompt.trim();
         if prompt.is_empty() || prompt.contains(['\n', '\r']) || chars(prompt) > QUESTION_MAX_CHARS
@@ -1515,7 +1526,7 @@ pub struct ThreadMessage {
 pub struct ThreadComment {
     pub thread_id: String,
     pub operation_id: String,
-    /// The comment, in Markdown.
+    /// The comment, in Markdown, of at most 4000 characters.
     pub body: String,
 }
 /// A thread handed to the member's own local agent, on the member's word.
@@ -1524,7 +1535,8 @@ pub struct ThreadComment {
 pub struct LocalHandoff {
     pub thread_id: String,
     pub operation_id: String,
-    /// What the member said for their local agent, in their words; omit when they said nothing more.
+    /// What the member said for their local agent, in their words (at most 2000 characters);
+    /// omit when they said nothing more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -1543,7 +1555,7 @@ pub struct CommentPickup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<HelpOutcome>,
     /// With `handed-on` or `declined`: one line naming the member or thread it went to, or why
-    /// it is declined.
+    /// it is declined, in at most 300 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -1580,6 +1592,7 @@ pub struct ContextRequest {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Progress {
+    /// At most 4000 characters.
     pub progress: String,
 }
 /// Successful delivery, published by System with the current agent's provenance.
@@ -1594,13 +1607,16 @@ pub struct Complete {
     /// Names this delivery used for concepts the project vocabulary lacks, made up or taken
     /// from the neighbouring code, each with what it means; System learns from them. Never
     /// write vocabulary files yourself.
+    #[schemars(length(max = 20))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_terms: Vec<NewTerm>,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct NewTerm {
+    #[schemars(length(max = 64))]
     pub name: String,
+    /// One sentence of at most 300 characters.
     pub meaning: String,
 }
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1931,13 +1947,16 @@ mod tests {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DecisionOverview {
-    /// mine, waitingOnOthers, or recent; omit to read all three groups.
+    /// Omit to read all three groups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("enum" = ["mine", "waitingOnOthers", "recent", null]))]
     pub group: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 100))]
     pub limit: Option<usize>,
-    #[serde(default)]
-    pub offset: usize,
+    /// The next page of one group: needs `group` and `snapshot` too. Copy all three from nextRead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<String>,
     /// summary (the default: one line per item) or full (complete items with bodies, and

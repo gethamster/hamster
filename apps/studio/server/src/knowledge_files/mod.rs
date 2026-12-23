@@ -32,6 +32,8 @@ pub(crate) mod origin_threads;
 mod own;
 mod read_page;
 pub(crate) mod request_scope;
+#[cfg(test)]
+mod restored_smoke;
 mod retrieval;
 pub(crate) use retrieval::open_decisions;
 pub mod revision_lines;

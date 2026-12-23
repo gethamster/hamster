@@ -313,18 +313,31 @@ async fn send(
 ) -> AppResult<Option<Delivery>> {
     if let Some(agent) = definition.agent_id {
         let configured_secret = state.config.harness_service_secret.as_deref();
-        let row = sqlx::query("SELECT id,url,secret,secret_sealed,auth_header,auth_header_sealed FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
+        let row = sqlx::query("SELECT id,url,secret,secret_sealed,auth_header,auth_header_sealed,updated_at FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
         let Some(row) = row else { return Ok(None) };
         let sub_id: String = row.get("id");
         let url: String = row.get("url");
-        let secret = studio_core::column_seal::open_required_sealed(
+        let restore =
+            studio_core::restored::Restore::read_from(&state.pool, configured_secret).await?;
+        let secret = match studio_core::column_seal::open_required_sealed(
             configured_secret,
             studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
             &sub_id,
             &agent.to_string(),
             row.get("secret"),
             row.get("secret_sealed"),
-        )?;
+        ) {
+            // Nothing can be sent there until the webhook is set up again.
+            Err(AppError::Internal(_))
+                if restore.lost(
+                    "mcp_event_subscriptions",
+                    row.get::<DateTime<Utc>, _>("updated_at").timestamp_millis(),
+                ) =>
+            {
+                return Ok(None);
+            }
+            opened => opened?,
+        };
         let authorization = studio_core::column_seal::open_optional_sealed(
             configured_secret,
             studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,

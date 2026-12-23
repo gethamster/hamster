@@ -27,6 +27,8 @@
 //!   `mcp_event_subscriptions`, and `identity_login_flows` unreadable (as well as `team_messages`).
 //!   A database restored into another environment—for example, a hosted tenant database restored
 //!   into a new namespace—must keep its original `STUDIO_HARNESS_SERVICE_SECRET`.
+//! - **When the old secret is gone:** [`crate::restored`] tells rows that can never be opened
+//!   again from every other row that does not open.
 
 use crate::error::{AppError, AppResult};
 use anyhow::anyhow;

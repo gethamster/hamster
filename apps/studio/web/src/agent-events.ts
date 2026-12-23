@@ -79,6 +79,8 @@ export function toolProgressLabel(tool:unknown,input?:unknown):string|null {
     case "signals_inspect":
     case "signals_investigate": return "Checking your project’s telemetry…";
     case "signals_lookup_error": return "Looking up an error record…";
+    case "incidents_list":
+    case "incident_get": return "Checking your project’s incidents…";
     default: return null;
   }
 }

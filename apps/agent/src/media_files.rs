@@ -106,12 +106,11 @@ pub async fn execute(
                 ensure!(ids.len() <= 20, "Choose up to 20 media items.");
                 ids
             } else {
-                let mut project = Project::open(&authority).await?;
                 ensure!(
                     crate::project_files::supported(&authority),
                     "Studio needs an update to search saved media. View a known media ID or use the image attached to this message."
                 );
-                project.sync(&client, "media").await?;
+                let mut project = Project::current(&client, authority, "media").await?.project;
                 let mut rows = project
                     .hits(
                         "media",
@@ -222,10 +221,10 @@ pub fn tool_schema() -> Value {
         "type": "object",
         "properties": {
             "action": {"type": "string", "enum": ["sync", "view", "original"], "description": "sync searches the shared media index and returns a page of matches. view returns a preview. original downloads just one file to this conversation for inspection, including HTML and video."},
-            "mediaId": {"type": "string", "format": "uuid", "description": "For view or original: the item's media ID from sync."},
-            "after":{"type":"string","description":"For sync with or without a query, pass next from the last page to see older items."},
-            "query":{"type":"string","description":"Optional for sync. Match a phrase in captions, titles or target IDs (3 to 200 characters)."},
-            "mediaIds": {"type": "array", "items": {"type": "string", "format": "uuid"}, "description": "Optional for sync. Return only these items."}
+            "mediaId": {"type": "string", "format": "uuid", "description": "Required for view and original, and only for them: the item's media ID from sync."},
+            "after":{"type":"string","description":"Only for sync, with or without a query, pass next from the last page to see older items."},
+            "query":{"type":"string","minLength":3,"maxLength":200,"description":"Only for sync. Match a phrase in captions, titles or target IDs."},
+            "mediaIds": {"type": "array", "maxItems": 20, "items": {"type": "string", "format": "uuid"}, "description": "Only for sync. Return only these items."}
         },
         "required": ["action"],
         "additionalProperties": false

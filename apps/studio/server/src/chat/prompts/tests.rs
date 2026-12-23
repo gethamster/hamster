@@ -3744,7 +3744,8 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_refused_decision_click_redacts_private_card_and_tells_member() -> anyhow::Result<()> {
+async fn postgres_refused_decision_click_redacts_private_card_and_tells_member()
+-> anyhow::Result<()> {
     let (slack_url, calls, _server) = mock_slack_server().await;
     // SAFETY: database smokes run one at a time.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
@@ -4479,9 +4480,11 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
         .as_array()
         .expect("action elements");
     assert!(
-        actions.iter().any(|b| b["action_id"] == super::super::slack::views::MENTION_REPLY
-            && b["text"]["text"] == "Reply on thread"
-            && b["value"] == prompt_id.to_string()),
+        actions.iter().any(
+            |b| b["action_id"] == super::super::slack::views::MENTION_REPLY
+                && b["text"]["text"] == "Reply on thread"
+                && b["value"] == prompt_id.to_string()
+        ),
         "expected Reply on thread modal button: {rendered}"
     );
     assert!(
@@ -5246,6 +5249,9 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
             (waiting_question, "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
             ("Status for #unmapped", "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
             (waiting_question, "Waiting on you (3)", Some("3 teammate messages"), "Waiting on you (3)"),
+            // A message whose words do not open still counts.
+            (waiting_question, "Waiting on you (3)", Some("3 teammate messages"), "Waiting on you (3)"),
+            // The inbox itself cannot be read.
             (waiting_question, "Waiting on you", None, "Waiting on you: I couldn't check your teammate messages."),
         ].into_iter().enumerate() {
             let ts = format!("10.00020{index}");
@@ -5266,6 +5272,12 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                     sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
                         .bind(m_seen)
                         .bind(vec![0_u8])
+                        .execute(&pool)
+                        .await?;
+                }
+                // Only sending and reading messages use this column.
+                4 => {
+                    sqlx::query("ALTER TABLE team_messages RENAME COLUMN media_ids TO unavailable_media_ids")
                         .execute(&pool)
                         .await?;
                 }
@@ -5295,6 +5307,9 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                 assert!(blocks.as_array().unwrap().iter().all(|block| block["type"] != "table"));
             }
         }
+        sqlx::query("ALTER TABLE team_messages RENAME COLUMN unavailable_media_ids TO media_ids")
+            .execute(&pool)
+            .await?;
         sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
             .bind(m_seen)
             .bind(sealed_body)
@@ -9461,8 +9476,12 @@ fn project_buttons_suggest_first_choice_and_keep_the_missing_project_explanation
         project_suggestion("This would start work. Which project?", &choices),
         Some("This would start work. System looks most likely.".into())
     );
-    let explained = "This would start work. System looks most likely (there is no project called Foundry).";
-    assert_eq!(project_suggestion(explained, &choices).as_deref(), Some(explained));
+    let explained =
+        "This would start work. System looks most likely (there is no project called Foundry).";
+    assert_eq!(
+        project_suggestion(explained, &choices).as_deref(),
+        Some(explained)
+    );
     let answer = json!([{"label":"Yes"}, {"label":"No"}]);
     assert!(project_suggestion("Open a thread?", &answer).is_none());
 }

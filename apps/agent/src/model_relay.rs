@@ -33,11 +33,20 @@ struct Queue {
     capacity: Arc<Semaphore>,
 }
 
+/// The header by which the model client tells the broker that a Responses call is for a
+/// server that only speaks OpenAI's API. Studio still authorizes the endpoint.
+pub(crate) const ENDPOINT_CAPABLE: &str = "x-model-endpoint-capable";
+/// How a relayed call carries [`ENDPOINT_CAPABLE`] to the owner. It is a route of its own,
+/// not a field of [`Request`]: an older owner refuses an unknown route at once, but cannot
+/// read an unknown field, and the caller would wait for an answer that never comes.
+pub(crate) const ENDPOINT_RESPONSES: &str = "/openai/v1/responses?endpoint=compatible";
+
 /// Accept only the broker's fixed inference routes, never a caller-selected upstream.
 pub(crate) fn allowed_path(path: &str) -> bool {
     matches!(
         path,
         "/openai/v1/responses"
+            | ENDPOINT_RESPONSES
             | "/openai/v1/chat/completions"
             | "/anthropic/v1/messages"
             | "/openrouter/v1/chat/completions"
@@ -90,6 +99,12 @@ async fn request(
     {
         return StatusCode::FORBIDDEN.into_response();
     }
+    let endpoint = headers.get(ENDPOINT_CAPABLE).is_some_and(|v| v == "1");
+    let path = if endpoint && path == "/openai/v1/responses" {
+        ENDPOINT_RESPONSES
+    } else {
+        path
+    };
     let Some(permit) = headers
         .get("authorization")
         .and_then(|v| v.to_str().ok())
@@ -332,6 +347,35 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(duplicate.status(), StatusCode::NOT_FOUND);
+    }
+
+    /// The relay passes on only the route, permit and body. Without the endpoint mark the
+    /// broker told Studio that it could not serve one, and Studio refused every Responses
+    /// call on a compatible connection.
+    #[tokio::test]
+    async fn a_compatible_endpoint_responses_call_keeps_its_mark() {
+        for (mark, path) in [(true, ENDPOINT_RESPONSES), (false, "/openai/v1/responses")] {
+            let router = router();
+            let mut call = axum::http::Request::post("/openai/v1/responses")
+                .header("authorization", format!("Bearer {}", "x".repeat(64)));
+            if mark {
+                call = call.header(ENDPOINT_CAPABLE, "1");
+            }
+            let pending =
+                tokio::spawn(router.clone().oneshot(call.body(Body::from("{}")).unwrap()));
+            let next = axum::http::Request::get("/_model/next");
+            let next = router
+                .oneshot(next.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            let bytes = axum::body::to_bytes(next.into_body(), INPUT_LIMIT)
+                .await
+                .unwrap();
+            let request: Request = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(request.path, path);
+            assert!(allowed_path(&request.path));
+            pending.abort();
+        }
     }
 
     /// Foundry, 15 December 2026: a Delivery model on an OpenAI-compatible endpoint calls

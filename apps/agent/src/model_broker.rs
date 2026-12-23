@@ -1190,7 +1190,7 @@ async fn reserve_and_send_with(
                 .with_http_client(client)
                 .with_header("traceparent", traceparent.clone());
             if model.provider() == "openai-compatible.responses" {
-                remote = remote.with_header("x-model-endpoint-capable", "1");
+                remote = remote.with_header(crate::model_relay::ENDPOINT_CAPABLE, "1");
             }
             if !config.service.is_empty() {
                 remote = remote.with_header(
