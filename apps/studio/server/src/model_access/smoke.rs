@@ -2610,3 +2610,28 @@ async fn postgres_a_reservation_behind_a_held_lock_waits_then_answers_busy_in_ti
     scratch.drop().await?;
     outcome
 }
+
+/// Today's hosted OpenAI reservation: 64 bytes per token plus framing, stored on the permit.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_todays_hosted_reservation_charge_is_stored_on_the_permit() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reservation_charge", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 16_384);
+        let permit = permits::reserve(&state, &cfg, &request(&scope, "a", 500)).await?;
+        let reserved = 16 * 1024 + 1024 * 64;
+        assert_eq!(permit["outputBytes"], reserved);
+        let stored: i64 =
+            sqlx::query_scalar("SELECT output_reserved FROM model_call_permits WHERE call_id=$1")
+                .bind(id(&permit, "callId")?)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(stored, reserved);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}

@@ -6,6 +6,31 @@ pub(crate) use system_model_federation::{
     CLASS_PROVIDER, OUTCOME_UNKNOWN, PROVIDER_RATE_LIMITED,
 };
 
+/// The API a call comes in on and leaves by. It decides whether a call is billed and how its
+/// usage is counted, so every match on it names each one: a new route does not build until
+/// those decisions are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    OpenRouter,
+    Tuara,
+    OpenAiChat,
+    OpenAiResponses,
+    Anthropic,
+    Google,
+}
+impl Route {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenRouter => "openrouter.chat",
+            Self::Tuara => "tuara.chat",
+            Self::OpenAiChat => "openai.chat",
+            Self::OpenAiResponses => "openai.responses",
+            Self::Anthropic => "anthropic.messages",
+            Self::Google => crate::google::ROUTE,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct ClaimRequest<'a> {
     pub tenant_id: &'a str,

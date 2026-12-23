@@ -55,24 +55,25 @@ struct Installation {
 pub struct Config {
     pub binding: Binding,
     pub admission: config::Config,
+    /// Set once in [`from_env`]: OpenRouter or Bedrock. Callers do not re-read the region.
+    pub(crate) router: bool,
 }
 impl Config {
     pub fn name(&self) -> &'static str {
-        if self.binding.region.is_empty() {
-            "openrouter"
-        } else {
-            "bedrock"
-        }
+        if self.router { "openrouter" } else { "bedrock" }
     }
     pub fn provider(&self) -> &'static str {
-        if self.binding.region.is_empty() {
-            ROUTER
+        self.wire().as_str()
+    }
+    pub(super) fn wire(&self) -> Wire {
+        if self.router {
+            Wire::OpenRouter
         } else {
-            PROVIDER
+            Wire::Anthropic
         }
     }
     pub fn value(&self) -> Value {
-        if self.provider() == ROUTER {
+        if self.router {
             return json!({"kind":"openrouter","model_id":self.binding.model_id});
         }
         json!({"kind":"bedrock", "region":self.binding.region,"model_id":self.binding.model_id})
@@ -114,7 +115,11 @@ pub fn from_env() -> AppResult<Option<Config>> {
             "Installation tenant differs from hosted model tenant.".into(),
         ));
     }
-    Ok(Some(Config { binding, admission }))
+    Ok(Some(Config {
+        binding,
+        admission,
+        router,
+    }))
 }
 
 pub(crate) async fn execute_scoped(
@@ -172,7 +177,7 @@ async fn policy(
     connections::ensure_platform(
         &mut tx,
         &cfg.admission.tenant,
-        cfg.provider(),
+        cfg.wire(),
         Some(cfg.value()),
         context.organization_id,
     )
@@ -265,7 +270,7 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
         let actor = super::id(&session["user"], "id")?;
         let org = super::id(&session["organizations"][0], "id")?;
         let scope = super::smoke::conversation(&state, actor, org).await?;
-        let mut config = Config { binding: Binding { region:"us-west-2".into(), model_id:"us.anthropic.claude-sonnet-5-5".into() }, admission:super::smoke::config() };
+        let mut config = Config { binding: Binding { region:"us-west-2".into(), model_id:"us.anthropic.claude-sonnet-5-5".into() }, admission:super::smoke::config(), router: false };
         let args = json!({"hostedBroker":true,"scope":scope,"callId":Uuid::new_v4(),"requestHash":"a".repeat(64),"provider":PROVIDER,"modelId":config.binding.model_id,"inputBytes":500,"requestedOutputTokens":512});
         let permit = execute_scoped(&state, &config, "budget.reserve", &args, None).await?;
         assert!(permit["callPermit"].is_string());
@@ -295,6 +300,7 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
         coding["callId"] = json!(Uuid::new_v4());
         assert!(execute_scoped(&state, &config, "budget.reserve", &coding, None).await.is_err(), "a Chief conversation cannot claim a delivery coding budget");
         config.binding = Binding { region: String::new(), model_id: PARTICLE.into() };
+        config.router = true;
         coding.as_object_mut().unwrap().remove("class");
         // The Bedrock call holds the entire first conversation's output allowance.
         coding["scope"] = super::smoke::conversation(&state, actor, org).await?;
