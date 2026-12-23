@@ -14,7 +14,10 @@ pub(in crate::chat::slack::views) fn environment() {
     unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
 }
 
-pub(in crate::chat::slack::views) async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
+pub(in crate::chat::slack::views) async fn install(
+    pool: &sqlx::PgPool,
+    of: &Grant,
+) -> anyhow::Result<Install> {
     let install = Install {
         id: Uuid::new_v4(),
         provider: Provider::Slack,
@@ -46,7 +49,11 @@ async fn save(pool: &sqlx::PgPool, of: &Grant, profile: &str) -> anyhow::Result<
     Ok(())
 }
 
-pub(in crate::chat::slack::views) async fn thread(state: &AppState, of: &Grant, title: &str) -> anyhow::Result<Uuid> {
+pub(in crate::chat::slack::views) async fn thread(
+    state: &AppState,
+    of: &Grant,
+    title: &str,
+) -> anyhow::Result<Uuid> {
     let made = crate::workspace::create_thread_as(
         state,
         of.actor_id,

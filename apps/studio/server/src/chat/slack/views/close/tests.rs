@@ -69,10 +69,23 @@ async fn postgres_closing_from_slack_asks_why() -> anyhow::Result<()> {
     };
     let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let seen = calls.clone();
+    // Slack refuses a view update that holds this text.
+    let refused: Arc<Mutex<Option<&str>>> = Arc::default();
+    let refuse = refused.clone();
     let stub = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+        let conflict = uri.path() == "/views.update"
+            && refuse
+                .lock()
+                .unwrap()
+                .is_some_and(|text| body.contains(text));
         seen.lock().unwrap().push((uri.path().to_owned(), body));
         let reply = json!({"ok":true,"user":{"team_id":"T1"},"channel":"C1","ts":"9.000100",
             "view":{"id":"V1","hash":"H2"}});
+        let reply = if conflict {
+            json!({"ok":false,"error":"hash_conflict"})
+        } else {
+            reply
+        };
         async move { Json(reply) }
     });
     let server = tokio::spawn(async move {
@@ -154,15 +167,42 @@ async fn postgres_closing_from_slack_asks_why() -> anyhow::Result<()> {
                     let mut open = view.clone();
                     open["id"] = json!("V1");
                     open["hash"] = json!("H1");
-                    let click = json!({"team":{"id":"T1"},"view":open,
-                        "actions":[{"action_id":REASON,"selected_option":{"value":"replaced"}}]});
-                    choose_reason(&state, &install, "U1", &click).await?;
-                    let sent = calls.lock().unwrap().iter()
-                        .find(|(path, _)| path == "/views.update").expect("updated").1.clone();
-                    assert!(sent.contains(&newer.to_string()) && sent.contains("The newer thread"));
-                    let sent: Value = serde_json::from_str(&sent)?;
-                    assert_eq!(sent["view"]["blocks"][3]["block_id"], REPLACED_BY);
-                    assert!(!sent["view"]["blocks"][3].to_string().contains(&target.to_string()));
+                    let choice = |value: &str| json!({"team":{"id":"T1"},"view":open,
+                        "actions":[{"action_id":REASON,"selected_option":{"value":value}}]});
+                    let updates = || -> Vec<Value> {
+                        std::mem::take(&mut *calls.lock().unwrap()).iter()
+                            .filter(|(path, _)| path == "/views.update")
+                            .map(|(_, body)| serde_json::from_str(body).expect("JSON"))
+                            .collect()
+                    };
+                    choose_reason(&state, &install, "U1", &choice("replaced")).await?;
+                    let sent = updates();
+                    assert_eq!(sent.len(), 2);
+                    assert_eq!(sent[0]["hash"], "H1");
+                    assert!(sent[0]["view"]["blocks"][3].to_string().contains(LOADING));
+                    assert_eq!(sent[1]["hash"], "H2", "the list replaces only the loading form");
+                    let list = &sent[1]["view"]["blocks"][3];
+                    assert_eq!(list["block_id"], REPLACED_BY);
+                    let list = list.to_string();
+                    assert!(list.contains(&newer.to_string()) && list.contains("The newer thread"));
+                    assert!(!list.contains(&target.to_string()));
+
+                    // A list Slack refuses says so instead of loading forever.
+                    *refused.lock().unwrap() = Some("static_select");
+                    choose_reason(&state, &install, "U1", &choice("replaced")).await?;
+                    let sent = updates();
+                    assert_eq!(sent.len(), 3);
+                    assert!(sent[2]["view"]["blocks"][3].to_string().contains(NOT_LISTED));
+
+                    // Another reason updates the form with no list in it, also when the form
+                    // changed since the click, so a list still loading finds an old hash.
+                    *refused.lock().unwrap() = Some("\"hash\"");
+                    choose_reason(&state, &install, "U1", &choice("dropped")).await?;
+                    *refused.lock().unwrap() = None;
+                    let sent = updates();
+                    assert_eq!(sent.len(), 2);
+                    assert!(sent[1]["hash"].is_null());
+                    assert!(!sent[1].to_string().contains(REPLACED_BY));
 
                     let refused = submit("U1", &view, "VR", chosen(reason, None, true)).await?;
                     assert_eq!(refused["response_action"], "errors");

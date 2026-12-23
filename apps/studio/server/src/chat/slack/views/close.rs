@@ -1,5 +1,5 @@
 //! Close thread: every place in Slack that closes a thread opens this one form, which asks what
-//! Studio's own form asks (`web/src/ThreadClosure.tsx`) and saves through the same command.
+//! Studio's own form asks (`web/src/ThreadClosure.tsx`) and saves with the same close.
 //! `workspace/lifecycle.rs` holds the rules; its refusals show in the form, so nothing typed is lost.
 use super::*;
 use crate::{chat::notice::review, workspace::lifecycle};
@@ -15,6 +15,7 @@ const REASONS: [(&str, &str); 3] = [
 ];
 /// Slack allows this many options in one group of a menu.
 const GROUP: usize = 100;
+const LOADING: &str = "Loading threads…";
 const NOT_LISTED: &str =
     "The other threads could not be listed. Choose another reason, then this one again.";
 
@@ -169,38 +170,59 @@ pub(super) async fn choose_reason(
     if form.user != user {
         return Err(AppError::Forbidden);
     }
-    let mut blocks = view["blocks"].as_array().cloned().unwrap_or_default();
-    let before = blocks.len();
-    blocks.retain(|block| block["block_id"] != REPLACED_BY);
-    let chosen = &raw["actions"][0]["selected_option"];
-    if chosen["value"] == "replaced" {
-        let grant = grant(state, install.id, user, project, form.connection).await?;
-        let picker = match picker(state, &grant, thread).await {
-            Ok(picker) => picker,
-            Err(error) => {
-                tracing::warn!(%error, "Slack close form could not list threads");
-                message(NOT_LISTED)
-            }
-        };
-        let at = blocks
-            .iter()
-            .position(|block| block["block_id"] == REASON)
-            .map_or(blocks.len(), |at| at + 1);
-        blocks.insert(at, picker);
-    } else if blocks.len() == before {
+    let token = &install.token;
+    let view_id = word(&view["id"]).ok_or(AppError::Forbidden)?;
+    let hash = word(&view["hash"]);
+    if raw["actions"][0]["selected_option"]["value"] != "replaced" {
+        // Every choice updates the form, so a list still loading for an earlier one is refused.
+        let updated =
+            api::views_update_with_hash(token, view_id, hash, with_list(view, None)).await;
+        if !matches!(updated, Ok(true)) {
+            // The form changed since this click, so a list may show: no list is always safe.
+            api::views_update(token, view_id, with_list(view, None)).await?;
+        }
         return Ok(());
     }
-    let next = json!({"type":"modal","callback_id":FORM,"private_metadata":view["private_metadata"],
-        "title":plain(TITLE),"submit":plain(SUBMIT_LABEL),"close":plain("Cancel"),"blocks":blocks});
-    // An older answer must not replace a newer one, so the update names the view it changes.
-    api::views_update_with_hash(
-        &install.token,
-        word(&view["id"]).ok_or(AppError::Forbidden)?,
-        word(&view["hash"]),
-        next,
-    )
-    .await?;
+    let loading = with_list(view, Some(message(LOADING)));
+    let shown = match api::views_update_response(token, view_id, hash, loading).await {
+        Ok(shown) => shown,
+        Err(error) => {
+            tracing::warn!(%error, "Slack close form did not show that threads load");
+            None
+        }
+    };
+    // Each update names the view it changes. Slack refuses it once a newer choice changed the form.
+    let hash = shown
+        .as_ref()
+        .and_then(|answer| word(&answer["view"]["hash"]))
+        .or(hash);
+    let listed = async {
+        let grant = grant(state, install.id, user, project, form.connection).await?;
+        let list = with_list(view, Some(picker(state, &grant, thread).await?));
+        api::views_update_with_hash(token, view_id, hash, list).await
+    }
+    .await;
+    match listed {
+        Ok(true) => return Ok(()),
+        Ok(false) => tracing::warn!("Slack refused the thread list of a close form"),
+        Err(error) => tracing::warn!(%error, "Slack close form could not list threads"),
+    }
+    let failed = with_list(view, Some(message(NOT_LISTED)));
+    api::views_update_with_hash(token, view_id, hash, failed).await?;
     Ok(())
+}
+
+/// The open form with `list` under the reasons, in place of what was there.
+fn with_list(view: &Value, list: Option<Value>) -> Value {
+    let mut blocks = view["blocks"].as_array().cloned().unwrap_or_default();
+    blocks.retain(|block| block["block_id"] != REPLACED_BY);
+    let at = blocks
+        .iter()
+        .position(|block| block["block_id"] == REASON)
+        .map_or(blocks.len(), |at| at + 1);
+    blocks.splice(at..at, list);
+    json!({"type":"modal","callback_id":FORM,"private_metadata":view["private_metadata"],
+        "title":plain(TITLE),"submit":plain(SUBMIT_LABEL),"close":plain("Cancel"),"blocks":blocks})
 }
 
 fn message(text: &str) -> Value {
@@ -211,21 +233,13 @@ fn message(text: &str) -> Value {
 
 /// The project's other threads the member can read, newest first.
 async fn picker(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<Value> {
-    let (threads, _) = crate::workspace::list_thread_page(
-        state,
-        grant.actor_id,
-        Some(grant.org_id),
-        Some(grant.project_id),
-        None,
-        crate::workspace::MAX_PAGE,
-    )
-    .await?;
-    let own = thread.to_string();
+    let threads =
+        crate::workspace::thread_titles(state, grant.actor_id, grant.org_id, grant.project_id)
+            .await?;
     let options: Vec<Value> = threads
         .iter()
-        .filter_map(|other| Some((word(&other["id"])?, word(&other["title"])?)))
-        .filter(|(id, _)| *id != own)
-        .map(|(id, title)| option(title, id))
+        .filter(|(id, title)| *id != thread && !title.trim().is_empty())
+        .map(|(id, title)| option(title.trim(), &id.to_string()))
         .collect();
     if options.is_empty() {
         return Ok(message("This project has no other thread to choose."));
@@ -247,7 +261,7 @@ async fn picker(state: &AppState, grant: &Grant, thread: Uuid) -> AppResult<Valu
     Ok(input("The thread that replaces it", menu, false))
 }
 
-/// The command's payload, as Studio sends it, or the field to correct.
+/// The payload of the close, as Studio sends it, or the field to correct.
 fn payload(values: &Value) -> Result<Value, (&'static str, String)> {
     let reason =
         selection(values, REASON).ok_or((REASON, "Choose why the thread closes.".into()))?;
@@ -292,6 +306,34 @@ fn refusal(error: AppError, replaced: bool) -> (&'static str, String) {
     }
 }
 
+/// Closes the thread as `workspace::execute_command` does, without its answer: that is the whole
+/// thread page, which reads the Source host and can outlast the 3 seconds Slack waits. Nothing
+/// fails after the commit, so an error means the thread was not closed here.
+async fn save(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    operation: &str,
+    payload: &Value,
+) -> AppResult<()> {
+    let (org, actor) = (grant.org_id, grant.actor_id);
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, thread, "comment")
+        .await?;
+    // This also locks the thread, so of two people closing it at once the first close stands.
+    sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    lifecycle::close_in_tx(state, &mut tx, org, actor, thread, operation, payload).await?;
+    let data = json!({"operationId": operation});
+    crate::workspace::audit(&mut tx, org, actor, thread, "close", data).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Saves a submitted form while Slack waits, so a refusal shows in it. None for any other form.
 pub(super) async fn submit_view(
     state: &AppState,
@@ -317,7 +359,10 @@ pub(super) async fn submit_view(
     if opened_by != user {
         return Ok(Some(StatusCode::UNAUTHORIZED.into_response()));
     }
-    let view_id = word(&view["id"]).ok_or(AppError::Forbidden)?;
+    let operation = format!(
+        "slack-close-{}",
+        word(&view["id"]).ok_or(AppError::Forbidden)?
+    );
     let errors = |(key, reason): (&str, String)| {
         Json(json!({"response_action":"errors","errors":{(key):reason}})).into_response()
     };
@@ -329,51 +374,40 @@ pub(super) async fn submit_view(
         return Ok(Some(StatusCode::UNAUTHORIZED.into_response()));
     };
     let replaced = payload["reason"] == "replaced";
-    let saved = async {
-        let grant = grant(state, install.id, user, project, connection).await?;
-        if !worker::slack_member_proven(state, &install, &grant).await? {
+    let (state, user, team) = (state.clone(), user.to_owned(), team.to_owned());
+    let trigger = word(&raw["trigger_id"]).map(str::to_owned);
+    // Its own task: Slack can drop the request, and the place still has to show the thread closed.
+    let saved = tokio::spawn(async move {
+        let grant = grant(&state, install.id, &user, project, connection).await?;
+        if !worker::slack_member_proven(&state, &install, &grant).await? {
             return Err(AppError::ForbiddenBecause(NOT_PROVEN.into()));
         }
-        crate::workspace::execute_command(
-            state,
-            grant.actor_id,
-            thread,
-            crate::workspace::Command {
-                operation_id: format!("slack-close-{view_id}"),
-                expected_version: None,
-                action: "close".into(),
-                payload,
-            },
-        )
-        .await?;
-        Ok(grant)
-    }
-    .await;
-    let grant = match saved {
-        Ok(grant) => grant,
-        Err(error) => return Ok(Some(errors(refusal(error, replaced)))),
-    };
-    // The thread is closed. Its own events redraw the other cards; the clicked place redraws now.
-    let (state, team) = (state.clone(), team.to_owned());
-    let trigger = word(&raw["trigger_id"]).map(str::to_owned);
-    tokio::spawn(async move {
-        match place {
-            Place::Home => {}
-            Place::SidePanel => {
-                if let Some(trigger) = trigger {
-                    crate::chat::unfurl::show_flexpane_thread(
-                        &state, &install, &grant, &trigger, thread,
-                    )
-                    .await;
+        save(&state, &grant, thread, &operation, &payload).await?;
+        // The thread is closed. The clicked place redraws now, the other cards from the mark.
+        tokio::spawn(async move {
+            crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
+            match place {
+                Place::Home => {}
+                Place::SidePanel => {
+                    if let Some(trigger) = trigger {
+                        crate::chat::unfurl::show_flexpane_thread(
+                            &state, &install, &grant, &trigger, thread,
+                        )
+                        .await;
+                    }
                 }
+                Place::Card(click) => review::show_closed(&state, &install, &team, click).await,
             }
-            Place::Card(click) => review::show_closed(&state, &install, &team, click).await,
-        }
-        home_changed(&state, connection).await;
-    });
-    Ok(Some(
-        Json(json!({"response_action":"clear"})).into_response(),
-    ))
+            home_changed(&state, connection).await;
+        });
+        Ok(())
+    })
+    .await
+    .unwrap_or_else(|error| Err(AppError::Unavailable(error.to_string())));
+    Ok(Some(match saved {
+        Ok(()) => Json(json!({"response_action":"clear"})).into_response(),
+        Err(error) => errors(refusal(error, replaced)),
+    }))
 }
 
 #[cfg(test)]
