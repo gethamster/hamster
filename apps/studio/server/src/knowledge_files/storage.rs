@@ -53,6 +53,11 @@ static TEST_READ_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 #[cfg(test)]
 static TEST_STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// Milliseconds each read from the store waits first, to stand in for slow object storage.
+#[cfg(test)]
+pub(super) static TEST_READ_DELAY_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(test)]
 pub(super) fn test_reset_read_counts() {
     TEST_READ_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
@@ -390,6 +395,11 @@ impl Storage {
     async fn read_stored(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         #[cfg(test)]
         TEST_STORE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        tokio::time::sleep(Duration::from_millis(
+            TEST_READ_DELAY_MS.load(std::sync::atomic::Ordering::SeqCst),
+        ))
+        .await;
         let result = self
             .store
             .get_opts(

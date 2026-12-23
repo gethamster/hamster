@@ -172,7 +172,7 @@ where
     Ok(value)
 }
 /// A transaction open longer than this is logged by the watcher.
-const LONG_TRANSACTION: Duration = Duration::from_secs(10);
+pub(crate) const LONG_TRANSACTION: Duration = Duration::from_secs(10);
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 /// The `application_name` Studio's pool connections carry, so the watcher finds them.
 const APPLICATION: &str = "studio";

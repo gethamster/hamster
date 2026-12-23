@@ -1,0 +1,323 @@
+//! Slow object storage behind one knowledge call must not take Studio's database connections
+//! from everyone else. Each test runs the real call on a pool of Studio's own size and limits
+//! while other members' ordinary requests go on.
+use super::*;
+use crate::source::{Provider, RepositoryBinding, require_repository_access};
+use std::sync::{Arc, atomic::Ordering};
+use std::time::{Duration, Instant};
+
+struct World {
+    state: AppState,
+    org: Uuid,
+    project: Uuid,
+    owner: Uuid,
+}
+
+impl World {
+    async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        let config = Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: std::env::var("TEST_DATABASE_URL")?,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "connections".into(),
+            smoke_token: Some("connections-smoke".into()),
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: None,
+        });
+        let state = AppState {
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            pool,
+            config,
+        };
+        let (project, owner) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = state.pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')")
+            .bind(owner)
+            .execute(&mut *tx)
+            .await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query(
+            "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Connections','connections')",
+        )
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Self {
+            state,
+            org,
+            project,
+            owner,
+        })
+    }
+
+    /// Publishes a pair of documents without loading them, so the next read goes to storage.
+    async fn publish(&self, tag: &str) -> anyhow::Result<Uuid> {
+        let file = Uuid::new_v4();
+        let text = |title: &str| {
+            format!("---\ntype: note\ntitle: \"{title}\"\n---\nGuidance about {title}.\n")
+        };
+        let mut tx = self.state.pool.begin().await?;
+        apply_system_tx(
+            &self.state,
+            &mut tx,
+            self.project,
+            self.owner,
+            &format!("seed-{tag}"),
+            head(&self.state, self.project).await?,
+            vec![
+                (file, format!("notes/{tag}-a.md"), text(tag)),
+                (Uuid::new_v4(), format!("notes/{tag}-b.md"), text(tag)),
+            ],
+            &Storage::configured()?,
+        )
+        .await?;
+        tx.commit().await?;
+        storage::test_clear_read_cache();
+        Ok(file)
+    }
+
+    /// A running nightly review, as Chief's own calls reach Studio.
+    async fn review(&self) -> anyhow::Result<crate::intelligence::ExecutionContext> {
+        let conversation = Uuid::new_v4();
+        sqlx::query("INSERT INTO knowledge_maintenance_projects(project_id,granted_by,enabled,comparisons,next_review) VALUES($1,$2,true,6,now())")
+            .bind(self.project).bind(self.owner).execute(&self.state.pool).await?;
+        sqlx::query("INSERT INTO knowledge_maintenance_runs(id,project_id,state,trigger,conversation_id) VALUES($1,$2,'running','scheduled',$3)")
+            .bind(Uuid::new_v4()).bind(self.project).bind(conversation).execute(&self.state.pool).await?;
+        let mut context = crate::intelligence::browser_context(
+            &self.state,
+            self.owner,
+            self.org,
+            Some(self.project),
+        )
+        .await?;
+        context.conversation_id = Some(conversation);
+        context.capabilities = maintenance::CAPABILITIES.map(String::from).to_vec();
+        Ok(context)
+    }
+
+    /// The check a thread's page makes for each of its repositories.
+    async fn repository_check(&self) -> AppResult<()> {
+        let binding = RepositoryBinding {
+            provider: Provider::Github,
+            repository_id: "1".into(),
+            full_name: "fixture/repo".into(),
+            base_branch: "main".into(),
+            remote: None,
+        };
+        require_repository_access(
+            &self.state,
+            self.owner,
+            self.org,
+            self.project,
+            &binding,
+            "git_read",
+        )
+        .await
+    }
+
+    /// An ordinary page read.
+    async fn read(&self) -> AppResult<()> {
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&self.state.pool)
+            .await?;
+        self.state
+            .authz
+            .check(self.owner, self.org, self.project, "read")
+            .await
+    }
+}
+
+/// How long others waited while `slow` ran, the longest first, and what failed.
+struct Others {
+    slow: Duration,
+    slow_error: Option<String>,
+    reads: Duration,
+    checks: Duration,
+    failed: usize,
+    long_holds: usize,
+}
+
+/// Runs `slow` on a pool of Studio's size beside sixteen repository checks and an ordinary
+/// read every 100 ms.
+async fn beside<F, T>(world: &Arc<World>, slow: F) -> anyhow::Result<Others>
+where
+    F: Future<Output = AppResult<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    use sqlx::Connection;
+    storage::TEST_READ_DELAY_MS.store(1500, Ordering::SeqCst);
+    let started = Instant::now();
+    let slow = tokio::spawn(async move {
+        let result = slow.await;
+        (
+            started.elapsed(),
+            result.err().map(|error| error.to_string()),
+        )
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let checks: Vec<_> = (0..16)
+        .map(|_| {
+            let world = world.clone();
+            tokio::spawn(async move {
+                let at = Instant::now();
+                (world.repository_check().await.is_err(), at.elapsed())
+            })
+        })
+        .collect();
+    let reads: Vec<_> = (0..20)
+        .map(|n| {
+            let world = world.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(100 * n)).await;
+                let at = Instant::now();
+                (world.read().await.is_err(), at.elapsed())
+            })
+        })
+        .collect();
+    // What the watcher that names long transactions sees over the same time.
+    let mut watch = sqlx::PgConnection::connect_with(
+        &world
+            .state
+            .pool
+            .connect_options()
+            .as_ref()
+            .clone()
+            .application_name("studio-watch"),
+    )
+    .await?;
+    let mut long_holds = 0;
+    while !slow.is_finished() {
+        long_holds += crate::db_watch::long_transactions(
+            &mut watch,
+            "studio-connections-test",
+            crate::db_watch::LONG_TRANSACTION,
+        )
+        .await?
+        .len();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let (slow, slow_error) = slow.await?;
+    let mut others = Others {
+        slow,
+        slow_error,
+        reads: Duration::ZERO,
+        checks: Duration::ZERO,
+        failed: 0,
+        long_holds,
+    };
+    for check in checks {
+        let (failed, took) = check.await?;
+        others.failed += usize::from(failed);
+        others.checks = others.checks.max(took);
+    }
+    for read in reads {
+        let (failed, took) = read.await?;
+        others.failed += usize::from(failed);
+        others.reads = others.reads.max(took);
+    }
+    storage::TEST_READ_DELAY_MS.store(0, Ordering::SeqCst);
+    Ok(others)
+}
+
+impl Others {
+    fn report(&self, name: &str) {
+        println!(
+            "MEASURE {name}: took {:?} (error {:?}); longest ordinary read {:?}, longest repository check {:?}, {} of 36 failed, holders over 10 s seen {}",
+            self.slow, self.slow_error, self.reads, self.checks, self.failed, self.long_holds
+        );
+    }
+
+    fn unharmed(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(self.slow_error.is_none(), "the slow call itself failed");
+        anyhow::ensure!(self.failed == 0, "{} other requests failed", self.failed);
+        let limit = Duration::from_secs(1);
+        anyhow::ensure!(
+            self.reads < limit && self.checks < limit,
+            "other requests waited for the slow call"
+        );
+        Ok(())
+    }
+}
+
+/// Runs `exercise` on a pool with Studio's own size, wait limit and settings.
+async fn on_studio_pool<F, Fut>(prefix: &str, exercise: F) -> anyhow::Result<()>
+where
+    F: FnOnce(Arc<World>) -> Fut,
+    Fut: Future<Output = anyhow::Result<()>>,
+{
+    let scratch = studio_db::test_util::TestSchema::create(prefix, 2).await?;
+    let result = async {
+        let pool = crate::db_watch::pool_options(crate::db_watch::MAX_CONNECTIONS)
+            .connect_with(
+                scratch
+                    .options()
+                    .application_name("studio-connections-test"),
+            )
+            .await?;
+        let world = Arc::new(World::new(pool.clone()).await?);
+        let result = exercise(world).await;
+        pool.close().await;
+        result
+    }
+    .await;
+    scratch.drop().await?;
+    result
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_s3_slow_storage_in_the_nightly_review_holds_nobody_back() -> anyhow::Result<()> {
+    on_studio_pool("connections_review", |world| async move {
+        world.publish("first").await?;
+        let context = world.review().await?;
+        let state = world.state.clone();
+        let others = beside(&world, async move {
+            maintenance::execute(&state, &context, "knowledge.dream_read", json!({})).await
+        })
+        .await?;
+        others.report("nightly review reads its documents");
+        others.unharmed()
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_s3_slow_storage_while_a_document_joins_a_thread_holds_nobody_back()
+-> anyhow::Result<()> {
+    on_studio_pool("connections_attach", |world| async move {
+        let file = world.publish("first").await?;
+        let thread = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,'{\"title\":\"Slow\"}')")
+            .bind(thread).bind(world.org).bind(world.project).bind(world.owner).execute(&world.state.pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Slow','Slow')")
+            .bind(thread).execute(&world.state.pool).await?;
+        let (state, owner, org, project) =
+            (world.state.clone(), world.owner, world.org, world.project);
+        let others = beside(&world, async move {
+            let authority = Authority {
+                actor_id: owner,
+                org_id: org,
+                project_id: project,
+                grant: None,
+                native: None,
+            };
+            thread::attach(&state, &authority, thread, file).await
+        })
+        .await?;
+        others.report("a document is put on a thread");
+        others.unharmed()
+    })
+    .await
+}

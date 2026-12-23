@@ -7,6 +7,8 @@ pub mod artifacts;
 mod binding_repair_smoke;
 pub(crate) mod build;
 mod changes;
+#[cfg(test)]
+mod connections_smoke;
 pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
