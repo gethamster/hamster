@@ -19,7 +19,6 @@ export type SettingEntry = {
 } & (
   | { state: "readable" | "changeable"; value: SafeValue }
   | { state: "needs_person"; value: SafeValue; reason: string; url: string }
-  | { state: "name_only"; value?: never; reason: string }
 );
 
 type SettingsPage = { entries: SettingEntry[] };
@@ -36,7 +35,7 @@ export function useSettingsPage(scope: Scope, target: string, page: string) {
   const replaceValue = async (key: string, value: SafeValue) => {
     await queryClient.cancelQueries({ queryKey, exact: true });
     queryClient.setQueryData<SettingsPage>(queryKey, (current) => current && ({
-      entries: current.entries.map(entry => entry.key === key && entry.state !== "name_only"
+      entries: current.entries.map(entry => entry.key === key
         ? { ...entry, value }
         : entry),
     }));

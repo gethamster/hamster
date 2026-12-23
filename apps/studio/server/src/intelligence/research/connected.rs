@@ -533,9 +533,10 @@ impl<'a> Search<'a> {
             (Mode::Paths, None) => "",
             (Mode::Paths, Some(q)) if q.trim().is_empty() => "",
             (_, None) | (_, Some("")) => {
-                return Err(AppError::Invalid(
-                    "Search query is required for lines and files modes. Pass a non-empty query, or set mode to paths to list files.".into(),
-                ));
+                return Err(AppError::InvalidCode {
+                    code: "search_query_missing",
+                    message: "Nothing was searched: this call has no `query`. The same call fails again. Send `query` with the text to find, for example {\"sourceId\":\"...\",\"query\":\"fn main\"}. To list files without text, set `mode` to `paths`.".into(),
+                });
             }
             (_, Some(q)) if q.len() > MAX_SEARCH_QUERY_BYTES => {
                 return Err(AppError::Invalid(format!(
@@ -1725,6 +1726,21 @@ mod tests {
         ] {
             assert!(Search::parse(&refused).is_err(), "{refused}");
         }
+        // A text search without a query has a code; a listing takes an empty one.
+        for missing in [json!({}), json!({"query":""}), json!({"mode":"lines"})] {
+            assert!(
+                matches!(
+                    Search::parse(&missing),
+                    Err(AppError::InvalidCode {
+                        code: "search_query_missing",
+                        ..
+                    })
+                ),
+                "{missing}"
+            );
+        }
+        assert!(Search::parse(&json!({"query":"","mode":"paths"})).is_ok());
+        assert!(Search::parse(&json!({"query":"","path":"apps"})).is_ok());
         Ok(())
     }
 
@@ -2431,7 +2447,7 @@ mod tests {
         ));
         assert!(matches!(
             Search::parse(&json!({"mode": "files"})),
-            Err(AppError::Invalid(msg)) if msg.contains("mode to paths")
+            Err(AppError::InvalidCode { message, .. }) if message.contains("`mode` to `paths`")
         ));
         assert!(matches!(
             Search::parse(&json!({"query": "line1\nline2"})),

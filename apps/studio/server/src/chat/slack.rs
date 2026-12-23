@@ -449,7 +449,7 @@ pub(crate) fn invalidate_install_caches(install_id: Uuid) {
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 17;
+pub(crate) const MANIFEST_VERSION: i64 = 18;
 /// The first manifest without Slack's agent split pane: direct messages use the classic Messages
 /// tab again. It drops `features.assistant_view`, `assistant:write`, `assistant_thread_started`,
 /// and `assistant_thread_context_changed`, which Slack accepts only together.
@@ -590,8 +590,8 @@ fn manifest(app: &AppAddress) -> Value {
         "slash_commands": [{
             "command": "/hamster",
             "url": command_url,
-            "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
-            "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on · pending",
+            "description": "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates",
+            "usage_hint": "[pending | mute | dm off | help]",
             "should_escape": false
         }]
     });
@@ -4426,7 +4426,7 @@ mod tests {
         );
         // Version 17 drops Slack's agent split pane (`assistant_view` + `assistant:write` +
         // `assistant_thread_*`): direct messages use the classic Messages tab.
-        assert_eq!(MANIFEST_VERSION, 17);
+        assert_eq!(MANIFEST_VERSION, 18);
         assert_eq!(m["features"]["app_home"]["home_tab_enabled"], true);
         assert_eq!(m["features"]["app_home"]["messages_tab_enabled"], true);
         assert_eq!(m["features"]["app_home"]["messages_tab_read_only_enabled"], false);
@@ -4532,17 +4532,25 @@ mod tests {
         assert!(from_v11[1].contains("Stop"));
         assert!(from_v11[2].contains("Slack Home"));
         // An app on v15 never had the split pane: nothing to tell beyond the sync line.
-        let v15_to_v17 = super::update_notes(15, MANIFEST_VERSION);
-        assert_eq!(v15_to_v17.len(), 1);
-        assert!(v15_to_v17[0].contains("stay in sync"));
-        let v16_to_v17 = super::update_notes(16, MANIFEST_VERSION);
-        assert!(v16_to_v17[0].contains("Messages tab"));
+        let v15_to_v18 = super::update_notes(15, MANIFEST_VERSION);
+        assert_eq!(v15_to_v18.len(), 1);
+        assert!(v15_to_v18[0].contains("stay in sync"));
+        let v16_to_v18 = super::update_notes(16, MANIFEST_VERSION);
+        assert!(v16_to_v18[0].contains("Messages tab"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(
             m["features"]["slash_commands"][0]["url"],
             "https://team.example.dev/api/v1/chat/slack/commands/x"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["usage_hint"],
+            "[pending | mute | dm off | help]"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["description"],
+            "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates"
         );
         assert!(
             m["oauth_config"]["scopes"]["bot"]

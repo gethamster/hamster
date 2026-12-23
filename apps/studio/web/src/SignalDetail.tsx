@@ -3,7 +3,6 @@ import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, Sea
 import { useAuth } from "./auth/AuthBoundary";
 import { apiSession, canOpenProjectSource, post } from "./api";
 import { TimelineRun, TimelineRow } from "./components/TimelineRail";
-import { formatHistoryDate } from "./history-timeline.mjs";
 import { DocumentToolbar } from "./components/DocumentToolbar";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { toast } from "./components/ui/sonner";
@@ -142,14 +141,14 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
         const trace = inferenceReference(observation.source_ref);
         return <TimelineRow key={`${observation.source_ref}:${observation.observed_at}`} role="listitem"
           icon={observation.failed ? <CircleAlert aria-hidden="true" /> : <SearchCheck aria-hidden="true" />}
-          date={<time dateTime={observation.observed_at}>{formatHistoryDate(observation.observed_at)}</time>}>
+          date={<SignalTime value={observation.observed_at} />}>
           <strong className="font-medium">{observation.failed ? "Failed observation" : "Successful observation"}</strong>
           {trace && <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => onInference(trace, { ...item, ...observation, timestamp: observation.observed_at })}>View trace <ArrowUpRight aria-hidden="true" /></Button>}
         </TimelineRow>;
       })}</TimelineRun>
       {detail.incidents.some(related => related.id !== item.id) && <><h3>Related incidents</h3><TimelineRun dates role="list" aria-label="Related incidents" className="px-2">{detail.incidents.filter(related => related.id && related.id !== item.id).map(related =>
         <TimelineRow key={related.id} role="listitem" icon={<CircleAlert aria-hidden="true" />}
-          date={related.opened_at && <time dateTime={related.opened_at}>{formatHistoryDate(related.opened_at)}</time>}>
+          date={related.opened_at && <SignalTime value={related.opened_at} />}>
           <strong className="font-medium">{signalLabel(related.status)}</strong>
           <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => onIncident(related.id!)}>Open incident <ArrowUpRight aria-hidden="true" /></Button>
         </TimelineRow>)}</TimelineRun></>}
@@ -214,7 +213,7 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
     <section aria-label="Incident activity">
     <h3>Activity</h3>
     <TimelineRun dates role="list" aria-label="Incident activity" className="px-2">
-      <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />} date={item.opened_at && <time dateTime={item.opened_at}>{formatHistoryDate(item.opened_at)}</time>}><strong className="font-medium">Opened</strong></TimelineRow>
+      <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />} date={item.opened_at && <SignalTime value={item.opened_at} />}><strong className="font-medium">Opened</strong></TimelineRow>
       {data?.analysis_outcome && data.analysis_outcome !== "unknown" && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong>{data.analysis_summary && <p className="m-0">{data.analysis_summary}</p>}</TimelineRow>}
       {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
         <strong className="font-medium">Merge that shipped the failing revision</strong>
@@ -229,7 +228,7 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
         </p>
       </TimelineRow>}
       {releases.map(receipt => <TimelineRow key={`${receipt.stage}:${receipt.build_id}`} role="listitem" icon={<SearchCheck aria-hidden="true" />}
-        date={receipt.verified_at && <time dateTime={receipt.verified_at}>{formatHistoryDate(receipt.verified_at)}</time>}>
+        date={receipt.verified_at && <SignalTime value={receipt.verified_at} />}>
         <strong className="font-medium">{receipt.stage === "deployed" ? "Deployment verified" : "Publication verified"}</strong>
         <details className="signal-chart-values">
           <summary>Release evidence</summary>
@@ -238,8 +237,8 @@ function IncidentMilestones({ item, status, work }: { item: SignalRecord; status
           {receipt.artifacts.map(artifact => <p className="signal-evidence" key={artifact.name}>{artifact.name} <code>{artifact.sha256}</code></p>)}
         </details>
       </TimelineRow>)}
-      {item.recovered_at && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />} date={<time dateTime={item.recovered_at}>{formatHistoryDate(item.recovered_at)}</time>}><strong className="font-medium">Recovery observed</strong></TimelineRow>}
-      {item.closed_at && <TimelineRow role="listitem" icon={<History aria-hidden="true" />} date={<time dateTime={item.closed_at}>{formatHistoryDate(item.closed_at)}</time>}>
+      {item.recovered_at && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />} date={<SignalTime value={item.recovered_at} />}><strong className="font-medium">Recovery observed</strong></TimelineRow>}
+      {item.closed_at && <TimelineRow role="listitem" icon={<History aria-hidden="true" />} date={<SignalTime value={item.closed_at} />}>
         <strong className="font-medium">Closed by operator</strong>{item.closure_reason && <p className="m-0">{item.closure_reason}</p>}
       </TimelineRow>}
     </TimelineRun>

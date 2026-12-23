@@ -1044,6 +1044,7 @@ const PROJECT_READ_TOOLS: &[&str] = &[
     "decisions_list",
     "feature_context",
     "search",
+    "recent_work",
     "read_hit",
     "research_list",
     "research_read",
@@ -1061,7 +1062,7 @@ const PROJECT_READ_TOOLS: &[&str] = &[
 
 /// Searches every project the conversation can search: with no hits it read no project.
 /// `decisions_list` likewise spans every project the asker can read.
-const CROSS_PROJECT_TOOLS: &[&str] = &["search", "decisions_list"];
+const CROSS_PROJECT_TOOLS: &[&str] = &["search", "recent_work", "decisions_list"];
 
 /// One successful tool result of this turn.
 #[derive(Debug, Default)]

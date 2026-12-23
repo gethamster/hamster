@@ -48,14 +48,17 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   if(prior)list.splice(list.indexOf(prior),1,saved);else list.push(saved);
   return reply(route,saved);
 });
-await page.route('**/api/v1/admin/organizations/org-1/projects/*/preview-links',async route=>{
+await page.route('**/api/v1/admin/organizations/org-1/projects/*/delivery-settings',async route=>{
   const project=new URL(route.request().url()).pathname.split('/').at(-2);
+  const settings=()=>({projectId:project,docker:'automatic',size:'standard',largestSize:'standard',sizes:[{value:'standard',label:'Standard',shape:'4 vCPU, 8 GiB'}],chooseSize:false,
+    dockerModes:[{value:'automatic',label:'Automatic',description:'Docker runs when the project needs it.'}],billed:false,applies:'Changes apply to new threads.',previewLinks:previewLinks[project]});
+  if(route.request().method()==='GET')return reply(route,settings());
   const input=route.request().postDataJSON();
   previewWrites.push(input);
   await previewHold;
   if(previewFailure)return reply(route,{error:'Preview links could not be saved. Try again.'},422);
-  previewLinks[project]={...previewLinks[project],enabled:input.enabled};
-  return reply(route,previewLinks[project]);
+  previewLinks[project]={...previewLinks[project],enabled:input.previewLinks};
+  return reply(route,settings());
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/secrets**',route=>{
   assert.equal(secretsAvailable,true,'secret actions require an available store');
@@ -118,34 +121,41 @@ try{
   assert.equal(await page.getByRole('heading',{name:'Thread environments',exact:true}).count(),0);
   assert.equal(await page.getByLabel('Variable environment',{exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).count(),0);
+  // Preview links are on Settings > Delivery, and only where the installation offers them.
   const previewSwitch=page.getByRole('switch',{name:'Send a preview link',exact:true});
-  assert.equal(await previewSwitch.isDisabled(),true);
-  assert.equal(await page.getByRole('link',{name:'Change it to Small or larger',exact:true}).getAttribute('href'),'https://account.example.test/tenants/t-1/settings');
+  const openDelivery=async()=>{
+    await page.getByRole('button',{name:'Delivery',exact:true}).click();
+    await page.getByRole('heading',{name:'Delivery sandboxes',exact:true}).waitFor();
+  };
+  await openDelivery();
+  assert.equal(await previewSwitch.count(),0,'no preview setting where previews are not offered');
   previewLinks['project-1']={enabled:false,offered:true};
   await open();
+  await openDelivery();
   await previewSwitch.waitFor();
   let releasePreview;
   previewHold=new Promise(resolve=>{releasePreview=resolve;});
-  const previewRequested=page.waitForRequest(request=>request.url().endsWith('/preview-links'));
+  const previewRequested=page.waitForRequest(request=>request.method()==='PUT' && request.url().endsWith('/delivery-settings'));
   await previewSwitch.click();
   await previewRequested;
   assert.equal(await previewSwitch.isDisabled(),true,'pending autosave disables the switch');
-  await capture('variables-preview-pending');
+  await capture('delivery-preview-pending');
   releasePreview();previewHold=null;
   await page.getByText('Preview link setting saved.',{exact:true}).waitFor();
   assert.equal(await previewSwitch.isChecked(),true);
-  assert.deepEqual(previewWrites.at(-1),{enabled:true});
+  assert.deepEqual(previewWrites.at(-1),{previewLinks:true});
   previewFailure=true;
   await previewSwitch.click();
   await toastWith(page,'Preview links could not be saved. Try again.').waitFor();
   assert.equal(await previewSwitch.isChecked(),true,'rejected autosave keeps the saved state');
   assert.equal(await page.getByRole('alert').count(),0,'preview action refusals retain existing toast feedback');
-  await capture('variables-preview-rejected');
+  await capture('delivery-preview-rejected');
   previewFailure=false;
   await previewSwitch.click();
   await page.getByText('Preview link setting saved.',{exact:true}).waitFor();
   assert.equal(await previewSwitch.isChecked(),false);
   assert.equal(environments['project-1'].name,'retained');
+  await page.getByRole('button',{name:'Variables and secrets',exact:true}).click();
   await page.getByRole('button',{name:'Add variable',exact:true}).click();
   await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
   await page.getByLabel('Environment',{exact:true}).fill('production');
@@ -198,8 +208,10 @@ try{
   assert.equal(secretWrites.length,0);
   await capture('variables-secret-store-unavailable');
   secretsAvailable=true;
-  await page.getByRole('button',{name:'Appearance',exact:true}).click();
-  await page.getByRole('button',{name:'Variables and secrets',exact:true}).click();
+  // Settings shows a page it read in the last 30 seconds without reading it again; a fresh visit reads the store.
+  await open();
+  await page.getByRole('region',{name:'Project',exact:true}).getByRole('combobox',{name:'Project',exact:true}).click();
+  await page.getByRole('option',{name:'Second project',exact:true}).click();
   await secretRow.waitFor();
   assert.equal(await page.getByText('Secret store unavailable',{exact:true}).count(),0);
   await page.getByRole('button',{name:'Add secret',exact:true}).waitFor();
@@ -229,7 +241,7 @@ try{
   const telemetry=page.getByRole('region',{name:'Telemetry',exact:true});
   await telemetry.getByText('web',{exact:true}).waitFor();
   await capture('telemetry-populated');
-  await telemetry.getByRole('button',{name:'Revoke',exact:true}).click();
+  await telemetry.getByRole('button',{name:'Revoke web',exact:true}).click();
   await telemetry.getByRole('region',{name:'Revoke web',exact:true}).getByRole('button',{name:'Revoke',exact:true}).click();
   await toastWith(page,'This credential changed. Reload the page.').waitFor();
   assert.equal(await telemetry.getByRole('alert').count(),0,'a failed revoke is not an inline alert');
@@ -255,6 +267,7 @@ try{
   await page.setViewportSize({width:1280,height:1000});
   await page.getByRole('region',{name:'Project',exact:true}).getByRole('combobox',{name:'Project',exact:true}).click();
   await page.getByRole('option',{name:'First project',exact:true}).click();
+  await page.getByRole('button',{name:'Delivery',exact:true}).click();
   await page.getByRole('button',{name:'Dependencies',exact:true}).click();
   await page.getByText('Ready for new threads',{exact:true}).waitFor();
   const details=page.getByRole('button',{name:'Preparation log',exact:true});
