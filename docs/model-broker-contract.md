@@ -130,6 +130,26 @@ For a brokered platform Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`), Studi
 
 The tenant System ingress credential and broker-to-Studio authority credential are distinct random secrets. Only the trusted broker and owning Studio receive the latter. Rotate them independently through the runtime secret store. Secret files and the configuration must have no group/other permissions. Materialize projected Kubernetes Secret files as private regular files in a memory-backed volume before startup, and keep those copies current for a reload to see a change; final symlink paths are rejected. Replace each file whole, by rename: write a temporary file in the same directory, then rename it over the old one, as the tenant sync's materializer and Standalone's writer do. A file rewritten in place (truncated, then written) is not supported: a read that overlaps the rewrite can join the start of one version to the rest of the next, and such a join can still be valid JSON. The broker's own private directories (its runtime files and its outbox directories, mode 0700, written only by the broker, the copy step and the tenant sync) are trusted: anyone who can write inside them already holds every instance's credentials, so the broker does not defend against such a writer. Do not change those directories under a running broker: replacing an outbox directory by a symlink, or putting anything but the broker's own receipt files inside one, is not detected (below).
 
+### Share of one tenant
+
+One tenant may run 50 calls at once and start 1,000 a minute, across all routes. A call over
+either gets 429 and no other tenant waits for it. Two optional top-level fields lower both
+numbers for every tenant:
+
+```json
+{ "calls_at_once": 20, "calls_per_minute": 400, "tenants": [] }
+```
+
+- `calls_at_once` is 1 to 50, `calls_per_minute` 1 to 1,000. Any other value refuses the whole
+  file. A higher number needs a new load test (`packages/model-broker/tests/share_load.rs`)
+  and a release.
+- They apply with the next reload, within 5 seconds and without a restart. Calls that already
+  run go on, and count against the new number.
+- A broker from before these fields refuses a file that has them. Add them only after the
+  broker that reads them is out, and remove them before you go back to an older one.
+
+They protect the broker. They are for the people who run it, not a setting in Hamster.
+
 ### Configuration reload
 
 The broker loads every valid entry of its configuration and leaves out every entry involved in a failure, at start and at each reload:
@@ -237,7 +257,7 @@ Studio consumes the permit atomically and records the wire digest. This digest i
 }
 ```
 
-Broker requires exact enrolled connection UUID/revision, provider, model allowlist, tenant, nonempty scope, and finite limits. Hard pilot maxima are 2 MiB request bytes, 16 MiB response bytes, 64,000 output tokens, 30 minutes per call, 50 calls at once per tenant, and 1,000 admitted attempts per tenant per minute. Incoming headers and internal credentials are stripped. Upstream provider auth is created inside the broker. One provider 401 refresh is allowed internally; other uncertain upstream sends are not retried.
+Broker requires exact enrolled connection UUID/revision, provider, model allowlist, tenant, nonempty scope, and finite limits. Hard pilot maxima are 2 MiB request bytes, 16 MiB response bytes, 64,000 output tokens, 30 minutes per call, 50 calls at once per tenant, and 1,000 admitted attempts per tenant per minute. Operators can lower the last two without a release ([Share of one tenant](#share-of-one-tenant)). Incoming headers and internal credentials are stripped. Upstream provider auth is created inside the broker. One provider 401 refresh is allowed internally; other uncertain upstream sends are not retried.
 
 A send the provider may have received without a response the broker can relay (a failure or cancellation after the connection was made, or a success without an event stream) gets 502 with the error type `model_relay_outcome_unknown` and settles `unknown`. The native client reports that call to Adam's harness as a failed call whose effect is `unknown`. Neither its wait nor the harness retry sends the same call again on its permit; the harness reissues the step as a new call with a new reservation (see [An outcome-unknown call is reissued](#an-outcome-unknown-call-is-reissued)). A provider error status (an overload, a 5xx), or a request that never left (no provider credential, not buildable, no connection), gets a plain 502 (`model_broker_error`) and settles `failed`; the harness may retry it with a fresh permit. Level 6 adds `error.class`: `credit` (provider 402, direct OpenAI's `insufficient_quota`, or direct Anthropic's 400 for a credit balance that is too low), `key` (401, or 403 except from OpenRouter, whose 403 refuses one request and is `other`), `busy` (a rate limit), `provider` (5xx or timeout), `model_not_found`, or `other`. The broker's own billing refusal stays HTTP 402 with `error.class` `billing`. An old client ignores `class` and keeps today's generic sentence. A new client does not retry a long-lasting class (`credit`, `key`, `model_not_found`).
 
@@ -288,7 +308,18 @@ Ids and addresses are escaped and cut after 64 characters, as in `tenant_skipped
 
 These failures before any send do not end a session. The client waits out the 503 as above. When that wait runs out, and for the 403, a conversation parks the turn and a task run fails with the failure as its output. The harness does not reissue either, and Adam's durable step retry does not run the step again: the client already waited for a Studio that restarts, and a refused call would be refused the same way. A reservation for the same request (the same request hash) from the same session replaces that session's earlier unclaimed reservation for it when that reservation has more than 60 seconds left, and takes over its expiry, so an attempt of the client's wait adds no call count and never extends the hold. Otherwise the earlier reservation is not replaced: it keeps its call count and holds no more bytes, and the new one gets a fresh 110 seconds. A permit that is never claimed is never settled but expires on its own: it holds bytes only until its expiry (at most 110 seconds after it was issued) or its deadline, whichever is first, and uses one call count until it is replaced or its window ends. A lease Studio claimed but nothing settled charges its actual wire input and holds output bytes only until its deadline. A lease settled `failed` with no output byte (every refusal in this section after the claim) counts nothing: no call, no input and no output. All of this is in `apps/studio/server/src/model_access/permits.rs`: `permit_expires_at` on issue, the replacement in `reserve_owned`, `wire_input_bytes` on claim, and the usage query.
 
-A platform-funded call then reserves payment with the billing authority. Only "no credit" (402, or the account site's 409) gets 402, because the person is then told to add credit. Any other refusal gets 403, because the same call is refused again. A failure of the authority gets 503: no connection, a late reply or a 5xx. Either way the claimed lease settles as failed with no output byte, which counts nothing, and nothing is sent upstream.
+A platform-funded call then reserves payment with the billing authority. Its answer decides what the caller gets:
+
+| Billing answers | The broker answers | Why |
+|---|---|---|
+| 402, or 409 with the code `no_credit` | 402, class `billing` | The person is told to add credit. |
+| 409 with the code `credit_held` | 429, as for a full share | Model calls that still run hold the credit. It is free again when they end. |
+| 409 without a code whose `error` starts with "Add funds" | 429 while another call of the tenant holds credit, otherwise 402 | An account site from before the codes does not say which of the two it is. |
+| Any other 409, for example a reservation number it already has; 401, 404, 408, 429 | 503 | A fault of ours, not of the customer. The next try has a new number. |
+| Any other 4xx | 403 | The same call is refused again. |
+| No connection, a late reply, a 5xx | 503 | The authority failed. |
+
+A 409's body is read for at most one second and 16 KiB; without a readable code or text it is "any other 409". Either way the claimed lease settles as failed with no output byte, which counts nothing, and nothing is sent upstream.
 
 Only on the direct transport is a late reservation not waited out: there the client's 75-second timeout already outlasts the 45-second wait. On the relay transport the host relay turns its own 30-second upstream timeout into 503 (`apps/agent/src/sandbox_owner/relay.rs`), and the guest relay answers 504 after 40 seconds with no reply (`apps/agent/src/system_relay.rs`). Neither can tell "not taken" from "taken, reply late", so a relayed late reservation is waited out and reserved again. That adds no call while the unclaimed permit has more than 60 seconds left: the next attempt sends the same request hash, which replaces it, as above. An attempt adds a call when its replacement runs, after Studio holds its locks, with 60 seconds (`CLAIM_FLOOR_SECONDS`) or less left on the earlier permit: more than 50 seconds into the first reservation's 110 (`UNCLAIMED_LIFETIME_SECONDS`), time spent waiting on a lock included.
 
@@ -403,10 +434,11 @@ no tenant holds the platform key, and each call is billed to the calling instanc
   (default `/etc/platform/ca.crt`). `https` with any host, or `http` to a literal loopback
   address only (local dev, no CA read). A trailing `/` is dropped.
 - Credits: on the platform key, before anything goes upstream, the broker runs the same read-only check as a
-  Vertex session (`/api/internal/billing/model-session` for the tenant). No credit
-  (402 or 409) is `402 payment_required`. Any other refusal, such as ended billing, is
-  `403 billing_refused`. No billing authority, or one that does not answer,
-  is `503 billing_unavailable`. None is sent upstream or charged; Studio treats each as
+  Vertex session (`/api/internal/billing/model-session` for the tenant). Its answer is
+  read as for a platform-funded model call: no credit is `402 payment_required`, credit held
+  by running calls `429 credit_held`, a refusal of the call, such as ended billing,
+  `403 billing_refused`. No billing authority, one that does not answer, or one that refuses
+  for a fault of ours is `503 billing_unavailable`. None is sent upstream or charged; Studio treats each as
   a failed decision, so the bot stays silent.
 - Upstream: the broker posts to `https://openrouter.ai/api/v1/systemone` with
   `Authorization: Bearer <MODEL_BROKER_OPENROUTER_API_KEY>` and adds

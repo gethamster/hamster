@@ -191,43 +191,19 @@ pub(crate) fn bearer<'a>(headers: &'a HeaderMap, key: &str) -> Result<&'a str, S
         .filter(|s| !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_graphic()))
         .ok_or(StatusCode::UNAUTHORIZED)
 }
-/// Takes one call from a tenant's share of the broker, [`config::CALLS_AT_ONCE`] and
-/// [`config::CALLS_PER_MINUTE`], across routes. One tenant's full share holds up no other.
-pub(crate) async fn throttle(
-    tenant: &Tenant,
-) -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
+/// Takes one call from a tenant's [`config::Share`] of the broker. One tenant's full share
+/// holds up no other.
+pub(crate) fn throttle(tenant: &Tenant) -> Result<config::Place, StatusCode> {
     // Each refusal is logged, so a 429 from this share is told apart from the provider's
     // (`provider_error status=429`) in an incident.
-    let capacity = tenant
-        .limits
-        .capacity
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            tracing::info!(
-                tenant = %tenant.binding.id,
-                limit = "concurrent",
-                "team model share is full; call refused"
-            );
-            StatusCode::TOO_MANY_REQUESTS
-        })?;
-    let now = tokio::time::Instant::now();
-    let mut rate = tenant.limits.rate.lock().await;
-    let recent: Vec<_> = rate
-        .iter()
-        .copied()
-        .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
-        .collect();
-    if recent.len() >= config::CALLS_PER_MINUTE {
+    tenant.limits.enter(tenant.binding.share).map_err(|limit| {
         tracing::info!(
             tenant = %tenant.binding.id,
-            limit = "per_minute",
+            limit,
             "team model share is full; call refused"
         );
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    *rate = recent.into_iter().chain(std::iter::once(now)).collect();
-    Ok(capacity)
+        StatusCode::TOO_MANY_REQUESTS
+    })
 }
 async fn admit(
     broker: Broker,
@@ -253,7 +229,7 @@ async fn admit(
         .find(|t| bool::from(t.binding.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
         .cloned()
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let capacity = throttle(&tenant).await?;
+    let mut capacity = throttle(&tenant)?;
     let permit = bearer(&headers, "authorization")?;
     let (request, web_search) = match model {
         Some(model) => crate::google::inspect(model, &bytes).map(|request| (request, false)),
@@ -400,10 +376,10 @@ async fn admit(
             && tenant.billing_enabled(wire)
             && let Some(billing) = &tenant.billing
         {
-            billing
-                .reserve(&lease)
-                .await
-                .map_err(|error| crate::authority::billing_status(&error))?;
+            billing.reserve(&lease).await.map_err(|error| {
+                crate::authority::billing_status(&error, tenant.limits.holding())
+            })?;
+            capacity.hold();
         }
         Ok::<_, StatusCode>(connection)
     }
@@ -414,7 +390,9 @@ async fn admit(
         Err(status) => {
             let (outcome, code) = match status {
                 StatusCode::SERVICE_UNAVAILABLE => ("failed", "billing_unavailable"),
-                StatusCode::PAYMENT_REQUIRED => ("rejected", "billing_rejected"),
+                StatusCode::PAYMENT_REQUIRED | StatusCode::TOO_MANY_REQUESTS => {
+                    ("rejected", "billing_rejected")
+                }
                 _ => ("rejected", "authorization"),
             };
             timing.failure(outcome, code);

@@ -97,7 +97,9 @@ fn a_cut_tool_call_never_has_readable_arguments() {
     }
 }
 
-/// Every tool call a chat stream started gets the marker under its own index and id.
+/// Every tool call a chat stream started gets the marker under its own index and id, also one
+/// whose arguments look complete: the stream does not say so, and a call that ran on half of
+/// its arguments is worse than one the model sends again.
 #[test]
 fn a_chat_stream_closes_each_started_tool_call() {
     let written = written(
@@ -115,6 +117,7 @@ fn a_chat_stream_closes_each_started_tool_call() {
         serde_json::from_str(ending.lines().next().unwrap().trim_start_matches("data: ")).unwrap();
     let calls = first["choices"][0]["delta"]["tool_calls"].clone();
     assert_eq!(calls[0]["id"], "call-a");
+    assert_eq!(calls[0]["function"]["arguments"], CUT_TOOL_CALL);
     assert_eq!(calls[1]["id"], "call-b");
     assert_eq!(calls[1]["index"], 1);
     assert_eq!(calls[1]["function"]["arguments"], CUT_TOOL_CALL);

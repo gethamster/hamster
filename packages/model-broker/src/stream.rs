@@ -8,10 +8,7 @@ use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
 use std::{io, sync::Arc, time::Duration};
-use tokio::{
-    sync::{OwnedSemaphorePermit, mpsc},
-    task::JoinHandle,
-};
+use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) fn watch(
@@ -43,7 +40,7 @@ pub(crate) fn relay(
     route: Route,
     cancel: CancellationToken,
     watchdog: JoinHandle<()>,
-    capacity: OwnedSemaphorePermit,
+    capacity: crate::config::Place,
     mut timing: crate::telemetry::RequestTrace,
 ) -> impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static {
     let (send, mut receive) = mpsc::channel(3);
@@ -86,6 +83,8 @@ pub(crate) fn relay(
                     Some("the broker stopped it: output byte reservation exceeded")
                 } else if stream_bytes.saturating_add(read as u64) > stream_ceiling {
                     Some("the broker stopped it: too many stream bytes for the call's tokens")
+                } else if usage.written.open() > written::MAX_OPEN {
+                    Some("the broker stopped it: too many open tool calls")
                 } else {
                     None
                 }

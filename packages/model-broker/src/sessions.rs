@@ -109,7 +109,7 @@ pub(crate) async fn credits(tenant: &Tenant) -> Result<(), StatusCode> {
         )
         .await
         .map(drop)
-        .map_err(|error| crate::authority::billing_status(&error))
+        .map_err(|error| crate::authority::billing_status(&error, tenant.limits.holding()))
 }
 
 async fn credential(broker: &Broker, headers: &HeaderMap) -> Result<Value, StatusCode> {
