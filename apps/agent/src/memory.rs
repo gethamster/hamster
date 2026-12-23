@@ -243,6 +243,82 @@ enum RecallPhase {
     CompactionCompleted,
 }
 
+/// One of the three things Chief looks up before it answers. Each stands alone: a part that
+/// fails is reported to Chief as unread and never takes the others, or the turn, with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    Memory,
+    Vocabulary,
+    Knowledge,
+}
+
+impl Part {
+    /// The log's name for the part.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Memory => "memory",
+            Self::Vocabulary => "vocabulary",
+            Self::Knowledge => "knowledge",
+        }
+    }
+
+    /// The part's name in Chief's context.
+    fn described(self) -> &'static str {
+        match self {
+            Self::Memory => "the person's private memory",
+            Self::Vocabulary => "the project's vocabulary",
+            Self::Knowledge => "the project's published knowledge",
+        }
+    }
+}
+
+/// The result of a part that was read, or `None` with the part added to `unread`. Logs the
+/// part and the kind of failure, never the failure's words: they can quote what was read.
+fn settle(
+    part: Part,
+    result: anyhow::Result<Option<Value>>,
+    unread: &mut Vec<Part>,
+) -> Option<Value> {
+    result.unwrap_or_else(|error| {
+        tracing::warn!(
+            part = part.name(),
+            kind = %crate::telemetry::failures::code(&error),
+            "Chief's lookup at the start of a turn failed; the turn goes on without it"
+        );
+        unread.push(part);
+        None
+    })
+}
+
+/// A project that never published anything answers a search with "not found", and so does one
+/// whose publication record is lost. Only the first is an empty result, and the vocabulary
+/// read of the same moment tells them apart: it names no revision when none was published.
+fn nothing_published(error: &anyhow::Error, vocabulary: &anyhow::Result<Option<Value>>) -> bool {
+    let not_found = error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|refused| refused.status == reqwest::StatusCode::NOT_FOUND);
+    not_found
+        && matches!(vocabulary, Ok(Some(glossary)) if glossary.get("revision").is_some_and(Value::is_null))
+}
+
+/// Tells Chief what it could not read. The key belongs to this one recall, so a second
+/// failure in a later turn is told again instead of being skipped as an unchanged line.
+fn unread_message(unread: &[Part], operation_id: &str) -> Option<MemoryRecallMessage> {
+    use sha2::{Digest, Sha256};
+    if unread.is_empty() {
+        return None;
+    }
+    let parts: Vec<_> = unread.iter().map(|part| part.described()).collect();
+    let digest = format!("{:x}", Sha256::digest(operation_id.as_bytes()));
+    Some(MemoryRecallMessage {
+        id: Some(format!("unread#{}", &digest[..16])),
+        content: format!(
+            "Could not be read at this point in the conversation: {}. This is a failed lookup, not an empty result. When your answer depends on it, say that you could not read it this time, and never say or imply that nothing is recorded there. A tool that reads it may work now; try it at most once.",
+            parts.join("; "),
+        ),
+    })
+}
+
 async fn recall(
     operation: &adam::MemoryOperationContext,
     query: &str,
@@ -256,72 +332,75 @@ async fn recall(
         RecallPhase::TurnStarted => client.context_for_turn().await?,
         RecallPhase::CompactionCompleted => client.context().await?,
     };
-    if !authority
-        .capabilities
-        .iter()
-        .any(|capability| capability == "memory.recall")
-    {
-        return Ok(None);
+    Ok(look_up(&client, &authority, query, phase, &operation.operation_id).await)
+}
+
+/// Looks up every part this conversation may read and turns what was read into context. It
+/// has no error: once Adam started the turn, an error here ends the whole session.
+async fn look_up(
+    client: &StudioClient,
+    authority: &crate::contracts::ExecutionContext,
+    query: &str,
+    phase: RecallPhase,
+    operation_id: &str,
+) -> MemoryRecallResult {
+    let may = |capability: &str| authority.capabilities.iter().any(|c| c == capability);
+    if !may("memory.recall") {
+        return None;
     }
-    let search = !query.trim().is_empty()
-        && authority
-            .capabilities
-            .iter()
-            .any(|capability| capability == "knowledge.search");
-    let glossary = !query.trim().is_empty()
-        && authority
-            .capabilities
-            .iter()
-            .any(|capability| capability == "vocabulary.glossary");
+    let search = !query.trim().is_empty() && may("knowledge.search");
+    let glossary = !query.trim().is_empty() && may("vocabulary.glossary");
     let prefetch_guidance = phase == RecallPhase::TurnStarted;
+    let read = |wanted: bool, capability: &'static str, arguments: Value| async move {
+        if wanted {
+            client.execute(capability, arguments).await.map(Some)
+        } else {
+            Ok(None)
+        }
+    };
     // Every endpoint independently revalidates its audience. Fetch concurrently,
     // then retain the original memory-first output and context budget.
     let (memory, knowledge, vocabulary, ()) = tokio::join!(
-        client.execute("memory.recall", json!({"limit":20})),
-        async {
-            if search {
-                client
-                    .execute("knowledge.search", json!({"query":query,"limit":5}))
-                    .await
-                    .map(Some)
-            } else {
-                Ok(None)
-            }
-        },
-        async {
-            if glossary {
-                client
-                    .execute("vocabulary.glossary", json!({"text":query,"limit":12}))
-                    .await
-                    .map(Some)
-            } else {
-                Ok(None)
-            }
-        },
+        read(true, "memory.recall", json!({"limit":20})),
+        read(search, "knowledge.search", json!({"query":query,"limit":5})),
+        read(
+            glossary,
+            "vocabulary.glossary",
+            json!({"text":query,"limit":12})
+        ),
         async {
             if prefetch_guidance {
-                crate::guidance::prefetch_for_turn(&client, &authority).await;
+                crate::guidance::prefetch_for_turn(client, authority).await;
             }
         },
     );
-    let (mut messages, mut budget) = recall_messages(&memory?, RECALL_BUDGET);
+    let knowledge = match knowledge {
+        Err(error) if nothing_published(&error, &vocabulary) => Ok(None),
+        result => result,
+    };
+    let mut unread = Vec::new();
+    let memory = settle(Part::Memory, memory, &mut unread);
+    let vocabulary = settle(Part::Vocabulary, vocabulary, &mut unread);
+    let knowledge = settle(Part::Knowledge, knowledge, &mut unread);
+
+    let mut budget = RECALL_BUDGET;
+    let mut messages = Vec::new();
+    if let Some(page) = memory {
+        (messages, budget) = recall_messages(&page, budget);
+    }
     // The vocabulary is short and shapes every reply, so it precedes knowledge citations.
-    if let Some(result) = vocabulary?
-        && let Some(message) = vocabulary_message(&result, budget)
-    {
+    if let Some(message) = vocabulary.and_then(|result| vocabulary_message(&result, budget)) {
         budget -= message.content.len();
         messages.push(message);
     }
     if budget > 1000
-        && let Some(result) = knowledge?
+        && let Some(result) = knowledge
     {
         messages.extend(knowledge_messages(&result, budget));
     }
-    Ok(if messages.is_empty() {
-        None
-    } else {
-        Some(append_only(messages))
-    })
+    let mut messages = append_only(messages);
+    messages.extend(unread_message(&unread, operation_id));
+    (!messages.is_empty()).then_some(messages)
 }
 
 /// Keys every recalled line by its content, so recall only ever appends to history.
@@ -485,6 +564,226 @@ mod tests {
             append_only(recall_messages(&partial, RECALL_BUDGET).0)[0].id
         );
         assert!(note[0].id.as_deref().unwrap().starts_with("context#"));
+    }
+
+    /// A stand-in Studio that answers each capability with a given status and body, after an
+    /// optional delay. `context` always answers.
+    async fn studio(replies: Vec<(&'static str, u16, Value, u64)>) -> wiremock::MockServer {
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
+        let studio = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(move |request: &Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let (_, status, reply, delay) = replies
+                    .iter()
+                    .find(|(capability, ..)| body["capability"] == *capability)
+                    .unwrap_or_else(|| panic!("unexpected call {body}"));
+                ResponseTemplate::new(*status)
+                    .set_body_json(reply)
+                    .set_delay(std::time::Duration::from_millis(*delay))
+            })
+            .mount(&studio)
+            .await;
+        studio
+    }
+
+    fn found(capability: &str) -> Value {
+        match capability {
+            "memory.recall" => json!({"items":[{"factId":"f1","citation":"memory:f1@1",
+                "origin":"explicit","protected":true,"title":"Tables","body":"Likes tables."}],
+                "total":1,"complete":true}),
+            "vocabulary.glossary" => json!({"revision":"r1","terms":[{"preferred":"Pitch",
+                "aliases":[],"avoid":[],"definition":"What we build.","path":"vocabulary/pitch.md"}]}),
+            _ => json!({"revision":"r1","results":[{"id":"k1","path":"decisions/tables.md",
+                "type":"decision","title":"Tables","standing":"accepted","snippet":"Use tables."}]}),
+        }
+    }
+
+    const PARTS: [(&str, &str, &str); 3] = [
+        (
+            "memory.recall",
+            "Likes tables.",
+            "the person's private memory",
+        ),
+        (
+            "vocabulary.glossary",
+            "What we build.",
+            "the project's vocabulary",
+        ),
+        (
+            "knowledge.search",
+            "Use tables.",
+            "the project's published knowledge",
+        ),
+    ];
+
+    /// The recalled context of one turn against `replies`, one text.
+    async fn recalled(
+        replies: Vec<(&'static str, u16, Value, u64)>,
+        operation: &str,
+    ) -> Vec<MemoryRecallMessage> {
+        let studio = studio(replies).await;
+        let base = format!("{}/", studio.uri());
+        let _env = crate::budgets::smoke::StudioEnvironment::start(&base).await;
+        let client = StudioClient::for_tests_at(&base);
+        let authority = serde_json::from_value(json!({
+            "organizationId":"org","actorId":"actor","initiatingActorId":"actor",
+            "conversationId":"conversation","audience":[],"policyRevision":1,
+            "capabilities":["memory.recall","vocabulary.glossary","knowledge.search"]}))
+        .unwrap();
+        look_up(
+            &client,
+            &authority,
+            "How do we show a pitch?",
+            RecallPhase::TurnStarted,
+            operation,
+        )
+        .await
+        .unwrap_or_default()
+    }
+
+    fn text(messages: &[MemoryRecallMessage]) -> String {
+        messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `failing` answers 500 with words that must reach neither Chief nor the log.
+    fn with_failing(failing: &[&str]) -> Vec<(&'static str, u16, Value, u64)> {
+        PARTS
+            .iter()
+            .map(|(capability, ..)| {
+                if failing.contains(capability) {
+                    (*capability, 500, json!({"error":"private words"}), 0)
+                } else {
+                    (*capability, 200, found(capability), 0)
+                }
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn each_part_that_fails_leaves_the_others_and_is_named_as_unread() {
+        for (failing, ..) in PARTS {
+            let context = text(&recalled(with_failing(&[failing]), "turn-1").await);
+            for (capability, content, described) in PARTS {
+                let failed = capability == failing;
+                assert_eq!(context.contains(content), !failed, "{failing}: {context}");
+                assert_eq!(context.contains(described), failed, "{failing}: {context}");
+            }
+            assert!(context.contains("not an empty result"), "{context}");
+            assert!(!context.contains("private words"), "{context}");
+        }
+        // With every part read, Chief hears of no failure.
+        let context = text(&recalled(with_failing(&[]), "turn-1").await);
+        assert!(!context.contains("Could not be read"), "{context}");
+    }
+
+    #[tokio::test]
+    async fn when_every_part_fails_the_turn_goes_on_and_chief_is_told_in_every_turn() {
+        let all = PARTS.map(|(capability, ..)| capability);
+        let first = recalled(with_failing(&all), "turn-1").await;
+        assert_eq!(first.len(), 1);
+        for (_, content, described) in PARTS {
+            assert!(!first[0].content.contains(content));
+            assert!(first[0].content.contains(described));
+        }
+        // Adam skips a line whose key and content it already has, so a later turn needs its
+        // own key; a replay of the same turn must give the same line.
+        let replay = recalled(with_failing(&all), "turn-1").await;
+        let later = recalled(with_failing(&all), "turn-2").await;
+        assert_eq!(first[0].id, replay[0].id);
+        assert_ne!(first[0].id, later[0].id);
+    }
+
+    #[tokio::test]
+    async fn nothing_published_yet_is_not_a_failure_but_a_lost_publication_is() {
+        let search = |glossary: (u16, Value)| {
+            vec![
+                ("memory.recall", 200, found("memory.recall"), 0),
+                ("vocabulary.glossary", glossary.0, glossary.1, 0),
+                ("knowledge.search", 404, json!({"error":"Not found"}), 0),
+            ]
+        };
+        let new = search((200, json!({"revision":null,"terms":[]})));
+        let context = text(&recalled(new, "turn-1").await);
+        assert!(!context.contains("Could not be read"), "{context}");
+        for lost in [
+            (200, found("vocabulary.glossary")),
+            (500, json!({"error":"private words"})),
+        ] {
+            let context = text(&recalled(search(lost), "turn-1").await);
+            assert!(
+                context.contains("the project's published knowledge"),
+                "{context}"
+            );
+        }
+    }
+
+    /// The parts still run side by side: a slow one costs its own time once, and one that
+    /// fails late costs no more than one that answers late.
+    #[tokio::test]
+    async fn a_slow_or_failing_part_adds_no_wait_to_the_others() {
+        const SLOW: u64 = 1500;
+        let timed = |status: u16| async move {
+            let replies = PARTS
+                .iter()
+                .map(|(capability, ..)| {
+                    let slow = *capability == "knowledge.search";
+                    let status = if slow { status } else { 200 };
+                    (*capability, status, found(capability), SLOW)
+                })
+                .collect();
+            let started = std::time::Instant::now();
+            let messages = recalled(replies, "turn-1").await;
+            (started.elapsed(), text(&messages))
+        };
+        for status in [200, 500] {
+            let (took, context) = timed(status).await;
+            assert!(context.contains("Likes tables."), "{context}");
+            assert!(
+                took.as_millis() < u128::from(SLOW) * 2,
+                "{status}: {took:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_log_names_the_part_and_the_kind_and_no_content() {
+        let written = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = written.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || Sink(sink.clone()))
+            .finish();
+        let refused = crate::client::CapabilityError {
+            capability: "knowledge.search".into(),
+            status: reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+            message: "private words".into(),
+            code: None,
+            retryable: None,
+        };
+        let mut unread = Vec::new();
+        tracing::subscriber::with_default(subscriber, || {
+            settle(Part::Knowledge, Err(refused.into()), &mut unread)
+        });
+        let log = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert_eq!(unread, [Part::Knowledge]);
+        assert_eq!(log.lines().count(), 1, "{log}");
+        assert!(log.contains("part=\"knowledge\" kind=studio_500"), "{log}");
+        assert!(!log.contains("private words"), "{log}");
     }
 
     #[test]
