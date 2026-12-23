@@ -517,7 +517,7 @@ pub(super) async fn approve_as(
         crate::thread_conversation::Reason::Decided,
     )
     .await?;
-    crate::authz::Authorization::bump_in_tx(
+    crate::authz::Authorization::audit_in_tx(
         &mut tx,
         org,
         actor,

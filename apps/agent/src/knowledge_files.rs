@@ -1,5 +1,6 @@
 //! A sparse, conversation-private draft over Chief’s shared published files.
 use crate::client::StudioClient;
+use crate::contracts::ExecutionContext;
 use crate::knowledge_elsewhere::{self, Elsewhere};
 use crate::project_files::Project;
 use adam::{RuntimeSandboxSession, ToolContext};
@@ -544,11 +545,6 @@ pub async fn execute(
         "A delivery sandbox has a read-only knowledge copy; ask Chief to change scope"
     );
     let authority = client.context_for_turn().await?;
-    let drafts = authority
-        .capabilities
-        .iter()
-        .any(|c| c == "knowledge.draft");
-    let project = authority.project_id.clone().context("Select a project")?;
     let capability = if matches!(input, Input::Save { .. }) {
         "knowledge.draft"
     } else if matches!(
@@ -563,10 +559,14 @@ pub async fn execute(
     } else {
         "knowledge.read"
     };
-    ensure!(
-        authority.capabilities.iter().any(|c| c == capability),
-        "Filesystem capability unavailable"
-    );
+    let permitted = |authority: &ExecutionContext| {
+        ensure!(
+            authority.capabilities.iter().any(|c| c == capability),
+            "Filesystem capability unavailable"
+        );
+        anyhow::Ok(())
+    };
+    permitted(&authority)?;
     let sandbox = context
         .get_sandbox()
         .await
@@ -581,18 +581,25 @@ pub async fn execute(
         None if crate::minion::active() => crate::minion::operation_lease()?,
         None => anyhow::bail!("Filesystem knowledge requires provider-owned operation fencing"),
     };
-    let mut published = Project::open(&authority).await?;
     // A delivery sandbox has no editable published tree. Suspending its compute
     // must never bootstrap a project index just to record a private checkpoint.
     let suspending_thread = crate::minion::thread_minion() && matches!(input, Input::Suspend {});
-    let shared = if suspending_thread {
-        None
+    let (mut published, authority, shared) = if suspending_thread {
+        (Project::open(&authority).await?, authority, None)
     } else {
         if !crate::project_files::supported(&authority) {
             return older_studio(&client, input).await;
         }
-        published.sync(&client, "knowledge").await?
+        let current = Project::current(&client, authority, "knowledge").await?;
+        // The access can be newer than the one checked above.
+        permitted(&current.authority)?;
+        (current.project, current.authority, current.revision)
     };
+    let drafts = authority
+        .capabilities
+        .iter()
+        .any(|c| c == "knowledge.draft");
+    let project = authority.project_id.clone().context("Select a project")?;
     let shared_revision = shared.as_deref();
     let saved = sandbox
         .read_binary_file(STATE)
