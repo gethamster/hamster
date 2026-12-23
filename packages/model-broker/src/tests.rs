@@ -991,10 +991,12 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
 
 /// A platform-funded call reserves payment after its claim. A billing authority that is
 /// down at that moment (a restart landing between the two hops) is a 503 like Studio
-/// down during the claim, not a terminal 402. A refusal still denies payment. The claimed
-/// lease settles as failed and nothing reaches the provider.
+/// down during the claim, and so is one that fails or refuses the broker itself. Only "no
+/// credit" (402, or the account site's 409) is a 402, which tells the person to add credit.
+/// In every case the claimed lease settles as failed and nothing reaches the provider.
 #[tokio::test]
-async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_required() {
+async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_failure_is_unavailable()
+ {
     enum Billing {
         Answers(u16),
         RefusesConnection,
@@ -1002,8 +1004,10 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
     for (billing, expected) in [
         (Billing::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
         (Billing::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::Answers(500), StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::Answers(403), StatusCode::SERVICE_UNAVAILABLE),
         (Billing::Answers(402), StatusCode::PAYMENT_REQUIRED),
-        (Billing::Answers(500), StatusCode::PAYMENT_REQUIRED),
+        (Billing::Answers(409), StatusCode::PAYMENT_REQUIRED),
     ] {
         let mut f = Fixture::new().await;
         let authority = MockServer::start().await;
@@ -1400,13 +1404,14 @@ async fn a_402_for_credits_with_rate_limit_headers_is_not_a_rate_limit() {
 }
 
 #[tokio::test]
-async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
+async fn a_reply_above_its_output_limit_ends_as_a_length_finish_and_settles_failed() {
     let f = Fixture::new().await;
     let mut lease = f.lease();
     lease["max_output_bytes"] = 10.into();
     f.claim(lease).await;
     f.completion().await;
-    f.upstream(TERMINAL).await;
+    let text = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"more than ten\"}\n\n";
+    f.upstream(&format!("{text}{text}{TERMINAL}")).await;
     let response = f
         .broker
         .clone()
@@ -1414,16 +1419,24 @@ async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
         .oneshot(f.request())
         .await
         .unwrap();
-    assert!(to_bytes(response.into_body(), 8192).await.is_err());
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    let ending = body.strip_prefix(text).unwrap();
+    assert!(
+        ending.starts_with("event: response.incomplete\n"),
+        "{ending}"
+    );
+    assert!(ending.contains("max_output_tokens"), "{ending}");
     let receipt = f.receipt().await;
     assert_eq!(receipt["outcome"], "failed");
+    assert_eq!(receipt["output_bytes"], 13);
     assert!(receipt["output_tokens"].is_null());
 }
 
 /// A failure the provider reports in its own event is a known outcome: the client
 /// receives that event and a cleanly finished body, so it classifies the failure as the
-/// provider reported it, and the call settles failed. Only a body this broker had to cut
-/// off is interrupted, because its outcome is unknown and the client must not replay it.
+/// provider reported it, and the call settles failed. Only a body with no end of its own is
+/// interrupted, because its outcome is unknown and the client must not replay it.
 #[tokio::test]
 async fn a_provider_failure_event_reaches_the_client_and_settles_failed() {
     let f = Fixture::new().await;
@@ -1592,7 +1605,7 @@ fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
 #[tokio::test]
 async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
     let f = Fixture::new().await;
-    for _ in 0..60 {
+    for _ in 0..super::config::CALLS_PER_MINUTE {
         let mut request = f.request();
         request.headers_mut().remove("authorization");
         assert_eq!(
@@ -1617,6 +1630,29 @@ async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
         StatusCode::TOO_MANY_REQUESTS
     );
     assert!(f.studio.received_requests().await.unwrap().is_empty());
+}
+
+/// A tenant that uses every place it has is refused its next call, and another tenant goes
+/// on as if it were alone. A finished call gives its place back.
+#[tokio::test]
+async fn one_tenants_full_share_holds_up_no_other() {
+    use super::{config, proxy::throttle};
+    let full = config::Tenant::fixture("one", "http://studio".to_owned());
+    let other = config::Tenant::fixture("two", "http://studio".to_owned());
+    let mut running = Vec::new();
+    for _ in 0..config::CALLS_AT_ONCE {
+        running.push(throttle(&full).await.unwrap());
+    }
+    assert_eq!(
+        throttle(&full).await.unwrap_err(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let mut others = Vec::new();
+    for _ in 0..config::CALLS_AT_ONCE {
+        others.push(throttle(&other).await.unwrap());
+    }
+    running.pop();
+    assert!(throttle(&full).await.is_ok());
 }
 
 #[tokio::test]

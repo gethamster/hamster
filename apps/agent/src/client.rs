@@ -114,6 +114,9 @@ pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
     "This organization has no AI model selected. Ask the people who run this Studio installation.",
     "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
     "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+    "This conversation has used its model allowance for now. Try again later.",
+    "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Hamster installation to raise it.",
+    "This message and the conversation before it are too large for one model call.",
 ];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.

@@ -1227,7 +1227,8 @@ async fn reserve_and_send_with(
 ///
 /// Once response headers arrive the broker has the call, so a body that breaks off (the
 /// connection drops, or the broker interrupts it: an unknown upstream outcome, a
-/// revocation, the deadline, an output overrun) leaves its outcome unknown here. Adam
+/// revocation, the deadline, or an output overrun at a broker from before it ended such a
+/// reply as a length finish) leaves its outcome unknown here. Adam
 /// reads a broken body as a retryable network error, which its harness would send again
 /// as the same call; the stream states the effect instead ([`outcome_unknown_error`]),
 /// like the marked 502 in [`broker_error`], so the harness reissues the step with a new

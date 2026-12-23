@@ -65,6 +65,8 @@ pub fn install_timing() {
     adam::model::install_model_wrapper(Some(Arc::new(timing::wrap)));
 }
 mod prompt_layout;
+mod reply_limit;
+mod stuck;
 mod timing;
 
 /// A user's files reach the model with the turn that sent them. In later turns they are
@@ -154,9 +156,16 @@ enum ToolPolicy {
     Knowledge,
 }
 
+/// How a call's stream is passed on, decided from its request.
+#[derive(Clone, Copy)]
+struct Confined {
+    tools: ToolPolicy,
+    answers_a_person: bool,
+}
+
 // Static filesystem and skill tools bypass the dynamic Studio catalog. Limit both
 // what the model sees and what Adam receives back from the provider.
-fn confine_model(request: &mut ModelRequest, provider: &str) -> ToolPolicy {
+fn confine_model(request: &mut ModelRequest, provider: &str) -> Confined {
     let policy = adam::context::load_context()
         .ok()
         .and_then(|context| {
@@ -184,7 +193,10 @@ fn confine_model(request: &mut ModelRequest, provider: &str) -> ToolPolicy {
         ToolPolicy::Signals => bound_signals_request(request, provider),
         ToolPolicy::Ordinary => {}
     }
-    policy
+    Confined {
+        tools: policy,
+        answers_a_person: reply_limit::answers_a_person(request),
+    }
 }
 
 /// Reasoning counts as output, so the analysis reasons at most at Low and its answer still
@@ -204,7 +216,14 @@ fn bound_signals_request(request: &mut ModelRequest, provider: &str) {
     }
 }
 
-fn confined_stream(stream: ModelStream, policy: ToolPolicy) -> ModelStream {
+fn confined_stream(stream: ModelStream, confined: Confined) -> ModelStream {
+    reply_limit::finish(
+        allowed_stream(stream, confined.tools),
+        confined.answers_a_person,
+    )
+}
+
+fn allowed_stream(stream: ModelStream, policy: ToolPolicy) -> ModelStream {
     if matches!(policy, ToolPolicy::Knowledge) {
         return stream
             .map(|part| match &part {
@@ -285,10 +304,9 @@ const SANDBOX_CREDENTIAL_REFUSALS: &[&str] = &[
 /// The sandbox refused to put the model credential on the call: nothing reached the
 /// provider, and the same call fails the same way until the connection changes. Its answer
 /// is a 500 (a 403 for a mismatch), which Adam's harness reissues, and each reissue
-/// reserved another call until the conversation's allowance ran out, so the person read
-/// "used its model allowance" instead of what failed. The call stops here instead, with
-/// the refusal's code as its message, which Studio shows as model access being
-/// unavailable (`ModelRefusal::MODEL_ACCESS_UNAVAILABLE`).
+/// reserved another call, so the person waited and read something else than what failed. The
+/// call stops here instead, with the refusal's code as its message, which Studio shows as
+/// model access being unavailable (`ModelRefusal::MODEL_ACCESS_UNAVAILABLE`).
 fn sandbox_credential_refusal(error: ModelError) -> ModelError {
     let refused = matches!(
         &error,
@@ -353,8 +371,6 @@ fn vertex_policy(policy: &Policy) -> ModelResult<()> {
         || !(1..=67_108_864).contains(&policy.max_input_bytes)
         || !(1..=16_777_216).contains(&policy.max_output_bytes)
         || !(1..=65_536).contains(&policy.max_tokens)
-        || policy.deadline_unix_ms <= now_ms()
-        || policy.deadline_unix_ms > now_ms().saturating_add(3_600_000)
     {
         return Err(error(
             "Vertex requires a finite current native model reservation",
@@ -363,16 +379,30 @@ fn vertex_policy(policy: &Policy) -> ModelResult<()> {
     Ok(())
 }
 
+/// Whether a call still runs under the policy it started with. Studio counts calls in hourly
+/// windows (`budget_id`, `deadline_unix_ms`): the next window is the same policy, so a call
+/// goes on when the hour ends.
 fn same_policy_identity(current: &Policy, original: &Policy) -> bool {
+    if original.budget_id.is_none() {
+        return current.kind == original.kind
+            && current.deadline_unix_ms == original.deadline_unix_ms;
+    }
     current.kind == original.kind
-        && current.deadline_unix_ms == original.deadline_unix_ms
-        && (original.budget_id.is_none()
-            || (current.budget_id == original.budget_id
-                && current.connection_id == original.connection_id
-                && current.connection_revision == original.connection_revision
-                && current.max_input_bytes == original.max_input_bytes
-                && current.max_output_bytes == original.max_output_bytes
-                && current.max_tokens == original.max_tokens))
+        && current.budget_id.is_some()
+        && current.connection_id == original.connection_id
+        && current.connection_revision == original.connection_revision
+        && current.max_input_bytes == original.max_input_bytes
+        && current.max_output_bytes == original.max_output_bytes
+        && current.max_tokens == original.max_tokens
+}
+/// The longest one model call may run.
+const MAX_CALL: Duration = Duration::from_secs(30 * 60);
+/// When a call that starts now must end. A policy without a window names its own end.
+fn call_deadline(policy: &Policy) -> u64 {
+    if policy.budget_id.is_none() {
+        return policy.deadline_unix_ms;
+    }
+    now_ms().saturating_add(u64::try_from(MAX_CALL.as_millis()).unwrap_or(u64::MAX))
 }
 pub(crate) fn scope() -> ModelResult<(StudioClient, adam_protocol::SessionAuthContext)> {
     let ctx = adam::context::load_context().map_err(error)?;
@@ -668,16 +698,17 @@ fn watch(
     original: Policy,
     abort: adam::CancelToken,
 ) -> Watch {
+    let deadline = call_deadline(&original);
     Watch(tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_millis(500));
         loop {
             interval.tick().await;
-            let live = if now_ms() >= original.deadline_unix_ms {
+            let live = if now_ms() >= deadline {
                 false
             } else {
                 tokio::select! {
                     result=policy(&client, &scope, &provider, &model)=>matches!(result,Ok(p) if same_policy_identity(&p, &original)),
-                    _=tokio::time::sleep(Duration::from_millis(original.deadline_unix_ms.saturating_sub(now_ms())))=>false,
+                    _=tokio::time::sleep(Duration::from_millis(deadline.saturating_sub(now_ms())))=>false,
                 }
             };
             if !live {
@@ -706,7 +737,11 @@ impl LanguageModel for BudgetedModel {
         // selection asks for is this agent's own option and not a provider's.
         crate::model_broker::apply_selected_output(&mut request);
         let confined = confine_model(&mut request, self.inner.provider());
+        let stopped = stuck::check(&mut request);
         Box::pin(async move {
+            if let Some(stopped) = stopped {
+                return stopped;
+            }
             let mut timing = timing::Call::start(
                 self.inner.provider(),
                 self.inner.model_id(),
@@ -783,7 +818,7 @@ async fn metered_stream(
     if !["bounded_calls", "strict_tokens"].contains(&original.kind.as_str()) {
         return Err(error("Unknown native budget policy"));
     }
-    if now_ms() >= original.deadline_unix_ms {
+    if now_ms() >= call_deadline(&original) {
         return Err(error("Native model budget deadline expired"));
     }
     let bytes = request_bytes(&request, Some(&auth))?;
@@ -1427,7 +1462,6 @@ mod tests {
                 json!("f3b34820-e3b8-4c5a-8719-51e7da90a013"),
             ),
             ("connectionRevision", json!(2)),
-            ("deadlineUnixMs", json!(now_ms() + 120_000)),
         ] {
             let mut changed = receipt.clone();
             changed["policy"][key] = invalid;
@@ -1445,13 +1479,35 @@ mod tests {
             ("maxOutputBytes", json!(0)),
             ("maxTokens", json!(0)),
             ("maxTokens", json!(65537)),
-            ("deadlineUnixMs", json!(now_ms() - 1)),
         ] {
             let mut changed = value.clone();
             changed[key] = invalid;
             let policy: Policy = serde_json::from_value(changed).unwrap();
             assert!(vertex_policy(&policy).is_err(), "{key}");
         }
+    }
+
+    /// An hour that ends during a call opens another window for the same policy, so the call
+    /// goes on, for at most 30 minutes from its start.
+    #[test]
+    fn a_call_goes_on_when_its_hour_ends() {
+        let window = |id: uuid::Uuid, ends: u64| {
+            serde_json::from_value::<Policy>(json!({"kind":"bounded_calls","budgetId":id,
+                "connectionId":"6d0f9a5e-2f5a-4c55-8a7e-0d8f0c1b2a3d","connectionRevision":1,
+                "maxInputBytes":1024,"maxOutputBytes":2048,"maxTokens":512,"deadlineUnixMs":ends}))
+            .unwrap()
+        };
+        let ending = window(uuid::Uuid::new_v4(), now_ms() + 1);
+        let next = window(uuid::Uuid::new_v4(), now_ms() + 3_600_000);
+        assert!(same_policy_identity(&next, &ending));
+        let left = call_deadline(&ending) - now_ms();
+        assert!((1_790_000..=1_800_000).contains(&left), "{left}");
+        // A policy without a window still names its own end.
+        let own = Policy {
+            budget_id: None,
+            ..ending
+        };
+        assert_eq!(call_deadline(&own), own.deadline_unix_ms);
     }
     #[test]
     fn bounded_calls_reject_opaque_custom_history_before_reservation() {

@@ -4,6 +4,7 @@ import { userMessage } from "../api-errors.mjs";
 import { Button } from "./ui/button";
 
 const LONG_LASTING = new Set([
+  "installation_model_billing",
   "team_model_out_of_credit",
   "team_model_key_invalid",
   "team_model_not_offered",
@@ -13,6 +14,8 @@ const LONG_LASTING = new Set([
 ]);
 
 const MODELS = "#settings/instance-inference?tab=models";
+/** The account site's Billing page, the one link outside Settings. */
+const BILLING = /^https?:\/\/[^\s?#]+\/(billing|accounts)$/;
 const PERSONAL = new Set([
   "#settings/personal-inference?tab=connections",
   "#settings/personal-inference?tab=models",
@@ -29,6 +32,7 @@ type Offer = {
 export type RetryReceipt = { agentSessionId?: string; text?: string };
 
 function settingsHref(url: string, admin: boolean): string | undefined {
+  if (admin && BILLING.test(url)) return url;
   const hash = url.includes("#") ? url.slice(url.indexOf("#")) : url;
   return PERSONAL.has(hash) || (admin && hash === MODELS) ? hash : undefined;
 }

@@ -136,20 +136,16 @@ async fn interactive(
     tx.commit().await?;
     Ok(row)
 }
+/// One call's limits, with the window that counts it. The window's end is its
+/// `deadlineUnixMs`: an agent compares it to see that its window is the same, and it ends no
+/// call.
 fn projection(
     row: &PgRow,
     selection: &selection::Selection,
     cfg: &studio_core::model_access_config::Config,
-) -> AppResult<Value> {
-    let deadline: DateTime<Utc> = row.get("deadline");
-    // An ended window is replaced by the next call (`interactive_window`).
-    if deadline <= Utc::now() {
-        return Err(ModelRefusal::ConversationModelBudgetUsed.into());
-    }
-    Ok(
-        json!({"kind":"bounded_calls","budgetId":row.get::<Uuid,_>("id"),"connectionId":selection.connection_id,"connectionRevision":selection.connection_revision,
-        "maxModelCalls":row.get::<i32,_>("max_calls"),"maxInputBytes":row.get::<i64,_>("max_input_bytes").min(cfg.policy.max_input_bytes),"maxOutputBytes":row.get::<i64,_>("max_output_bytes").min(cfg.policy.max_output_bytes),"maxTokens":row.get::<i64,_>("max_output_tokens").min(cfg.policy.max_output_tokens),"deadlineUnixMs":deadline.timestamp_millis()}),
-    )
+) -> Value {
+    json!({"kind":"bounded_calls","budgetId":row.get::<Uuid,_>("id"),"connectionId":selection.connection_id,"connectionRevision":selection.connection_revision,
+        "maxModelCalls":row.get::<i32,_>("max_calls"),"maxInputBytes":cfg.policy.max_input_bytes,"maxOutputBytes":crate::model_access::MAX_CALL_OUTPUT_BYTES,"maxTokens":row.get::<i64,_>("max_output_tokens").min(cfg.policy.max_output_tokens),"deadlineUnixMs":row.get::<DateTime<Utc>,_>("deadline").timestamp_millis()})
 }
 async fn policy(
     state: &AppState,
@@ -158,7 +154,7 @@ async fn policy(
 ) -> AppResult<Value> {
     let cfg = config()?;
     let row = interactive(state, ctx, &cfg).await?;
-    projection(&row, selection, &cfg)
+    Ok(projection(&row, selection, &cfg))
 }
 async fn reserve(
     state: &AppState,
@@ -203,55 +199,20 @@ async fn reserve(
         .bind(current.get::<Uuid, _>("id"))
         .fetch_one(&mut *tx)
         .await?;
-    let policy = projection(&row, selection, &cfg)?;
+    let policy = projection(&row, selection, &cfg);
     let aggregate = crate::model_access::aggregate(&mut tx, &cfg, ctx.organization_id).await?;
-    // These are the hosted path's windows, so they answer with the same refusals
-    // (`model_access::permits`): first a request no window can ever hold, then a used window.
-    if input > number(&policy, "maxInputBytes")?
-        || input > aggregate.get::<i64, _>("max_input_bytes")
-    {
+    // The hosted path's windows count this call too, and refuse none.
+    if input > number(&policy, "maxInputBytes")? {
         return Err(ModelRefusal::ModelRequestTooLarge.into());
     }
-    // Shared admission windows include calls made before a model-default change, counted
-    // by the same rule as hosted calls.
-    let totals =
-        crate::model_access::budget_usage(&mut tx, row.get::<Uuid, _>("id"), false).await?;
-    if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
-        || totals
-            .get::<i64, _>("input")
-            .checked_add(input)
-            .is_none_or(|v| v > number(&policy, "maxInputBytes").unwrap_or(0))
-    {
-        return Err(ModelRefusal::ConversationModelBudgetUsed.into());
-    }
-    let output = number(&policy, "maxOutputBytes")?
-        .checked_sub(totals.get("output"))
-        .filter(|v| *v > 0)
-        .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
-    let aggregate_totals =
-        crate::model_access::budget_usage(&mut tx, aggregate.get::<Uuid, _>("id"), true).await?;
-    if aggregate_totals.get::<i64, _>("calls") >= aggregate.get::<i64, _>("max_calls")
-        || aggregate_totals
-            .get::<i64, _>("input")
-            .checked_add(input)
-            .is_none_or(|v| v > aggregate.get::<i64, _>("max_input_bytes"))
-    {
-        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
-    }
-    let output = output.min(
-        aggregate
-            .get::<i64, _>("max_output_bytes")
-            .checked_sub(aggregate_totals.get("output"))
-            .filter(|v| *v > 0)
-            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
-    );
     let max_tokens = number(&policy, "maxTokens")?;
     let requested = args["requestedOutputTokens"]
         .as_i64()
         .filter(|v| *v > 0)
         .unwrap_or(max_tokens)
         .min(max_tokens);
-    let output = crate::model_access::reserve_output(output, requested);
+    let output =
+        crate::model_access::reserve_output(crate::model_access::MAX_CALL_OUTPUT_BYTES, requested);
     sqlx::query("INSERT INTO provider_model_calls(id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,connection_id,connection_revision,budget_id,aggregate_budget_id,provider,model_id,request_hash,input_bytes,output_reserved,max_output_tokens) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)")
         .bind(call).bind(tenant()?).bind(ctx.organization_id).bind(ctx.actor_id).bind(ctx.conversation_id).bind(session).bind(&args["scope"]).bind(selection.connection_id).bind(selection.connection_revision).bind(row.get::<Uuid,_>("id")).bind(aggregate.get::<Uuid,_>("id")).bind(selection.wire_provider()).bind(&selection.model_id).bind(hash).bind(input).bind(output).bind(requested).execute(&mut *tx).await?;
     tx.commit().await?;

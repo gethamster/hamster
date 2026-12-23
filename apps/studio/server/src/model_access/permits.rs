@@ -22,10 +22,12 @@ pub(super) async fn reserve_scoped(
     if args["hostedBroker"] != true {
         return Err(denied("reserve: not a hosted broker call"));
     }
-    reserve_owned(state, cfg, args, None, None, false, pre_scoped).await
+    reserve_owned(state, cfg, args, false, None, false, pre_scoped).await
 }
 
-/// Keep the installation model inside both the active window and the current policy.
+/// The installation model's limits for one call, with the window that counts it. The
+/// window's end is its `deadlineUnixMs`: an agent compares it to see that its window is the
+/// same, and it ends no call.
 pub(super) async fn platform_policy(
     conn: &mut PgConnection,
     cfg: &config::Config,
@@ -33,27 +35,15 @@ pub(super) async fn platform_policy(
     conversation: Uuid,
     connection: &PgRow,
 ) -> AppResult<Value> {
-    let (budget, input, output, calls, deadline) = {
-        let row = interactive_window(&mut *conn, cfg, org, conversation, "FOR SHARE").await?;
-        (
-            row.get::<Uuid, _>("id"),
-            row.get::<i64, _>("max_input_bytes"),
-            row.get::<i64, _>("max_output_bytes"),
-            row.get::<i32, _>("max_calls"),
-            row.get::<DateTime<Utc>, _>("deadline"),
-        )
-    };
-    // Admission is charged to the current aggregate window; its end does not bound the
-    // call (see `call_deadline`).
+    let window = interactive_window(&mut *conn, cfg, org, conversation, "FOR SHARE").await?;
     aggregate(&mut *conn, cfg, org).await?;
-    if deadline <= Utc::now() {
-        return Err(AppError::Forbidden);
-    }
-    Ok(json!({"kind":"bounded_calls","budgetId":budget,
+    Ok(
+        json!({"kind":"bounded_calls","budgetId":window.get::<Uuid,_>("id"),
         "connectionId":connection.get::<Uuid,_>("id"),"connectionRevision":connection.get::<i64,_>("revision"),
-        "maxModelCalls":calls,"maxInputBytes":input.min(cfg.policy.max_input_bytes).min(MAX_CALL_INPUT_BYTES),
-        "maxOutputBytes":output.min(cfg.policy.max_output_bytes),"maxTokens":cfg.policy.max_output_tokens,
-        "deadlineUnixMs":deadline.timestamp_millis()}))
+        "maxModelCalls":window.get::<i32,_>("max_calls"),"maxInputBytes":call_input_limit(cfg),
+        "maxOutputBytes":MAX_CALL_OUTPUT_BYTES,"maxTokens":cfg.policy.max_output_tokens,
+        "deadlineUnixMs":window.get::<DateTime<Utc>,_>("deadline").timestamp_millis()}),
+    )
 }
 
 /// Only the installation's brokered model paths admit hosted coding.
@@ -70,7 +60,7 @@ pub(super) async fn reserve_platform_scoped(
         state,
         cfg,
         args,
-        None,
+        false,
         None,
         coding::switched_on(),
         pre_scoped,
@@ -83,19 +73,17 @@ pub(super) async fn reserve_native(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
-    deadline: DateTime<Utc>,
 ) -> AppResult<Value> {
-    reserve_native_scoped(state, cfg, args, deadline, None).await
+    reserve_native_scoped(state, cfg, args, None).await
 }
 
 pub(super) async fn reserve_native_scoped(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
-    deadline: DateTime<Utc>,
     pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Value> {
-    reserve_owned(state, cfg, args, Some(deadline), None, false, pre_scoped).await
+    reserve_owned(state, cfg, args, true, None, false, pre_scoped).await
 }
 
 #[cfg(test)]
@@ -130,7 +118,7 @@ pub(crate) async fn reserve_selected_scoped(
     if args["provider"] != selection.wire_provider() || args["modelId"] != selection.model_id {
         return Err(denied("reserve_selected: model differs from selection"));
     }
-    reserve_owned(state, cfg, args, None, Some(selection), coding, pre_scoped).await
+    reserve_owned(state, cfg, args, false, Some(selection), coding, pre_scoped).await
 }
 
 /// A reservation, logged with its step timings when it takes [`SLOW_CLAIM`] or longer: it
@@ -139,7 +127,7 @@ async fn reserve_owned(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
-    native_deadline: Option<DateTime<Utc>>,
+    native: bool,
     selection: Option<&crate::provider_models::Selection>,
     coding_path: bool,
     pre_scoped: Option<(&AppState, &ExecutionContext)>,
@@ -151,7 +139,7 @@ async fn reserve_owned(
             state,
             cfg,
             args,
-            native_deadline,
+            native,
             selection,
             coding_path,
             pre_scoped,
@@ -173,7 +161,7 @@ async fn reserve_steps(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
-    native_deadline: Option<DateTime<Utc>>,
+    native: bool,
     selection: Option<&crate::provider_models::Selection>,
     coding_path: bool,
     pre_scoped: Option<(&AppState, &ExecutionContext)>,
@@ -283,7 +271,7 @@ async fn reserve_steps(
     };
     let mut held_until: Option<DateTime<Utc>> = None;
     step.at("lock the conversation window");
-    let (budget, input, output, window, max_tokens, aggregate) = {
+    let (window, aggregate) = {
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
         let row = class_window(
             &mut tx,
@@ -294,13 +282,12 @@ async fn reserve_steps(
             class,
         )
         .await?;
-        let budget: Uuid = row.get("id");
         // Window, then aggregate, then permit rows, as in `claim`. Both locks are held before
         // the replacement reads the clock, so no wait after it shortens a permit's claim time.
         step.at("lock the instance window");
         let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
         step.at("count the windows and record the permit");
-        if native_deadline.is_none() {
+        if !native {
             // A retry of the same request from the same session (the agent's wait-out sends
             // the same request hash with a new call id) replaces that session's unclaimed
             // reservation for it and inherits its expiry, so a replacement never extends the
@@ -319,100 +306,28 @@ async fn reserve_steps(
             // The window is the class's own, so a retry replaces only a permit of its class.
             let same_request = "interactive_budget_id=$1 AND tenant_id=$2 AND org_id=$3 AND actor_id=$4 AND conversation_id=$5 AND session_id=$6 AND scope=$7 AND provider=$8 AND model_id=$9 AND request_hash=$10 AND NOT native_call AND lease_id IS NULL AND completion IS NULL";
             held_until = sqlx::query_scalar(&format!("WITH clock AS (SELECT clock_timestamp()+make_interval(secs=>{CLAIM_FLOOR_SECONDS}) AS floor), retired AS (UPDATE model_call_permits SET permit_expires_at=now() FROM clock WHERE {same_request} AND permit_expires_at>now() AND permit_expires_at<=clock.floor), replaced AS (DELETE FROM model_call_permits USING clock WHERE {same_request} AND permit_expires_at>clock.floor RETURNING permit_expires_at) SELECT max(permit_expires_at) FROM replaced"))
-                .bind(budget).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id)
+                .bind(row.get::<Uuid, _>("id")).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id)
                 .bind(conversation).bind(session).bind(&args["scope"]).bind(provider).bind(model)
                 .bind(request_hash).fetch_one(&mut *tx).await?;
         }
-        // A request that can never fit is refused before any remaining-allowance check, so
-        // nobody is told to try again later for a request no window will ever admit.
-        for (limit, check) in [
-            (
-                row.get::<i64, _>("max_input_bytes"),
-                "reserve: request above the conversation's input window",
-            ),
-            (
-                aggregate_limits(cfg, &aggregate, class).1,
-                "reserve: request above the instance's input window",
-            ),
-            (
-                native_deadline.map_or(i64::MAX, |_| cfg.policy.max_input_bytes),
-                "reserve: native request above the policy's input limit",
-            ),
-            (
-                match class {
-                    BudgetClass::Coding => cfg.policy.coding_limits().call_input_bytes,
-                    BudgetClass::Conversation => i64::MAX,
-                },
-                "reserve: coding request above the coding input limit",
-            ),
-        ] {
-            if input_bytes > limit {
-                return Err(too_large(check));
-            }
-        }
-        let totals = budget_usage(&mut tx, budget, false).await?;
-        let input = row
-            .get::<i64, _>("max_input_bytes")
-            .checked_sub(totals.get("input"))
-            .filter(|n| *n > 0)
-            .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
-        let output = row
-            .get::<i64, _>("max_output_bytes")
-            .checked_sub(totals.get("output"))
-            .filter(|n| *n > 0)
-            .ok_or(ModelRefusal::ConversationModelBudgetUsed)?;
-        if totals.get::<i64, _>("calls") >= i64::from(row.get::<i32, _>("max_calls"))
-            || row.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
-            || input_bytes > input
-        {
-            return Err(ModelRefusal::ConversationModelBudgetUsed.into());
-        }
-        // The interactive window decides admission (checked above); an admitted
-        // call is not cut short when the window ends.
-        (
-            budget,
-            input,
-            output,
-            row.get::<i64, _>("max_output_bytes"),
-            row.get::<i64, _>("max_output_tokens"),
-            aggregate,
-        )
+        (row, aggregate)
     };
-    let (aggregate_calls, aggregate_input, aggregate_output) =
-        aggregate_limits(cfg, &aggregate, class);
-    let totals = aggregate_usage(&mut tx, aggregate.get("id"), class).await?;
-    if totals.get::<i64, _>("calls") >= aggregate_calls {
-        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
-    }
-    let input = input.min(
-        aggregate_input
-            .checked_sub(totals.get("input"))
-            .filter(|n| *n > 0)
-            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
-    );
-    let output = output.min(
-        aggregate_output
-            .checked_sub(totals.get("output"))
-            .filter(|n| *n > 0)
-            .ok_or(ModelRefusal::InstanceModelBudgetUsed)?,
-    );
-    // The conversation's own input was checked above, so only the instance's can fall short.
-    if input_bytes > input {
-        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
-    }
-    let input = input_bytes;
-    let output = output
-        .min(16_777_216)
-        .min(if native_deadline.is_some() {
-            cfg.policy.max_output_bytes
-        } else {
-            i64::MAX
-        })
-        .min(match class {
-            BudgetClass::Coding => cfg.policy.coding_limits().call_output_bytes,
-            BudgetClass::Conversation => i64::MAX,
-        });
-    let deadline = call_deadline(Utc::now(), native_deadline);
+    // Both windows count every call. Only built-in coding stops at them.
+    let (output, share_of) = match class {
+        BudgetClass::Conversation => {
+            if input_bytes > call_input_limit(cfg) {
+                return Err(too_large("reserve: request above the policy's input limit"));
+            }
+            (MAX_CALL_OUTPUT_BYTES, i64::MAX)
+        }
+        BudgetClass::Coding => (
+            coding_output_left(&mut tx, cfg, &window, &aggregate, input_bytes).await?,
+            window.get("max_output_bytes"),
+        ),
+    };
+    let budget: Uuid = window.get("id");
+    let max_tokens: i64 = window.get("max_output_tokens");
+    let deadline = Utc::now() + Duration::minutes(CALL_MINUTES);
     let requested = number(args, "requestedOutputTokens")?;
     let max_tokens = if requested > 0 {
         max_tokens.min(requested)
@@ -421,10 +336,10 @@ async fn reserve_steps(
     };
     let max_tokens = max_tokens.min(64_000);
     // Both personal and installation OpenRouter calls use this framing.
-    let output = reserve_provider_output(wire, output, window, max_tokens);
+    let output = reserve_provider_output(wire, output, share_of, max_tokens);
     let permit = random()?;
     // A native permit is claimed at once and never replaced, so it keeps the 60 s it had.
-    let lifetime = if native_deadline.is_some() {
+    let lifetime = if native {
         CLAIM_FLOOR_SECONDS
     } else {
         UNCLAIMED_LIFETIME_SECONDS
@@ -433,12 +348,66 @@ async fn reserve_steps(
         .unwrap_or_else(|| Utc::now() + Duration::seconds(lifetime))
         .min(deadline);
     sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id,class) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)")
- .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(session).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).bind(class.as_str()).execute(&mut *tx).await?;
+ .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(session).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input_bytes).bind(output).bind(max_tokens).bind(request_hash).bind(native).bind(provider_connection_id).bind(class.as_str()).execute(&mut *tx).await?;
     step.at("commit the permit");
     tx.commit().await?;
     Ok(
-        json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"personalConnection":selection.is_some_and(|s| s.personal_connection),"personalModel":selection.is_some_and(|s| s.personal_model),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
+        json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"personalConnection":selection.is_some_and(|s| s.personal_connection),"personalModel":selection.is_some_and(|s| s.personal_model),"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input_bytes,"maxOutputBytes":output}}),
     )
+}
+/// What a coding call may still write: refused when its windows are used up, or when they can
+/// never hold the request.
+async fn coding_output_left(
+    tx: &mut PgConnection,
+    cfg: &config::Config,
+    window: &PgRow,
+    aggregate: &PgRow,
+    input_bytes: i64,
+) -> AppResult<i64> {
+    let coding = cfg.policy.coding_limits();
+    let (instance_calls, instance_input, instance_output) =
+        aggregate_limits(cfg, aggregate, BudgetClass::Coding);
+    // A request that can never fit is refused before any remaining-allowance check, so
+    // nobody is told to try again later for a request no window will ever admit.
+    for (limit, check) in [
+        (
+            window.get::<i64, _>("max_input_bytes"),
+            "reserve: coding request above its input window",
+        ),
+        (
+            instance_input,
+            "reserve: coding request above the instance's input window",
+        ),
+        (
+            coding.call_input_bytes,
+            "reserve: coding request above the coding input limit",
+        ),
+    ] {
+        if input_bytes > limit {
+            return Err(too_large(check));
+        }
+    }
+    let used = usage(&mut *tx, window.get("id"), None).await?;
+    let output = window.get::<i64, _>("max_output_bytes") - used.get::<i64, _>("output");
+    if used.get::<i64, _>("calls") >= i64::from(window.get::<i32, _>("max_calls"))
+        || window.get::<DateTime<Utc>, _>("deadline") <= Utc::now()
+        || input_bytes > window.get::<i64, _>("max_input_bytes") - used.get::<i64, _>("input")
+        || output <= 0
+    {
+        return Err(ModelRefusal::ConversationModelBudgetUsed.into());
+    }
+    let used = aggregate_usage(&mut *tx, aggregate.get("id"), BudgetClass::Coding).await?;
+    let instance_output = instance_output - used.get::<i64, _>("output");
+    if used.get::<i64, _>("calls") >= instance_calls
+        || input_bytes > instance_input - used.get::<i64, _>("input")
+        || instance_output <= 0
+    {
+        return Err(ModelRefusal::InstanceModelBudgetUsed.into());
+    }
+    Ok(output
+        .min(instance_output)
+        .min(MAX_CALL_OUTPUT_BYTES)
+        .min(coding.call_output_bytes))
 }
 /// A request no call, window or policy here can admit. Retrying it fails the same way; a
 /// smaller one can pass, so it is the person's refusal, and the log names the check.
@@ -448,6 +417,12 @@ fn too_large(check: &'static str) -> AppError {
 }
 /// The broker's per-call input ceiling (its pilot maximum): no reservation or claim exceeds it.
 pub(crate) const MAX_CALL_INPUT_BYTES: i64 = 2_097_152;
+/// The broker's per-call output ceiling: no reservation exceeds it.
+pub(crate) const MAX_CALL_OUTPUT_BYTES: i64 = 16_777_216;
+/// The input bytes of one conversation call.
+pub(crate) fn call_input_limit(cfg: &config::Config) -> i64 {
+    cfg.policy.max_input_bytes.min(MAX_CALL_INPUT_BYTES)
+}
 /// How long an unclaimed permit holds its reservation: the agent's wait-out, plus the claim
 /// floor, plus 5 s.
 const UNCLAIMED_LIFETIME_SECONDS: i64 = 110;
@@ -470,27 +445,27 @@ const FRAMING_BYTES: i64 = 16 * 1024;
 const VERTEX_BYTES_PER_TOKEN: i64 = 64;
 /// An allowance for OpenRouter's per-event reasoning metadata, not a measured figure.
 const OPENROUTER_BYTES_PER_TOKEN: i64 = 1024;
-/// The OpenRouter share of a conversation's output window is a third of it. This sizes the
-/// share; it does not limit admission, and three calls fit only when each reserves no more
-/// than the share.
+/// The OpenRouter share of a coding window's output is a third of it. This sizes the share;
+/// it does not limit admission, and three calls fit only when each reserves no more than the
+/// share.
 const CONCURRENT_CALLS: i64 = 3;
 
 fn framed(max_tokens: i64, bytes_per_token: i64) -> i64 {
     FRAMING_BYTES.saturating_add(max_tokens.max(1).saturating_mul(bytes_per_token))
 }
 
-/// Output bytes reserved for one call: what its token limit can produce, within what the
-/// budgets have left. Reserving everything left let one unsettled call (in flight, or
-/// interrupted before completing) starve every concurrent or later call in the
-/// conversation of output budget.
+/// Output bytes reserved for one call: what its token limit can produce, up to `remaining`.
+/// For a conversation that is the per-call ceiling. For built-in coding it is also what its
+/// windows have left, and reserving all of it would let one unsettled call (in flight, or
+/// interrupted before completing) starve every concurrent or later coding call.
 pub(crate) fn reserve_output(remaining: i64, max_tokens: i64) -> i64 {
     remaining.min(framed(max_tokens, VERTEX_BYTES_PER_TOKEN))
 }
 
 /// Output bytes reserved for a call whose stream framing costs more per token than
-/// Vertex's: its framed need, but at most the larger of a third of the conversation's
-/// output window (`window`, its `max_output_bytes`) and what `reserve_output` would
-/// reserve. Always within what the budgets have left. `⌊window / r⌋` calls of reservation
+/// Vertex's: its framed need, but at most the larger of a third of the coding output window
+/// (`window`; a conversation call has none and passes `i64::MAX`) and what `reserve_output`
+/// would reserve. Always within `remaining`. `⌊window / r⌋` calls of reservation
 /// `r` fit at once; that is at least three when the Vertex rule for the call is at most a
 /// third of the window, fewer when the Vertex rule is above a third, and one when it
 /// reaches the window, as for Vertex itself.
@@ -505,8 +480,9 @@ fn reserve_framed_output(
     remaining.min(framed(max_tokens, bytes_per_token).min(share))
 }
 
-/// The output reservation of each wire's calls. OpenRouter pays for per-event reasoning
-/// metadata; every other wire uses the Vertex figure.
+/// The output reservation of each wire's calls. The broker counts only what the model wrote,
+/// but an earlier one also counts OpenRouter's framing, which repeats the reasoning in each
+/// event, so an OpenRouter call reserves more. Every other wire uses the Vertex figure.
 fn reserve_provider_output(wire: Wire, remaining: i64, window: i64, max_tokens: i64) -> i64 {
     match wire {
         Wire::OpenRouter => {
@@ -521,21 +497,14 @@ fn reserve_provider_output(wire: Wire, remaining: i64, window: i64, max_tokens: 
     }
 }
 
-/// How long an admitted model call may run.
-///
-/// Budget windows (a conversation's interactive window, the organization's aggregate
-/// accounting window) decide whether a call is admitted and which window it is charged
-/// to; they never shorten a call already admitted. Otherwise a call made near the end
-/// of an hour-aligned aggregate window received a deadline of a few seconds and was
-/// aborted mid-response.
-fn call_deadline(now: DateTime<Utc>, native_deadline: Option<DateTime<Utc>>) -> DateTime<Utc> {
-    native_deadline.unwrap_or(now + Duration::minutes(30))
-}
+/// How long an admitted model call may run. Windows count calls and never shorten one: a
+/// call that starts just before an hour ends gets the full time.
+const CALL_MINUTES: i64 = 30;
 
 /// The conversation's current interactive budget window. Windows are immutable rows: when
 /// the latest has ended, the next call opens a new one, so long-lived conversations
-/// (delivery threads run for hours) keep a bounded rate instead of losing model access
-/// after their first window. A per-conversation lock opens at most one window at a time.
+/// (delivery threads run for hours) are counted hour by hour. A per-conversation lock opens
+/// at most one window at a time.
 pub(crate) async fn interactive_window(
     conn: &mut PgConnection,
     cfg: &config::Config,
@@ -670,10 +639,9 @@ coalesce(sum(CASE WHEN completion->>'outcome'='completed' OR (NOT native_call AN
 /// zero bytes for an answered call.
 const FREE_FAILURE: &str = "coalesce(NOT native_call AND completion->>'outcome'='failed' AND (completion->>'output_bytes')::bigint=0,false)";
 
-/// The one count of a window, for every caller: hosted and direct calls charge the same
-/// admission window, and the direct-provider admission reads its windows here too. An
-/// aggregate window's count here is its conversation calls; [`aggregate_usage`] counts
-/// either class.
+/// A window's count, as tests read it. An aggregate window's count here is its conversation
+/// calls; [`aggregate_usage`] counts either class.
+#[cfg(test)]
 pub(crate) async fn budget_usage(
     conn: &mut PgConnection,
     budget: Uuid,
@@ -1087,9 +1055,9 @@ async fn take(
     Ok((tx, projection))
 }
 /// A call reserves its abstract request size; the broker measures the provider wire body,
-/// which adds provider defaults and can be larger. The claim takes the difference from what
-/// the conversation and the instance have left, within the per-call ceiling, or refuses as a
-/// wire body above the reservation always was. The refusal is 403, like every other refused
+/// which adds provider defaults and can be larger. The claim takes the difference within
+/// the per-call ceiling, and for built-in coding from what its windows have left, or refuses
+/// as a wire body above the reservation always was. The refusal is 403, like every other refused
 /// claim: the broker answers any refused claim (other than 502-504) with its own 403 and no
 /// lease, so nothing is sent or settled, and a 409 here would reach the agent the same way.
 /// The claim's one log line names the refusal (`step`).
@@ -1103,6 +1071,9 @@ async fn top_up(
 ) -> AppResult<()> {
     if wire > MAX_CALL_INPUT_BYTES {
         return Err(step.refused("wire body above the per-call input limit"));
+    }
+    if class == BudgetClass::Conversation {
+        return Ok(());
     }
     let window: i64 = sqlx::query_scalar(
         "SELECT max_input_bytes::bigint FROM model_interactive_budgets WHERE id=$1",
@@ -1316,12 +1287,28 @@ fn validate_claim(row: &PgRow, args: &Value) -> Result<(), &'static str> {
 }
 
 #[cfg(test)]
-mod call_deadline_tests {
+mod output_reservation_tests {
     use super::{
-        Wire, call_deadline, reserve_framed_output, reserve_output, reserve_provider_output,
+        MAX_CALL_OUTPUT_BYTES, Wire, reserve_framed_output, reserve_output, reserve_provider_output,
     };
 
-    /// Today's hosted reservation for each wire.
+    /// A conversation call reserves what its token limit can produce, up to the per-call
+    /// ceiling. No window takes part.
+    #[test]
+    fn a_conversation_call_reserves_by_its_tokens_alone() {
+        let reserve =
+            |wire, tokens| reserve_provider_output(wire, MAX_CALL_OUTPUT_BYTES, i64::MAX, tokens);
+        for (wire, tokens, reserved) in [
+            (Wire::OpenRouter, 4096, 16 * 1024 + 4096 * 1024),
+            (Wire::OpenRouter, 64_000, MAX_CALL_OUTPUT_BYTES),
+            (Wire::Anthropic, 4096, 16 * 1024 + 4096 * 64),
+            (Wire::Anthropic, 64_000, 16 * 1024 + 64_000 * 64),
+        ] {
+            assert_eq!(reserve(wire, tokens), reserved, "{wire:?} {tokens}");
+        }
+    }
+
+    /// Today's hosted reservation of a coding call for each wire.
     #[test]
     fn todays_output_reservation_charges_stay_on_their_provider() {
         const MIB: i64 = 1_048_576;
@@ -1408,20 +1395,5 @@ mod call_deadline_tests {
                 }
             }
         }
-    }
-    use chrono::{Duration, TimeZone, Utc};
-
-    #[test]
-    fn an_admitted_interactive_call_gets_the_full_call_limit() {
-        let now = Utc.with_ymd_and_hms(2026, 11, 2, 21, 59, 55).unwrap();
-        // Five seconds before the aggregate window ends, the call still gets 30 minutes.
-        assert_eq!(call_deadline(now, None), now + Duration::minutes(30));
-    }
-
-    #[test]
-    fn a_native_deadline_bounds_the_call() {
-        let now = Utc::now();
-        let native = now + Duration::minutes(5);
-        assert_eq!(call_deadline(now, Some(native)), native);
     }
 }
