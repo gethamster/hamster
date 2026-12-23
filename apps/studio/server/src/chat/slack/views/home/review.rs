@@ -289,9 +289,10 @@ async fn thread_review(
         json!({"type":"header","text":plain(&cut(title, 150))}),
         json!({"type":"context","elements":[mrkdwn(&strip(stage, stalled))]}),
     ];
-    let status_words = crate::team_work::status::closed_label(&summary["teamWork"]["attention"])
-        .unwrap_or(stage_words);
-    let mut facts = vec![format!("*{}*", escape(status_words))];
+    let mut facts = vec![format!("*{}*", escape(stage_words))];
+    if let Some(label) = crate::team_work::status::closed_label(&summary["teamWork"]["attention"]) {
+        facts.insert(0, format!("*{label}*"));
+    }
     if let Some(owner) = word(&summary["creator"]) {
         facts.push(format!("owner {}", escape(owner)));
     }

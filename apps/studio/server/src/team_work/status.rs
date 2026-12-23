@@ -12,7 +12,7 @@
 //! reopens on real work only, and returns when that work settles or closes out (decision 3b0dca1d).
 //!
 //! Closed is the one end state and the only status set by hand (`team_work::lifecycle`), always
-//! with a reason. A thread whose delivery was stopped reads Closed (dropped) by mapping, not by a
+//! with a reason. A thread whose delivery was stopped reads Dropped by mapping, not by a
 //! stored row, so every way a delivery stops reads the same; a Reopen after the stop lifts it.
 use crate::AppState;
 use chrono::{DateTime, Duration, Utc};
@@ -231,7 +231,7 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
             facts,
         );
     }
-    // A stopped delivery reads Closed (dropped) until a Reopen after the stop.
+    // A stopped delivery reads Dropped until a Reopen after the stop.
     if key == "stopped" {
         let (stopped_at, by) = facts.stopped.unwrap_or((facts.last_activity, None));
         if !facts.closure.is_some_and(|c| c.at >= stopped_at) {
