@@ -13,17 +13,18 @@ export type FilterPillProps = {
   pluralLabel: string;
   ariaLabel: string;
   multiple?: boolean;
+  disabled?: boolean;
 };
 const all = "__all__";
 
-export function FilterPill({ values, options, onChange, singularLabel, pluralLabel, ariaLabel, multiple = true }: FilterPillProps) {
+export function FilterPill({ values, options, onChange, singularLabel, pluralLabel, ariaLabel, multiple = true, disabled }: FilterPillProps) {
   const allLabel = `All ${pluralLabel.toLowerCase()}`;
   const summary = values.length === 0 ? (multiple ? allLabel : singularLabel) : values.length === 1
     ? options.find(option => option.value === values[0])?.label ?? singularLabel
     : `${values.length} ${pluralLabel.toLowerCase()}`;
   const label = (value: string) => value === all ? allLabel : options.find(option => option.value === value)?.label ?? value;
   const items = [...(multiple ? [{ value: all, label: allLabel }] : []), ...options];
-  return <Select.Root multiple={multiple} items={items}
+  return <Select.Root multiple={multiple} disabled={disabled} items={items}
     value={multiple ? (values.length ? values : [all]) : values[0] ?? null}
     onValueChange={next => {
       if (!multiple) { if (typeof next === "string") onChange([next]); return; }

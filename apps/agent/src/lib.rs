@@ -47,6 +47,7 @@ mod coding_model;
 pub mod conversation_sandbox;
 mod decisions_list;
 mod knowledge_dream;
+mod knowledge_elsewhere;
 pub mod knowledge_fetch;
 pub mod knowledge_files;
 mod knowledge_io;

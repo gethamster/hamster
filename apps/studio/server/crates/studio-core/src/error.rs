@@ -70,6 +70,9 @@ pub enum AppError {
     NotFoundWithRecovery { message: String, recovery: String },
     #[error("{0}")]
     Invalid(String),
+    /// `Invalid` with a fixed code, so a caller can act on or count the refusal without its words.
+    #[error("{message}")]
+    InvalidCode { code: &'static str, message: String },
     #[error("{0}")]
     PasswordPolicy(String),
     #[error("The sign-in credentials or authenticator code are incorrect.")]
@@ -357,6 +360,7 @@ impl AppError {
             Self::AuthenticatorCode => (StatusCode::BAD_REQUEST, self.to_string()),
             Self::Invalid(message)
             | Self::PasswordPolicy(message)
+            | Self::InvalidCode { message, .. }
             | Self::SourceGitHubReach(message) => (StatusCode::BAD_REQUEST, message.clone()),
             Self::ResetCodeDead | Self::InvitationLinkDead => {
                 (StatusCode::BAD_REQUEST, self.to_string())
@@ -412,6 +416,9 @@ impl AppError {
         | Self::NotFoundWithRecovery { recovery, .. } = self
         {
             body["recovery"] = json!(recovery);
+        }
+        if let Self::InvalidCode { code, .. } = self {
+            body["code"] = json!(code);
         }
         if matches!(self, Self::PasswordPolicy(_)) {
             body["code"] = json!("password_policy");
