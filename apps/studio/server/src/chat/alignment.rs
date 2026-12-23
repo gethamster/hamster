@@ -2046,10 +2046,18 @@ fn render_open_card(card_id: Uuid, detail: &Value) -> (String, Vec<Value>) {
     let revises = detail["revises"].as_bool().unwrap_or(false);
     let link = detail["link"].as_str().unwrap_or_default();
     let thread_url = detail["threadUrl"].as_str();
-    let fallback = detail["text"]
+    let title = detail["card"]["title"]
         .as_str()
-        .unwrap_or("Team decision proposal")
-        .to_owned();
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(|title| super::Provider::Slack.escape(title));
+    // What a phone shows: the choice the card asks for. A revision has no Accept button.
+    let fallback = match (title, revises) {
+        (Some(title), false) => format!("Accept or reject: {title}"),
+        (Some(title), true) => format!("Review revision: {title}"),
+        (None, false) => "Decision proposal".to_owned(),
+        (None, true) => "Decision revision".to_owned(),
+    };
     let blocks = slack::alignment_card_blocks(&detail["card"], card_id, revises, link, thread_url);
     (fallback, blocks)
 }
@@ -2665,6 +2673,47 @@ pub(crate) fn chief_context_prefix(card: &AlignmentThreadCard) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_card_notifies_with_the_choice_it_asks_for() {
+        let mut detail = json!({
+            "text": "Team decision: Use one queue", "link": "https://h.example/k/1",
+            "revises": false, "card": {"kind": "decision", "title": " Use one queue "},
+        });
+        let (text, blocks) = render_open_card(Uuid::nil(), &detail);
+        assert_eq!(text, "Accept or reject: Use one queue");
+        assert!(json!(blocks).to_string().contains(":accept"));
+
+        // A card posted as a proposal reads as a revision once it is drawn again as one.
+        detail["revises"] = json!(true);
+        let (text, blocks) = render_open_card(Uuid::nil(), &detail);
+        assert_eq!(text, "Review revision: Use one queue");
+        assert!(!json!(blocks).to_string().contains(":accept"));
+
+        // The fallback is sent as Slack text, where a raw `<!channel>` could notify everyone.
+        for (revises, says) in [(false, "Accept or reject"), (true, "Review revision")] {
+            detail["revises"] = json!(revises);
+            detail["card"]["title"] = json!("Tell <!channel> & <@U1>");
+            assert_eq!(
+                render_open_card(Uuid::nil(), &detail).0,
+                format!("{says}: Tell &lt;!channel&gt; &amp; &lt;@U1&gt;")
+            );
+        }
+
+        for title in [json!(null), json!("  ")] {
+            detail["card"]["title"] = title;
+            detail["revises"] = json!(false);
+            assert_eq!(
+                render_open_card(Uuid::nil(), &detail).0,
+                "Decision proposal"
+            );
+            detail["revises"] = json!(true);
+            assert_eq!(
+                render_open_card(Uuid::nil(), &detail).0,
+                "Decision revision"
+            );
+        }
+    }
 
     #[test]
     fn classify_decision_audience_handles_all_cases() {
