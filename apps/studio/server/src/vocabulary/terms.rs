@@ -312,7 +312,6 @@ pub async fn record(
 /// verified at, and records the feed.
 #[allow(clippy::too_many_arguments)]
 pub async fn apply(
-    state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     org: Uuid,
     project: Uuid,
@@ -324,7 +323,7 @@ pub async fn apply(
     files: Vec<(Uuid, String, String)>,
     changes: &[Applied],
 ) -> AppResult<Uuid> {
-    let revision = system_accept_tx(state, tx, project, operation, head, files, note).await?;
+    let revision = system_accept_tx(tx, project, operation, head, files, note).await?;
     record(tx, org, project, run, actor, head, revision, changes).await?;
     Ok(revision)
 }
@@ -526,7 +525,6 @@ pub async fn undo(
         });
     }
     let revision = apply(
-        state,
         &mut tx,
         org,
         project,
@@ -669,7 +667,6 @@ pub async fn not_a_term(
         evidence_refs: Vec::new(),
     };
     let revision = apply(
-        state,
         &mut tx,
         org,
         project,
@@ -793,7 +790,6 @@ pub async fn correct(
         evidence_refs: vec![source.to_owned()],
     };
     let revision = apply(
-        state,
         &mut tx,
         org,
         project,

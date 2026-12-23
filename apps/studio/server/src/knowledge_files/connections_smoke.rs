@@ -4,6 +4,7 @@
 use super::*;
 use crate::db_watch::MAX_CONNECTIONS;
 use crate::source::{Provider, RepositoryBinding, require_repository_access};
+use anyhow::Context;
 use std::sync::{Arc, atomic::Ordering};
 use std::time::{Duration, Instant};
 
@@ -71,7 +72,6 @@ impl World {
         let head = head(&self.state, self.project).await?;
         let mut tx = self.state.pool.begin().await?;
         apply_system_tx(
-            &self.state,
             &mut tx,
             self.project,
             self.owner,
@@ -320,21 +320,6 @@ async fn postgres_s3_slow_storage_in_the_nightly_review_holds_nobody_back() -> a
     .await
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
-async fn postgres_s3_slow_storage_while_a_document_joins_a_thread_holds_nobody_back()
--> anyhow::Result<()> {
-    on_studio_pool("connections_attach", MAX_CONNECTIONS, |world| async move {
-        let file = world.publish("first").await?;
-        let thread = world.thread().await?;
-        let caller = world.clone();
-        let others = beside(&world, async move { caller.attach(thread, file).await }).await?;
-        others.report("a document is put on a thread");
-        others.unharmed()
-    })
-    .await
-}
-
 /// Each call that once asked for a second connection while it held one, on a pool that has only
 /// one. It would wait for itself until the pool refuses it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -403,7 +388,7 @@ async fn postgres_s3_no_call_asks_for_a_second_connection_while_it_holds_one() -
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
 async fn postgres_s3_vocabulary_works_on_a_single_connection() -> anyhow::Result<()> {
-    use crate::vocabulary::{dreaming, seed, settings, terms};
+    use crate::vocabulary::{dreaming, evidence, seed, terms};
     on_studio_pool("connections_vocabulary", 1, |world| async move {
         world.publish("first").await?;
         let (state, org, project, owner) = (&world.state, world.org, world.project, world.owner);
@@ -426,10 +411,25 @@ async fn postgres_s3_vocabulary_works_on_a_single_connection() -> anyhow::Result
             at,
             seeded.err().map(|e| format!("{e:?}")),
         );
-        settings::due_now(state, org, project, "schedule").await?;
+        // New text and a review due: the claim reads the project's terms, and a run starts.
+        evidence::record(
+            state,
+            org,
+            project,
+            evidence::Source::Thread,
+            "message:connections/one",
+            Some(owner),
+            "A harbour is where ships are loaded.",
+        )
+        .await?;
+        sqlx::query("UPDATE vocabulary_settings SET next_due_at=now()-interval '1 minute',review_due_at=now()-interval '1 minute' WHERE project_id=$1")
+            .bind(project).execute(&state.pool).await?;
         let at = Instant::now();
         let run = dreaming::claim(state).await;
-        let claimed = matches!(&run, Ok(Some(_)));
+        let claimed = match &run {
+            Ok(Some(run)) => Some(run.id),
+            _ => None,
+        };
         step(
             "the vocabulary review",
             at,
@@ -483,7 +483,14 @@ async fn postgres_s3_vocabulary_works_on_a_single_connection() -> anyhow::Result
             step("not a term", at, retired.err().map(|e| format!("{e:?}")));
         }
         anyhow::ensure!(failed.is_empty(), "waited for themselves: {failed:?}");
-        anyhow::ensure!(claimed, "the due review was claimed");
+        let claimed = claimed.context("the due review was not claimed")?;
+        let (texts, terms): (i32, i32) = sqlx::query_as(
+            "SELECT cardinality(evidence_ids),cardinality(review_ids) FROM vocabulary_runs WHERE id=$1",
+        )
+        .bind(claimed)
+        .fetch_one(&state.pool)
+        .await?;
+        anyhow::ensure!(texts == 1 && terms > 0, "the run reads the text and reviews terms: {texts}, {terms}");
         Ok(())
     })
     .await

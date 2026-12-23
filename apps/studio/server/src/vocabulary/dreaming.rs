@@ -1096,7 +1096,6 @@ pub async fn propose(
             let dropped: Vec<Value> = verified.dropped.iter().map(verify::Refusal::json).collect();
             release_dropped(&mut tx, proposal.run_id, &proposal, &verified).await?;
             let applied = apply(
-                state,
                 &mut tx,
                 &run,
                 proposal.run_id,
@@ -1218,7 +1217,6 @@ async fn mark_reviewed(
 /// Applies verified outcomes as System-accepted term files with feed entries.
 #[allow(clippy::too_many_arguments)]
 async fn apply(
-    state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     run: &Run,
     run_id: Uuid,
@@ -1269,7 +1267,6 @@ async fn apply(
         });
     }
     terms::apply(
-        state,
         tx,
         run.org,
         run.project,

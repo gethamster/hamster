@@ -125,6 +125,15 @@ pub(super) struct Holder {
     pub blocked_by: Option<String>,
 }
 
+/// A session another one waits behind.
+#[derive(sqlx::FromRow)]
+struct Blocker {
+    pid: i32,
+    application_name: Option<String>,
+    state: Option<String>,
+    query: Option<String>,
+}
+
 #[derive(sqlx::FromRow)]
 struct Backend {
     pid: i32,
@@ -196,24 +205,25 @@ pub(super) async fn blockers(
     if pids.is_empty() {
         return Ok(None);
     }
-    let sessions: Vec<(i32, Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT pid,application_name,state,left(query,4000) FROM pg_stat_activity WHERE pid=ANY($1) ORDER BY xact_start",
+    let sessions: Vec<Blocker> = sqlx::query_as(
+        "SELECT pid,application_name,state,left(query,4000) AS query FROM pg_stat_activity WHERE pid=ANY($1) ORDER BY xact_start",
     )
     .bind(pids)
     .fetch_all(conn)
     .await?;
     let named: Vec<String> = sessions
         .into_iter()
-        .map(|(pid, application, state, query)| {
+        .map(|session| {
             let part = LEDGER
-                .hold(pid)
+                .hold(session.pid)
                 .map(|hold| format!("{}, ", hold.part))
                 .unwrap_or_default();
             format!(
-                "pid {pid} ({}, {part}{}): {}",
-                application.unwrap_or_default(),
-                state.unwrap_or_default(),
-                without_values(&query.unwrap_or_default())
+                "pid {} ({}, {part}{}): {}",
+                session.pid,
+                session.application_name.unwrap_or_default(),
+                session.state.unwrap_or_default(),
+                without_values(&session.query.unwrap_or_default())
             )
         })
         .collect();

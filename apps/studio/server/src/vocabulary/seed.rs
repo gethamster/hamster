@@ -128,7 +128,6 @@ pub async fn seed(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
     }
     if !files.is_empty() {
         terms::apply(
-            state,
             &mut tx,
             org,
             project,

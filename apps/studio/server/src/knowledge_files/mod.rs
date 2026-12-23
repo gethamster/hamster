@@ -1814,10 +1814,8 @@ pub(crate) async fn apply_system(
     storage: &Storage,
 ) -> AppResult<Uuid> {
     let mut tx = state.pool.begin().await?;
-    let revision = apply_system_tx(
-        state, &mut tx, project, actor, operation, None, upserts, storage,
-    )
-    .await?;
+    let revision =
+        apply_system_tx(&mut tx, project, actor, operation, None, upserts, storage).await?;
     tx.commit().await?;
     Ok(revision.0)
 }
@@ -1831,7 +1829,6 @@ pub(crate) async fn apply_system(
 /// [`commit_staged_tx`] instead.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_system_tx(
-    state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     project: Uuid,
     actor: Uuid,
