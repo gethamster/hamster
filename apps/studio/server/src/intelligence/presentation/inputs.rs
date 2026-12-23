@@ -1547,6 +1547,9 @@ mod answer_sources_smoke;
 #[path = "ended_session_answer_smoke.rs"]
 mod ended_session_answer_smoke;
 #[cfg(test)]
+#[path = "history_smoke.rs"]
+mod history_smoke;
+#[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;
 

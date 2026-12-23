@@ -1,4 +1,5 @@
 //! Studio-owned intelligence records and the scoped native harness adapter.
+mod ancestry;
 pub mod broker;
 pub mod budgets;
 pub mod channels;

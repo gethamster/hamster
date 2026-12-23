@@ -37,6 +37,16 @@ async fn postgres_retained_derived_history_preserves_acl_and_strict_freshness() 
     scratch.drop().await?;
     result
 }
+async fn readable(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    ctx: &ExecutionContext,
+    resource: Uuid,
+) -> AppResult<bool> {
+    Ok(retained::readable_among(state, conn, ctx, &[resource])
+        .await?
+        .contains(&resource))
+}
 async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<StatusCode> {
     let now = chrono::Utc::now().timestamp();
     let id = ctx.conversation_id.unwrap();
@@ -67,12 +77,34 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
         )
         .await?;
     let status = response.status();
+    let body = to_bytes(response.into_body(), 1024 * 1024).await?;
     if status == StatusCode::OK {
-        let value: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+        let value: Value = serde_json::from_slice(&body)?;
         assert_eq!(value["conversationId"], id.to_string());
+    } else {
+        let refusal = String::from_utf8_lossy(&body).to_lowercase();
+        assert!(!refusal.contains("synthetic"), "a refusal shows: {refusal}");
     }
     Ok(status)
+}
+
+/// The repositories a conversation has read are checked last, after its records. Chief still
+/// gets nothing when only that check fails.
+async fn a_lost_repository_closes_the_conversation(
+    state: &AppState,
+    ctx: &ExecutionContext,
+) -> anyhow::Result<()> {
+    let repository = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO intelligence_repository_sources(conversation_id,repository_id,provider,access_project_id) VALUES($1,$2,'our_git',$3)")
+        .bind(ctx.conversation_id).bind(&repository).bind(Uuid::new_v4())
+        .execute(&state.pool).await?;
+    assert_eq!(callback(state, ctx).await?, StatusCode::FORBIDDEN);
+    sqlx::query("DELETE FROM intelligence_repository_sources WHERE repository_id=$1")
+        .bind(&repository)
+        .execute(&state.pool)
+        .await?;
+    assert_eq!(callback(state, ctx).await?, StatusCode::OK);
+    Ok(())
 }
 fn cited(ids: &[Uuid]) -> Value {
     json!({"results": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()})
@@ -321,6 +353,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     capture(&state, &ctx, &goal).await?;
     crate::integrations::conversations::history_as(&state, actor, conversation).await?;
     assert_eq!(callback(&state, &ctx).await?, StatusCode::OK);
+    a_lost_repository_closes_the_conversation(&state, &ctx).await?;
     long_conversation_keeps_working(&state, &ctx, work).await?;
     super::super::workspace::execute(
         &state,
@@ -404,7 +437,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(newer).bind(work).bind(ancestor).execute(&pool).await?;
     let mut proof = pool.begin().await?;
     assert!(
-        !retained::readable(&state, &mut proof, &ctx, newer).await?,
+        !readable(&state, &mut proof, &ctx, newer).await?,
         "diamond cannot hide future provenance"
     );
     proof.commit().await?;
@@ -414,7 +447,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let mut proof = pool.begin().await?;
     assert!(
-        retained::readable(&state, &mut proof, &ctx, newer).await?,
+        readable(&state, &mut proof, &ctx, newer).await?,
         "legitimate shared ancestor stays readable"
     );
     proof.commit().await?;
@@ -425,7 +458,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let mut proof = pool.begin().await?;
     assert!(
-        !retained::readable(&state, &mut proof, &ctx, newer).await?,
+        !readable(&state, &mut proof, &ctx, newer).await?,
         "provenance cycle is refused"
     );
     proof.commit().await?;
