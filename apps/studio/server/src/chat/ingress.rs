@@ -123,6 +123,15 @@ async fn save_action(
     .await?;
     if queued.rows_affected() > 0 {
         super::worker::wake_actions();
+        if provider == Provider::Slack
+            && let Some(address) = super::slack::api::ask_note_address(body)
+        {
+            tokio::spawn(async move {
+                if let Err(error) = provider.late_reply(&address, "Request received.").await {
+                    tracing::warn!(%install, %error, "chat ask note not replaced");
+                }
+            });
+        }
     }
     tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat action queued");
     Ok(StatusCode::OK.into_response())
@@ -1100,6 +1109,197 @@ mod tests {
                 queued_home, 0,
                 "app_home_opened must still handle inline without queuing"
             );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_ask_note_is_replaced_once_only_for_its_own_new_click() -> anyhow::Result<()> {
+        use std::sync::{Arc, Mutex};
+        use tower::ServiceExt;
+        const CHILD: &str = "STUDIO_SLACK_INGRESS_ASK_NOTE_CHILD";
+        let name =
+            "chat::ingress::tests::postgres_ask_note_is_replaced_once_only_for_its_own_new_click";
+        if std::env::var(CHILD).as_deref() != Ok(name) {
+            let result = tokio::process::Command::new(std::env::current_exe()?)
+                .args([name, "--exact", "--ignored", "--nocapture"])
+                .env(CHILD, name)
+                .env(
+                    "STUDIO_SECRETS_KEYS",
+                    "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                )
+                .output()
+                .await?;
+            anyhow::ensure!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{}\n{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Ok(());
+        }
+        type Calls = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+        async fn slack() -> anyhow::Result<(String, Calls)> {
+            let calls = Calls::default();
+            let seen = calls.clone();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let origin = format!("http://{}", listener.local_addr()?);
+            let app = axum::Router::new().fallback(
+                move |uri: axum::http::Uri, body: axum::body::Bytes| {
+                    // Slow, so an answer that waited for Slack would show in the click's time.
+                    let seen = seen.clone();
+                    async move {
+                        let body = serde_json::from_slice(&body).unwrap_or_default();
+                        seen.lock().unwrap().push((uri.path().to_owned(), body));
+                        if uri.path() == "/moved" {
+                            return axum::response::Redirect::temporary("/elsewhere")
+                                .into_response();
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        "ok".into_response()
+                    }
+                },
+            );
+            use axum::response::IntoResponse;
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            Ok((origin, calls))
+        }
+        let (origin, calls) = slack().await?;
+        let (elsewhere, other_calls) = slack().await?;
+        // SAFETY: this child process runs only this test.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &origin) };
+        studio_db::test_util::isolated("chat_ask_note", |pool| async move {
+            crate::variables::sealed::register(&pool);
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let (org_id, install_id) = crate::chat::worker::tests::install(&pool).await?;
+            let secret = "ask-note-signing-secret";
+            let secret_ref =
+                crate::variables::secret_store::store(install_id, uuid::Uuid::new_v4(), secret)
+                    .await?;
+            sqlx::query("UPDATE chat_installs SET verification_reference=$2 WHERE id=$1")
+                .bind(install_id)
+                .bind(&secret_ref)
+                .execute(&pool)
+                .await?;
+            // As Slack sends a click on a private note: a `container` and no `message`.
+            let click = |at: &str, address: &str| {
+                serde_json::json!({
+                    "type": "block_actions", "user": {"id": "U1"}, "team": {"id": "T1"},
+                    "channel": {"id": "C1"}, "response_url": address,
+                    "container": {"type": "message", "message_ts": "1700000000.000100",
+                        "channel_id": "C1", "is_ephemeral": true},
+                    "actions": [{"type": "button", "action_id": "ask_action",
+                        "value": "named:EvAsk", "action_ts": at}],
+                })
+            };
+            let press = |payload: serde_json::Value, signing: &'static str| {
+                let state = state.clone();
+                async move {
+                    let body = url::form_urlencoded::Serializer::new(String::new())
+                        .append_pair("payload", &payload.to_string())
+                        .finish();
+                    let at = chrono::Utc::now().timestamp().to_string();
+                    let signature =
+                        crate::chat::slack::verify::sign(signing.as_bytes(), &at, body.as_bytes())
+                            .unwrap();
+                    let request =
+                        axum::http::Request::post(format!("/api/v1/chat/slack/actions/{org_id}"))
+                            .header("x-slack-request-timestamp", at)
+                            .header("x-slack-signature", signature)
+                            .body(axum::body::Body::from(body))
+                            .unwrap();
+                    let status = super::router()
+                        .with_state(state)
+                        .oneshot(request)
+                        .await
+                        .unwrap()
+                        .status();
+                    // Time for a replacement to be sent, or wrongly sent.
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    status.as_u16()
+                }
+            };
+
+            let received = |count: usize| {
+                let calls = calls.clone();
+                async move {
+                    for _ in 0..200 {
+                        if calls.lock().unwrap().len() >= count {
+                            return;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    }
+                }
+            };
+
+            let note = format!("{origin}/note");
+            let first = click("1.1", &note);
+            let started = std::time::Instant::now();
+            assert_eq!(press(first.clone(), secret).await, 200);
+            assert!(started.elapsed() < std::time::Duration::from_secs(3));
+            received(1).await;
+            let replaced = vec![(
+                "/note".to_owned(),
+                serde_json::json!({"replace_original": true, "response_type": "ephemeral",
+                    "text": "Request received."}),
+            )];
+            assert_eq!(*calls.lock().unwrap(), replaced);
+            // The same click again replaces nothing.
+            assert_eq!(press(first.clone(), secret).await, 200);
+            assert_eq!(*calls.lock().unwrap(), replaced);
+
+            let refused = [
+                (
+                    "2.1",
+                    "/actions/0/action_id",
+                    serde_json::json!("prompt_show"),
+                ),
+                ("2.2", "/actions/0/value", serde_json::json!("other:EvAsk")),
+                ("2.3", "/container/is_ephemeral", serde_json::json!(false)),
+                (
+                    "2.4",
+                    "/response_url",
+                    serde_json::json!(format!("{elsewhere}/note")),
+                ),
+                (
+                    "2.5",
+                    "/response_url",
+                    serde_json::json!("https://hooks.slack.com.evil.example/x"),
+                ),
+            ];
+            for (at, field, value) in refused {
+                let mut other = click(at, &note);
+                *other.pointer_mut(field).unwrap() = value;
+                assert_eq!(press(other, secret).await, 200, "{field}");
+            }
+            assert_eq!(press(click("2.6", &note), "not-the-secret").await, 401);
+            assert_eq!(*calls.lock().unwrap(), replaced);
+            assert!(other_calls.lock().unwrap().is_empty());
+
+            // A redirect is not followed.
+            assert_eq!(
+                press(click("3.1", &format!("{origin}/moved")), secret).await,
+                200
+            );
+            received(2).await;
+            let paths: Vec<String> = calls
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(path, _)| path.clone())
+                .collect();
+            assert_eq!(paths, ["/note", "/moved"]);
+
+            let kept: Vec<String> =
+                sqlx::query_scalar("SELECT envelope::text FROM chat_events WHERE install_id=$1")
+                    .bind(install_id)
+                    .fetch_all(&pool)
+                    .await?;
+            assert_eq!(kept.len(), 7);
+            assert!(kept.iter().all(|envelope| !envelope.contains(&origin)));
             Ok(())
         })
         .await
