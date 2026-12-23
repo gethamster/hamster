@@ -20,7 +20,7 @@ pub(crate) async fn read(client: &StudioClient, route: Route) -> anyhow::Result<
         .execute(
             "model.selection",
             json!({"role":"delivery","job":JOB,"model":packaged.clone(),
-                "webSearchCapable":true,"endpointCapable":true}),
+                "webSearchCapable":true,"endpointCapable":true,"smallContextCapable":true}),
         )
         .await
         .context("The model for built-in coding could not be read")?;

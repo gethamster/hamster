@@ -441,6 +441,18 @@ pub(super) fn from_row(row: &PgRow) -> AppResult<Selection> {
         max_output_tokens: None,
     })
 }
+/// The context window of a chosen model: what its own server states for a compatible one, else
+/// what the model list advertises.
+pub(super) async fn window(
+    state: &AppState,
+    user: Uuid,
+    selection: &Selection,
+) -> super::catalog::Window {
+    if selection.provider == ModelProvider::OpenAiCompatible {
+        return endpoints::window(state, user, selection).await;
+    }
+    super::catalog::advertised_window(selection.provider.as_str(), &selection.model_id).await
+}
 async fn resolve_reasoning(
     state: &AppState,
     context: &ExecutionContext,
@@ -515,8 +527,7 @@ pub(crate) async fn native(
             }
             endpoints::require().await?;
         }
-        let window =
-            super::catalog::advertised_window(selected.provider.as_str(), &selected.model_id).await;
+        let window = window(state, context.actor_id, selected).await;
         selected.context_window_tokens = window.tokens();
         selected.context_window_unavailable = window.unreadable();
         let applied = resolve_reasoning(

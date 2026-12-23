@@ -39,6 +39,12 @@ pub(crate) const REPLACED: &str = "Studio no longer takes this built-in coding s
 pub(crate) const TOO_LARGE: &str = "The built-in coding session's conversation is too large for \
     one model call, so it stopped. Start a new round of delivery with a smaller task.";
 
+/// [`TOO_LARGE`] for a model that reads less than [`SMALL_CONTEXT`].
+pub(crate) const TOO_LARGE_FOR_SMALL: &str = "This task does not fit in the model's context, so \
+    the built-in coding session stopped. Start a new round of delivery with a smaller task, or ask \
+    an instance administrator to choose another Default model with a larger context in \
+    Settings → Instance → Inference → Models.";
+
 pub(crate) const OUT_OF_CREDIT: &str = "The account that pays for the built-in coding model is \
     out of credit. Ask an admin to add credit with the provider or to choose another Default model in \
     Settings → Instance → Inference → Models, or connect a coding subscription in \
@@ -79,6 +85,10 @@ const BUDGET_REASONS: &[&str] = &[
 pub(crate) trait Hosted: Send + Sync {
     /// The model in events and logs.
     fn model(&self) -> &str;
+    /// The tokens the model reads at once, when Studio names them.
+    fn window(&self) -> Option<u64> {
+        None
+    }
     async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure>;
 }
 
@@ -193,20 +203,29 @@ fn over_context(message: &str) -> bool {
         "context length",
         "context_length",
         "context window",
+        "context size",
+        "maximum model length",
         "prompt is too long",
     ]
     .iter()
     .any(|phrase| message.contains(phrase))
 }
 
+/// A model that reads fewer tokens than this has the session's history shortened to its size
+/// before each call (`turn::Small`). It is a team's own server that states so few: Studio
+/// refuses a model of any other provider that is this small.
+pub(crate) const SMALL_CONTEXT: u64 = 64_000;
+
 /// Whether a request of `bytes` leaves room for the reply in a model that reads `window`
-/// tokens. Code has about three bytes to a token. An unknown window is the provider's to say.
+/// tokens. Code has about three bytes to a token. An unknown window is the provider's to say,
+/// and so is a small one: the history is already as short as the estimate asks.
 fn fits(window: Option<u64>, bytes: usize) -> bool {
     window.is_none_or(|window| {
-        bytes as u64
-            <= window
-                .saturating_sub(super::turn::OUTPUT_TOKENS)
-                .saturating_mul(3)
+        window < SMALL_CONTEXT
+            || bytes as u64
+                <= window
+                    .saturating_sub(super::turn::OUTPUT_TOKENS)
+                    .saturating_mul(3)
     })
 }
 
@@ -342,6 +361,9 @@ impl Hosted for Box<dyn Hosted> {
     fn model(&self) -> &str {
         (**self).model()
     }
+    fn window(&self) -> Option<u64> {
+        (**self).window()
+    }
     async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure> {
         (**self).generate(request).await
     }
@@ -418,6 +440,10 @@ impl Hosted for Gateway {
         self.model.model_id()
     }
 
+    fn window(&self) -> Option<u64> {
+        self.window
+    }
+
     async fn generate(&self, mut request: ModelRequest) -> Result<GenerateResult, Failure> {
         if request.tools.iter().any(|tool| matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"))
             && let Some(tool) = &self.web_search
@@ -448,6 +474,10 @@ impl Hosted for Gateway {
 impl Hosted for Relay<'_> {
     fn model(&self) -> &str {
         self.model.model_id()
+    }
+
+    fn window(&self) -> Option<u64> {
+        self.window
     }
 
     async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure> {

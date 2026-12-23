@@ -37,10 +37,8 @@ pub(super) async fn for_catalog(
     };
     check().await?;
     let value = tokio::time::timeout(EXPORT_LIMIT, async {
-        let (primary, lifetime) = credential_source::configured()
-            .await
-            .map_err(|_| unavailable())?;
-        let mut values = primary
+        let (source, lifetime) = source().await?;
+        let mut values = source
             .resolve(
                 &tenant()?,
                 &row.get::<String, _>("provider_name"),
@@ -65,24 +63,30 @@ pub(super) async fn for_catalog(
 pub(crate) static TEST_SOURCE: std::sync::Mutex<Option<std::sync::Arc<dyn Source>>> =
     std::sync::Mutex::new(None);
 
-async fn configured(
-    state: &AppState,
-    context: &ExecutionContext,
-    row: &PgRow,
-) -> AppResult<Zeroizing<String>> {
+/// The authority every export reads from, for a call and for a server's model list alike.
+async fn source() -> AppResult<(std::sync::Arc<dyn Source>, u64)> {
     #[cfg(test)]
     {
         let source = TEST_SOURCE.lock().unwrap().clone();
         if let Some(source) = source {
-            return from_source(state, context, row, &*source, 300).await;
+            return Ok((source, 300));
         }
     }
     let (source, lifetime) = credential_source::configured()
         .await
         .map_err(|_| unavailable())?;
+    Ok((source.into(), lifetime))
+}
+
+async fn configured(
+    state: &AppState,
+    context: &ExecutionContext,
+    row: &PgRow,
+) -> AppResult<Zeroizing<String>> {
+    let (source, lifetime) = source().await?;
     from_source(state, context, row, &*source, lifetime).await
 }
-fn unavailable() -> AppError {
+pub(super) fn unavailable() -> AppError {
     AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into())
 }
 

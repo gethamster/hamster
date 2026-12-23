@@ -1,6 +1,6 @@
 use super::events::Events;
 use super::history;
-use super::hosted::{Failure, Hosted, NO_CREDIT, TOO_LARGE};
+use super::hosted::{Failure, Hosted, NO_CREDIT, TOO_LARGE, TOO_LARGE_FOR_SMALL};
 use super::tools::{self, Tools};
 use super::transcript::Transcript;
 use super::turn::{Outcome, Session};
@@ -20,6 +20,7 @@ const SESSION: &str = "6f1c2a4e-0b7d-4c55-9a3e-2d8f1b6c7e90";
 struct Scripted {
     answers: Mutex<VecDeque<Result<GenerateResult, Failure>>>,
     requests: Mutex<Vec<ModelRequest>>,
+    window: Option<u64>,
 }
 
 impl Scripted {
@@ -27,7 +28,22 @@ impl Scripted {
         Self {
             answers: Mutex::new(answers.into()),
             requests: Mutex::default(),
+            window: None,
         }
+    }
+    /// A model whose server states that it reads `window` tokens.
+    fn reading(window: u64, answers: Vec<Result<GenerateResult, Failure>>) -> Self {
+        Self {
+            window: Some(window),
+            ..Self::new(answers)
+        }
+    }
+    fn sizes(&self) -> Vec<usize> {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .map(|request| crate::budgets::request_bytes(request, None).unwrap().len())
+            .collect()
     }
     fn sent(&self) -> usize {
         self.requests.lock().unwrap().len()
@@ -38,6 +54,9 @@ impl Scripted {
 impl Hosted for Scripted {
     fn model(&self) -> &str {
         "gemini-test"
+    }
+    fn window(&self) -> Option<u64> {
+        self.window
     }
     async fn generate(&self, request: ModelRequest) -> Result<GenerateResult, Failure> {
         self.requests.lock().unwrap().push(request);
@@ -530,6 +549,105 @@ async fn a_request_too_large_is_trimmed_harder_once_then_ends_the_turn() {
         Outcome::Failed(TOO_LARGE.into())
     );
     assert_eq!(hosted.sent(), 2);
+}
+
+/// A call whose result is 30,000 bytes, near the most the history keeps of one.
+fn long_output(id: &str) -> Result<GenerateResult, Failure> {
+    let command = "head -c 30000 /dev/zero | tr '\\0' a";
+    reply(
+        vec![call(id, "bash", json!({ "command": command }))],
+        FinishReason::ToolCalls,
+    )
+}
+
+/// A server that reads 32,000 tokens: the work goes on past what fits at once, because older
+/// steps make room, and the result the model just asked for is always whole.
+#[tokio::test]
+async fn a_small_model_works_on_with_a_shorter_history() {
+    let place = Place::new();
+    let answers = ["c1", "c2", "c3", "c4", "c5"].map(long_output);
+    let hosted = Scripted::reading(32_000, answers.into_iter().chain([text("Done.")]).collect());
+    assert_eq!(
+        place.run(&hosted, false, "Task.").await,
+        Outcome::Done("Done.".into())
+    );
+    let sizes = hosted.sizes();
+    assert_eq!(sizes.len(), 6);
+    assert!(sizes.iter().all(|bytes| *bytes <= 72_000), "{sizes:?}");
+    let requests = hosted.requests.lock().unwrap();
+    for request in requests.iter().skip(1) {
+        let (_, output) = tool_results(request.messages.last().unwrap()).remove(0);
+        let shown = serde_json::to_string(&output).unwrap();
+        assert!(shown.len() > 30_000, "{}", shown.len());
+    }
+    // A short request asks for the same output as on any model; a long one for what is left.
+    let asked: Vec<u64> = requests
+        .iter()
+        .map(|request| request.max_output_tokens.unwrap())
+        .collect();
+    assert_eq!(asked[0], 16_384);
+    assert!(
+        asked.iter().all(|tokens| (8_000..=16_384).contains(tokens)),
+        "{asked:?}"
+    );
+}
+
+/// The estimate never ends the work: only the server's refusal does, and only when nothing is
+/// left to shorten.
+#[tokio::test]
+async fn a_small_model_stops_only_when_its_server_refuses_what_cannot_be_shorter() {
+    let place = Place::new();
+    let hosted = Scripted::reading(
+        32_000,
+        vec![
+            long_output("c1"),
+            long_output("c2"),
+            Err(Failure::TooLarge),
+            text("Done."),
+        ],
+    );
+    assert_eq!(
+        place.run(&hosted, false, "Task.").await,
+        Outcome::Done("Done.".into())
+    );
+    let sizes = hosted.sizes();
+    assert!(sizes[3] < sizes[2], "{sizes:?}");
+
+    let place = Place::new();
+    let task = "word ".repeat(40_000);
+    let hosted = Scripted::reading(32_000, vec![text("Done.")]);
+    assert_eq!(
+        place.run(&hosted, false, &task).await,
+        Outcome::Done("Done.".into())
+    );
+    let place = Place::new();
+    let hosted = Scripted::reading(32_000, vec![Err(Failure::TooLarge)]);
+    assert_eq!(
+        place.run(&hosted, false, &task).await,
+        Outcome::Failed(TOO_LARGE_FOR_SMALL.into())
+    );
+    assert_eq!(hosted.sent(), 1);
+}
+
+/// A model that reads 64,000 tokens or more, or does not say, works as before.
+#[tokio::test]
+async fn other_models_keep_their_history_and_their_output() {
+    for window in [None, Some(64_000), Some(1_000_000)] {
+        let place = Place::new();
+        let answers = ["c1", "c2", "c3"].map(long_output);
+        let hosted = Scripted {
+            window,
+            ..Scripted::new(answers.into_iter().chain([text("Done.")]).collect())
+        };
+        place.run(&hosted, false, "Task.").await;
+        assert!(hosted.sizes()[3] > 90_000, "{window:?}");
+        let requests = hosted.requests.lock().unwrap();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.max_output_tokens == Some(16_384))
+        );
+    }
 }
 
 #[tokio::test]
