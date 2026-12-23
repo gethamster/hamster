@@ -993,17 +993,11 @@ async fn read_pr_for(
     Ok(row)
 }
 
-enum AdoptionCheck {
-    Ready {
-        number: u64,
-        row: Value,
-    },
-    Merged {
-        number: u64,
-        merged_at: DateTime<Utc>,
-        title: String,
-        head: String,
-    },
+struct AdoptionCheck {
+    number: u64,
+    row: Value,
+    /// When GitHub merged it; none while it is open.
+    merged_at: Option<DateTime<Utc>>,
 }
 
 fn verify_adoption_row(
@@ -1023,15 +1017,7 @@ fn verify_adoption_row(
         });
     }
     let merged = !row["merged_at"].is_null() || row["merged"] == true;
-    if merged {
-        return Ok(AdoptionCheck::Merged {
-            number,
-            merged_at: parsed_merged_at(&row),
-            title: row["title"].as_str().unwrap_or("Pull request").to_owned(),
-            head: row["head"]["sha"].as_str().unwrap_or_default().to_owned(),
-        });
-    }
-    if row["state"].as_str() != Some("open") {
+    if !merged && row["state"].as_str() != Some("open") {
         return Err(AppError::ConflictWithRecovery {
             message: format!("Pull request {number} is closed."),
             recovery: "Open a new pull request for the work, then raise that one.".into(),
@@ -1062,7 +1048,12 @@ fn verify_adoption_row(
             ),
         });
     }
-    Ok(AdoptionCheck::Ready { number, row })
+    let merged_at = merged.then(|| parsed_merged_at(&row));
+    Ok(AdoptionCheck {
+        number,
+        row,
+        merged_at,
+    })
 }
 
 /// Build the GitHub pull request body with a concise 1-line `Thread: <studioUrl>` footer
@@ -1245,7 +1236,8 @@ pub(super) enum AdoptionOutcome {
     OpenUnsupported { evidence_check: Value },
 }
 
-/// Verifies an open GitHub pull request before adopting it on a thread, or opens one as `actor`
+/// Verifies a GitHub pull request before adopting it on a thread (open, or merged when a member
+/// names its `number`), or opens one as `actor`
 /// via sandbox access when none exists, no `number` was passed, and `title` was supplied.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn verify_adoption(
@@ -1281,7 +1273,7 @@ pub(super) async fn verify_adoption(
     {
         Ok(outcome) => Ok(outcome),
         Err((number, merged_at, title, head)) => {
-            // Reconcile if this merged PR is already linked to this thread, then refuse.
+            // A delivery's pull request that is already merged: reconcile its link, then refuse.
             if let Some(link) = change_link(&state.pool, project, id, number).await?
                 && link.thread_id == adopt.thread_id
                 && link.merged_at.is_none()
@@ -1575,15 +1567,18 @@ async fn verify_adoption_with(
         }
     };
 
-    let (number, row) = match verify_adoption_row(row, repository, adopt, requested_number)? {
-        AdoptionCheck::Ready { number, row } => (number, row),
-        AdoptionCheck::Merged {
-            number,
-            merged_at,
-            title,
-            head,
-        } => return Ok(Err((number, merged_at, title, head))),
-    };
+    let AdoptionCheck {
+        number,
+        row,
+        merged_at,
+    } = verify_adoption_row(row, repository, adopt, requested_number)?;
+    // Only a member links work that is already merged; a delivery raises new work.
+    if let Some(merged_at) = merged_at
+        && matches!(mode, external::AdoptMode::DeliverySandbox { .. })
+    {
+        let title = row["title"].as_str().unwrap_or("Pull request").to_owned();
+        return Ok(Err((number, merged_at, title, adopt.head_sha.clone())));
+    }
 
     let files_path = format!("/pulls/{number}/files?per_page=100");
     let files = request(pool, app, repository, Method::GET, &files_path, token, None).await?;
@@ -1605,6 +1600,8 @@ async fn verify_adoption_with(
         blockers: projected.blockers,
         files,
         opened,
+        merged_at,
+        merge_sha: projected.merge_sha,
     })))
 }
 
@@ -2600,7 +2597,11 @@ mod tests {
         draft["draft"] = json!(true);
         assert!(matches!(
             verify_adoption_row(draft, &repo, &adopt, Some(7)),
-            Ok(AdoptionCheck::Ready { number: 7, .. })
+            Ok(AdoptionCheck {
+                number: 7,
+                merged_at: None,
+                ..
+            })
         ));
 
         // Stacked same-repo PR (base.ref != repository.branch) is accepted for adoption,
@@ -2612,7 +2613,11 @@ mod tests {
         assert_eq!(project(&stacked, &repo, true).base_branch, "feat/part-1");
         assert!(matches!(
             verify_adoption_row(stacked, &repo, &adopt, Some(7)),
-            Ok(AdoptionCheck::Ready { number: 7, .. })
+            Ok(AdoptionCheck {
+                number: 7,
+                merged_at: None,
+                ..
+            })
         ));
 
         // Fork head is still strictly refused.
@@ -2669,15 +2674,32 @@ mod tests {
             Err(AppError::ConflictWithRecovery { message, .. }) if message.contains("is closed")
         ));
 
-        // Merged returns AdoptionCheck::Merged for reconciliation before refusal.
+        // Merged is accepted, with the merge time GitHub gives.
         let mut merged = base_row();
         merged["state"] = json!("closed");
         merged["merged"] = json!(true);
         merged["merged_at"] = json!("2026-12-07T00:00:00Z");
         assert!(matches!(
-            verify_adoption_row(merged, &repo, &adopt, Some(7)),
-            Ok(AdoptionCheck::Merged { number: 7, .. })
+            verify_adoption_row(merged.clone(), &repo, &adopt, Some(7)),
+            Ok(AdoptionCheck {
+                number: 7,
+                merged_at: Some(_),
+                ..
+            })
         ));
+
+        // A merged one is still checked against the branch and head the caller named.
+        for (field, value, says) in [
+            ("sha", "b".repeat(40), "is now at"),
+            ("ref", "edwin/other".to_owned(), "is not from branch"),
+        ] {
+            let mut other = merged.clone();
+            other["head"][field] = json!(value);
+            assert!(matches!(
+                verify_adoption_row(other, &repo, &adopt, Some(7)),
+                Err(AppError::ConflictWithRecovery { message, .. }) if message.contains(says)
+            ));
+        }
     }
 
     #[test]

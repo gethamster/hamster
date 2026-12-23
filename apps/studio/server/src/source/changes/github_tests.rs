@@ -2347,3 +2347,6 @@ async fn postgres_submit_thread_head_github_defer_open_and_adopt() -> anyhow::Re
 
 #[path = "github_rename_tests.rs"]
 mod rename_tests;
+
+#[path = "github_merged_link_tests.rs"]
+mod merged_link;
