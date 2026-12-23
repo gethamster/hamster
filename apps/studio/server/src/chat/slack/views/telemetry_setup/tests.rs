@@ -270,7 +270,10 @@ fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
     }
     // A name is words, never a link or a mention.
     let odd = said("production", true, &["<!channel> [x](https://e)"], None);
-    assert!(!odd.contains("<!") && !odd.contains("[x]("), "{odd}");
+    assert!(
+        odd.contains(r"DM \<!channel\> \[x\]\(https://e\). Change"),
+        "{odd}"
+    );
     // Not readable: no line, and never "nobody".
     let unread = |environment| {
         told::line(
