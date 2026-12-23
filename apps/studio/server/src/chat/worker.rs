@@ -1341,14 +1341,27 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
 
 /// Whether trying an event again can help: not when its input or state was refused (4xx).
 fn retryable(error: &AppError) -> bool {
-    !matches!(
-        error,
+    match error {
         AppError::Conflict(_)
-            | AppError::ConflictWithRecovery { .. }
-            | AppError::Forbidden
-            | AppError::NotFound
-            | AppError::Invalid(_)
-    )
+        | AppError::ConflictWithRecovery { .. }
+        | AppError::Unauthorized
+        | AppError::Forbidden
+        | AppError::ForbiddenBecause(_)
+        | AppError::ThreadMessagePermission { .. }
+        | AppError::NotFound
+        | AppError::NotFoundWithRecovery { .. }
+        | AppError::Invalid(_)
+        | AppError::InvalidCode { .. }
+        | AppError::SourceGitHubReach(_)
+        | AppError::MustLinkGitHub
+        | AppError::BinderWaiting(_)
+        | AppError::NotConfigured(_)
+        | AppError::SpeakerUnsupported
+        | AppError::AgentSessionEnded
+        | AppError::AnswerSessionEnded => false,
+        AppError::ModelRefusal(refusal) => refusal.retryable(),
+        _ => true,
+    }
 }
 
 /// Replaces the transient `:hourglass_flowing_sand: Asking Hamster…` note with an error status
@@ -1552,6 +1565,7 @@ fn failed_action_message(failure: &AppError) -> String {
             "That item is no longer available. Check the latest card before trying again."
                 .to_owned()
         }
+        refused if !retryable(refused) => refused.to_string(),
         _ => {
             format!("{PRODUCT_NAME} could not complete that button action. Try again in a moment.")
         }
@@ -1572,6 +1586,7 @@ fn failed_message(failure: &AppError) -> String {
             format!("You do not have permission to do that in {PRODUCT_NAME}.")
         }
         AppError::NotFound => "That item is no longer available.".to_owned(),
+        refused if !retryable(refused) => refused.to_string(),
         _ => format!("{PRODUCT_NAME} could not take this message. Send it again in a few minutes."),
     }
 }
@@ -1887,7 +1902,7 @@ async fn route_message(
     }
     // A new Slack DM has its own reply root. Replace the usual thread lookup
     // here, before streaming, and leave explicit replies and channels alone.
-    let (ask, recent_dm) =
+    let (mut ask, recent_dm) =
         if install.provider == super::Provider::Slack && message.direct && !message.in_thread {
             match dm_turn(&state.pool, install.id, &message, event_id).await? {
                 Some(row) if row.get("exact") => (Some(row), None),
@@ -1908,6 +1923,7 @@ async fn route_message(
         };
     let mut answered_by = None;
     let mut others_question = false;
+    let mut before_question = false;
     if let Some(row) = ask.as_ref().filter(|_| !message.direct) {
         // A message sent before Chief's question appeared cannot answer it: it is its own turn,
         // held until this one ends. The five-second retry also comes through here, before
@@ -1921,6 +1937,7 @@ async fn route_message(
         } {
             return Ok(EventOutcome::DeferredBusy);
         }
+        before_question = before == Some(true);
         if status != "waiting" {
             answered_by = row.get::<Option<String>, _>("answered_by");
         }
@@ -2030,9 +2047,11 @@ async fn route_message(
         && super::slack::assistant::is_suggested_ask(&message.text);
     const WAITING_FOR_ANSWER: &str =
         "Open a new message to ask this while this thread is waiting for an answer.";
-    // A reply under a prompt answers it, as the member who replied (`prompts`).
+    // A reply under a prompt answers it, as the member who replied (`prompts`). A message that
+    // waited since before the question appeared is not a reply to it.
     let mut card_project = None;
     if !suggested_ask
+        && !before_question
         && let Some(grant) = base_grant.as_ref()
         && let Some(sentence) = Box::pin(super::prompts::route_reply(
             state,
@@ -2054,6 +2073,21 @@ async fn route_message(
             say(install, &message, &sentence).await?;
         }
         return Ok(EventOutcome::Done);
+    }
+    // The words may have found that the question ended, so the ask no longer waits.
+    if ask
+        .as_ref()
+        .is_some_and(|row| row.get::<String, _>("state") == "waiting")
+    {
+        ask = thread_ask(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+            &message.user,
+            event_id,
+        )
+        .await?;
     }
     // "What's pending" in a direct message gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
@@ -2757,6 +2791,8 @@ pub(super) async fn route_chief_turn(
     let mut key = format!("chat:{event_id}");
     // The thread's ask continues only while the conversation's audience is the one its
     // reads were kept to; otherwise the turn starts a new ask.
+    // Nor does it continue while its unanswered question keeps it from taking a message.
+    let parked = ask.as_ref().is_some_and(|row| row.get::<bool, _>("parked"));
     let widened_or_narrowed = match &ask {
         Some(row)
             if row.get::<String, _>("last_event_id") != event_id
@@ -2785,6 +2821,7 @@ pub(super) async fn route_chief_turn(
     if let Some(row) = &ask
         && !row.get::<bool, _>("last_speaker")
         && !widened_or_narrowed
+        && !parked
         && renamed_project.is_none()
     {
         match continue_ask(
@@ -2901,10 +2938,12 @@ pub(super) async fn route_chief_turn(
         // Another participant who cannot open the thread's conversation spoke last, or the
         // audience moved: this turn is a new ask as the speaker, with the shared history
         // compacted to the thread's posted messages; the chat ask moves to it.
-        // A reply that names another project starts the ask there instead.
+        // A reply that names another project starts the ask there instead. So does a message
+        // after the thread stopped following an ask whose question nobody answered.
         Some(row)
             if !row.get::<bool, _>("last_speaker")
                 || widened_or_narrowed
+                || parked
                 || renamed_project.is_some() =>
         {
             let PreparedChief::Send {
@@ -3400,7 +3439,8 @@ const DM_TURN: &str = "
            (l.external_user_id=$4 OR EXISTS(
                SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id
                AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id
-               AND p.external_user_id=$4)) AS own
+               AND p.external_user_id=$4)) AS own,
+           false AS parked
     FROM roots r
     JOIN chat_asks a ON a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=r.thread_id
     JOIN chat_links l ON l.id=a.link_id
@@ -3440,9 +3480,12 @@ async fn thread_ask(
     event: &str,
 ) -> AppResult<Option<sqlx::postgres::PgRow>> {
     // `q` is the ask's latest question that anyone in the thread may answer, `sent` when the
-    // message `event` was written. `before_question` is null without an open question.
-    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
+    // message `event` was written. `before_question` is null without an open question. `parked`:
+    // the thread stopped following the ask, whose session still waits for an answer.
+    let open = crate::integrations::conversations::questions::open();
+    Ok(sqlx::query(&format!("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
           CASE WHEN q.open THEN sent.at<coalesce(q.shown_at,q.created_at) END AS before_question,coalesce(q.open,false) AS question_open,
+          a.state='failed' AND EXISTS(SELECT 1 FROM intelligence_native_inputs i WHERE i.conversation_id=a.invocation_id AND i.session_id=c.harness_session_id AND i.state='pending' AND {open}) AS parked,
           CASE WHEN sent.at>=coalesce(q.shown_at,q.created_at) AND sent.at<q.replied_at
             AND q.replied_by IS DISTINCT FROM (SELECT m.actor_id FROM chat_links m WHERE m.install_id=a.install_id AND m.external_user_id=$4 AND m.revoked_at IS NULL LIMIT 1)
             THEN coalesce((SELECT '<@'||m.external_user_id||'>' FROM chat_links m WHERE m.install_id=a.install_id AND m.actor_id=q.replied_by AND m.revoked_at IS NULL ORDER BY m.created_at DESC LIMIT 1),(SELECT NULLIF(btrim(u.name),'') FROM users u WHERE u.id=q.replied_by),'someone else') END AS answered_by
@@ -3450,14 +3493,14 @@ async fn thread_ask(
         LEFT JOIN chat_events e ON e.install_id=a.install_id AND e.event_id=$5
         CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(e.envelope->'event'->>'ts','double precision') THEN to_timestamp((e.envelope->'event'->>'ts')::double precision) ELSE coalesce(e.received_at,now()) END AS at) sent
         LEFT JOIN LATERAL (
-          SELECT n.created_at,n.replied_at,n.replied_by,n.state='pending' AND n.reply_operation_id IS NULL AS open,
+          SELECT i.created_at,CASE WHEN i.state<>'pending' OR ({open}) THEN i.replied_at END AS replied_at,i.replied_by,i.state='pending' AND i.reply_operation_id IS NULL AND {open} AS open,
             CASE WHEN pg_input_is_valid(coalesce(p.detail->>'cardTs',p.detail->>'textTs'),'double precision') THEN to_timestamp(coalesce(p.detail->>'cardTs',p.detail->>'textTs')::double precision) END AS shown_at
-          FROM intelligence_native_inputs n
-          LEFT JOIN chat_prompts p ON p.install_id=a.install_id AND p.kind='discovery_input' AND p.target_id=n.conversation_id AND p.request_id=n.input_request_id AND p.conversation_id=a.conversation_id AND p.message_ts=a.thread_id
-          WHERE n.conversation_id=a.invocation_id AND n.native_request->>'kind'='question' AND n.native_request->'action'->>'toolName'='ask_question'
-            AND NOT coalesce(n.native_request->'action'->'input' ? 'teammateRouteId',false)
-          ORDER BY (n.state='pending' AND n.reply_operation_id IS NULL) DESC,n.created_at DESC LIMIT 1) q ON true
-        WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+          FROM intelligence_native_inputs i
+          LEFT JOIN chat_prompts p ON p.install_id=a.install_id AND p.kind='discovery_input' AND p.target_id=i.conversation_id AND p.request_id=i.input_request_id AND p.conversation_id=a.conversation_id AND p.message_ts=a.thread_id
+          WHERE i.conversation_id=a.invocation_id AND i.native_request->>'kind'='question' AND i.native_request->'action'->>'toolName'='ask_question'
+            AND NOT coalesce(i.native_request->'action'->'input' ? 'teammateRouteId',false)
+          ORDER BY (i.state='pending' AND i.reply_operation_id IS NULL AND {open}) DESC,i.created_at DESC LIMIT 1) q ON true
+        WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3"))
         .bind(install)
         .bind(conversation)
         .bind(thread)
@@ -3816,7 +3859,17 @@ async fn answer_waiting_ask(
         }
         Err(error) => return Err(error),
     };
-    if current["status"].as_str() == Some("working") {
+    let request_ids: Vec<&str> = current["inputRequests"]
+        .as_object()
+        .map(|map| {
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            keys
+        })
+        .unwrap_or_default();
+    // Nothing waits for an answer: the ask still runs, or it finished. The answer lane says how it
+    // ended, and then this message runs as its own turn.
+    if current["status"].as_str() != Some("input_required") || request_ids.is_empty() {
         sqlx::query(
             "UPDATE chat_asks SET state='working', next_check_at=now(), updated_at=now() \
              WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='waiting'",
@@ -3829,18 +3882,11 @@ async fn answer_waiting_ask(
         wake_answers();
         return Ok(EventOutcome::DeferredBusy);
     }
-    let request_ids: Vec<&str> = current["inputRequests"]
-        .as_object()
-        .map(|map| {
-            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-            keys.sort_unstable();
-            keys
-        })
-        .unwrap_or_default();
-    if current["status"].as_str() != Some("input_required") || request_ids.is_empty() {
-        say(install, message, &answer_in_studio(state, Some(invocation))).await?;
-        return Ok(EventOutcome::Done);
-    }
+    let names_choice = request_ids.iter().any(|request| {
+        current["inputRequests"][request]["options"]
+            .as_array()
+            .is_some_and(|options| super::prompts::chosen(options, reply_text).is_some())
+    });
     let shown_status = install
         .provider
         .show_working(
@@ -3880,6 +3926,23 @@ async fn answer_waiting_ask(
             .await?;
             wake_answers();
             Ok(EventOutcome::Done)
+        }
+        // The questions ended on the way to the agent, which took nothing: the ask waits for
+        // nothing, and the words run as an ordinary message at the next try.
+        Err(AppError::AnswerSessionEnded) if !names_choice => {
+            if shown_status {
+                clear_working_status(install, &message.conversation, &message.thread).await;
+            }
+            sqlx::query(
+                "UPDATE chat_asks SET state='answered', updated_at=now() \
+                 WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='waiting'",
+            )
+            .bind(install.id)
+            .bind(&message.conversation)
+            .bind(&message.thread)
+            .execute(&state.pool)
+            .await?;
+            Ok(EventOutcome::DeferredBusy)
         }
         Err(
             refused @ (AppError::NotFound

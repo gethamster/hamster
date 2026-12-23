@@ -6,7 +6,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::{
         clients::{Clients, json_response},
-        conversations::{self, questions, summary},
+        conversations::{self, questions, summary, transcripts},
         operations,
     },
     intelligence::{ExecutionContext, browser_context, sources},
@@ -1118,7 +1118,14 @@ async fn reply_in(
     {
         clear_reply_freeze(&state.pool, input_id, &input.operation_id).await?;
     }
-    let result: AppResult<Value> = dispatch.map_err(|failure| failure.error);
+    let mut result: AppResult<Value> = dispatch.map_err(|failure| failure.error);
+    if matches!(
+        result,
+        Err(AppError::AgentSessionEnded | AppError::AnswerSessionEnded)
+    ) && let Err(error) = end_refused_session(state, conversation, actor).await
+    {
+        result = Err(error);
+    }
     operations::finish(
         state,
         conversation.org,
@@ -1167,6 +1174,28 @@ async fn resolve_destination(
         };
     }
     Ok(destination)
+}
+
+/// The agent refused an answer because its session ended, which guarantees it took nothing.
+/// Studio keeps the session's transcript and ends it, as a refused message does
+/// (`send_upstream_once`), so its questions count as ended from now on.
+async fn end_refused_session(
+    state: &AppState,
+    conversation: &conversations::Conversation,
+    actor: Uuid,
+) -> AppResult<()> {
+    let Some(session) = conversation.session.as_deref() else {
+        return Ok(());
+    };
+    let destination = resolve_destination(state, conversation).await?;
+    transcripts::sync(state, &destination, conversation.session_actor(actor)).await?;
+    transcripts::end(
+        &state.pool,
+        conversation.id,
+        session,
+        transcripts::SESSION_ENDED,
+    )
+    .await
 }
 
 async fn clear_reply_freeze(pool: &sqlx::PgPool, id: Uuid, operation: &str) -> AppResult<()> {

@@ -4607,7 +4607,7 @@ fn is_seen(text: &str) -> bool {
 }
 
 /// The option a typed reply names: its number, or its label.
-fn chosen(options: &[Value], text: &str) -> Option<String> {
+pub(super) fn chosen(options: &[Value], text: &str) -> Option<String> {
     let text = text.trim();
     let by_number = text
         .trim_end_matches('.')
@@ -6008,7 +6008,9 @@ pub(super) async fn route_reply(
             && p.detail["inThread"] == true
             && !prompt_options(&p.detail).is_empty()
             && presence_check(&message.text)
-    }) {
+    }) && let Some(asked) = &prompt
+        && !ended::is_over(state, asked, message).await?
+    {
         return Ok(Some(
             "Yes, I'm here. The choices above are still open.".into(),
         ));
@@ -6221,6 +6223,29 @@ pub(super) async fn route_reply(
                     &message.user,
                 )
                 .await?;
+                // Words under questions the thread no longer waits on are an ordinary message.
+                // Only a choice one of them offered is still meant for it.
+                let (mut over, mut asking) = (Vec::new(), Vec::new());
+                for row in open_rows {
+                    if ended::is_over(state, &row, message).await? {
+                        over.push(row);
+                    } else {
+                        asking.push(row);
+                    }
+                }
+                let open_rows = if !asking.is_empty() {
+                    asking
+                } else if over
+                    .iter()
+                    .any(|row| ended::names_choice(row, &message.text))
+                {
+                    over
+                } else {
+                    for row in &over {
+                        ended::pass_by(state, install, row, event_id).await?;
+                    }
+                    return Ok(None);
+                };
                 if open_rows.len() > 1 {
                     let origin = state.config.origin().trim_end_matches('/');
                     let link = prompt.detail["link"]
@@ -6230,36 +6255,30 @@ pub(super) async fn route_reply(
                     return Ok(Some(multi_question_reply_guidance(open_rows.len(), link)));
                 }
                 if let Some(only) = open_rows.into_iter().next() {
-                    // A question that ended before it was answered: the reply carries it on.
                     if ended::is_ended(state, &only).await? {
-                        return Ok(Some(
-                            ended::carry_on(
-                                state,
-                                install,
-                                grant,
-                                &only,
-                                message,
-                                &message.text,
-                                event_id,
-                            )
-                            .await?,
-                        ));
+                        return ended::reply(state, install, grant, &only, message, event_id).await;
                     }
                     // Words that do not answer it go on to Chief, never a canned hint.
                     if !answers_typed(&only, &message.text) {
                         return Ok(None);
                     }
-                    // Answered elsewhere meanwhile: the words go on to Chief as a message.
-                    let Some(sentence) = answer_reply(
+                    let answered = answer_reply(
                         state,
                         grant,
                         &only,
                         message.text.clone(),
                         &format!("chat:{event_id}"),
                     )
-                    .await?
-                    else {
-                        return Ok(None);
+                    .await;
+                    let sentence = match answered {
+                        // It ended on the way to the agent, which took nothing.
+                        Err(AppError::AnswerSessionEnded | AppError::AgentSessionEnded) => {
+                            return ended::reply(state, install, grant, &only, message, event_id)
+                                .await;
+                        }
+                        // Answered elsewhere meanwhile: the words go on to Chief as a message.
+                        Ok(None) => return Ok(None),
+                        answered => answered?.unwrap_or_default(),
                     };
                     if only.detail["setCard"] == true || only.detail["cardTs"].as_str().is_some() {
                         let _ = show_prompt_outcome(state, install, only.id).await;
