@@ -185,6 +185,37 @@ fn handoff_start_work_on(read: &Value) -> bool {
     read["handoff"]["canStartWork"] == true && read["handoff"]["startWork"] == true
 }
 
+/// Who hears about an incident: Save shows to a manager while Slack is connected.
+fn incident_destinations_offered(read: &Value) -> bool {
+    let told = &read["incidentDestinations"];
+    told["canManage"] == true && told["slackConnected"] == true
+}
+
+/// The channel is none, one the page lists, or the one already chosen.
+fn incident_channel_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let told = &read["incidentDestinations"];
+    let channel = fields.get("channel").unwrap_or(&Value::Null);
+    channel.is_null()
+        || told["channel"]["id"] == *channel
+        || ids_in(told, "channels").contains(channel)
+}
+
+/// Whether someone still hears about an incident.
+fn someone_told(fields: &serde_json::Map<String, Value>) -> bool {
+    fields["notifyAdmins"] == true
+        || fields["notifyAdders"] == true
+        || !fields["channel"].is_null()
+        || fields["routes"].as_array().is_some_and(|routes| {
+            // A route that only posts needs the channel, which is counted above.
+            routes
+                .iter()
+                .any(|route| route["people"].as_array().is_some_and(|p| !p.is_empty()))
+        })
+}
+
+/// Text an outsider wrote can reach an agent, so an agent can't silence every incident.
+const NOBODY_TOLD: &str = "This would leave nobody told when a production incident opens, so the person makes that change on the Telemetry page, at the url its read gives.";
+
 /// Repositories whose GitHub intake is on, paused ones included, each with its switch.
 fn github_intake_enabled(read: &Value) -> impl Iterator<Item = &Value> {
     read["repositories"]
@@ -2459,6 +2490,9 @@ pub(super) const PAGES: &[Page] = &[
             "otlp",
             "observability",
             "github issues",
+            "incident",
+            "incidents",
+            "alert routes",
         ],
         who: Who::ProjectAction("read"),
         router: crate::signal_discovery::router,
@@ -2477,6 +2511,13 @@ pub(super) const PAGES: &[Page] = &[
                 service_sign_in: false,
                 router: crate::signal_discovery::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                fields: &[],
+            },
+            Also {
+                name: "incidentDestinations",
+                service_sign_in: false,
+                router: crate::telemetry::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
                 fields: &[],
             },
         ],
@@ -2517,6 +2558,23 @@ pub(super) const PAGES: &[Page] = &[
                 },
                 offered: github_intake_on,
                 extra: Extra::NONE,
+            },
+            Write {
+                name: "incident-destinations",
+                router: crate::telemetry::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
+                send: Send::Form {
+                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none","routes":"the whole list of routes, which replaces the saved one: send the saved ones to keep them, [] for none. Each is {\"service\": the service name, \"people\": [member ids], \"channel\": true to also post in the channel}. A route alone decides who hears about its service. Someone must stay told, and each route must reach someone: a post needs a channel, and a person needs Slack connected with direct messages on"}"#,
+                    fixed: None,
+                    fits: incident_channel_fits,
+                    whole: true,
+                },
+                offered: incident_destinations_offered,
+                extra: Extra {
+                    own: Some(|_, fields, _| (!someone_told(fields)).then_some(NOBODY_TOLD)),
+                    ..Extra::NONE
+                },
             },
         ],
         withhold: &[],
@@ -3909,6 +3967,20 @@ fn secret(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_never_leaves_an_incident_untold() {
+        let told = |admins: bool, routes: Value| {
+            let fields = json!({"notifyAdmins": admins, "notifyAdders": false, "channel": null, "routes": routes});
+            someone_told(fields.as_object().unwrap())
+        };
+        let route = |people: Value| json!([{"service": "jobs", "people": people, "channel": true}]);
+        assert!(told(true, json!([])));
+        assert!(told(false, route(json!(["a member"]))));
+        // It only posts, and there is no channel.
+        assert!(!told(false, route(json!([]))));
+        assert!(!told(false, json!([])));
+    }
 
     /// A route that answers every request with 401, as an identity route does when the
     /// person's recent sign-in is missing.
