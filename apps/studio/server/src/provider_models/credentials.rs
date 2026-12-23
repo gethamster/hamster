@@ -62,7 +62,7 @@ pub(super) async fn for_catalog(
 }
 /// The credential authority a test's claims export from, in place of the operator's.
 #[cfg(test)]
-pub(super) static TEST_SOURCE: std::sync::Mutex<Option<std::sync::Arc<dyn Source>>> =
+pub(crate) static TEST_SOURCE: std::sync::Mutex<Option<std::sync::Arc<dyn Source>>> =
     std::sync::Mutex::new(None);
 
 async fn configured(

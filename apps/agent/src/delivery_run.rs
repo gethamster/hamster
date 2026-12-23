@@ -518,10 +518,6 @@ pub(crate) trait Effects: Send + Sync {
     /// Connected subscriptions and the available built-in session, in the order a
     /// new session prefers them.
     fn connected(&self) -> Vec<Harness>;
-    /// Why the built-in session cannot run on this installation's model provider.
-    fn built_in_refusal(&self) -> Option<&'static str> {
-        None
-    }
     async fn session(&self, input: Session) -> anyhow::Result<Value>;
     fn report(&self) -> Result<Report, String>;
     /// Removes the report, so the next turn's result is never an earlier turn's.
@@ -667,18 +663,12 @@ fn harness(connected: &[Harness], asked: Option<Harness>) -> Option<Harness> {
         .or_else(|| connected.first().copied())
 }
 
-/// The result when no harness can start. `refusal` says why the built-in coding session cannot
-/// run on this installation's model provider; turning built-in coding on does not help then.
-fn no_harness(refusal: Option<&str>) -> Value {
-    let Some(refusal) = refusal else {
-        return failed(
-            "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
-            "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
-        );
-    };
+/// The result when no harness can start. A model that built-in coding cannot run on is said
+/// by its session, which reads the team's choice when it starts.
+fn no_harness() -> Value {
     failed(
-        format!("The member has no coding subscription connected. {refusal}"),
-        "Tell the member this reason. Ask with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, then end the turn. The thread resumes when one is ready. Never simulate the work.",
+        "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
+        "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
     )
 }
 
@@ -726,7 +716,7 @@ async fn settled<E: Effects>(
             };
         let waiting = chosen.is_none() || waiting_for_subscription;
         if !waiting || tokio::time::Instant::now() >= deadline {
-            return chosen.ok_or_else(|| no_harness(effects.built_in_refusal()));
+            return chosen.ok_or_else(no_harness);
         }
         tokio::time::sleep(SUBSCRIPTION_POLL).await;
     }
@@ -1771,6 +1761,9 @@ async fn unusable<E: Effects>(
         .collect();
     let native = stopped == Some(Harness::Native);
     let stopped = stopped.map_or_else(|| "The coding session".to_owned(), sentence_start);
+    if native && (others.is_empty() || input.harness.is_some()) {
+        tell_stopped(effects, input, progress, &stopped, why).await;
+    }
     match others.first() {
         Some(next) if input.harness.is_none() => {
             effects
@@ -1796,6 +1789,34 @@ async fn unusable<E: Effects>(
             format!("{stopped} stopped again without finishing: {why}"),
             "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Settings → Personal → Inference, and end the turn. Do not take over the session's work.",
         )),
+    }
+}
+
+/// Puts why built-in coding stopped, and what to do, on the thread. The sentence is Studio's or
+/// the session's own, so it reaches people whatever the thread's agent then writes.
+///
+/// Chow, 23 December 2026: with the Default model's provider disconnected, the agent gave the fix
+/// only in its closing text, which the thread page does not show.
+async fn tell_stopped<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &mut Progress,
+    stopped: &str,
+    why: &str,
+) {
+    let body: String = format!("{stopped} stopped: {why}")
+        .chars()
+        .take(outbox::COMMENT_CHARS)
+        .collect();
+    let sent = effects
+        .comment(json!({"operationId": format!("{}:stopped", input.operation_id), "body": body}))
+        .await;
+    match sent {
+        Ok(_) => progress.last_comment = Some(effects.now()),
+        Err(error) => {
+            tracing::info!(failure = %format!("{error:#}"), "Why coding stopped went to the status line");
+            effects.say(&body).await;
+        }
     }
 }
 
@@ -3095,18 +3116,18 @@ pub(crate) async fn run<E: Effects>(
     }
 }
 
-/// Whether this agent can send a built-in coding session's calls as its own go
-/// ([`crate::native_coding::route`]), or the reason for the member. The relay sends only the
-/// installation's hosted model; the other routes use OpenShell's Vertex provider, or the
-/// thread's Delivery model with the sandbox's credential (self-hosted installs).
-fn hosted_route(read: impl Fn(&str) -> Option<String>) -> Result<(), &'static str> {
-    match crate::native_coding::route(&read) {
-        crate::native_coding::Route::Relay => crate::native_coding::hosted::named_adapter(
-            read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref(),
-        )
-        .map(|_| ()),
-        crate::native_coding::Route::Gateway | crate::native_coding::Route::Delivery => Ok(()),
-    }
+/// The coding agents a thread can use, in the order a new session prefers them: a connected
+/// subscription (`held` says which credential references the sandbox has), then built-in coding.
+fn available(held: impl Fn(&str) -> bool, cursor: bool, built_in: bool) -> Vec<Harness> {
+    [
+        (Harness::Claude, held("CLAUDE_CODE_OAUTH_TOKEN")),
+        (Harness::Codex, held("SYSTEM_CODEX_ACCESS_TOKEN")),
+        (Harness::Cursor, cursor),
+        (Harness::Native, built_in),
+    ]
+    .into_iter()
+    .filter_map(|(harness, connected)| connected.then_some(harness))
+    .collect()
 }
 
 /// The sequence in this thread's sandbox.
@@ -3203,26 +3224,11 @@ impl Effects for Sandbox {
                 .flatten()
                 .is_some_and(|reference| !reference.is_empty())
         };
-        [
-            (Harness::Claude, snapshot("CLAUDE_CODE_OAUTH_TOKEN")),
-            (Harness::Codex, snapshot("SYSTEM_CODEX_ACCESS_TOKEN")),
-            (
-                Harness::Cursor,
-                CURSOR_ON
-                    && std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
-            ),
-        ]
-        .into_iter()
-        .chain([(
-            Harness::Native,
-            crate::provider_environment::hosted_coding() && self.built_in_refusal().is_none(),
-        )])
-        .filter_map(|(harness, connected)| connected.then_some(harness))
-        .collect()
-    }
-
-    fn built_in_refusal(&self) -> Option<&'static str> {
-        hosted_route(|name| std::env::var(name).ok()).err()
+        available(
+            snapshot,
+            CURSOR_ON && std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
+            crate::provider_environment::hosted_coding(),
+        )
     }
 
     async fn session(&self, input: Session) -> anyhow::Result<Value> {

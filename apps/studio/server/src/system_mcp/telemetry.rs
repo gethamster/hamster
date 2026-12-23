@@ -545,7 +545,7 @@ impl Trace {
         if let Some(parent) = &state.parent_span_id {
             span["parentSpanId"] = json!(parent);
         }
-        let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},
+        let body = json!({"resourceSpans":[{"resource":crate::telemetry_http::own::resource("studio"),
             "scopeSpans":[{"scope":{"name":"system.mcp"},"spans":[span]}]}]});
         crate::telemetry_http::export_system(body);
     }

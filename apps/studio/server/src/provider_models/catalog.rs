@@ -272,6 +272,13 @@ fn parse(value: &Value) -> Option<Vec<Value>> {
                 if let Some(context) = item["context_length"].as_u64() {
                     model["contextWindowTokens"] = json!(context.clamp(4096, 2_000_000));
                 }
+                // Kept only when the index says it: a model it says nothing about may call tools.
+                if let Some(parameters) = item["supported_parameters"]
+                    .as_array()
+                    .filter(|parameters| !parameters.is_empty())
+                {
+                    model["tools"] = json!(parameters.iter().any(|name| name == "tools"));
+                }
                 let supported: Vec<&str> = item["reasoning"]["supported_efforts"]
                     .as_array()
                     .map(|efforts| efforts.iter().filter_map(Value::as_str).collect())
@@ -481,6 +488,16 @@ fn first_time(seen: &Mutex<BTreeSet<String>>, name: &str) -> bool {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     seen.len() < 1000 && seen.insert(name.to_owned())
 }
+/// Whether the model advertises tool calls; `None` when the index does not say.
+pub(crate) async fn advertised_tools(provider: &str, model: &str) -> Option<bool> {
+    if !listed_provider(provider) {
+        return None;
+    }
+    tools_in(&openrouter().await.ok()?, provider, model)
+}
+fn tools_in(models: &[Value], provider: &str, model: &str) -> Option<bool> {
+    entry_in(models, provider, model)?["tools"].as_bool()
+}
 #[cfg(test)]
 mod advertised_tests {
     use super::*;
@@ -540,6 +557,27 @@ mod advertised_tests {
         let particle = entry_in(&models, "openrouter", "particle-ai/particle-1").unwrap();
         assert_eq!(name_of(particle), None);
         assert_eq!(entry_in(&models, "openrouter", "other/model"), None);
+    }
+    #[test]
+    fn a_model_says_whether_it_calls_tools_or_says_nothing() {
+        let models = parse(&json!({"data":[
+            {"id":"particle-ai/particle-1","supported_parameters":["temperature","tools"]},
+            {"id":"vendor/talker","supported_parameters":["temperature"]},
+            {"id":"vendor/empty","supported_parameters":[]},
+            {"id":"vendor/unsaid"}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            tools_in(&models, "openrouter", "particle-ai/particle-1"),
+            Some(true)
+        );
+        assert_eq!(
+            tools_in(&models, "openrouter", "vendor/talker"),
+            Some(false)
+        );
+        assert_eq!(tools_in(&models, "openrouter", "vendor/empty"), None);
+        assert_eq!(tools_in(&models, "openrouter", "vendor/unsaid"), None);
+        assert_eq!(tools_in(&models, "openrouter", "vendor/missing"), None);
     }
     #[test]
     fn a_model_advertises_its_reasoning_levels_least_first() {

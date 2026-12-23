@@ -113,6 +113,9 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     "personal_model_out_of_credit",
     "personal_model_key_invalid",
     "personal_model_not_offered",
+    // `external_native::NotAdmitted`; both travel as their sentence, not as a code.
+    "outside_agent_not_allowed",
+    "outside_agent_check_failed",
 ];
 
 /// The only call the built-in coding session makes to Studio: a model call's reservation.

@@ -466,23 +466,38 @@ impl adam::model::LanguageModel for EndpointResponses {
     }
 }
 
-/// The model a built-in coding session calls on the Delivery route
-/// (`native_coding::Route::Delivery`): the thread's Delivery model as Studio's
-/// `model.selection` names it (or the packaged model when Settings chose none), with the
-/// credential the sandbox holds for that provider ([`coding_key`]), as [`attached_model`]
+/// The model a built-in coding session calls itself (`native_coding::Route::Direct`), with the
+/// credential the sandbox holds for its provider ([`coding_key`]), as [`attached_model`]
 /// builds the delivery agent's own.
 pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<SharedModel> {
+    attached_model(&coding_instance(selection)?).map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+/// The same model as a descriptor for the broker, which holds the credential.
+pub(crate) fn brokered_coding_model(selection: &serde_json::Value) -> anyhow::Result<SharedModel> {
+    let instance = coding_instance(selection)?;
+    let transport = attached_transport(&instance).map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(build_attached(
+        &instance,
+        &transport,
+        crate::model_broker::descriptor_auth(),
+        true,
+    ))
+}
+
+/// A `selection` of Studio's `model.selection` as a fixed provider descriptor.
+fn coding_instance(selection: &serde_json::Value) -> anyhow::Result<ModelInstance> {
     let selection: Selection = serde_json::from_value(selection.clone())
-        .map_err(|_| anyhow::anyhow!("The thread's model is not named"))?;
+        .map_err(|_| anyhow::anyhow!("The coding model is not named"))?;
     anyhow::ensure!(
         !selection.model_id.trim().is_empty()
             && selection.model_id.len() <= 256
             && !selection.model_id.chars().any(char::is_control),
-        "Invalid thread model"
+        "Invalid coding model"
     );
     let key = coding_key(&selection.provider).ok_or_else(|| {
         anyhow::anyhow!(
-            "The built-in coding session cannot run on the {} model chosen for Discovery",
+            "The built-in coding session cannot run on the {} provider",
             selection.provider
         )
     })?;
@@ -502,7 +517,7 @@ pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<Shar
             ),
         ),
     };
-    attached_model(&ModelInstance {
+    Ok(ModelInstance {
         provider: provider.into(),
         model_id: selection.model_id,
         base_url,
@@ -510,11 +525,10 @@ pub(crate) fn coding_model(selection: &serde_json::Value) -> anyhow::Result<Shar
         api: Some(api),
         provider_options: None,
     })
-    .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-/// The credential a built-in coding session needs for a Delivery `provider` on the Delivery
-/// route; `None` for a provider it cannot run on there.
+/// The credential a built-in coding session needs for `provider`; `None` for a provider it
+/// cannot run on.
 pub(crate) fn coding_key(provider: &str) -> Option<&'static str> {
     match provider {
         "openrouter" => Some("OPENROUTER_API_KEY"),
@@ -612,6 +626,33 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
         }
         return codex::attached_model(instance);
     }
+    let transport = attached_transport(instance)?;
+    let brokered = crate::model_broker::enabled();
+    let auth = if brokered {
+        crate::model_broker::descriptor_auth()
+    } else {
+        let key = crate::provider_environment::var(transport.key)
+            .map_err(|_| ModelError::config("Current provider environment is unavailable."))?
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                ModelError::config("Selected provider is not attached to this environment.")
+            })?;
+        ModelAuth::ApiKey(key)
+    };
+    Ok(build_attached(instance, &transport, auth, brokered))
+}
+
+/// How an attached provider descriptor is called.
+struct AttachedTransport {
+    key: &'static str,
+    api: ModelApi,
+    /// The base URL comes from the connection (`openai-compatible`).
+    compatible: bool,
+}
+
+/// Checks that a descriptor is exactly one this agent attaches, before any credential is read.
+#[allow(clippy::result_large_err)]
+fn attached_transport(instance: &ModelInstance) -> ModelResult<AttachedTransport> {
     let compatible = instance.provider == "openai"
         && matches!(
             instance.api,
@@ -638,18 +679,23 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
             "Selected provider descriptor does not match its attached transport.",
         ));
     }
-    let auth = if crate::model_broker::enabled() {
-        crate::model_broker::descriptor_auth()
-    } else {
-        let key = crate::provider_environment::var(key)
-            .map_err(|_| ModelError::config("Current provider environment is unavailable."))?
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                ModelError::config("Selected provider is not attached to this environment.")
-            })?;
-        ModelAuth::ApiKey(key)
-    };
-    Ok(match instance.provider.as_str() {
+    Ok(AttachedTransport {
+        key,
+        api,
+        compatible,
+    })
+}
+
+fn build_attached(
+    instance: &ModelInstance,
+    transport: &AttachedTransport,
+    auth: ModelAuth,
+    brokered: bool,
+) -> SharedModel {
+    let AttachedTransport {
+        api, compatible, ..
+    } = *transport;
+    match instance.provider.as_str() {
         "openrouter" | "tuara" => {
             let base = if instance.provider == "openrouter" {
                 adam::model::resolve::OPENROUTER_BASE_URL
@@ -667,7 +713,7 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
                 OpenAiResponsesModel::new(&instance.model_id, auth)
                     .with_base_url(instance.base_url.as_deref().unwrap_or_default()),
             );
-            if crate::model_broker::enabled() {
+            if brokered {
                 Arc::new(EndpointResponses(model))
             } else {
                 model
@@ -680,7 +726,7 @@ pub(crate) fn attached_model(instance: &ModelInstance) -> ModelResult<SharedMode
         "openai" => Arc::new(OpenAiResponsesModel::new(&instance.model_id, auth)),
         "anthropic" => Arc::new(AnthropicModel::new(&instance.model_id, auth)),
         _ => unreachable!(),
-    })
+    }
 }
 
 /// An OpenShell reference resolves only for the provider revision that issued it, and a

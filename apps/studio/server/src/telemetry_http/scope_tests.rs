@@ -203,3 +203,28 @@ fn a_mixed_agent_batch_is_refused_whole_wherever_the_bad_span_sits() {
         assert!(agent_spans(&scope, SESSION, None, true, json!({ "spans": spans })).is_err());
     }
 }
+
+#[test]
+fn agent_records_name_the_agents_own_release() {
+    let span = |revision: Option<&str>| {
+        let attributes: Vec<_> = revision
+            .map(|r| text("source.revision", r))
+            .into_iter()
+            .collect();
+        json!({"name": "agent.turn", "attributes": attributes})
+    };
+    let release = |spans| {
+        let resource = &super::agent::envelope(spans)["resourceSpans"][0]["resource"]["attributes"];
+        assert_eq!(resource[0]["value"]["stringValue"], "system-agent");
+        resource[1]["value"]["stringValue"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    assert_eq!(
+        release(vec![span(Some("abc")), span(Some("abc"))]).as_deref(),
+        Some("abc")
+    );
+    assert_eq!(release(vec![span(Some("abc")), span(Some("def"))]), None);
+    assert_eq!(release(vec![span(Some("abc")), span(None)]), None);
+    assert_eq!(release(vec![span(None)]), None);
+}

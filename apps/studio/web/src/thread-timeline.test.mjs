@@ -54,6 +54,14 @@ test('the timeline tells the thread from its start, in time order, with an open 
   assert.equal(events.find(event => event.key === 'change:submission:a').href, '#releases?project=p&change=submission%3Aa');
 });
 
+test('a stopped run no longer says it is installing dependencies, and keeps what else its start recorded', () => {
+  const detail = start => timelineEvents({ ...thread, teamWork: { ...work, state: 'stopped', startImages: [{ ...work.startImages[0], ...start }] } }).find(event => event.kind === 'sandbox').detail;
+  assert.equal(detail({}), 'Started on the standard thread image');
+  assert.equal(detail({ dependencyPreparation: { status: 'reused' } }), 'Started on the standard thread image · prepared dependencies reused');
+  assert.equal(detail({ dependencyPreparation: { status: 'failed' } }), 'Started on the standard thread image · dependency preparation failed; installing normally');
+  assert.equal(detail({ source: 'snapshot', projectName: 'Atlas' }), 'Started from the Atlas snapshot');
+});
+
 test('a fresh thread has no timeline, and a reader who cannot read the Chief conversation gets no link', () => {
   assert.deepEqual(timelineEvents({ id: 't', members, records: { artifacts: [] }, teamWork: null }), []);
   const [origin] = timelineEvents({ ...thread, teamWork: null, localSessions: [], records: { artifacts: [] }, origin: { conversationId: null, at: '2026-11-21T13:17:00Z', by: null } });

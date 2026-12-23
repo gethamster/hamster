@@ -237,6 +237,24 @@ impl AllowedProjects {
         })
     }
 
+    /// Adds a project the caller has checked for the asker and everyone who reads the answer.
+    pub(crate) async fn admit(&mut self, pool: &sqlx::PgPool, project: Uuid) -> AppResult<bool> {
+        let found: Option<(String, String)> = sqlx::query_as(
+            "SELECT name, slug FROM projects WHERE id=$1 AND org_id=$2 AND archived_at IS NULL",
+        )
+        .bind(project)
+        .bind(self.org_id)
+        .fetch_optional(pool)
+        .await?;
+        self.allowed
+            .extend(found.map(|(name, slug)| AllowedProject {
+                id: project,
+                name,
+                slug,
+            }));
+        Ok(self.contains(project))
+    }
+
     pub(crate) fn home(&self) -> Option<Uuid> {
         self.home
     }

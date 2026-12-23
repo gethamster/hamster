@@ -1375,3 +1375,5 @@ fn hosted_provider_predicate_distinguishes_all_three_outcomes() -> anyhow::Resul
     }
     Ok(())
 }
+
+mod coding_job;

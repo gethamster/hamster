@@ -538,21 +538,43 @@ pub(crate) async fn resource_permission_for_all_active_members(
     resource_id: Uuid,
     permission: &str,
 ) -> AppResult<bool> {
+    all_active_have(state, org_id, resource_id, permission, true).await
+}
+
+/// [`resource_permission_for_all_active_members`] without guests, who can never read a project:
+/// whether `org_id` has a full member and every full member has `permission`.
+pub(crate) async fn resource_permission_for_all_full_members(
+    state: &AppState,
+    org_id: Uuid,
+    resource_id: Uuid,
+    permission: &str,
+) -> AppResult<bool> {
+    all_active_have(state, org_id, resource_id, permission, false).await
+}
+
+async fn all_active_have(
+    state: &AppState,
+    org_id: Uuid,
+    resource_id: Uuid,
+    permission: &str,
+    guests: bool,
+) -> AppResult<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS ( \
             SELECT 1 FROM memberships m \
             JOIN users u ON u.id=m.user_id \
-            WHERE m.org_id=$1 AND m.active AND u.active \
+            WHERE m.org_id=$1 AND m.active AND u.active AND ($4 OR m.kind='member') \
          ) AND NOT EXISTS ( \
             SELECT 1 FROM memberships m \
             JOIN users u ON u.id=m.user_id \
-            WHERE m.org_id=$1 AND m.active AND u.active \
+            WHERE m.org_id=$1 AND m.active AND u.active AND ($4 OR m.kind='member') \
               AND NOT authz_permission_valid($1,m.user_id,$2,$3,false,ARRAY[]::uuid[]) \
          )",
     )
     .bind(org_id)
     .bind(resource_id)
     .bind(permission)
+    .bind(guests)
     .fetch_one(&state.pool)
     .await?)
 }

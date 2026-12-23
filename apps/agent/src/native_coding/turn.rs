@@ -254,7 +254,7 @@ fn no_answer(why: &str) -> Next {
         .take(300)
         .collect();
     Next::End(Outcome::Failed(format!(
-        "The hosted model did not answer the built-in coding session. Try again in a few minutes. Last failure: {last}"
+        "The hosted model did not answer the built-in coding session. Try again in a few minutes, or connect a coding subscription in Settings → Personal → Inference. Last failure: {last}"
     )))
 }
 

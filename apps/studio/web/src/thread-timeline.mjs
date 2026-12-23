@@ -73,10 +73,11 @@ function sessions(thread) {
 /** Each delivery sandbox start, with the image it started from; the latest recovery's new sandbox says it replaced the lost one. */
 function starts(work) {
   const recovery = work?.recovery;
+  const stoppedInstalling = start => work.state === 'stopped' && start.dependencyPreparation?.status === 'installing_normally';
   return (work?.startImages ?? []).filter(start => start && valid(start.at)).map(start => ({
     key: `start:${start.sandboxId ?? start.at}`, kind: 'sandbox', system: true, at: start.at,
     text: recovery && start.generation === recovery.generation ? recoveryTitle(recovery) : 'Delivery sandbox started',
-    detail: startImageLine(start), title: start.image,
+    detail: startImageLine(stoppedInstalling(start) ? { ...start, dependencyPreparation: null } : start), title: start.image,
   }));
 }
 

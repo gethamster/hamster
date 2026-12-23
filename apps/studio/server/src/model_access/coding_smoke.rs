@@ -1,7 +1,7 @@
 //! The coding budget class against PostgreSQL: which paths admit it, how it is claimed and
 //! settled, and how it counts beside the conversation's own calls.
 use super::super::smoke::{binding, conversation, seed};
-use super::super::{permits, vertex};
+use super::super::{permits, platform, vertex};
 use crate::{
     AppState,
     error::{AppError, ModelRefusal},
@@ -106,9 +106,9 @@ async fn fixture(pool: &PgPool) -> anyhow::Result<(AppState, Value, Value)> {
     Ok((state, chief, thread))
 }
 
-/// Only brokered Vertex admits the coding class, and only for a delivery conversation. The
-/// same delivery conversation is refused on the non-Vertex hosted broker and on a selected
-/// provider's path; Chief's conversation is refused everywhere.
+/// Only a delivery conversation is admitted to the coding class. The same conversation is
+/// refused on a broker without an installation model and on the choice its own agent runs
+/// on; Chief's conversation is refused everywhere.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_coding_class_paths() -> anyhow::Result<()> {
@@ -133,8 +133,9 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
         other["modelId"] = json!("fixture-no-provider-call");
         let broker = permits::reserve(&state, &super::super::smoke::config(), &other).await;
         assert!(matches!(broker, Err(AppError::Forbidden)), "{broker:?}");
-        // A selected provider: refused before anything reads the hosted configuration,
-        // which this process does not have (that would answer 503, not 403).
+        // The thread's own choice: refused before anything reads the hosted configuration,
+        // which this process does not have (that would answer 503, not 403). Only the
+        // team's Default serves coding.
         let selection = crate::provider_models::Selection {
             transport: None,
             provider: crate::provider_models::ModelProvider::OpenRouter,
@@ -364,50 +365,215 @@ async fn postgres_new_environment_starts_with_the_hosted_coding_flag() -> anyhow
     outcome
 }
 
-/// A Delivery choice must not select the built-in session's hosted model or budget.
+/// The credential service a claim of the team's own connection exports from.
+struct TeamKey;
+#[async_trait::async_trait]
+impl system_sandbox_credential_relay::Source for TeamKey {
+    async fn resolve(
+        &self,
+        _: &str,
+        provider: &str,
+        keys: &[String],
+        _: u64,
+    ) -> Result<
+        std::collections::HashMap<
+            String,
+            system_sandbox_credential_relay::proto::openshell::v1::ProviderCredentialValue,
+        >,
+        tonic::Status,
+    > {
+        assert_eq!(
+            (provider, keys),
+            ("team-router", &["OPENROUTER_API_KEY".to_owned()][..])
+        );
+        Ok([(
+            keys[0].clone(),
+            system_sandbox_credential_relay::proto::openshell::v1::ProviderCredentialValue {
+                value: "fixture-team-key".into(),
+                expiration_time: None,
+            },
+        )]
+        .into())
+    }
+}
+
+const PARTICLE: &str = "particle-ai/particle-1";
+
+/// A hosted installation whose own model is `platform`: Particle-1 through OpenRouter, or
+/// brokered Vertex. Database tests run in separate processes.
+fn hosted(platform: &str) {
+    let policy = DEPLOYED;
+    unsafe {
+        std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "tenant-fixture");
+        std::env::set_var(
+            "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
+            "/fixture/operator-config",
+        );
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "isolated-harness-authority-not-production-000",
+        );
+        if platform == PARTICLE {
+            std::env::set_var("STUDIO_MODEL_TENANT_ID", "tenant-fixture");
+            std::env::set_var("STUDIO_MODEL_BROKER_AUTHORITY", AUTH);
+            std::env::set_var("STUDIO_MODEL_INTERACTIVE_POLICY_JSON", policy);
+            std::env::set_var(
+                "STUDIO_OPENROUTER_BINDING_JSON",
+                json!({"tenant_id":"tenant-fixture",
+                "platform_connection":"derived","binding":{"model_id":PARTICLE}})
+                .to_string(),
+            );
+            return;
+        }
+        std::env::set_var(
+            "STUDIO_VERTEX_BINDING_JSON",
+            json!({"tenant_id":"tenant-fixture","binding":{
+            "project_id":"system-test","location":"global","model_id":vertex::MODEL,
+            "service_account":"test-vertex@system-test.iam.gserviceaccount.com"}})
+            .to_string(),
+        );
+        std::env::set_var("STUDIO_VERTEX_POLICY_JSON", policy);
+        std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
+        std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", AUTH);
+    }
+}
+
+/// The team's own OpenRouter connection for the instance.
+async fn team_router(pool: &PgPool, actor: &Value) -> anyhow::Result<Uuid> {
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'tenant-fixture','openrouter','api-key','openrouter','instance',$2,'Team','team-router','team-router','active',true)")
+        .bind(id).bind(serde_json::from_value::<Uuid>(actor.clone())?).execute(pool).await?;
+    *crate::provider_models::credentials::TEST_SOURCE
+        .lock()
+        .unwrap() = Some(std::sync::Arc::new(TeamKey));
+    Ok(id)
+}
+async fn choose(pool: &PgPool, role: &str, connection: Uuid, model: &str) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) SELECT 'tenant-fixture','instance',$1,id,$3,created_by FROM provider_connections WHERE id=$2")
+        .bind(role).bind(connection).bind(model).execute(pool).await?;
+    Ok(())
+}
+
+/// A coding call as an agent sends it: `current` ones say that Studio named their model.
+fn coding_call(scope: &Value, provider: &str, model: &str, current: bool) -> Value {
+    let mut args = request(scope, Some("coding"));
+    args["provider"] = json!(provider);
+    args["modelId"] = json!(model);
+    if current {
+        args["codingModel"] = json!(true);
+    }
+    args
+}
+async fn call(state: &AppState, args: &Value) -> Result<Value, AppError> {
+    crate::intelligence::budgets::execute(state, "budget.reserve", args.clone()).await
+}
+/// Who a reserved call is paid through: the installation's connection (Hamster pays the
+/// provider and charges the workspace) or the team's own, named by its id.
+async fn payer(pool: &PgPool, args: &Value) -> anyhow::Result<(bool, Option<Uuid>)> {
+    Ok(sqlx::query_as("SELECT connection_id IS NOT NULL,provider_connection_id FROM model_call_permits WHERE call_id=$1 AND class='coding'")
+        .bind(serde_json::from_value::<Uuid>(args["callId"].clone())?).fetch_one(pool).await?)
+}
+fn wire_claim(permit: &Value, provider: &str, model: &str) -> Value {
+    json!({"tenant_id":"tenant-fixture","permit":permit["callPermit"],"route":provider,"model_id":model,
+        "wire_sha256":"b".repeat(64),"input_bytes":900,"max_output_tokens":512})
+}
+
+/// Hosted built-in coding runs on the team's Default, never Chief's choice, and on the
+/// installation's model only when the team has no Default.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
-async fn postgres_hosted_coding_keeps_packaged_model_after_delivery_choice() -> anyhow::Result<()> {
-    let scratch = studio_db::test_util::TestSchema::create("coding_delivery_choice", 4).await?;
+async fn postgres_hosted_coding_follows_the_teams_choice_and_not_chiefs() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("coding_team_choice", 4).await?;
     let pool = scratch.pool();
     let outcome = async {
         let (state, chief, thread) = fixture(&pool).await?;
-        // Database tests run in separate processes.
-        unsafe {
-            std::env::set_var("STUDIO_VERTEX_BINDING_JSON", json!({"tenant_id":"tenant-fixture","binding":{
-                "project_id":"system-test","location":"global","model_id":vertex::MODEL,
-                "service_account":"test-vertex@system-test.iam.gserviceaccount.com"}}).to_string());
-            std::env::set_var("STUDIO_VERTEX_POLICY_JSON", DEPLOYED);
-            std::env::set_var("STUDIO_VERTEX_TRANSPORT", "broker");
-            std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", AUTH);
-            std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "tenant-fixture");
-            std::env::set_var("STUDIO_PROVIDER_CREDENTIALS_CONFIG", "unused-by-packaged-coding");
-        }
-        let actor: Uuid = serde_json::from_value(thread["actorId"].clone())?;
-        let provider = Uuid::new_v4();
-        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,created_by,label,provider_name,profile_name,state,selected) VALUES($1,'tenant-fixture','openrouter','api-key','openrouter','instance',$2,'Delivery','fixture-delivery','fixture-delivery','active',true)")
-            .bind(provider).bind(actor).execute(&pool).await?;
-        // The fixture has no serving sandbox yet, so its thread uses Default.
-        for role in ["system", "delivery"] {
-            sqlx::query("INSERT INTO provider_model_defaults(tenant_id,scope,role,connection_id,model_id,updated_by) VALUES('tenant-fixture','instance',$1,$2,'another-delivery-model',$3)")
-                .bind(role).bind(provider).bind(actor).execute(&pool).await?;
-        }
+        hosted(vertex::MODEL);
+        let admission = vertex::from_env()?.unwrap().admission;
         assert!(crate::provider_models::hosted_coding());
-        let call = request(&thread, Some("coding"));
-        let permit = crate::intelligence::budgets::execute(&state, "budget.reserve", call.clone()).await?;
-        assert!(permit["callPermit"].is_string(), "{permit}");
-        let stored: (String, String) = sqlx::query_as("SELECT model_id,class FROM model_call_permits WHERE call_id=$1")
-            .bind(serde_json::from_value::<Uuid>(call["callId"].clone())?).fetch_one(&pool).await?;
-        assert_eq!(stored, (vertex::MODEL.into(), "coding".into()));
-        // The bypass applies only to coding. The supervisor still follows its choice.
-        assert!(crate::intelligence::budgets::execute(&state, "budget.reserve", request(&thread, None)).await.is_err());
-        // The existing delivery-only and operator gates still apply.
-        assert!(crate::intelligence::budgets::execute(&state, "budget.reserve", request(&chief, Some("coding"))).await.is_err());
+        let team = team_router(&pool, &thread["actorId"]).await?;
+        choose(&pool, "discovery", team, "vendor/chief-only").await?;
+        // Only Chief has a choice: coding stays on the installation's model.
+        let installed = coding_call(&thread, vertex::PROVIDER, vertex::MODEL, true);
+        call(&state, &installed).await?;
+        assert_eq!(payer(&pool, &installed).await?, (true, None));
+        let chiefs = coding_call(&thread, platform::ROUTER, "vendor/chief-only", true);
+        assert!(call(&state, &chiefs).await.is_err());
+
+        choose(&pool, "system", team, PARTICLE).await?;
+        let default = coding_call(&thread, platform::ROUTER, PARTICLE, true);
+        let permit = call(&state, &default).await?;
+        assert_eq!(payer(&pool, &default).await?, (false, Some(team)));
+        let lease = permits::claim(&state, &admission, &wire_claim(&permit, platform::ROUTER, PARTICLE)).await?;
+        assert_eq!(lease["provider_credential"], "fixture-team-key");
+
+        // Another Default: the next session uses it.
+        sqlx::query("UPDATE provider_model_defaults SET model_id='vendor/coder' WHERE role='system'")
+            .execute(&pool).await?;
+        let own = coding_call(&thread, platform::ROUTER, "vendor/coder", true);
+        call(&state, &own).await?;
+        assert_eq!(payer(&pool, &own).await?, (false, Some(team)));
+        // The model changed under a running session: its next call is refused, not moved.
+        let stale = coding_call(&thread, platform::ROUTER, PARTICLE, true);
+        assert!(matches!(call(&state, &stale).await, Err(AppError::Forbidden)));
+        // An agent that names its own model still runs on the installation's model.
+        let older = coding_call(&thread, vertex::PROVIDER, vertex::MODEL, false);
+        call(&state, &older).await?;
+        assert_eq!(payer(&pool, &older).await?, (true, None));
+
+        // Chief's conversation gets no coding call, and the operator's off-switch holds.
+        let outside = coding_call(&chief, platform::ROUTER, "vendor/coder", true);
+        assert!(call(&state, &outside).await.is_err());
         switch(false);
-        assert!(!crate::provider_models::hosted_coding());
-        assert!(crate::intelligence::budgets::execute(&state, "budget.reserve", request(&thread, Some("coding"))).await.is_err());
+        let off = coding_call(&thread, platform::ROUTER, "vendor/coder", true);
+        assert!(call(&state, &off).await.is_err());
+        switch(true);
+
+        // The connection is gone: refused, with no other model in its place.
+        sqlx::query("UPDATE provider_connections SET state='revoked',selected=false,revision=revision+1 WHERE id=$1")
+            .bind(team).execute(&pool).await?;
+        for (provider, model) in [(platform::ROUTER, "vendor/coder"), (vertex::PROVIDER, vertex::MODEL)] {
+            let gone = coding_call(&thread, provider, model, true);
+            assert!(matches!(call(&state, &gone).await, Err(AppError::Forbidden)), "{model}");
+        }
         anyhow::Ok(())
-    }.await;
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Particle-1 as the hosted installation's own model is paid through Hamster's connection,
+/// which the broker charges to the workspace. A lease with the team's key is not charged.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_hosted_particle_coding_is_charged_unless_the_team_brings_its_key()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("coding_particle_payer", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, thread) = fixture(&pool).await?;
+        hosted(PARTICLE);
+        let admission = super::super::config::from_env()?.unwrap();
+        let claim = async |args: &Value| {
+            let permit = call(&state, args).await?;
+            let claim = wire_claim(&permit, platform::ROUTER, PARTICLE);
+            anyhow::Ok(permits::claim(&state, &admission, &claim).await?)
+        };
+        let team = team_router(&pool, &thread["actorId"]).await?;
+        for current in [true, false] {
+            let args = coding_call(&thread, platform::ROUTER, PARTICLE, current);
+            let lease = claim(&args).await?;
+            assert_eq!(payer(&pool, &args).await?, (true, None));
+            assert!(lease.get("provider_credential").is_none(), "{lease}");
+        }
+        choose(&pool, "system", team, PARTICLE).await?;
+        let args = coding_call(&thread, platform::ROUTER, PARTICLE, true);
+        let lease = claim(&args).await?;
+        assert_eq!(payer(&pool, &args).await?, (false, Some(team)));
+        assert_eq!(lease["provider_credential"], "fixture-team-key");
+        anyhow::Ok(())
+    }
+    .await;
     scratch.drop().await?;
     outcome
 }
