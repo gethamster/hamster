@@ -809,9 +809,10 @@ mod tests {
                 .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
             crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
             for (label, role, may_read, may_manage) in [
-                ("viewer", "Viewer", true, false),
-                ("contributor", "Contributor", true, false),
-                ("administrator", "Admin", true, true),
+                ("no access", None, false, false),
+                ("viewer", Some("Viewer"), true, false),
+                ("contributor", Some("Contributor"), true, false),
+                ("administrator", Some("Admin"), true, true),
             ] {
                 let actor = Uuid::new_v4();
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
@@ -822,7 +823,7 @@ mod tests {
                 let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
                     .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
                     .bind(actor).bind(role).execute(&pool).await?;
-                assert_eq!(inserted.rows_affected(), 1, "{label}");
+                assert_eq!(inserted.rows_affected(), u64::from(role.is_some()), "{label}");
                 let grant = crate::agent_access::Grant {
                     id: Uuid::new_v4(), actor_id: actor, ..owner.clone()
                 };
@@ -845,6 +846,7 @@ mod tests {
                     (super::SOURCES, json!({}), false),
                     (super::TRACES, json!({"scope":"product","environment":"permissions"}), false),
                     (super::TRACE, json!({"traceId":trace_id,"scope":"product","environment":"permissions"}), false),
+                    (super::TRACE_ERRORS, json!({"traceId":trace_id,"scope":"product","environment":"permissions"}), false),
                     (super::METRICS, json!({"scope":"product","environment":"permissions"}), false),
                     (super::SERIES, json!({"name":"http.duration","type":"gauge","unit":"1","aggregation":"avg","scope":"product","environment":"permissions"}), false),
                     (super::ERRORS, json!({"scope":"product","environment":"permissions"}), false),
