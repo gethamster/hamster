@@ -15,13 +15,13 @@ const NAME_MAX: usize = 80;
 
 /// In the order people hear them: what needs a person first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Sending {
+pub(crate) enum Status {
     NeverSent,
     Stopped,
     Sending,
 }
 
-impl Sending {
+impl Status {
     fn as_str(self) -> &'static str {
         match self {
             Self::NeverSent => "never_sent",
@@ -38,7 +38,7 @@ pub(crate) struct Application {
     name: String,
     environment: String,
     last_received: Option<DateTime<Utc>>,
-    pub state: Sending,
+    pub state: Status,
 }
 
 impl Application {
@@ -77,14 +77,14 @@ impl Application {
             .map(|at| at.format("%-d %b %Y, %H:%M UTC").to_string())
             .unwrap_or_default();
         match self.state {
-            Sending::NeverSent if self.production() => format!(
+            Status::NeverSent if self.production() => format!(
                 "{app} has not sent any telemetry yet, so Hamster cannot open production incidents for it."
             ),
-            Sending::NeverSent => format!("{app} has not sent any telemetry yet."),
-            Sending::Stopped => format!(
+            Status::NeverSent => format!("{app} has not sent any telemetry yet."),
+            Status::Stopped => format!(
                 "{app} has sent nothing since {at}. If that app still runs, check that its token and endpoint are still set."
             ),
-            Sending::Sending => format!("{app} is sending telemetry, last received {at}."),
+            Status::Sending => format!("{app} is sending telemetry, last received {at}."),
         }
     }
 }
@@ -109,15 +109,15 @@ pub(crate) fn applications(items: &[Value], now: DateTime<Utc>) -> Vec<Applicati
                 name,
                 environment,
                 last_received,
-                state: Sending::NeverSent,
+                state: Status::NeverSent,
             }),
         }
     }
     for app in &mut found {
         app.state = match app.last_received {
-            None => Sending::NeverSent,
-            Some(at) if now - at >= STOPPED_AFTER => Sending::Stopped,
-            Some(_) => Sending::Sending,
+            None => Status::NeverSent,
+            Some(at) if now - at >= STOPPED_AFTER => Status::Stopped,
+            Some(_) => Status::Sending,
         };
     }
     found.sort_by_key(|app| (!app.production(), app.state));
@@ -167,11 +167,11 @@ mod tests {
     #[test]
     fn an_application_stops_after_24_hours_without_a_batch() {
         let state = |at: &str| applications(&[app("shop", "production", at)], now())[0].state;
-        assert_eq!(state(""), Sending::NeverSent);
-        assert_eq!(state("2026-12-22T15:00:01Z"), Sending::Sending);
-        assert_eq!(state("2026-12-22T15:00:00Z"), Sending::Stopped);
+        assert_eq!(state(""), Status::NeverSent);
+        assert_eq!(state("2026-12-22T15:00:01Z"), Status::Sending);
+        assert_eq!(state("2026-12-22T15:00:00Z"), Status::Stopped);
         // A clock a little ahead of this one.
-        assert_eq!(state("2026-12-23T15:00:09Z"), Sending::Sending);
+        assert_eq!(state("2026-12-23T15:00:09Z"), Status::Sending);
         let stopped = applications(&[app("shop", "prod", "2026-12-19T09:12:00Z")], now());
         assert_eq!(
             summary("Checkout", &stopped, TELEMETRY),
@@ -200,8 +200,8 @@ mod tests {
         assert_eq!(
             states,
             [
-                ("production", Sending::Sending),
-                ("staging", Sending::NeverSent)
+                ("production", Status::Sending),
+                ("staging", Status::NeverSent)
             ]
         );
     }

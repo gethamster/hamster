@@ -1,6 +1,6 @@
 //! One setup receipt for Chief, MCP `read signals`, `not_configured` recovery, and the
 //! Telemetry page. It never carries a token: env lines use the placeholder `<your token>`.
-use super::sending::{self, Application, Sending};
+use super::sending::{self, Application, Status};
 use crate::{
     AppState,
     error::AppResult,
@@ -288,7 +288,7 @@ fn classify(applications: &[Application]) -> SetupState {
         SetupState::NoApplication
     } else if applications
         .iter()
-        .all(|app| app.state == Sending::NeverSent)
+        .all(|app| app.state == Status::NeverSent)
     {
         SetupState::WaitingFirstBatch
     } else {
@@ -647,7 +647,7 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     let summary = format!(
         "{status} Hamster takes standard OpenTelemetry (OTLP); you need no special library."
     );
-    let silent = |app: &Application| app.state == Sending::NeverSent;
+    let silent = |app: &Application| app.state == Status::NeverSent;
     let first_step = if facts.applications.iter().any(silent) {
         format!("Last received on {telemetry} confirms the first batch. Do not paste a token here.")
     } else if !facts.applications.is_empty() {
