@@ -11,11 +11,11 @@ export const FOLD_AT = 4;
  * `entries` in order, each `{ event?, at }` (an entry without a system `event` is full size), as
  * `{ entry }` items and `{ fold }` items, where a fold is `{ key, entries, summary }`.
  */
-export function foldRuns(entries, min = FOLD_AT, locale = undefined) {
+export function foldRuns(entries, min = FOLD_AT) {
   const out = [];
   let run = [];
   const flush = () => {
-    if (run.length >= min) out.push({ fold: { key: `fold:${run[0].event.key}`, entries: run, summary: foldSummary(run.map(entry => entry.event), undefined, locale) } });
+    if (run.length >= min) out.push({ fold: { key: `fold:${run[0].event.key}`, entries: run, summary: foldSummary(run.map(entry => entry.event)) } });
     else out.push(...run.map(entry => ({ entry })));
     run = [];
   };
@@ -69,11 +69,11 @@ function who(events) {
 }
 
 /** "Edwin: 2 changes merged, 1 dropped, 2 results · 7:09 AM – 12:06 PM". */
-export function foldSummary(events, now = new Date(), locale = undefined) {
+export function foldSummary(events, now = new Date()) {
   const times = events.map(event => event.at).filter(Boolean);
   const first = times[0];
   const last = times.at(-1);
-  const span = first && last && first !== last ? `${eventTime(first, now, locale)} – ${eventTime(last, now, locale)}` : first ? eventTime(first, now, locale) : '';
+  const span = first && last && first !== last ? `${eventTime(first, now)} – ${eventTime(last, now)}` : first ? eventTime(first, now) : '';
   const said = parts(events).join(', ') || plural(events.length, 'update', 'updates');
   return `${who(events)}${said}${span ? ` · ${span}` : ''}`;
 }

@@ -1,5 +1,5 @@
-// Every date and clock time Studio shows, in the order and the 12 or 24 hour clock of the reader's
-// own locale: the browser's, or `locale` where a card's host names one.
+// A short date, a date with its time, and a clock time, in the browser's locale, or `locale` where a
+// decision card's host names one.
 const DAY = { month: "short", day: "numeric" };
 const CLOCK = { hour: "numeric", minute: "2-digit" };
 

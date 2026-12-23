@@ -747,23 +747,6 @@ export function timelinePlacements(messages, events) {
 }
 
 /** A line's time as a reader scans it: the time today, else the day and time. */
-export function eventTime(at, now = new Date(), locale = undefined) {
-  return new Date(at).toDateString() === now.toDateString() ? clockTime(at, locale) : dateAndTime(at, locale, now);
-}
-
-/** "Nov 23, 7:09 AM" as its day ("Nov 23", or "" today) and its time ("7:09 AM"). */
-const dayAndTime = text => {
-  const at = text.lastIndexOf(', ');
-  return at === -1 ? ['', text] : [text.slice(0, at), text.slice(at + 2)];
-};
-
-/** From one time to another, saying a shared day and AM or PM once: "7:09 → 7:12 AM", "Nov 23, 9:43 PM → Nov 24, 12:05 AM". */
-export function timeSpan(from, to, now = new Date()) {
-  const [start, end] = [eventTime(from, now), eventTime(to, now)];
-  if (!start || start === end) return end;
-  const [[startDay, startTime], [endDay, endTime]] = [dayAndTime(start), dayAndTime(end)];
-  if (startDay !== endDay) return `${start} → ${end}`;
-  const half = /\s(AM|PM)$/;
-  const shortStart = startTime.match(half)?.[1] === endTime.match(half)?.[1] ? startTime.replace(half, '') : startTime;
-  return `${startDay ? `${startDay}, ` : ''}${shortStart} → ${endTime}`;
+export function eventTime(at, now = new Date()) {
+  return new Date(at).toDateString() === now.toDateString() ? clockTime(at) : dateAndTime(at, undefined, now);
 }

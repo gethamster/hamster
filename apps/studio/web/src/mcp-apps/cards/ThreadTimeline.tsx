@@ -44,7 +44,7 @@ export function ThreadTimeline({ card }: { card: ThreadCard }) {
       .map(placed => ({ at: placed.event.at, event: placed.event, node: <TimelineEventLine key={placed.event.key} event={placed.event} onOpenArtifact={open} /> })),
     ...media.filter(placed => placed.index === index)
       .map(placed => ({ at: placed.at, node: <MediaCard key={placed.card.key} card={placed.card} /> })),
-  ]), bridge.locale());
+  ]));
   return <section aria-label="Conversation" onClickCapture={event => openThroughHost(event, card.studioOrigin)}>
     {earlier && card.studioUrl && <TimelineRun className="my-3">
       <TimelineRow key="earlier" system icon={<History aria-hidden="true" />}>
@@ -53,7 +53,7 @@ export function ThreadTimeline({ card }: { card: ThreadCard }) {
     </TimelineRun>}
     {messages.map((message, index) => {
       const previous = messages[index - 1];
-      const timestamp = timestampBefore(message.at, previous?.at, undefined, bridge.locale());
+      const timestamp = timestampBefore(message.at, previous?.at);
       return <Fragment key={message.id}>
         {placedAt(index)}
         {timestamp && <p className={CHAT_TIMESTAMP} role="separator"><time dateTime={message.at}>{timestamp}</time></p>}
