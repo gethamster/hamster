@@ -26,6 +26,7 @@
   --color-hover-solid: var(--hover-solid);
   --color-hover-secondary: var(--hover-secondary);
   --color-input: var(--input);
+  --color-switch-off: var(--switch-off);
   --color-border: var(--border);
   --color-destructive: var(--destructive);
   --color-accent-foreground: var(--accent-foreground);
@@ -211,6 +212,8 @@
   --info: oklch(0.55 0.2 255);
   --border: oklch(0.923 0.003 48.717); /* stone-200 */
   --input: oklch(0.923 0.003 48.717); /* stone-200 */
+  /* Track of a switch that is off: at least 3:1 on every surface, in light and dark. */
+  --switch-off: oklch(0.6 0 0);
   /* Never blue: Studio has no focus ring, so any vendored ring utility stays neutral. */
   --ring: var(--stroke-strong);
   --chart-1: oklch(0.646 0.222 41.116);

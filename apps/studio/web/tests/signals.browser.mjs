@@ -134,6 +134,7 @@ await page.route(url => url.pathname.startsWith(base), async route => {
           { timestamp: new Date(Date.parse(params.start) + 120000).toISOString(), value: null },
           { timestamp: new Date(Date.parse(params.start) + 180000).toISOString(), value: 35 },
         ] }] });
+    case "/handoff": return reply(route, { on: true, operator: true, canManage: false, active: true, stopped: null });
     case "/investigate": {
       const input = route.request().postDataJSON();
       assert.equal(input.kind, "metric");
