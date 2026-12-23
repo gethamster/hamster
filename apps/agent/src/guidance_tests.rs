@@ -174,7 +174,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "whether Signals is connected or receiving telemetry, call `workspace_setup_help` with topic `telemetry` each time (never answer from an earlier reply)",
         "call `incidents_list` when the person asks what is broken, failing or wrong in their running app now",
         "call `incident_get` when they ask what happened, what is wrong or what an error is under an incident message",
-        "Call the tool each time, never answer from an earlier reply, and send its `answer` as your whole reply, word for word with its links; add nothing before or after it.",
+        "Call the tool each time, never answer from an earlier reply, and send its `answer` as your whole reply, word for word with its links, also when it says that you cannot show, reach or know something: Studio wrote the true reason, so never reword it, add to it or give another one.",
         "Answer any other question under an incident message as usual.",
         "tell the member right away to connect GitHub in Settings → Personal → Source",
         "awaits acceptance in Hamster",

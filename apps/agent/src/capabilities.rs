@@ -1046,14 +1046,14 @@ fn native_tool_definitions(
             "incidents_list",
             "incidents.list",
             Signals,
-            "Read what is broken now in one project's running apps: its open incidents, or why Hamster cannot tell. Use it whenever a person asks what is broken, failing or down, or which incidents are open. Send the returned `answer` as your whole reply, word for word."
+            "Read what is broken now in one project's running apps: its open incidents, or why Hamster cannot tell. Use it whenever a person asks what is broken, failing or down, or which incidents are open. Send the returned `answer` as your whole reply, word for word, also when it is a refusal."
         );
         tool!(
             IncidentGet,
             "incident_get",
             "incidents.get",
             Signals,
-            "Read what happened in one incident: what failed, since when, how often, and its link. Use it for \"what happened here?\" under an incident message (omit incident), or when a person gives an incident link or ID. Send the returned `answer` as your whole reply, word for word."
+            "Read what happened in one incident: what failed, since when, how often, and its link. Use it for \"what happened here?\" under an incident message (omit incident), or when a person gives an incident link or ID. Send the returned `answer` as your whole reply, word for word, also when it is a refusal."
         );
     }
 
