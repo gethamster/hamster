@@ -1761,6 +1761,9 @@ async fn unusable<E: Effects>(
         .collect();
     let native = stopped == Some(Harness::Native);
     let stopped = stopped.map_or_else(|| "The coding session".to_owned(), sentence_start);
+    if native && (others.is_empty() || input.harness.is_some()) {
+        tell_stopped(effects, input, progress, &stopped, why).await;
+    }
     match others.first() {
         Some(next) if input.harness.is_none() => {
             effects
@@ -1786,6 +1789,34 @@ async fn unusable<E: Effects>(
             format!("{stopped} stopped again without finishing: {why}"),
             "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Settings → Personal → Inference, and end the turn. Do not take over the session's work.",
         )),
+    }
+}
+
+/// Puts why built-in coding stopped, and what to do, on the thread. The sentence is Studio's or
+/// the session's own, so it reaches people whatever the thread's agent then writes.
+///
+/// Chow, 23 December 2026: with the Default model's provider disconnected, the agent gave the fix
+/// only in its closing text, which the thread page does not show.
+async fn tell_stopped<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &mut Progress,
+    stopped: &str,
+    why: &str,
+) {
+    let body: String = format!("{stopped} stopped: {why}")
+        .chars()
+        .take(outbox::COMMENT_CHARS)
+        .collect();
+    let sent = effects
+        .comment(json!({"operationId": format!("{}:stopped", input.operation_id), "body": body}))
+        .await;
+    match sent {
+        Ok(_) => progress.last_comment = Some(effects.now()),
+        Err(error) => {
+            tracing::info!(failure = %format!("{error:#}"), "Why coding stopped went to the status line");
+            effects.say(&body).await;
+        }
     }
 }
 

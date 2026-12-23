@@ -18,10 +18,14 @@ pub(crate) const ROLE: &str = "coding";
 /// least (about 44,000 tokens of code), and each call asks for 16,384 tokens of output.
 const MIN_CONTEXT_TOKENS: u64 = 64_000;
 
-const CHOOSE: &str = "Ask an instance administrator to choose another Default model in Settings → Instance → Inference → Models, or connect a coding subscription in Settings → Personal → Inference.";
-const DISCONNECTED: &str = "Built-in coding uses the instance’s Default model, and the provider connection of that model is disconnected. Ask an instance administrator to reconnect it in Settings → Instance → Inference, or connect a coding subscription in Settings → Personal → Inference.";
-const REPLACED: &str = "Your own provider connection takes the place of the team’s in this thread, so built-in coding cannot use the team’s Default model. Disconnect yours in Settings → Personal → Inference, or connect a coding subscription there.";
-const NOT_CHOSEN: &str = "Built-in coding has no model. Ask an instance administrator to choose a Default model in Settings → Instance → Inference → Models, or connect a coding subscription in Settings → Personal → Inference.";
+// Each page is named by its full path, which becomes a link where the thread shows the sentence
+// (`system_mcp::links::linkify_settings`).
+const CHOOSE: &str = "Ask an instance administrator to choose another Default model in Settings → Instance → Inference → Models, or connect a coding subscription in Settings → Personal → Inference → Connections.";
+/// A disconnected connection is gone from the Connections page, and connecting the provider again
+/// makes a new one, so the Default is always chosen again.
+const DISCONNECTED: &str = "Built-in coding uses the instance’s Default model, and the provider of that model is disconnected. Ask an instance administrator to choose another Default model in Settings → Instance → Inference → Models. To keep the same model, they first connect its provider again in Settings → Instance → Inference → Connections, then choose the model again. You can also connect a coding subscription in Settings → Personal → Inference → Connections.";
+const REPLACED: &str = "Your own provider connection takes the place of the team’s in this thread, so built-in coding cannot use the team’s Default model. Disconnect yours in Settings → Personal → Inference → Connections, or connect a coding subscription there.";
+const NOT_CHOSEN: &str = "Built-in coding has no model. Ask an instance administrator to connect a provider in Settings → Instance → Inference → Connections and choose a Default model in Settings → Instance → Inference → Models, or connect a coding subscription in Settings → Personal → Inference → Connections.";
 
 /// What the team's settings say about built-in coding.
 enum Choice {
@@ -250,4 +254,38 @@ pub(super) async fn reserve(
     )
     .await
     .map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every page a sentence names opens that page, and none is left as plain words.
+    #[test]
+    fn each_page_a_refusal_names_becomes_a_link_to_it() {
+        const MODELS: &str = "](https://studio.example/#settings/instance-inference?tab=models)";
+        const PROVIDERS: &str =
+            "](https://studio.example/#settings/instance-inference?tab=connections)";
+        const OWN: &str = "](https://studio.example/#settings/personal-inference?tab=connections)";
+        for (sentence, pages) in [
+            (CHOOSE, vec![MODELS, OWN]),
+            (DISCONNECTED, vec![MODELS, PROVIDERS, OWN]),
+            (REPLACED, vec![OWN]),
+            (NOT_CHOSEN, vec![PROVIDERS, MODELS, OWN]),
+        ] {
+            let shown =
+                crate::system_mcp::links::linkify_settings(sentence, "https://studio.example");
+            for page in &pages {
+                assert!(shown.contains(page), "{page}: {shown}");
+            }
+            assert_eq!(shown.matches("](").count(), pages.len(), "{shown}");
+            assert_eq!(
+                sentence.matches("Settings").count(),
+                pages.len(),
+                "{sentence}"
+            );
+        }
+        // The Connections page does not list a disconnected connection.
+        assert!(!DISCONNECTED.contains("reconnect"));
+    }
 }

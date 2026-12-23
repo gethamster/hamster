@@ -41,14 +41,14 @@ pub(crate) const TOO_LARGE: &str = "The built-in coding session's conversation i
 
 pub(crate) const OUT_OF_CREDIT: &str = "The account that pays for the built-in coding model is \
     out of credit. Ask an admin to add credit with the provider or to choose another Default model in \
-    Settings → Instance → Inference, or connect a coding subscription in \
+    Settings → Instance → Inference → Models, or connect a coding subscription in \
     Settings → Personal → Inference.";
 pub(crate) const KEY_REFUSED: &str = "The key for the built-in coding model no longer works. Ask \
-    an admin to reconnect the provider in Settings → Instance → Inference, or connect a coding \
+    an admin to replace it in Settings → Instance → Inference → Connections, or connect a coding \
     subscription in Settings → Personal → Inference.";
 pub(crate) const NOT_OFFERED: &str = "The built-in coding model is no longer offered by its \
     provider, or not with tool calls. Ask an admin to choose another Default model in Settings → Instance → \
-    Inference, or connect a coding subscription in Settings → Personal → Inference.";
+    Inference → Models, or connect a coding subscription in Settings → Personal → Inference.";
 const BILLING_REFUSED: &str = "This installation's model billing refused the built-in coding \
     call. Ask an admin to check billing, or connect a coding subscription in \
     Settings → Personal → Inference.";

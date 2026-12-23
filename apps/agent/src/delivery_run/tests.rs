@@ -2520,6 +2520,54 @@ async fn an_unusable_subscription_falls_back_to_the_built_in_session_last() {
     );
 }
 
+/// Chow, 23 December 2026: the reason built-in coding stopped reached the thread without the
+/// fix, because only the agent's own words carried it.
+#[tokio::test(start_paused = true)]
+async fn why_built_in_coding_stopped_is_put_on_the_thread_once() {
+    let stopped = |subscriptions: Vec<Harness>, write_refusal| {
+        Fake {
+            offered: one_repository(),
+            subscriptions: Some(subscriptions),
+            write_refusal,
+            ..Fake::default()
+        }
+        .with_sessions(&["failed", "failed"])
+    };
+    let task = || input("round-1", Some("Fix the tabs."));
+    let fake = stopped(vec![Harness::Native], None);
+    run(&fake, &task(), LONG).await.unwrap();
+    assert_eq!(
+        fake.writes("comment"),
+        [
+            json!({"operationId":"round-1:stopped","body":"The built-in coding session stopped: exit 134"})
+        ]
+    );
+    // A Studio that takes no comments gets it as the status line.
+    let older = stopped(
+        vec![Harness::Native],
+        Some((reqwest::StatusCode::BAD_REQUEST, "Unknown operation.")),
+    );
+    run(&older, &task(), LONG).await.unwrap();
+    assert_eq!(
+        older.count("say:The built-in coding session stopped: exit 134"),
+        1,
+        "{:?}",
+        older.calls()
+    );
+    // Named by the request, it stops too, though a subscription is connected.
+    let named = stopped(vec![Harness::Codex, Harness::Native], None);
+    let asked = Input {
+        harness: Some(Harness::Native),
+        ..task()
+    };
+    run(&named, &asked, LONG).await.unwrap();
+    assert_eq!(named.writes("comment").len(), 1);
+    // A subscription's session is not the team's model: nothing new for it.
+    let codex = stopped(vec![Harness::Codex], None);
+    run(&codex, &task(), LONG).await.unwrap();
+    assert!(codex.writes("comment").is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_running_built_in_session_is_not_switched_when_a_subscription_connects() {
     let fake = Fake {
