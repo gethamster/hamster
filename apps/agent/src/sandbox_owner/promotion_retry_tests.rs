@@ -583,6 +583,101 @@ async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy()
     assert!(!refused.create.unwrap().reusable);
 }
 
+/// A thread's move to Docker waits for a machine for as long as it takes. Three failed
+/// copies end the move by deleting its source, which holds the files, so a wait must never
+/// count as one: not without a node, not at a limit of the gateway, not while a new node
+/// downloads the image, and not when the start deadline passes.
+#[tokio::test]
+async fn owned_target_retry_a_thread_target_that_waits_never_costs_the_source() {
+    let (mut h, key, work) = pending(false).await;
+    let full = |h: &Harness, full: bool| {
+        let mut waiting = h.placement.unschedulable_starts.lock().unwrap();
+        waiting.clear();
+        if full {
+            waiting.insert(TARGET.into());
+        }
+    };
+    full(&h, true);
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    let target = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    let target_id = target.target_id.unwrap();
+    let since = super::workspace::image::now() - 6 * CAPACITY_WINDOW.as_secs();
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            promotion: record.promotion.map(|intent| state::Promotion {
+                capacity_wait: Some(state::CapacityWait {
+                    target_id: target_id.clone(),
+                    since,
+                }),
+                ..intent
+            }),
+            ..record
+        })
+        .unwrap();
+    let assert_waits = |h: &Harness, case: &str| {
+        let record = h.owner.store.get(&key).unwrap();
+        let intent = record.promotion.as_ref().unwrap();
+        assert!(intent.refused_targets.is_empty(), "{case}: {intent:?}");
+        assert_eq!(intent.target_id.as_ref(), Some(&target_id), "{case}");
+        assert!(intent.create.as_ref().unwrap().reusable, "{case}");
+        assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX), "{case}");
+        assert_eq!(h.placement.create_requests.lock().unwrap().len(), 1);
+        let calls = h.placement.calls();
+        assert!(
+            !calls.iter().any(|call| call.starts_with("delete")),
+            "{case}: {calls:?}"
+        );
+    };
+    for _ in 0..4 {
+        let error = complete_promotion(&mut h, &work).await.unwrap_err();
+        assert!(backoff::awaiting_capacity(&error), "{error:#}");
+        assert_waits(&h, "no node");
+    }
+    full(&h, false);
+    for (case, phase, status) in [
+        (
+            "limit",
+            Phase::Stopped,
+            tonic::Status::resource_exhausted("too many sandboxes"),
+        ),
+        (
+            "slow",
+            Phase::Starting,
+            tonic::Status::deadline_exceeded("sandbox did not reach the expected phase"),
+        ),
+    ] {
+        h.placement
+            .start_errors
+            .lock()
+            .unwrap()
+            .insert(TARGET.into(), (phase, status));
+        for _ in 0..4 {
+            let error = complete_promotion(&mut h, &work).await.unwrap_err();
+            assert!(
+                error.downcast_ref::<backoff::StartWait>().is_some(),
+                "{case}: {error:#}"
+            );
+            assert_waits(&h, case);
+        }
+    }
+    h.placement.start_errors.lock().unwrap().clear();
+    // The provider's start deadline passes; then a node comes. The same target is stopped,
+    // started and takes the copy.
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::StartTimedOut);
+    *h.placement.error_needs_stop.lock().unwrap() = true;
+    h.placement.set(TARGET, &target_id, Phase::Failed).unwrap();
+    full(&h, true);
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    assert_waits(&h, "deadline");
+    full(&h, false);
+    let _ = complete_promotion(&mut h, &work).await;
+    let committed = h.owner.store.get(&key).unwrap();
+    assert_eq!(committed.name, TARGET);
+    assert_eq!(committed.sandbox_id.as_ref(), Some(&target_id));
+    assert!(committed.promotion.is_none());
+}
+
 #[tokio::test]
 async fn owned_target_retry_ambiguous_create_replays_original_request_before_cleanup() {
     for stale_image in [false, true] {

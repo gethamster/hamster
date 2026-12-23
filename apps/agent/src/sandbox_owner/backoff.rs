@@ -155,35 +155,46 @@ pub(super) fn no_capacity(context: &str) -> anyhow::Error {
         .context(CapacityWait)
 }
 
-/// A team workspace's start ended without the workspace starting. Its sandbox and disk
-/// are kept and started again after a delay that doubles from 5 s to 5 minutes and never
-/// parks (`workspace/start_wait.rs`).
+/// A start of a team workspace or a thread's sandbox ended without it starting. The
+/// sandbox and its disk are kept and started again after a delay that doubles from 5 s to
+/// 5 minutes and never parks (`workspace/start_wait.rs`, `delivery/start_wait.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StartWait {
-    /// The cluster had no room for it.
+    /// The cluster had no room for it, or the gateway is at a limit of its own.
     Room,
     /// It did not start in time.
     Slow,
     /// The volume behind its disk no longer exists. That is looked at again before a
-    /// fresh workspace takes over.
+    /// fresh sandbox takes over.
     DiskLost,
 }
 
 impl std::fmt::Display for StartWait {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
-            Self::Room => {
-                "no room for the workspace before its start deadline; the same sandbox is started again"
-            }
-            Self::Slow => "the workspace did not start in time; the same sandbox is started again",
-            Self::DiskLost => "the volume behind the workspace's disk no longer exists",
+            Self::Room => "no room to start the sandbox yet; the same sandbox is started again",
+            Self::Slow => "the sandbox did not start in time; the same sandbox is started again",
+            Self::DiskLost => "the volume behind the sandbox's disk no longer exists",
         })
     }
 }
 
 impl std::error::Error for StartWait {}
 
-/// The delay before start `ended + 1` of a workspace whose last `ended` starts ended
+/// Marks a refusal because the gateway is at a limit of its own (its sandboxes, its open
+/// requests) as a wait for room. It says nothing about the sandbox and ends when others
+/// end, so it never counts towards a park. A spent rate limit has its own short wait.
+pub(super) fn limit_is_a_wait(error: anyhow::Error) -> anyhow::Error {
+    let limited = error
+        .downcast_ref::<tonic::Status>()
+        .is_some_and(|status| status.code() == tonic::Code::ResourceExhausted);
+    if limited && !awaiting_capacity(&error) && error.downcast_ref::<StartWait>().is_none() {
+        return error.context(StartWait::Room);
+    }
+    error
+}
+
+/// The delay before start `ended + 1` of a sandbox whose last `ended` starts ended
 /// without it starting.
 pub(super) fn start_again_in(ended: u32) -> Duration {
     doubled(ended, LOSS_CAP).mul_f64(0.5 + 0.5 * jitter())
@@ -199,7 +210,7 @@ fn doubled(failures: u32, cap: Duration) -> Duration {
 /// How soon a sandbox that waits for a node is looked at again. The provider is
 /// adding a node, which takes about a minute, so the wait is steady, not doubled:
 /// a doubled wait slept through the node's arrival (a hosted team, 2026-11-13: ready
-/// 20 s into a 60 s wait). CAPACITY_WINDOW in `mod.rs` bounds a serving sandbox.
+/// 20 s into a 60 s wait). Nothing bounds the wait: the sandbox is kept.
 /// ponytail: one lookup per waiting sandbox every 5 s; lengthen it if a cluster
 /// that stays full makes these lookups a load on Access.
 const CAPACITY_POLL: Duration = Duration::from_secs(5);
@@ -212,8 +223,8 @@ pub(super) fn journal_outcome(error: &anyhow::Error) -> (&'static str, String) {
     if awaiting_capacity(error) {
         return ("waiting_for_capacity", NO_CAPACITY.to_owned());
     }
-    if let Some(wait) = error.downcast_ref::<StartWait>() {
-        return ("waiting_to_start", wait.to_string());
+    if error.downcast_ref::<StartWait>().is_some() {
+        return ("waiting_to_start", format!("{error:#}"));
     }
     ("failed", format!("{error:#}"))
 }
@@ -734,6 +745,20 @@ mod tests {
         assert_eq!(failure_class(&slow), "provisioning_timeout");
         assert_eq!(journal_outcome(&slow).0, "waiting_to_start");
         assert!(!permanent(&room) && !refused_by_caller(&room));
+        let refused = |status: tonic::Status| {
+            limit_is_a_wait(crate::openshell::rpc::status_error(
+                "start returned",
+                &status,
+            ))
+        };
+        let limited = refused(tonic::Status::resource_exhausted("too many sandboxes"));
+        assert_eq!(limited.downcast_ref::<StartWait>(), Some(&StartWait::Room));
+        assert!(!permanent(&limited));
+        assert!(journal_outcome(&limited).1.contains("too many sandboxes"));
+        let other = refused(tonic::Status::failed_precondition("stop the sandbox"));
+        assert!(other.downcast_ref::<StartWait>().is_none());
+        let node = limit_is_a_wait(no_capacity("lookup returned"));
+        assert!(awaiting_capacity(&node) && node.downcast_ref::<StartWait>().is_none());
         let within = |ended, seconds| {
             let delay = start_again_in(ended);
             let full = Duration::from_secs(seconds);

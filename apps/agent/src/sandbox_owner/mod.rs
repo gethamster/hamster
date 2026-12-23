@@ -162,8 +162,8 @@ struct Owner {
     /// When each environment was first seen not serving once placed on a node
     /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
-    /// When each environment was first seen waiting for a node; this is bounded by
-    /// CAPACITY_WINDOW.
+    /// When each environment was first seen waiting for a node. One Studio holds as serving
+    /// is reported lost after CAPACITY_WINDOW; its sandbox goes on waiting.
     unschedulable_since: HashMap<String, Instant>,
     /// Losses counted against each environment's current sandbox, with the ID of the
     /// sandbox they were counted against, so a replacement starts again from none.
@@ -171,13 +171,11 @@ struct Owner {
     /// `Owner::lose` applies:
     /// - `Loss::Counted` is evidence this sandbox cannot serve: its agent never answered
     ///   a readiness wait, or stayed unanswered or in a non-serving phase beyond
-    ///   STARTUP_WINDOW, or (a thread's sandbox) waited for a node beyond
-    ///   CAPACITY_WINDOW, or the owner's own commands in it kept failing beyond
+    ///   STARTUP_WINDOW, or the owner's own commands in it kept failing beyond
     ///   STARTUP_WINDOW (`exec_failed`).
     /// - `Loss::Uncounted` is a loss the owner decides or cures itself: a stale binding
     ///   (its leftover boot is cleared), a generation no boot of this process runs, a
-    ///   sandbox stopped, deleting or gone, or a team workspace's sandbox that waits to
-    ///   start.
+    ///   sandbox stopped, deleting or gone, or one that waits to start.
     /// - `Loss::Planned` is no loss: the owner restarts a healthy workspace itself for a
     ///   new agent, image or grant.
     /// - A refusal by the gateway or Access itself (`backoff::refused_by_caller`) is no
@@ -195,7 +193,8 @@ struct Owner {
     /// When the provider first refused to start each environment's existing sandbox, and how
     /// often since (`Owner::start_keeps_failing`).
     start_failing: HashMap<String, (Instant, u32)>,
-    /// Team workspaces whose own sandbox waits to start (`workspace/start_wait.rs`).
+    /// Team workspaces and threads whose own sandbox waits to start
+    /// (`workspace/start_wait.rs`, `delivery/start_wait.rs`).
     start_waits: workspace::start_wait::StartWaits,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
@@ -419,8 +418,9 @@ impl InPlace {
 /// page waits it out, so it lives in `system-identity`.
 const STARTUP_WINDOW: Duration = system_identity::SANDBOX_START_WITHIN;
 /// A sandbox waiting for a node, as while its node pool scales up, is not serving
-/// after this window. Its startup window opens once a node takes it. The preview open
-/// page waits it out too.
+/// after this window: Studio hears so, and an operator is alerted. It never costs the
+/// sandbox (`delivery/start_wait.rs`). Its startup window opens once a node takes it. The
+/// preview open page waits it out too.
 const CAPACITY_WINDOW: Duration = system_identity::SANDBOX_CAPACITY_WITHIN;
 /// Why a starting generation that no boot will report ready is reported lost.
 const UNBOOTED: &str = "starting with no boot in progress";
@@ -737,6 +737,8 @@ impl Owner {
                                 self.store.record(json!({"event": "workspace_park_lapsed",
                                     "subject": workspace_key, "state": state}));
                             }
+                        } else {
+                            self.watch_thread_wait(&subject, &env);
                         }
                         let key = if env["kind"] == "workspace" {
                             &workspace_key
@@ -786,9 +788,7 @@ impl Owner {
                             self.publish_workspace_start_status(&env).await;
                         }
                         let result = self.converge(&env).await;
-                        if env["kind"] == "workspace"
-                            && let Err(error) = &result
-                        {
+                        if let Err(error) = &result {
                             self.start_waits.note(&subject, error, Instant::now());
                         }
                         if !self.promotions.contains_key(key)
@@ -1333,7 +1333,9 @@ impl Owner {
         }
         match (want, workspace, phase) {
             (Want::Retire, false, _) => self.retire_thread(env).await,
-            (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
+            (Want::Run, false, "requested" | "suspended" | "lost") => {
+                self.recover(env).await.map_err(backoff::limit_is_a_wait)
+            }
             (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
             (Want::Run, _, "starting") if !self.booting.contains_key(&key) => {
@@ -1463,23 +1465,34 @@ impl Owner {
                 self.presence(&prior).await
             };
             let running = matches!(presence, Presence::Ready);
-            // A sandbox with no loss counted against it, a first launch or a suspended
-            // thread's wake, is waited for as a workspace's launch is (`resume_launch`),
-            // until its window closes. Restarting it instead deleted it while it provisioned
-            // (Test Instance 2, 14 Nov 2026: eight sandboxes in 85 s while the scheduler made
-            // room for the first), and a wake lost the files `recover` keeps.
-            let launching = match presence {
-                Presence::Starting(_) => Some(false),
-                Presence::Unschedulable | Presence::DiskLost => Some(true),
-                _ => None,
+            // A sandbox that waits for a node, a first launch or a suspended thread's wake,
+            // is left alone for as long as that lasts (`delivery/start_wait.rs`). Restarting
+            // it instead deleted it while it provisioned (Test Instance 2, 14 Nov 2026: eight
+            // sandboxes in 85 s while the scheduler made room for the first), and a wake lost
+            // the files `recover` keeps.
+            if matches!(presence, Presence::Unschedulable | Presence::DiskLost)
+                && let Some(wait) = self.thread_start_wait(thread, &prior, &presence)
+            {
+                return Err(wait);
             }
-            .filter(|_| self.losses(thread) == 0);
-            if let Some(unschedulable) = launching {
-                let (_, expired, _) = self.not_serving_window(thread, unschedulable);
+            // Its node came: it runs, and its entry still waits for a boot. A reboot would
+            // give the node up again.
+            let placed = running && self.unschedulable_since.contains_key(thread);
+            // One a node took is waited for as a workspace's launch is (`resume_launch`),
+            // until its startup window closes. A start that already ended late is only
+            // looked at: this wait holds up every other environment.
+            let starting = matches!(presence, Presence::Starting(_))
+                && self.losses(thread) == 0
+                && self.start_waits.ended(thread) == 0;
+            if placed || starting {
+                let expired = starting && self.not_serving_window(thread, false).1;
                 if !expired {
-                    let authority = self.authority(thread)?;
-                    self.resume_launch(thread, &authority, &prior.name, &sandbox, unschedulable)
-                        .await?;
+                    if starting {
+                        let authority = self.authority(thread)?;
+                        self.resume_launch(thread, &authority, &prior.name, &sandbox, false)
+                            .await?;
+                    }
+                    self.start_failing.remove(thread);
                     self.close_windows(thread);
                     self.unforward(thread).await;
                     self.store
@@ -1491,8 +1504,13 @@ impl Owner {
             // The paths below take the sandbox over: a window a launch's wait left
             // open must not shorten the startup window of the boot they begin. An
             // unanswered lookup takes nothing over and keeps the window.
-            if !matches!(presence, Presence::Unknown(_)) {
-                self.close_windows(thread);
+            // One still starting may turn out to be `placed` at a later look.
+            match presence {
+                Presence::Unknown(_) => {}
+                Presence::Starting(_) => {
+                    self.starting_since.remove(thread);
+                }
+                _ => self.close_windows(thread),
             }
             match presence {
                 Presence::Ready | Presence::Stopped => {
@@ -1551,8 +1569,10 @@ impl Owner {
                         .await?;
                 }
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
-                // Stuck in another phase: a provider restart keeps its files; one that
-                // does not come back is deleted (its key is already revoked).
+                // Stuck in another phase: a provider restart keeps its files. One that does
+                // not come back is deleted (its key is already revoked), unless it only
+                // waits to start (`thread_start_wait`). The gateway refuses to stop one that
+                // is starting; its own start deadline ends that phase.
                 Presence::Starting(_)
                 | Presence::Unschedulable
                 | Presence::DiskLost
@@ -1570,6 +1590,8 @@ impl Owner {
                     .await;
                     match restarted {
                         Ok(()) => {
+                            self.start_failing.remove(thread);
+                            self.close_windows(thread);
                             self.store
                                 .record(json!({"event": "restarted", "threadId": thread,
                                 "sandboxId": sandbox, "generation": generation,
@@ -1580,8 +1602,17 @@ impl Owner {
                             self.store.record(json!({"event": "restart_failed", "threadId": thread,
                                 "error": format!("{error:#}").chars().take(200).collect::<String>()}));
                             // Delete only what the provider confirms is still stuck: an
-                            // unanswered restart (for example a 429) is retried instead.
-                            match self.presence(&prior).await {
+                            // unanswered or refused restart (for example a 429 or a limit)
+                            // is retried instead, and so is one that waits to start.
+                            if backoff::refused_by_caller(&error) {
+                                return Err(error);
+                            }
+                            let presence = self.presence(&prior).await;
+                            if let Some(wait) = self.thread_start_wait(thread, &prior, &presence) {
+                                return Err(wait);
+                            }
+                            self.start_failing.remove(thread);
+                            match presence {
                                 Presence::Starting(_)
                                 | Presence::Unschedulable
                                 | Presence::DiskLost
@@ -2155,13 +2186,6 @@ impl Owner {
         ) {
             self.unschedulable_since.remove(key);
         }
-        // No room and a slow start say nothing about a workspace's sandbox, which waits
-        // for as long as they last (`workspace/start_wait.rs`).
-        let not_started = if key.starts_with("workspace:") {
-            Loss::Uncounted
-        } else {
-            Loss::Counted
-        };
         match observed {
             Presence::Deleting => {
                 let reason = "provider is deleting the sandbox";
@@ -2189,7 +2213,9 @@ impl Owner {
             Presence::Failed(failure) => {
                 let state = format!("sandbox stayed {failure}");
                 let loss = match failure {
-                    Failure::StartTimedOut => not_started,
+                    // No room and a slow start say nothing about the sandbox, which waits
+                    // for as long as they last (`workspace/start_wait.rs`).
+                    Failure::StartTimedOut => Loss::Uncounted,
                     Failure::Gone | Failure::Other => Loss::Counted,
                 };
                 self.not_serving(key, &record, generation, &state, false, loss)
@@ -2198,7 +2224,7 @@ impl Owner {
             }
             Presence::Unschedulable | Presence::DiskLost => {
                 let state = "sandbox stayed unschedulable";
-                self.not_serving(key, &record, generation, state, true, not_started)
+                self.not_serving(key, &record, generation, state, true, Loss::Uncounted)
                     .await;
                 false
             }

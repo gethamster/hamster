@@ -248,6 +248,13 @@ async fn admit(
         .ok_or(StatusCode::UNAUTHORIZED)?;
     let mut capacity = throttle(&tenant)?;
     let permit = bearer(&headers, "authorization")?;
+    let endpoint_capable = route == "openai.chat"
+        || headers
+            .get("x-model-endpoint-capable")
+            .is_some_and(|value| value == "1");
+    // A body this cannot read is refused by the check below, which logs why.
+    let bytes =
+        policy::place_safety_identifier(route, endpoint_capable, bytes.clone()).unwrap_or(bytes);
     let (request, web_search) = match model {
         Some(model) => crate::google::inspect(model, &bytes).map(|request| (request, false)),
         None => policy::inspect_web(route, &bytes),
@@ -281,10 +288,7 @@ async fn admit(
         input_bytes: bytes.len() as u64,
         max_output_tokens: request.max_output,
         web_search_capable: web_search,
-        endpoint_capable: route == "openai.chat"
-            || headers
-                .get("x-model-endpoint-capable")
-                .is_some_and(|value| value == "1"),
+        endpoint_capable,
     };
     // Nothing has reached the provider yet, so Studio being down (it restarts its single
     // replica on every rollout) is a retryable 503. A refusal denies, and so does a late
@@ -319,7 +323,6 @@ async fn admit(
             },
         )?;
     lease.selected_provider = lease.provider_credential.is_some();
-    let endpoint_capable = claim.endpoint_capable;
     timing.bind(tenant.clone(), &lease);
     timing.stage("model.admission", admission_started);
     let admitted = async {

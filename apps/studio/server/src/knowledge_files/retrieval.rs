@@ -61,6 +61,23 @@ struct Neighbors {
 
 const STANDINGS: [&str; 4] = ["accepted", "proposed", "historical", "reference"];
 
+/// Refuses a standing no document has: it would match nothing and read as an empty project.
+fn known_standing(standing: Option<&str>) -> AppResult<()> {
+    if standing.is_some_and(|standing| !STANDINGS.contains(&standing)) {
+        return Err(invalid(
+            "Standing is accepted, proposed, historical or reference.",
+        ));
+    }
+    Ok(())
+}
+
+/// Adds the reason to a result that is empty because its filter names nothing in use.
+fn noted(result: &mut Value, rows: &str, note: Option<String>) {
+    if let Some(note) = note.filter(|_| result[rows].as_array().is_some_and(Vec::is_empty)) {
+        result["note"] = json!(note);
+    }
+}
+
 /// Reuses an immutable published graph before reading any object-store content.
 /// The current head is resolved for every request that does not pin a revision.
 pub(super) async fn published_graph(
@@ -159,15 +176,7 @@ pub(super) async fn execute(
             if input.query.trim().is_empty() || input.query.len() > 2000 {
                 return Err(invalid("Provide a search query up to 2000 characters."));
             }
-            if input
-                .standing
-                .as_deref()
-                .is_some_and(|s| !STANDINGS.contains(&s))
-            {
-                return Err(invalid(
-                    "Standing is accepted, proposed, historical or reference.",
-                ));
-            }
+            known_standing(input.standing.as_deref())?;
             let prefix = path_prefix(input.path.as_deref())?;
             let graph = graph_at(state, authority, input.revision, storage).await?;
             let limit = input.limit.unwrap_or(10).clamp(1, 50);
@@ -187,7 +196,7 @@ pub(super) async fn execute(
                 .filter(|(id, _)| graph.under(*id, prefix))
                 .take(limit)
                 .collect();
-            Ok(json!({
+            let mut found = json!({
                 "revision": graph.revision,
                 "results": hits.iter().map(|(id, score)| {
                     let mut hit = graph.summary(*id);
@@ -196,12 +205,15 @@ pub(super) async fn execute(
                     hit["rationale"] = json!(graph.rationale(*id));
                     hit
                 }).collect::<Vec<_>>(),
-            }))
+            });
+            noted(&mut found, "results", graph.unused_types(&input.types));
+            Ok(found)
         }
         "knowledge.list" => {
             let input: List = serde_json::from_value(args.clone()).map_err(|_| {
                 invalid("Provide optional revision, types, standing, proposed, path, limit.")
             })?;
+            known_standing(input.standing.as_deref())?;
             let prefix = path_prefix(input.path.as_deref())?;
             let graph = graph_at(state, authority, input.revision, storage).await?;
             let proposed = matches!(input.proposed, Some(Proposed::Any));
@@ -235,7 +247,9 @@ pub(super) async fn execute(
             if proposed || input.standing.as_deref() == Some("proposed") {
                 name_proposers(state, authority.project_id, &graph, &mut documents, storage).await;
             }
-            Ok(json!({"revision":graph.revision,"documents":documents,"next":next}))
+            let mut listed = json!({"revision":graph.revision,"documents":documents,"next":next});
+            noted(&mut listed, "documents", graph.unused_types(&input.types));
+            Ok(listed)
         }
         "knowledge.get" => {
             let input: Get = serde_json::from_value(args.clone())
@@ -281,14 +295,16 @@ pub(super) async fn execute(
                 direction,
                 input.limit.unwrap_or(25).clamp(1, 100),
             );
-            Ok(json!({
+            let mut found = json!({
                 "revision": graph.revision,
                 "start": graph.summary(input.id),
                 "complete": walk.complete(),
                 "limitReached": walk.limit_reached,
                 "depthReached": walk.depth_reached,
                 "neighbors": walk.neighbors,
-            }))
+            });
+            noted(&mut found, "neighbors", graph.unused_relations(&input.rels));
+            Ok(found)
         }
         _ => Err(invalid("Unknown knowledge operation.")),
     }
