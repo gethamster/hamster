@@ -93,7 +93,18 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         } if provider == "studio" => Failure::End(REPLACED.into()),
         ModelError::Aborted => Failure::Stopped,
         // Throttles, overloads and transport failures (408, 429, 5xx, network).
-        other if other.is_retryable() => Failure::Transient(other.to_string()),
+        // The provider's own words stay in the log; Hamster's own sentence is kept.
+        other if other.is_retryable() => {
+            tracing::warn!(error = %other, "a coding model call failed");
+            Failure::Transient(match (other.status_code(), other) {
+                (_, ModelError::CallFailed { message, .. }) => message,
+                (Some(429), _) => "The model is busy.".into(),
+                (Some(status), _) => {
+                    format!("The model provider is having problems (status {status}).")
+                }
+                (None, _) => "The connection to the model failed.".into(),
+            })
+        }
         ModelError::CallFailed {
             effect: adam_protocol::FailureEffect::Unknown,
             ..
@@ -329,16 +340,17 @@ impl Hosted for Relay<'_> {
             model_broker::coding_stream(self.config, &self.client, &self.model, &request, &bytes)
                 .await
                 .map_err(|failure| match failure {
-                    CodingFailure::Unavailable => Failure::Transient(
-                        "Studio or the hosted model broker did not take the call.".into(),
-                    ),
+                    CodingFailure::Unavailable(why) => Failure::Transient(why),
                     CodingFailure::Failed(error) => classify(error),
                 })?;
         adam::model::collect_stream(stream)
             .await
             .map_err(|error| match error {
                 // Inside a stream, `Other` is only the provider's own error event.
-                ModelError::Other(message) => Failure::Interrupted(message),
+                ModelError::Other(message) => {
+                    tracing::warn!(%message, "the provider broke off a coding model call");
+                    Failure::Interrupted("The model provider broke off its answer.".into())
+                }
                 error => classify(error),
             })
     }

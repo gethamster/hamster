@@ -1006,8 +1006,8 @@ enum Reservation<'a> {
 #[derive(Debug)]
 pub(crate) enum CodingFailure {
     /// Nothing was sent: Studio, the sandbox relay or the broker could not take the call
-    /// now. The same request may be sent again later.
-    Unavailable,
+    /// now. The same request may be sent again later. The sentence says which one.
+    Unavailable(String),
     /// Studio refused the call, or it failed. Studio's typed refusals keep their reason
     /// ([`ModelError::AdmissionRefused`]); Studio's 402 (no credit left) is an
     /// [`ModelError::ApiCall`] with status 402.
@@ -1040,14 +1040,60 @@ pub(crate) async fn coding_stream(
         Reservation::Coding(client),
     )
     .await
-    .map_err(|attempt| match attempt {
-        // An outage and a rate limit ran nothing: the session waits and sends again. A rate
-        // limit keeps its reason, so the person reads who limited the call.
-        Attempt::Unavailable(_) | Attempt::Brief { .. } => CodingFailure::Unavailable,
+    .map_err(coding_failure)
+}
+
+/// Keeps why a call failed, in words for the person who reads the session.
+fn coding_failure(attempt: Attempt) -> CodingFailure {
+    let error = match attempt {
+        Attempt::Unavailable(error) => return CodingFailure::Unavailable(error.to_string()),
         Attempt::RateLimited { limiter, asked, .. } => {
-            CodingFailure::Failed(crate::model_rate_limit::exhausted(limiter, asked))
+            crate::model_rate_limit::exhausted(limiter, asked)
         }
-        Attempt::Failed(error) => CodingFailure::Failed(error),
+        Attempt::Brief { reason, .. } => person_refusal(reason, brief_sentence(reason)),
+        Attempt::Failed(error) => error,
+    };
+    let plain = match &error {
+        ModelError::AdmissionRefused { reason, .. } => {
+            lasting_sentence(reason).map(|sentence| person_refusal(reason, sentence))
+        }
+        _ => None,
+    };
+    CodingFailure::Failed(plain.unwrap_or(error))
+}
+
+/// The session sends these calls again, so the text needs no step for the person yet.
+fn brief_sentence(reason: &str) -> &'static str {
+    match reason {
+        "team_model_busy" => "The model is busy.",
+        // The broker gives this class also when it could not get its own credential.
+        "team_model_provider_problems" => {
+            "The model provider is having problems, or this installation cannot sign in to it."
+        }
+        _ => "The model provider did not accept the call.",
+    }
+}
+
+/// [`classified_attempt`]'s long-lasting reasons. Each ends the session with this text alone.
+fn lasting_sentence(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "team_model_out_of_credit" => {
+            "The model account for built-in coding is out of credit. Connect a coding \
+             subscription in Settings → Personal → Inference, or ask an admin to add credit."
+        }
+        "team_model_key_invalid" => {
+            "The model key for built-in coding no longer works. Connect a coding subscription \
+             in Settings → Personal → Inference, or ask an admin to replace the key."
+        }
+        "team_model_not_offered" => {
+            "The model for built-in coding is no longer offered. Connect a coding subscription \
+             in Settings → Personal → Inference, or ask an admin to change the model."
+        }
+        "installation_model_billing" => {
+            "This installation's model billing refused the call. Connect a coding subscription \
+             in Settings → Personal → Inference, or ask an admin to check billing."
+        }
+        _ => return None,
     })
 }
 

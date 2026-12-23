@@ -991,6 +991,7 @@ async fn an_interrupted_call_is_sent_again_at_most_twice() {
         panic!("the third interruption ends the turn");
     };
     assert!(why.contains("did not answer"), "{why}");
+    assert!(why.contains("Settings → Personal → Inference"), "{why}");
     assert_eq!(hosted.sent(), 3);
 }
 
@@ -1256,7 +1257,7 @@ async fn openrouter_relay_reserves_coding_and_streams_chat_completions() {
         matches!(&limited, Failure::Transient(why) if why.contains("busy") && why.contains("121 seconds")),
         "{limited:?}"
     );
-    for reason in ["Provider overloaded", "interrupted"] {
+    for reason in ["broke off its answer", "interrupted"] {
         let failure = relay
             .generate(ModelRequest::new(vec![ModelMessage::user_text("Task.")]))
             .await
