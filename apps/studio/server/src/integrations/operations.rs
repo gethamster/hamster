@@ -3,7 +3,7 @@ use crate::{
     error::{AppError, AppResult},
 };
 use chrono::{DateTime, Utc};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Row, Transaction, postgres::PgRow};
 use uuid::Uuid;
@@ -177,23 +177,8 @@ pub async fn finish(
     finish_as(state, org, actor, operation, lease, status, data).await
 }
 
-/// Records the agent connection an answer was given over (`None` for the web page), so that a
-/// later send of it goes over the same one.
-pub(crate) async fn record_connection(
-    state: &AppState,
-    org: Uuid,
-    actor: Uuid,
-    operation: &str,
-    connection: Option<Uuid>,
-) -> AppResult<()> {
-    sqlx::query("UPDATE backend_operations SET request=jsonb_set(request,'{connection}',$4) WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
-        .bind(org).bind(actor).bind(operation).bind(json!(connection))
-        .execute(&state.pool).await?;
-    Ok(())
-}
-
-/// What [`record_connection`] recorded. The outer `None` is an answer without a record: an
-/// older Studio took it.
+/// The agent connection an answer was given over, as its `reply_in` recorded it: `Some(None)` is
+/// the web page. `None` is an answer without a record: an older Studio took it.
 pub(crate) async fn recorded_connection(
     state: &AppState,
     org: Uuid,

@@ -6078,7 +6078,7 @@ ALTER TABLE ONLY public.conversation_question_endings
 --
 
 ALTER TABLE public.conversation_question_endings
-    ADD CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text, 'ask_cancelled'::text]))) NOT VALID;
+    ADD CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text, 'ask_cancelled'::text, 'answer_not_sent'::text]))) NOT VALID;
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -

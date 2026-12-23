@@ -231,7 +231,7 @@ async fn unfinished(
 }
 
 /// Sends an [`unfinished`] answer and records its outcome. A failure that decides nothing
-/// leaves the operation to lapse, so a later read tries again.
+/// leaves the operation to lapse, so a later read tries again. A final one ends the question.
 async fn finish_send(
     state: &AppState,
     conversation: &conversations::Conversation,
@@ -255,6 +255,7 @@ async fn finish_send(
             AppError::Conflict(_)
                 | AppError::ConflictWithRecovery { .. }
                 | AppError::Invalid(_)
+                | AppError::Unauthorized
                 | AppError::Forbidden
                 | AppError::ForbiddenBecause(_)
                 | AppError::NotFound
@@ -262,6 +263,22 @@ async fn finish_send(
                 | AppError::AnswerSessionEnded
         ),
     };
+    // The question then ends, so that a message carries the conversation on. A session that ended
+    // has ended its questions already.
+    if decided
+        && !matches!(
+            result,
+            Ok(_) | Err(AppError::AgentSessionEnded | AppError::AnswerSessionEnded)
+        )
+    {
+        questions::end_unsent(
+            &state.pool,
+            conversation.id,
+            &row.get::<String, _>("session_id"),
+            &row.get::<String, _>("input_event_id"),
+        )
+        .await?;
+    }
     if decided {
         operations::finish(
             state,

@@ -1039,14 +1039,6 @@ async fn reply_in(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
-    operations::record_connection(
-        state,
-        conversation.org,
-        actor,
-        &input.operation_id,
-        state.authz.external_grant_id(),
-    )
-    .await?;
     let input_id: Uuid = row.get("id");
     let already_frozen = row.get::<Option<String>, _>("reply_operation_id").is_some();
     // Resolve the runtime route before freezing `reply_operation_id` when this reply will
@@ -1072,7 +1064,8 @@ async fn reply_in(
     } else {
         None
     };
-    let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(input_id).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
+    // The operation keeps the connection this answer was given over, for a later send of it.
+    let frozen=sqlx::query("WITH given AS (UPDATE backend_operations SET request=jsonb_set(request,'{connection}',$6) WHERE org_id=$5 AND actor_id=$4 AND operation_id=$2) UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(input_id).bind(&input.operation_id).bind(&input.value).bind(actor).bind(conversation.org).bind(json!(state.authz.external_grant_id())).execute(&state.pool).await;
     if let Err(error) = frozen {
         let result = Err(AppError::Database(error));
         operations::finish(

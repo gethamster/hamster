@@ -101,8 +101,13 @@ impl Asked {
 
     /// `member` answers `question` on the web.
     async fn answer(&self, member: usize, question: &str) -> AppResult<Value> {
+        self.answer_in(&self.fixture.state, member, question).await
+    }
+
+    /// `member` answers `question` in `state`, which says over which connection.
+    async fn answer_in(&self, state: &AppState, member: usize, question: &str) -> AppResult<Value> {
         reply_as(
-            &self.fixture.state,
+            state,
             self.fixture.members[member],
             self.conversation,
             Reply {
@@ -112,6 +117,42 @@ impl Asked {
             },
         )
         .await
+    }
+
+    /// Studio as `member` reaches it from their coding tool, and the connection it uses.
+    async fn tool(&self, member: usize) -> anyhow::Result<(AppState, Uuid)> {
+        let (state, org, grant) = (&self.fixture.state, self.fixture.org, Uuid::new_v4());
+        let project: Uuid = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+            .bind(self.fixture.thread)
+            .fetch_one(&state.pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'tool','Coding tool',$5,now()+interval '1 hour')")
+            .bind(grant)
+            .bind(self.fixture.members[member])
+            .bind(org)
+            .bind(project)
+            .bind(hex::encode(Sha256::digest(b"synthetic")))
+            .execute(&state.pool)
+            .await?;
+        let tool = AppState {
+            authz: std::sync::Arc::new(state.authz.within_project(org, project, grant)),
+            ..state.clone()
+        };
+        Ok((tool, grant))
+    }
+
+    /// A teammate opens the thread on the web. It is a live read.
+    async fn opened_by_a_teammate(&self) -> AppResult<usize> {
+        let (state, teammate) = (&self.fixture.state, self.fixture.members[1]);
+        Ok(channel_requests(state, teammate, self.conversation)
+            .await?
+            .len())
+    }
+
+    /// The signed context of the last message the agent got.
+    fn last_signed(&self) -> Value {
+        let signed = self.harness.signed.lock().unwrap();
+        signed.last().cloned().expect("the agent got a message")
     }
 
     /// The questions a person who opens the conversation can answer. It is a live read.
@@ -162,8 +203,13 @@ impl Asked {
     /// The person answers `question`, the agent is not available, and the answer stays saved.
     /// The person is told that, not that the question ended.
     async fn refused(&self, question: &str) -> anyhow::Result<()> {
+        self.refused_in(&self.fixture.state, question).await
+    }
+
+    /// [`Self::refused`] for an answer given in `state`.
+    async fn refused_in(&self, state: &AppState, question: &str) -> anyhow::Result<()> {
         self.harness.refuse_next.store(true, Ordering::SeqCst);
-        let given = self.answer(0, question).await;
+        let given = self.answer_in(state, 0, question).await;
         assert!(matches!(given, Err(AppError::Unavailable(_))), "{given:?}");
         assert_eq!(self.operation(question).await?.as_deref(), Some("unknown"));
         assert_eq!(self.states().await?, ["pending"]);
@@ -641,34 +687,95 @@ async fn postgres_a_saved_answer_never_goes_over_the_readers_connection() -> any
 async fn connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let asked = Asked::ask(pool, &["date"]).await?;
-    let (state, org) = (&asked.fixture.state, asked.fixture.org);
     // The person answers on the web page.
     asked.refused("date").await?;
     asked.age("date").await?;
     // A teammate opens the thread from their coding tool.
-    let (teammate, grant) = (asked.fixture.members[1], Uuid::new_v4());
-    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
-        .bind(asked.fixture.thread)
-        .fetch_one(&state.pool)
-        .await?;
-    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'tool','Coding tool',$5,now()+interval '1 hour')")
-        .bind(grant)
-        .bind(teammate)
-        .bind(org)
-        .bind(project)
-        .bind(hex::encode(Sha256::digest(b"synthetic")))
-        .execute(&state.pool)
-        .await?;
-    let tool = AppState {
-        authz: std::sync::Arc::new(state.authz.within_project(org, project, grant)),
-        ..state.clone()
-    };
-    channel_requests(&tool, teammate, asked.conversation).await?;
+    let (tool, _) = asked.tool(1).await?;
+    channel_requests(&tool, asked.fixture.members[1], asked.conversation).await?;
     asked.outcome("date", "complete").await?;
-    let signed = asked.harness.signed.lock().unwrap().last().cloned();
-    let signed = signed.expect("the answer was sent");
+    let signed = asked.last_signed();
     assert_eq!(signed["actor_id"], json!(asked.actor), "{signed}");
     assert!(signed["external_grant_id"].is_null(), "{signed}");
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_saved_answer_from_a_coding_tool_goes_over_its_connection() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("answer_send_tool", from_tool).await
+}
+
+async fn from_tool(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date"]).await?;
+    let (tool, grant) = asked.tool(0).await?;
+    asked.refused_in(&tool, "date").await?;
+    asked.age("date").await?;
+    asked.opened_by_a_teammate().await?;
+    asked.outcome("date", "complete").await?;
+    let sent = asked.sent();
+    assert_eq!(sent.len(), 1, "the answer is sent once: {sent:?}");
+    assert_eq!(sent[0]["inputResponses"][0]["text"], "For the date");
+    let signed = asked.last_signed();
+    assert_eq!(signed["actor_id"], json!(asked.actor), "{signed}");
+    assert_eq!(signed["external_grant_id"], json!(grant), "{signed}");
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_saved_answer_over_a_revoked_connection_ends_its_questions() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("answer_send_revoked", revoked).await
+}
+
+async fn revoked(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date", "time"]).await?;
+    let state = &asked.fixture.state;
+    // One answer is saved on the web page. The last one comes from the person's coding tool.
+    assert_eq!(asked.answer(0, "date").await?["state"], "held");
+    let (tool, grant) = asked.tool(0).await?;
+    asked.refused_in(&tool, "time").await?;
+    sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+        .bind(grant)
+        .execute(&state.pool)
+        .await?;
+    asked.age("time").await?;
+    asked.opened_by_a_teammate().await?;
+    asked.outcome("time", "rejected").await?;
+    asked.nothing_sent().await;
+
+    // Both questions are told as ended, and nothing waits for an answer.
+    assert_eq!(asked.open().await?, 0);
+    let ended = questions::ended(&state.pool, asked.conversation, asked.actor).await?;
+    let endings: Vec<&Value> = ended.iter().map(|question| &question["ending"]).collect();
+    assert_eq!(endings, ["answer_not_sent", "answer_not_sent"], "{ended:?}");
+    let again = asked.answer(0, "time").await;
+    assert!(
+        matches!(again, Err(AppError::AnswerSessionEnded)),
+        "{again:?}"
+    );
+
+    // A message carries the conversation on in the same session.
+    conversations::send(
+        state,
+        asked.actor,
+        asked.conversation,
+        "again",
+        "On Monday.",
+    )
+    .await?;
+    let sent = asked.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].to_string().contains("On Monday."), "{sent:?}");
+    assert_eq!(asked.harness.created.lock().unwrap().len(), 1);
+    let left = questions::ended(&state.pool, asked.conversation, asked.actor).await?;
+    assert!(left.is_empty(), "{left:?}");
     asked.server.abort();
     Ok(())
 }
