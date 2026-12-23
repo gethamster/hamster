@@ -111,7 +111,11 @@ sessions, so no Chief turn is interrupted. Activity is a message, a workspace ca
 events that a session produced (Studio copies them every two seconds). Reading is not
 activity: neither Studio's transcript copy itself nor a browser that keeps a conversation
 open. A turn counts as quiet only when it produces no event and makes no callback for five
-minutes, for example one command that runs that long. A workspace that is never quiet
+minutes, for example one command that runs that long. So the owner first asks the agent
+whether a command is running, and again right before it ends the generation, and waits
+for it, at most until 35 minutes after the agent's last call (the agent itself stops a
+command after 30). A process that a command left running does not count, and an agent that
+does not answer, or does not say, holds nothing back. A workspace that is never quiet
 moves after 24 hours on an agent that is no longer the installed one, the limit a
 workspace behind the installed image has; that interrupts the turn in progress. The image's `/usr/local/bin/system-agent` runs
 the delivered agent as its child, so the policies' binary rules still name that path.
@@ -170,7 +174,8 @@ Then the owner uploads the generation's boot: `binding.json` first, the ready ma
 (the generation) last. The entry consumes a boot once the two agree. A boot already
 in `boot/` when the sandbox starts is an earlier generation's upload that no entry
 consumed, so it is discarded before delivery; an upload still in progress is kept. The
-agent's `/internal/minion/health` route reports the binding it loaded. The owner
+agent's `/internal/minion/health` route reports the binding it loaded and, as
+`runningCommands`, how many shell commands are running. The owner
 reports a generation ready only when the binding the entry moved into
 `current/binding.json` is the generation's own; otherwise it clears the unconsumed
 `boot/` and reports the generation lost. Both checks exist for now: thread images
