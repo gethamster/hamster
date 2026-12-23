@@ -184,13 +184,14 @@ or the installation default, which is not a Settings choice) asks for 16,384
 ### Coding budget class
 
 A delivery sandbox's built-in coding session (coding harness `native`) runs inside the
-agent on the hosted model. Studio sends `hostedCoding: true` in a thread's desired
+agent, on the model of
+[built-in coding](#connections). Studio sends `hostedCoding: true` in a thread's desired
 environment only when the off-switch is not set and the installation is one of these:
 
 - it has an installation model (Bedrock or OpenRouter) on the hosted transport;
 - it has a brokered Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`);
-- it has no hosted transport. The session then calls the thread's model with the
-  credential placed in the sandbox and reserves nothing in Studio.
+- it has no hosted transport. The session then calls its model with the credential
+  placed in the sandbox and reserves nothing in Studio.
 
 Otherwise it is `false`, and the agent does not start the built-in coding session.
 Studio sends the same value in a thread's activation, and the owner places it in the
@@ -212,11 +213,22 @@ the value last sent).
 The coding session's `budget.reserve` carries `"class": "coding"`. Without `class`, a
 reservation is a conversation call, as before. Any other value is refused (403), and
 so is `class: "coding"` in three cases: the off-switch is set; the conversation is
-not a thread's delivery conversation (it has no `team_work` row); or the path is neither
-the installation's model (Bedrock or OpenRouter) nor brokered Vertex (the native
-transport, or the hosted broker `STUDIO_MODEL_*` without an installation model). On
-the hosted transport the session always calls the installation's model, whatever model
-Settings choose for the thread. A call that is interrupted after the provider may have
+not a thread's delivery conversation (it has no `team_work` row); or the path is none of
+the team's Default model, the installation's model (Bedrock or OpenRouter) and
+brokered Vertex.
+
+The agent reads its coding model from `model.selection` with `"job": "coding"`. The answer
+repeats `job` and holds either `selection` (null: the installation's model) or `refusal`,
+one or two sentences the thread shows. The reservation then carries `"codingModel": true`,
+and Studio refuses it (403) when the choice has changed since; it never moves the call to
+another model. An agent from before this names the installation's model without
+`codingModel` and still gets it. A Studio from before this ignores `job` and does not
+repeat it, so the agent keeps the installation's model (with no hosted transport, the
+thread's model). A call through the team's own connection is paid by the team to the
+provider. A call on the installation's model is paid through the installation's connection
+and charged to the workspace where the broker charges for that provider.
+
+A call that is interrupted after the provider may have
 received it is sent again at most twice in a row and ten times in one turn, each time
 with a new reservation, because it may be paid for twice.
 Like every reservation, it is tied to the conversation's current harness session and the thread's
@@ -292,8 +304,9 @@ provider, against fakes of Studio and the broker:
 
 - Chat runs for Anthropic, OpenAI, OpenRouter, Tuara, Vertex and Bedrock. The table
   expects a refusal for ChatGPT, which the hosted transport does not carry.
-- The built-in coding session runs for Vertex, Bedrock and OpenRouter. The other
-  providers have a reason in `native_coding/hosted.rs`, which the member reads.
+- The built-in coding session runs for the installation's Vertex, Bedrock and OpenRouter
+  models, and for a team's own OpenRouter, Tuara, OpenAI, Anthropic and compatible
+  connections. ChatGPT is refused with a sentence that the member reads.
 
 A new provider does not compile until it has its rows. The chat rows prove the transport of
 each provider. They call a model that the test builds, so they do not prove how the agent
@@ -330,7 +343,13 @@ row, and a Delivery choice saved before it was removed is not read or shown (sav
 one is refused). The delivery agent keeps its own fixed reasoning level. **Default**
 (the role `system`) is what Discovery uses when it has no choice of its own or its
 saved provider was since switched or revoked (or no longer offers its model), and
-what a thread's work outside a thread environment uses. With the hosted model
+what a thread's work outside a thread environment uses. Built-in coding, which writes the code
+in a thread when no Claude, Codex or Cursor subscription is connected, has no row: it uses
+the instance's Default and the connection saved there, then the installation model. It
+never uses the Discovery choice or a personal one. A Default that cannot write code (its
+connection is gone, it is a ChatGPT sign-in, or the model calls no tools or reads fewer
+than 64,000 tokens at once) stops the session with a sentence in the thread and is not
+replaced by another model. With the hosted model
 transport and no `STUDIO_PROVIDER_CREDENTIALS_CONFIG`, no row can be saved.
 Personal role choices inherit the personal System default, then instance
 role and System defaults, then the installation model. Instance choices inherit
