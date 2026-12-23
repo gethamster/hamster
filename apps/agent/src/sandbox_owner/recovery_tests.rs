@@ -27,6 +27,13 @@ struct Scripted {
     sandboxes: Mutex<HashMap<String, (String, Phase)>>,
     calls: Mutex<Vec<String>>,
     sandbox_authorities: Mutex<Vec<(String, Authority)>>,
+    /// The calls access admits in a minute, when the minute began and how many it
+    /// admitted (`Scripted::admit`). None: no limit.
+    access_window: Mutex<Option<(usize, tokio::time::Instant, usize)>>,
+    /// Lookups of old sandboxes access answered.
+    access_answered: Mutex<usize>,
+    /// The sandbox, by name, whose providers cannot be released.
+    release_fails: Mutex<Option<String>>,
     /// Lookups fail as if access were unreachable or rate-limited.
     unreachable: Mutex<bool>,
     /// The provider has no node for the sandbox yet, as during a node scale-up.
@@ -131,6 +138,25 @@ struct Scripted {
 }
 
 impl Scripted {
+    fn limit_access(&self, limit: usize) {
+        *self.access_window.lock().unwrap() = Some((limit, tokio::time::Instant::now(), 0));
+    }
+    /// Admits one call as sandbox access does (its `limits.rs`): a fixed minute.
+    fn admit(&self) -> Result<()> {
+        if let Some((limit, opened, admitted)) = self.access_window.lock().unwrap().as_mut() {
+            if opened.elapsed() >= Duration::from_secs(60) {
+                (*opened, *admitted) = (tokio::time::Instant::now(), 0);
+            }
+            if *admitted >= *limit {
+                return Err(crate::openshell::rpc::status_error(
+                    "OpenShell lookup returned",
+                    &tonic::Status::internal("HTTP 429 Too Many Requests: rate_limited"),
+                ));
+            }
+            *admitted += 1;
+        }
+        Ok(())
+    }
     fn log(&self, call: String) {
         self.calls.lock().unwrap().push(call);
     }
@@ -304,7 +330,12 @@ impl Placement for Scripted {
         keep: &[String],
         _: Option<&str>,
     ) -> Result<()> {
+        self.admit()?;
         self.log(format!("release {name} [{}]", keep.join(",")));
+        ensure!(
+            self.release_fails.lock().unwrap().as_deref() != Some(name),
+            "provider detach failed"
+        );
         Ok(())
     }
 
@@ -313,6 +344,10 @@ impl Placement for Scripted {
             .lock()
             .unwrap()
             .push((name.to_owned(), authority.clone()));
+        self.admit()?;
+        if name.starts_with("tm-old-") {
+            *self.access_answered.lock().unwrap() += 1;
+        }
         if *self.lookup_denied.lock().unwrap() {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell access returned",
@@ -593,6 +628,7 @@ impl Placement for Scripted {
         })
     }
     async fn delete(&self, _: &Authority, name: &str, _: &str) -> Result<()> {
+        self.admit()?;
         self.log(format!("delete {name}"));
         ensure!(
             !*self.delete_fails.lock().unwrap(),
@@ -2039,6 +2075,7 @@ async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
     env["appliedProviderRevision"] = json!(2);
     env["githubProviders"] = json!([]);
     h.owner.converge(&env).await.unwrap();
+    settle_replaced_releases(&mut h).await;
     let calls = h.placement.calls();
     assert!(
         calls.iter().any(|call| call == "release tm-thread1 []"),
@@ -2067,13 +2104,36 @@ async fn disconnecting_github_releases_stopped_and_replaced_sandboxes() {
         }
         h.placement.calls.lock().unwrap().clear();
         h.owner.released_stopped_providers.clear();
+        h.owner.replaced_releases = Default::default();
+        h.owner
+            .store
+            .update(THREAD, |mut record| {
+                let old = record.replaced[0].as_object_mut().unwrap();
+                old.remove("sandboxGoneAt");
+                record
+            })
+            .unwrap();
         h.owner.converge(&env).await.unwrap();
+        settle_replaced_releases(&mut h).await;
         assert_eq!(h.placement.calls(), vec!["release tm-thread1 []"]);
     }
     *h.placement.unreachable.lock().unwrap() = true;
     h.owner.released_stopped_providers.clear();
+    h.owner.replaced_releases = Default::default();
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.replaced[0]["sandboxGoneAt"] = Value::Null;
+            record
+        })
+        .unwrap();
+    h.owner.converge(&env).await.unwrap();
+    for _ in 0..40 {
+        h.owner.advance_replaced_releases().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert!(
-        h.owner.converge(&env).await.is_err(),
+        !h.owner.replaced_releases.idle(),
         "unknown presence remains retryable"
     );
 }
@@ -2625,6 +2685,17 @@ async fn a_stop_resumes_after_an_owner_restart() {
 }
 
 const SOURCE: &str = "system-provider-0123456789abcdef0123456789abcdef";
+
+async fn settle_replaced_releases(h: &mut Harness) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.owner.replaced_releases.idle() {
+            h.owner.advance_replaced_releases().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("replaced sandboxes are released");
+}
 
 async fn finish_provider_refresh(h: &mut Harness, env: &Value) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -7384,6 +7455,9 @@ mod promotion_retry_tests;
 
 #[path = "delivery/docker_move_tests.rs"]
 mod docker_move_tests;
+
+#[path = "replaced_release_tests.rs"]
+mod replaced_release_tests;
 
 #[path = "parked_report_tests.rs"]
 mod parked_report_tests;
