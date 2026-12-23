@@ -93,6 +93,28 @@ try {
     assert.deepEqual(revoking.errors, []);
     await page.close();
   }
+  // The first answer to Create was lost, so the second one has no token. The list alone says if the application is still active.
+  for (const active of [false, true]) {
+    const { page, telemetry, errors } = await open(true, []);
+    const hold = Promise.withResolvers();
+    await telemetry.getByRole('button', { name: 'Add application', exact: true }).click();
+    await telemetry.getByLabel('Application name', { exact: true }).fill('web');
+    await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', async route => {
+      if (route.request().method() === 'POST') return reply(route, { id: credential.id });
+      await hold.promise;
+      return reply(route, { items: active ? [credential] : [], ...endpoints });
+    });
+    await telemetry.getByRole('button', { name: 'Create credential', exact: true }).click();
+    await telemetry.getByRole('alert').filter({ hasText: 'This credential was already created.' }).waitFor();
+    assert.equal(await telemetry.getByText('web', { exact: true }).count(), 0, 'A repeated create adds no row of its own');
+    const reloaded = page.waitForResponse('**/telemetry?view=credentials');
+    hold.resolve();
+    await reloaded;
+    if (active) await telemetry.getByText('web', { exact: true }).waitFor();
+    else await telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
   const onlyRevoked = await open(true, [revokedRow]);
   await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
   assert.equal(await onlyRevoked.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).getAttribute('aria-expanded'), 'false');
