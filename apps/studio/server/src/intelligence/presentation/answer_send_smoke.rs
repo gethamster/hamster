@@ -1,6 +1,8 @@
 //! While an answer is on its way to a slow agent, nothing waits for it: not the organization's
 //! row, not a pooled connection, not an access change. Its batch still has one sender, also
-//! next to an older Studio. Real PostgreSQL and owning commands; the harness is a mock.
+//! next to an older Studio. Few answers are sent at once, a person who leaves frees the place
+//! and the connection, and no saved answer is lost with a failed send. Real PostgreSQL and
+//! owning commands; the harness is a mock.
 use super::answer_sources_smoke::{Fixture, WITHDRAW};
 use super::*;
 use crate::integrations::conversations::fake_harness::{Environment, Harness};
@@ -23,6 +25,15 @@ impl Asked {
     /// Chief asked two questions together, and both answers are recorded, as `reply_in` does
     /// before it delivers them.
     async fn seed(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+        let asked = Self::ask(pool, &["date", "time"]).await?;
+        sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id='answer-'||input_request_id,reply_value=jsonb_build_object('text','For the '||input_request_id),replied_by=$2,replied_at=now() WHERE conversation_id=$1")
+            .bind(asked.conversation).bind(asked.actor)
+            .execute(&asked.fixture.state.pool).await?;
+        Ok(asked)
+    }
+
+    /// Chief asked `questions` together, and nobody has answered.
+    async fn ask(pool: sqlx::PgPool, questions: &[&str]) -> anyhow::Result<Self> {
         let _environment = Environment::capture();
         let fixture = Fixture::seed(pool).await?;
         let (state, actor) = (&fixture.state, fixture.members[0]);
@@ -49,12 +60,10 @@ impl Asked {
         let question = |id: &str| json!({"requestId":id,"kind":"question","prompt":"When should we launch?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":id,"input":{}}});
         harness.emit(
             "session-1",
-            json!({"type":"input.requested","meta":{"id":"launch-questions","deliveryIds":delivery},"data":{"requests":[question("date"),question("time")]}}),
+            json!({"type":"input.requested","meta":{"id":"launch-questions","deliveryIds":delivery},"data":{"requests":questions.iter().map(|id| question(id)).collect::<Vec<_>>()}}),
         );
-        assert_eq!(channel_requests(state, actor, conversation).await?.len(), 2);
-        sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id='answer-'||input_request_id,reply_value=jsonb_build_object('text','For the '||input_request_id),replied_by=$2,replied_at=now() WHERE conversation_id=$1")
-            .bind(conversation).bind(actor)
-            .execute(&state.pool).await?;
+        let open = channel_requests(state, actor, conversation).await?;
+        assert_eq!(open.len(), questions.len());
         Ok(Self {
             fixture,
             harness,
@@ -75,15 +84,79 @@ impl Asked {
             .bind(self.conversation).bind(question)
             .fetch_one(&state.pool).await?;
         let response = json!({"requestId":question,"text":format!("For the {question}")});
-        dispatch_reply(
+        let turn = Turn::wait(batch_key(&conversation, &row), Patience::PERSON).await?;
+        dispatch_reply_with(
             state,
             &context,
             &conversation,
             &row,
             &format!("answer-{question}"),
             &response,
+            None,
+            Hold::Turn(turn),
         )
         .await
+        .map_err(|failure| failure.error)
+    }
+
+    /// `member` answers `question` on the web.
+    async fn answer(&self, member: usize, question: &str) -> AppResult<Value> {
+        reply_as(
+            &self.fixture.state,
+            self.fixture.members[member],
+            self.conversation,
+            Reply {
+                input_request_id: question.into(),
+                operation_id: format!("answer-{question}"),
+                value: json!({"text":format!("For the {question}")}),
+            },
+        )
+        .await
+    }
+
+    /// The questions a person who opens the conversation can answer. It is a live read.
+    async fn open(&self) -> AppResult<usize> {
+        let state = &self.fixture.state;
+        Ok(channel_requests(state, self.actor, self.conversation)
+            .await?
+            .len())
+    }
+
+    /// Whether some Studio holds the batch's lock now.
+    async fn locked(&self) -> anyhow::Result<bool> {
+        let mut tx = self.fixture.state.pool.begin().await?;
+        let free: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!(
+                    "native-batch:{}:launch-questions",
+                    self.conversation
+                ))
+                .fetch_one(&mut *tx)
+                .await?;
+        tx.rollback().await?;
+        Ok(!free)
+    }
+
+    /// The state of the operation that sends the answer to `question`, if there is one.
+    async fn operation(&self, question: &str) -> anyhow::Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT state FROM backend_operations WHERE org_id=$1 AND operation_id=$2",
+        )
+        .bind(self.fixture.org)
+        .bind(format!("answer-{question}"))
+        .fetch_optional(&self.fixture.state.pool)
+        .await?)
+    }
+
+    /// Moves the operation for `question` a while into the past.
+    async fn age(&self, question: &str) -> anyhow::Result<()> {
+        let aged = sqlx::query("UPDATE backend_operations SET updated_at=updated_at-interval '2 minutes',lease_until=lease_until-interval '2 minutes' WHERE org_id=$1 AND operation_id=$2")
+            .bind(self.fixture.org)
+            .bind(format!("answer-{question}"))
+            .execute(&self.fixture.state.pool)
+            .await?;
+        anyhow::ensure!(aged.rows_affected() == 1, "no operation for {question}");
+        Ok(())
     }
 
     /// What the agent got after the first message, one entry for each send.
@@ -249,6 +322,162 @@ async fn older(pool: sqlx::PgPool) -> anyhow::Result<()> {
     other.commit().await?;
     assert_eq!(answer.await?["state"], "submitted");
     assert!(asked.sent().is_empty(), "the older Studio sent it");
+    asked.server.abort();
+    Ok(())
+}
+
+/// Connections that Studio has open to send answers.
+async fn send_connections(pool: &sqlx::PgPool) -> anyhow::Result<i64> {
+    Ok(sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE application_name='studio-lock' AND datname=current_database()")
+        .fetch_one(pool)
+        .await?)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_fifth_answer_waits_and_then_stays_with_its_person() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_limit", limit).await
+}
+
+async fn limit(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool.clone(), &["date"]).await?;
+    let mut places = answer_sender::take_every_place().await;
+    assert_eq!(places.len(), 4, "four answers are being sent");
+
+    let started = std::time::Instant::now();
+    let mut fifth = std::pin::pin!(asked.answer(0, "date"));
+    let waits = tokio::time::timeout(Duration::from_secs(5), &mut fifth).await;
+    assert!(waits.is_err(), "the fifth waits: {waits:?}");
+    assert_eq!(
+        send_connections(&pool).await?,
+        0,
+        "it waits without a connection"
+    );
+    let refused = fifth.await;
+    let waited = started.elapsed();
+    assert!(
+        matches!(&refused, Err(AppError::TooMany(text)) if text == "Another answer is still being sent. Try again in a moment."),
+        "{refused:?}"
+    );
+    assert!(
+        (Duration::from_secs(9)..Duration::from_secs(25)).contains(&waited),
+        "waited {waited:?}"
+    );
+    // Nothing was sent or recorded, and the question can be answered.
+    assert!(asked.sent().is_empty());
+    assert_eq!(asked.operation("date").await?, None);
+    assert_eq!(asked.open().await?, 1);
+
+    // The same answer goes as soon as one of the four is done.
+    let mut again = std::pin::pin!(asked.answer(0, "date"));
+    let waits = tokio::time::timeout(Duration::from_secs(3), &mut again).await;
+    assert!(waits.is_err(), "still no place: {waits:?}");
+    drop(places.pop());
+    assert_eq!(again.await?["state"], "submitted");
+    assert_eq!(asked.sent().len(), 1);
+    assert_eq!(answer_sender::free_places(), 1, "its place is free again");
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real routes/Pg, mocked harness; no model calls"]
+async fn postgres_a_closed_page_frees_its_answers_place_and_connection() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_closed", closed).await
+}
+
+async fn closed(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool.clone(), &["date"]).await?;
+    let cookie = "c".repeat(43);
+    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at) VALUES($1,$2,$3,'synthetic-csrf','smoke',now()+interval '1 hour')")
+        .bind(Uuid::new_v4())
+        .bind(asked.actor)
+        .bind(hex::encode(Sha256::digest(cookie.as_bytes())))
+        .execute(&pool)
+        .await?;
+    // A real connection, served as Studio serves it, so that closing it is a closed page.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = crate::router(asked.fixture.state.clone())
+        .into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let studio = tokio::spawn(async move { axum::serve(listener, app).await });
+    let origin = hex::encode(Sha256::digest("http://localhost"));
+    let page = reqwest::Client::new()
+        .post(format!(
+            "http://{address}/api/v1/conversations/{}/inputs",
+            asked.conversation
+        ))
+        .header(
+            "Cookie",
+            format!("studio-session-{}={cookie}", &origin[..12]),
+        )
+        .header("Origin", "http://localhost")
+        .header("X-Studio-CSRF", "synthetic-csrf")
+        .json(&json!({"inputRequestId":"date","operationId":"answer-date","value":{"text":"For the date"}}));
+
+    asked.harness.hold_next.store(true, Ordering::SeqCst);
+    let page = tokio::spawn(page.send());
+    asked.on_its_way().await?;
+    assert_eq!(answer_sender::free_places(), 3, "the send has its place");
+    assert!(asked.locked().await?, "the send holds its connection");
+
+    page.abort();
+    let left = std::time::Instant::now();
+    while answer_sender::free_places() < 4 || asked.locked().await? {
+        assert!(
+            left.elapsed() < Duration::from_secs(3),
+            "a closed page keeps its place or its connection"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    // Nobody was told how it ended. The agent never took it, so a later read sends it, once.
+    assert!(asked.sent().is_empty());
+    assert_eq!(
+        asked.operation("date").await?.as_deref(),
+        Some("dispatching")
+    );
+    asked.open().await?;
+    assert!(asked.sent().is_empty(), "the send may still be under way");
+    asked.age("date").await?;
+    asked.open().await?;
+    asked.open().await?;
+    assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+    assert_eq!(asked.operation("date").await?.as_deref(), Some("complete"));
+    assert!(!asked.states().await?.contains(&"pending".to_owned()));
+    studio.abort();
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_teammates_saved_answer_survives_a_failed_last_send() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_failed", failed).await
+}
+
+async fn failed(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date", "time"]).await?;
+    // The first answer is saved until the other question is answered too.
+    assert_eq!(asked.answer(0, "date").await?["state"], "held");
+    // A teammate gives the last answer, and the agent cannot take it.
+    asked.harness.refuse_next.store(true, Ordering::SeqCst);
+    let last = asked.answer(1, "time").await;
+    assert!(matches!(last, Err(AppError::Unavailable(_))), "{last:?}");
+    assert!(asked.sent().is_empty());
+    assert_eq!(asked.operation("time").await?.as_deref(), Some("unknown"));
+    // The teammate may be trying again now, so a read leaves it alone for a while.
+    asked.open().await?;
+    assert!(asked.sent().is_empty());
+    asked.age("time").await?;
+    asked.open().await?;
+    asked.open().await?;
+    both_answers(&asked.sent());
+    assert_eq!(asked.operation("time").await?.as_deref(), Some("complete"));
+    assert!(!asked.states().await?.contains(&"pending".to_owned()));
     asked.server.abort();
     Ok(())
 }

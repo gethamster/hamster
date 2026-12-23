@@ -1011,6 +1011,16 @@ async fn reply_in(
             return Err(AppError::Invalid(refusal.into()));
         }
     }
+    // Wait before anything is recorded: a person told that another answer is still being sent
+    // finds the question open, and one who closes the page while waiting leaves nothing behind.
+    let turn = Turn::wait(batch_key(conversation, &row), Patience::PERSON).await?;
+    let sends_now =
+        row.get::<String, _>("state") == "pending" && !routed::batch_waiting(state, &row).await?;
+    let hold = if sends_now {
+        Hold::Sender(turn.sender(&state.pool).await?)
+    } else {
+        Hold::Turn(turn)
+    };
     let payload = json!({"inputRequestId":input.input_request_id,"value":input.value,"sessionId":conversation.session});
     let lease = match operations::begin(
         state,
@@ -1031,7 +1041,7 @@ async fn reply_in(
     // Resolve the runtime route before freezing `reply_operation_id` when this reply will
     // dispatch immediately, so cold-start or unavailable-route errors do not hide the
     // undelivered question from `stored_channel_requests`.
-    let destination = if !routed::batch_waiting(state, &row).await? {
+    let destination = if sends_now {
         match resolve_destination(state, conversation).await {
             Ok(destination) => Some(destination),
             Err(error) => {
@@ -1110,6 +1120,7 @@ async fn reply_in(
         &input.operation_id,
         &response,
         destination,
+        hold,
     )
     .await;
     if let Err(ref failure) = dispatch
@@ -1182,6 +1193,7 @@ async fn clear_reply_freeze(pool: &sqlx::PgPool, id: Uuid, operation: &str) -> A
     Ok(())
 }
 
+/// Sends a recorded answer if nothing else is being sent now; otherwise it stays as it is.
 async fn dispatch_reply(
     state: &AppState,
     context: &ExecutionContext,
@@ -1190,11 +1202,22 @@ async fn dispatch_reply(
     operation: &str,
     response: &Value,
 ) -> AppResult<Value> {
-    dispatch_reply_with(state, context, conversation, row, operation, response, None)
-        .await
-        .map_err(|failure| failure.error)
+    let turn = Turn::wait(batch_key(conversation, row), Patience::READ).await?;
+    dispatch_reply_with(
+        state,
+        context,
+        conversation,
+        row,
+        operation,
+        response,
+        None,
+        Hold::Turn(turn),
+    )
+    .await
+    .map_err(|failure| failure.error)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_reply_with(
     state: &AppState,
     context: &ExecutionContext,
@@ -1203,8 +1226,10 @@ async fn dispatch_reply_with(
     operation: &str,
     response: &Value,
     destination: Option<conversations::Conversation>,
+    hold: Hold,
 ) -> Result<Value, DispatchFailure> {
-    let sender = one_sender(state, conversation, row)
+    let sender = hold
+        .sender(&state.pool)
         .await
         .map_err(DispatchFailure::pre)?;
     let result = dispatch_as_sender(
@@ -1224,33 +1249,13 @@ async fn dispatch_reply_with(
     result
 }
 
-/// How long an answer waits for another answer of its batch that is being sent. A send ends
-/// within the agent client's 75 seconds.
-const SENDER_WAIT: std::time::Duration = std::time::Duration::from_secs(80);
-
-/// One sender per batch: concurrent last answers must not both send it. The lock lasts through
-/// the call to the agent, so it is a session's own, outside the pool and any transaction. It is
-/// the lock an older Studio takes for its transaction, so the two exclude each other.
-async fn one_sender(
-    state: &AppState,
-    conversation: &conversations::Conversation,
-    row: &PgRow,
-) -> AppResult<crate::db_lock::Exclusive> {
-    let key = format!(
+/// Names a batch for [`Turn`]. An older Studio locks the same name while it sends.
+fn batch_key(conversation: &conversations::Conversation, row: &PgRow) -> String {
+    format!(
         "native-batch:{}:{}",
         conversation.id,
         row.get::<String, _>("input_event_id")
-    );
-    match crate::db_lock::Exclusive::take(&state.pool, &key, SENDER_WAIT).await {
-        Err(AppError::Database(sqlx::Error::Database(error)))
-            if error.code().as_deref() == Some("55P03") =>
-        {
-            Err(AppError::Unavailable(
-                "Another answer here is still being sent. Try again in a moment.".into(),
-            ))
-        }
-        taken => taken,
-    }
+    )
 }
 
 /// What the checks of an answer decide: it already went with its batch, or it goes now.
@@ -1497,6 +1502,9 @@ async fn answered_by(
     ))
 }
 
+#[path = "answer_sender.rs"]
+mod answer_sender;
+use answer_sender::{Hold, Patience, Turn};
 #[path = "routed.rs"]
 mod routed;
 pub(crate) use routed::{

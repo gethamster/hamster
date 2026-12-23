@@ -165,17 +165,20 @@ pub(super) async fn held_batch(
     Ok(batch)
 }
 
-/// Answers held behind a teammate route that lapsed unanswered: once nothing else in their
-/// batch can be answered, they are sent, each as its replier. Runs on reads, and only finds
-/// work when such a batch exists.
+/// Saved answers that nothing else will send, each sent as its replier. Runs on live reads, and
+/// only finds work when there is such an answer:
+/// - answers held behind a teammate route that lapsed unanswered, once nothing else in their
+///   batch can be answered;
+/// - an answer whose send was interrupted ([`unfinished`]), with the answers held for it.
 pub(super) async fn flush_held(
     state: &AppState,
     conversation: &conversations::Conversation,
 ) -> AppResult<()> {
     // Held answers in a batch where a routed teammate question is still unanswered.
-    let rows = sqlx::query("SELECT i.* FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.reply_operation_id IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_native_inputs s WHERE s.conversation_id=i.conversation_id AND s.session_id=i.session_id AND s.input_event_id=i.input_event_id AND s.id<>i.id AND s.state='pending' AND s.reply_operation_id IS NULL AND s.native_request->'action'->'input' ? 'teammateRouteId') ORDER BY i.created_at LIMIT 20")
+    let held = sqlx::query("SELECT i.* FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.reply_operation_id IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_native_inputs s WHERE s.conversation_id=i.conversation_id AND s.session_id=i.session_id AND s.input_event_id=i.input_event_id AND s.id<>i.id AND s.state='pending' AND s.reply_operation_id IS NULL AND s.native_request->'action'->'input' ? 'teammateRouteId') ORDER BY i.created_at LIMIT 20")
         .bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
-    if rows.is_empty() {
+    let unfinished = unfinished(state, conversation).await?;
+    if held.is_empty() && unfinished.is_empty() {
         return Ok(());
     }
     let creator: Uuid =
@@ -183,50 +186,130 @@ pub(super) async fn flush_held(
             .bind(conversation.id)
             .fetch_one(&state.pool)
             .await?;
-    for row in rows {
-        if batch_waiting(state, &row).await? {
-            continue;
-        }
-        let replier: Uuid = row.get("replied_by");
-        let ordinary = super::super::runtime_limits::ordinary_question(
-            conversation,
-            &row.get("native_request"),
-        );
-        let mut held = conversation.clone();
-        held.reader = false;
-        held.steers = false;
-        let mut context = if replier == creator {
-            browser_context(state, replier, conversation.org, Some(conversation.id)).await?
-        } else if ordinary && conversation.thread.is_none() {
-            // Another member of the shared conversation answered Chief's own question.
-            held.reader = true;
-            held.steers = conversations::readers::steers(
-                state,
-                replier,
-                conversation.org,
-                conversation.id,
-                conversation.project,
-            )
-            .await?
-            .is_ok();
-            input_context(state, replier, conversation, true).await?
-        } else {
-            private_respondent_context(state, replier, conversation).await?
-        };
-        context.conversation_id = Some(conversation.id);
-        let response = native_response(
-            &row.get("native_request"),
-            &row.get::<String, _>("input_request_id"),
-            &row.get::<Value, _>("reply_value"),
-        )?;
-        let operation: String = row.get("reply_operation_id");
-        if let Err(error) =
-            dispatch_reply(state, &context, &held, &row, &operation, &response).await
+    for row in &held {
+        if !batch_waiting(state, row).await?
+            && let Err(error) = send_saved(state, conversation, creator, row).await
         {
-            tracing::warn!(input = %row.get::<Uuid, _>("id"), %error, "held teammate answer not sent");
+            not_sent(row, &error);
+        }
+    }
+    for row in &unfinished {
+        if let Err(error) = finish_send(state, conversation, creator, row).await {
+            not_sent(row, &error);
         }
     }
     Ok(())
+}
+
+fn not_sent(row: &PgRow, error: &AppError) {
+    let input: Uuid = row.get("id");
+    if matches!(error, AppError::TooMany(_)) {
+        tracing::debug!(%input, "saved answer waits for a later read: others are being sent");
+    } else {
+        tracing::warn!(%input, %error, "saved answer not sent");
+    }
+}
+
+/// Answers whose send ended without an outcome: the person closed the page, or Studio stopped,
+/// so nobody was told to try again. Also an answer whose outcome is unknown when teammates'
+/// answers wait for it: they were told that theirs is saved, and only this send carries them.
+/// The agent takes each delivery once, so sending it again is safe.
+async fn unfinished(
+    state: &AppState,
+    conversation: &conversations::Conversation,
+) -> AppResult<Vec<PgRow>> {
+    Ok(sqlx::query("SELECT i.* FROM intelligence_native_inputs i JOIN backend_operations o ON o.org_id=i.org_id AND o.actor_id=i.replied_by AND o.operation_id=i.reply_operation_id WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND o.action='agent_input' AND ((o.state='dispatching' AND o.lease_until<=now()) OR (o.state='unknown' AND o.updated_at<=now()-interval '30 seconds' AND EXISTS(SELECT 1 FROM intelligence_native_inputs s WHERE s.conversation_id=i.conversation_id AND s.session_id=i.session_id AND s.input_event_id=i.input_event_id AND s.id<>i.id AND s.state='pending' AND s.reply_operation_id IS NOT NULL))) ORDER BY i.created_at LIMIT 20")
+        .bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?)
+}
+
+/// Sends an [`unfinished`] answer and records its outcome. A failure that decides nothing
+/// leaves the operation to lapse, so a later read tries again.
+async fn finish_send(
+    state: &AppState,
+    conversation: &conversations::Conversation,
+    creator: Uuid,
+    row: &PgRow,
+) -> AppResult<()> {
+    if batch_waiting(state, row).await? {
+        return Ok(());
+    }
+    let (replier, operation): (Uuid, String) =
+        (row.get("replied_by"), row.get("reply_operation_id"));
+    let Some(lease) = operations::take_over(state, conversation.org, replier, &operation).await?
+    else {
+        return Ok(());
+    };
+    let result = send_saved(state, conversation, creator, row).await;
+    let decided = match &result {
+        Ok(_) => true,
+        Err(error) => matches!(
+            error,
+            AppError::Conflict(_)
+                | AppError::ConflictWithRecovery { .. }
+                | AppError::Invalid(_)
+                | AppError::Forbidden
+                | AppError::ForbiddenBecause(_)
+                | AppError::NotFound
+                | AppError::AgentSessionEnded
+                | AppError::AnswerSessionEnded
+        ),
+    };
+    if decided {
+        operations::finish(
+            state,
+            conversation.org,
+            replier,
+            &operation,
+            &lease,
+            &result,
+        )
+        .await?;
+    }
+    result.map(|_| ())
+}
+
+/// Sends the answer saved in `row` with its replier's access of today.
+async fn send_saved(
+    state: &AppState,
+    conversation: &conversations::Conversation,
+    creator: Uuid,
+    row: &PgRow,
+) -> AppResult<Value> {
+    let replier: Uuid = row.get("replied_by");
+    let request: Value = row.get("native_request");
+    let mut held = conversation.clone();
+    held.reader = false;
+    held.steers = false;
+    let mut context = if conversation.thread.is_some() {
+        // A member of the thread answered it there.
+        held = conversations::authorized(state, replier, conversation.id, "comment").await?;
+        input_context(state, replier, &held, false).await?
+    } else if replier == creator {
+        browser_context(state, replier, conversation.org, Some(conversation.id)).await?
+    } else if super::super::runtime_limits::ordinary_question(conversation, &request) {
+        // Another member of the shared conversation answered Chief's own question.
+        held.reader = true;
+        held.steers = conversations::readers::steers(
+            state,
+            replier,
+            conversation.org,
+            conversation.id,
+            conversation.project,
+        )
+        .await?
+        .is_ok();
+        input_context(state, replier, conversation, true).await?
+    } else {
+        private_respondent_context(state, replier, conversation).await?
+    };
+    context.conversation_id = Some(conversation.id);
+    let response = native_response(
+        &request,
+        &row.get::<String, _>("input_request_id"),
+        &row.get::<Value, _>("reply_value"),
+    )?;
+    let operation: String = row.get("reply_operation_id");
+    dispatch_reply(state, &context, &held, row, &operation, &response).await
 }
 
 /// The asker's private conversation as the routed teammate `actor` sees it: the conversation
