@@ -965,10 +965,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::source_export::EXPORT_MODE,
-            object(
-                json!({"mode":{"type":"string","enum":["mirror_only","two_way"]}}),
-                &["mode"],
-            ),
+            object(json!({"mode":text()}), &["mode"]),
         ),
         (
             crate::system_mcp::source_export::EXPORT_IMPORT,
