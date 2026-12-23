@@ -306,11 +306,27 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "run",
         "and it is the first to wake"
     );
-    // Out of the way of the cases below.
-    sqlx::query("UPDATE team_delivery_environments SET phase='retired',wake_requested_at=NULL WHERE thread_id=$1")
-        .bind(finished)
-        .execute(&pool)
-        .await?;
+    // Its sandbox turns out to be gone, and it cannot get a new one. It is lost, which holds
+    // its place, until the owner reports it retired.
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"lost","threadId":finished,"generation":1,
+            "reason":"restarts stopped after 1 failed tries; last cause: sandbox access denied"}),
+    )
+    .await?;
+    assert_eq!(want(&state, finished).await?, "retire");
+    assert_eq!(
+        want(&state, first).await?,
+        "stop",
+        "a lost thread holds its place until it is retired"
+    );
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":finished,"sandboxId":finished.to_string()}),
+    )
+    .await?;
+    assert_eq!(want(&state, finished).await?, "absent");
+    assert_eq!(want(&state, first).await?, "run", "the place is free again");
 
     // Leave storage room for both queued starts; isolate the running-slot boundary.
     unsafe {

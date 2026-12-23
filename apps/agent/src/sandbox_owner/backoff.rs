@@ -327,7 +327,8 @@ impl Backoff {
     /// attempts, as a new desired state would. True when it ended one. A team
     /// workspace has no person to ask for a retry, so its park must lapse: parked in
     /// memory with no sandbox serving, hosted p3380c waited for a retry that never
-    /// came after a passing federation error (30 Nov 2026).
+    /// came after a passing federation error (30 Nov 2026). The same holds for a thread
+    /// in any state but lost and wanted: Studio passes on no retry for it.
     pub(super) fn lapse(&mut self, subject: &str, now: Instant, after: Duration) -> bool {
         let lapsed = self.parked.contains_key(subject)
             && self
@@ -428,6 +429,14 @@ impl Backoff {
         self.subjects
             .insert(subject.to_owned(), (failures, now + delay));
         delay
+    }
+
+    /// Backdates the subject's park, as if it had begun `by` earlier.
+    #[cfg(test)]
+    pub(super) fn age_park(&mut self, subject: &str, by: Duration) {
+        if let Some(at) = self.parked_at.get_mut(subject) {
+            *at -= by;
+        }
     }
 
     /// Ends the subject's current delay, as if it had passed, keeping its failures.

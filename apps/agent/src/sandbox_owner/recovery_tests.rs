@@ -52,6 +52,8 @@ struct Scripted {
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
     create_refused: Mutex<bool>,
+    /// Sandboxes, by name, whose creation Studio refuses, as it does for a finished thread.
+    create_denied: Mutex<std::collections::HashSet<String>>,
     /// The gateway refuses a replay of a request it admitted whose answer was lost.
     create_uncertain: Mutex<bool>,
     lookup_denied: Mutex<bool>,
@@ -442,6 +444,12 @@ impl Placement for Scripted {
                     "request is admitted but has no confirmed replayable success; \
                      reconcile effects before starting a new request",
                 ),
+            ));
+        }
+        if self.create_denied.lock().unwrap().contains(spec.name) {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::permission_denied("sandbox access denied"),
             ));
         }
         if *self.create_refused.lock().unwrap() {
@@ -2001,12 +2009,12 @@ async fn repeated_counted_losses_delay_the_next_boot_and_then_park_the_thread() 
             !h.owner.backoff.ready(THREAD, Instant::now()),
             "loss {loss} waits before the next boot"
         );
-        assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+        assert!(!h.owner.backoff.parked(THREAD, "\"run\":\"lost\":3"));
     }
     h.owner
         .lose(THREAD, &record, 3, "agent did not answer", Loss::Counted)
         .await;
-    assert!(h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    assert!(h.owner.backoff.parked(THREAD, "\"run\":\"lost\":3"));
     let reasons: Vec<_> = h.sent("lost").await;
     let last = reasons.last().unwrap()["reason"].as_str().unwrap();
     // Studio parses this exact wording (`stopped_restarting` in
@@ -2016,8 +2024,10 @@ async fn repeated_counted_losses_delay_the_next_boot_and_then_park_the_thread() 
         "restarts stopped after 8 failed tries; last cause: agent did not answer"
     );
     // An explicit change of state, such as a person's retry, starts it over.
-    h.owner.backoff.resume_if_changed(THREAD, "\"requested\":3");
-    assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    h.owner
+        .backoff
+        .resume_if_changed(THREAD, "\"run\":\"requested\":3");
+    assert!(!h.owner.backoff.parked(THREAD, "\"run\":\"lost\":3"));
 }
 
 /// Studio parses the park reason's fixed prefix, so a long cause is what gets cut.
@@ -3182,10 +3192,10 @@ async fn a_workspace_auth_loop_keeps_its_backoff_park_and_operator_status() {
                 !h.owner.backoff.ready("project-1", Instant::now()),
                 "loss {loss} must pace recovery"
             );
-            assert!(!h.owner.backoff.parked("project-1", "\"lost\":3"));
+            assert!(!h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
         }
     }
-    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    assert!(h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
     // A readiness failure settled after the same loss must not advertise a retry.
     assert_eq!(
         h.owner.settled(
@@ -3197,7 +3207,7 @@ async fn a_workspace_auth_loop_keeps_its_backoff_park_and_operator_status() {
         ),
         Some(("startup_failed", None))
     );
-    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    assert!(h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
     let last = h.sent("workspace_lost").await.pop().unwrap();
     assert!(
         last["reason"].as_str().unwrap().starts_with(
@@ -3250,7 +3260,7 @@ async fn a_workspace_auth_loop_keeps_its_backoff_park_and_operator_status() {
         result = h.owner.converge_forever() => panic!("owner stopped: {result:?}"),
         result = tokio::time::timeout(Duration::from_secs(5), observed_polls) => result.unwrap(),
     }
-    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    assert!(h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
     assert!(
         h.placement.calls().is_empty(),
         "polling during a park makes no stop/start calls"
@@ -7135,7 +7145,7 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
         ("authoritative-source-4".into(), Phase::Ready),
     );
     h.owner.config.retain_replaced_workspaces = true;
-    h.owner.backoff.park("project-1", "\"lost\":3");
+    h.owner.backoff.park("project-1", "\"run\":\"lost\":3");
     *h.placement.stop_refused.lock().unwrap() = true;
     let mut env = active_workspace();
     env["phase"] = json!("lost");
