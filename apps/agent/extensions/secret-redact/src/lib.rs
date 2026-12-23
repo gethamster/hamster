@@ -100,10 +100,6 @@ static LOG_EXTRA_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
         ),
         (r"\b[sr]k_test_[A-Za-z0-9]+", MASK.to_owned()),
         (
-            r"(?i)(authorization\s*[:=]\s*(?:bearer\s+|basic\s+|token\s+)?)[^\s'\x22]+",
-            format!("${{1}}{MASK}"),
-        ),
-        (
             r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}",
             format!("${{1}}{MASK}"),
         ),
@@ -112,7 +108,13 @@ static LOG_EXTRA_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             format!("${{1}}{MASK}"),
         ),
         (
-            r#"(?i)(\b(?:[a-z0-9_-]*(?:[_-]key|api[_-]?key|token|secret|passw(?:or)?d|passphrase)|(?:[a-z0-9_-]*[_-])?(?:pwd|session(?:[_-]?id)?|sid|auth(?:orization)?|credentials?|cookies?))(?:\\?["'])?\s*(?:=>|[=:])\s*)(?:(?:bearer|basic|token)\s+)?(?:\[redacted\]|\\"(?:[^"\\]|\\[^"])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\?["'][^\r\n]*|[^\s"'&]+)"#,
+            r#"(?i)(\b(?:[a-z0-9_-]*(?:[_-]key|api[_-]?key|token|secret|passw(?:or)?d|passphrase|authorization)|(?:[a-z0-9_-]*[_-])?(?:pwd|session(?:[_-]?id)?|sid|auth|credentials?|cookies?))(?:\\?["'])?\s*(?:=>|[=:])\s*)(?:(?:bearer|basic|token)\s+)?(?:\[redacted\]|\\"(?:[^"\\]|\\[^"])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\?["'][^\r\n]*|[^\s"'&]+)"#,
+            format!("${{1}}{MASK}"),
+        ),
+        // After the rule above, which reads quotes and `=>`: this one takes the rest of a header
+        // value that has an `&`.
+        (
+            r"(?i)(authorization\s*[:=]\s*(?:bearer\s+|basic\s+|token\s+)?)[^\s'\x22]+",
             format!("${{1}}{MASK}"),
         ),
     ]
@@ -381,6 +383,18 @@ mod tests {
             ("token=a1,b2-fixture)", "b2-fixture"),
             (r#"{:password=>"ruby-fixture"}"#, "ruby-fixture"),
             (r#""password" => "php-fixture""#, "php-fixture"),
+            (r#"{:authorization=>"Basic b-fixture"}"#, "b-fixture"),
+            ("Authorization => Basic b-fixture", "b-fixture"),
+            ("Authorization: Basic b-fixture", "b-fixture"),
+            ("Authorization: Bearer b-fixture", "b-fixture"),
+            ("authorization: token b-fixture", "b-fixture"),
+            ("Authorization: b-fixture", "b-fixture"),
+            ("authorization=b-fixture", "b-fixture"),
+            ("Authorization: a&b-fixture", "b-fixture"),
+            ("Proxy-Authorization: Basic b-fixture", "b-fixture"),
+            ("proxyAuthorization: Basic b-fixture", "b-fixture"),
+            (r#"{"Authorization":"Basic b-fixture"}"#, "b-fixture"),
+            ("-H 'Authorization: Basic b-fixture'", "b-fixture"),
         ] {
             let out = redact_log(log);
             assert!(
