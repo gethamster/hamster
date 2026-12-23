@@ -3,6 +3,7 @@
 use super::sending::{self, Application, Status};
 use crate::{
     AppState,
+    chat::incident_notice::{self, Told},
     error::AppResult,
     integrations::clients::Clients,
     system_mcp::links::{self, ProjectSettingsPage},
@@ -54,10 +55,10 @@ pub(crate) struct GuideFacts {
     pub who_can_add: Vec<String>,
     pub repository: RepositoryChoice,
     pub audience_can_read: bool,
-    /// Who a production incident DMs now, by name, when the audience can read the project.
-    pub incident_dms: Vec<String>,
-    /// The private channel a production incident is posted in, when one is chosen and live.
-    pub incident_channel: Option<String>,
+    /// Who hears about a production incident now, when the audience can read the project.
+    pub told: Told,
+    /// Only the asker reads the answer, so it may name them.
+    pub names_told: bool,
 }
 
 impl GuideFacts {
@@ -95,12 +96,16 @@ async fn setup_guide(
         project,
         KnownCredentials::Fetch,
         None,
+        true,
     )
     .await
 }
 
 /// Build the setup guide for one actor and audience. A DM uses the asker alone. `credentials`
-/// are what the caller already read, `named` the repository the person named.
+/// are what the caller already read, `named` the repository the person named. `only_asker` is
+/// whether the asker alone is certain to read the answer: `audience` cannot tell, as it leaves
+/// out people Hamster does not know.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn setup_guide_with(
     state: &AppState,
     actor: Uuid,
@@ -109,6 +114,7 @@ pub(crate) async fn setup_guide_with(
     project: Uuid,
     credentials: KnownCredentials<'_>,
     named: Option<&str>,
+    only_asker: bool,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
     let audience_can_read = audience_reads_project(state, actor, audience, org, project).await?;
@@ -131,6 +137,7 @@ pub(crate) async fn setup_guide_with(
         credentials,
     )
     .await?;
+    facts.names_told = only_asker && asker_alone;
     if facts.actionable() {
         let repositories = connected_repositories(&state.pool, org, project).await?;
         facts.repository = RepositoryChoice::of(&repositories, named);
@@ -221,18 +228,13 @@ async fn gather(
         who_can_add: vec![],
         repository: RepositoryChoice::None,
         audience_can_read,
-        incident_dms: vec![],
-        incident_channel: None,
+        told: Told::default(),
+        names_told: false,
     };
     if facts.actionable() {
         facts.can_add = can_manage;
         facts.who_can_add = admin_names(&state.pool, org, project).await;
-        facts.incident_dms =
-            crate::chat::incident_notice::recipient_names(&state.pool, org, project).await?;
-        facts.incident_channel = crate::chat::incident_notice::channel(&state.pool, project)
-            .await?
-            .live()
-            .map(|(_, c)| c.name.unwrap_or_else(|| "a private channel".into()));
+        facts.told = incident_notice::told(&state.pool, org, project).await?;
     }
     Ok(facts)
 }
@@ -670,12 +672,8 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
         "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):{env_block}After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
         facts.grpc_endpoint
     );
-    let incident_step = crate::chat::incident_notice::guide_line(
-        &facts.incident_dms,
-        facts.incident_channel.as_deref(),
-        telemetry,
-        &signals,
-    );
+    let incident_step =
+        incident_notice::guide_line(&facts.told, facts.names_told, telemetry, &signals);
     let mut steps = vec![first_step.clone(), env_step, incident_step];
     match &facts.repository {
         RepositoryChoice::One(repo) => steps.push(format!(
@@ -771,8 +769,8 @@ mod tests {
             who_can_add: vec!["Maya Lee".into()],
             repository: RepositoryChoice::One(Repository::new("gethamster/foundry".into(), false)),
             audience_can_read: audience,
-            incident_dms: vec![],
-            incident_channel: None,
+            told: Told::default(),
+            names_told: false,
         }
     }
 
@@ -1185,6 +1183,7 @@ mod postgres_tests {
             false,
             None,
             None,
+            true,
         )
         .await?;
         let grant = crate::agent_access::Grant {
@@ -1246,6 +1245,7 @@ mod postgres_tests {
                 false,
                 Some(asker),
                 None,
+                true,
             )
             .await?;
             // `setUp` decides whether there is a card at all, `sees_set_up` whether it has the
@@ -1290,6 +1290,7 @@ mod postgres_tests {
                 keeps_tokens: true,
             }),
             None,
+            true,
         )
         .await?;
         assert!(guessed["setUp"].is_null());
@@ -1301,6 +1302,141 @@ mod postgres_tests {
         assert!(!answer.contains("Want me to"), "{answer}");
         assert!(!answer.contains("Tell me which"), "{answer}");
         Ok(chief)
+    }
+
+    /// The setup answer names the people an incident reaches, and its private channel, only
+    /// where the asker alone reads it. In a Slack channel, and wherever that is not certain, it
+    /// gives a count. `context.audience` is the asker alone in every case: a channel with one
+    /// linked member looks like that too, so it cannot decide.
+    async fn assert_names_only_in_a_private_answer(
+        state: &AppState,
+        org: Uuid,
+        project: Uuid,
+        admin: Uuid,
+        member: Uuid,
+    ) -> anyhow::Result<()> {
+        const NAMED: &str = "I will DM Riley Chen and post in #secret-ops.";
+        const COUNTED: &str =
+            "I will send a direct message to 1 person and post in the project's incident channel.";
+        let pool = &state.pool;
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
+            .bind(install).bind(org).bind(project).execute(pool).await?;
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',$1::text,now()+interval '1 hour')")
+            .bind(connection).bind(member).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'URILEY',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(member).bind(connection).execute(pool).await?;
+        sqlx::query("INSERT INTO telemetry_applications(credential_id,project_id,environment,created_by) VALUES($1,$2,'production',$3)")
+            .bind(Uuid::new_v4()).bind(project).bind(member).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C7','secret-ops')")
+            .bind(install).bind(project).execute(pool).await?;
+
+        // (case, where the latest message came from, what else is on record, names shown)
+        for (case, place, record, named) in [
+            ("a direct message", Some("direct"), "", true),
+            ("a web chat of one person", None, "", true),
+            ("a channel", Some("channel"), "", false),
+            ("the sync channel", Some("sync"), "", false),
+            (
+                "typed in Hamster, answered in the channel too",
+                Some("hamster"),
+                "",
+                false,
+            ),
+            (
+                "a place this code does not know",
+                Some("elsewhere"),
+                "",
+                false,
+            ),
+            (
+                "a channel thread continued elsewhere",
+                None,
+                "origin",
+                false,
+            ),
+            (
+                "a channel ask with no origin on record",
+                None,
+                "audience",
+                false,
+            ),
+            ("a chat with an added reader", None, "reader", false),
+            (
+                "a message in another person's chat",
+                Some("direct"),
+                "starter",
+                false,
+            ),
+            ("no conversation", None, "none", false),
+        ] {
+            let id = Uuid::new_v4();
+            let creator = if record == "starter" { member } else { admin };
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$2,$3,'conversation',true,$4)")
+                .bind(id).bind(org).bind(project).bind(creator).execute(pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$1::text)")
+                .bind(id).bind(org).bind(project).bind(creator).execute(pool).await?;
+            let chat = place.map_or(json!({}), |place| json!({"chat":{"place":place}}));
+            sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,$2::text,'agent_message','h',$4,'complete')")
+                .bind(org).bind(id).bind(admin).bind(chat).execute(pool).await?;
+            match record {
+                "origin" => {
+                    sqlx::query("INSERT INTO chat_ask_origins(agent_conversation_id,install_id,conversation_id,thread_id,continued_elsewhere_at) VALUES($1,$2,'C1','1.1',now())")
+                        .bind(id).bind(install).execute(pool).await?;
+                }
+                "audience" => {
+                    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience) VALUES($1,$2,$3,ARRAY[$2])")
+                        .bind(org).bind(admin).bind(id.to_string()).execute(pool).await?;
+                }
+                "reader" => {
+                    sqlx::query("INSERT INTO agent_conversation_readers(conversation_id,member_id,org_id,added_by) VALUES($1,$2,$3,$4)")
+                        .bind(id).bind(member).bind(org).bind(admin).execute(pool).await?;
+                }
+                _ => {}
+            }
+            let help = crate::intelligence::workspace::setup_help::execute(
+                state,
+                &crate::intelligence::ExecutionContext {
+                    organization_id: org,
+                    actor_id: admin,
+                    initiating_actor_id: admin,
+                    conversation_id: (record != "none").then_some(id),
+                    audience: vec![admin],
+                    project_id: Some(project),
+                    resource_id: None,
+                    policy_revision: 1,
+                    external_grant_id: None,
+                    capabilities: vec![],
+                },
+                json!({"topic": "telemetry"}),
+            )
+            .await?;
+            let answer = help["answer"].as_str().unwrap_or_default();
+            assert!(
+                answer.contains(if named { NAMED } else { COUNTED }),
+                "{case}: {answer}"
+            );
+            // The whole result, not only the answer: the agent reads all of it.
+            if !named {
+                let all = help.to_string();
+                assert!(
+                    !all.contains("Riley") && !all.contains("secret-ops"),
+                    "{case}: {all}"
+                );
+            }
+        }
+        // A connected agent answers its own person.
+        let grant = crate::agent_access::Grant {
+            id: Uuid::new_v4(),
+            actor_id: admin,
+            org_id: org,
+            project_id: project,
+            client_id: "names".into(),
+        };
+        let mcp = crate::system_mcp::signals::sources(state, &grant, None).await?;
+        assert!(mcp["answer"].as_str().unwrap().contains(NAMED), "{mcp}");
+        Ok(())
     }
 
     async fn start_signals(fixture: Fixture) -> String {
@@ -1559,6 +1695,7 @@ mod postgres_tests {
                 project,
                 KnownCredentials::Fetch,
                 Some("a-library"),
+                true,
             )
             .await?;
             assert_eq!(named["chooseRepository"], false);
@@ -1626,6 +1763,8 @@ mod postgres_tests {
                 "{answer}"
             );
         }
+
+        assert_names_only_in_a_private_answer(&state, org, project, admin, member).await?;
 
         fixture.down.store(true, Ordering::SeqCst);
         let unreachable = setup_guide(&state, admin, &[admin], org, project).await?;

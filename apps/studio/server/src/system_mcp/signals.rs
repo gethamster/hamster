@@ -393,7 +393,8 @@ pub(crate) async fn sources(
         }
     };
     let guide =
-        telemetry::setup_guide_with(state, actor, &[actor], org, project, known, repository)
+        // A connected agent answers its own person.
+        telemetry::setup_guide_with(state, actor, &[actor], org, project, known, repository, true)
             .await?;
     Ok(merge_guide(receipt, &guide))
 }
@@ -487,8 +488,8 @@ mod tests {
                 crate::telemetry::Repository::new("gethamster/foundry".into(), false),
             ),
             audience_can_read: true,
-            incident_dms: vec![],
-            incident_channel: None,
+            told: Default::default(),
+            names_told: false,
         })
     }
 
