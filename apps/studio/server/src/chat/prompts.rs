@@ -3066,8 +3066,10 @@ pub(crate) fn card_tag(card: &Value) -> Option<&'static str> {
 }
 
 /// What a card says where blocks do not show (a notification): its context (with thread title
-/// when present) and its title.
+/// when present) and its title. Both titles are escaped, as the card's blocks do it: this is sent
+/// as Slack text, where a raw `<!channel>` or `<@U1>` notifies.
 pub(crate) fn card_text(card: &Value) -> String {
+    let escape = |title: &str| super::Provider::Slack.escape(title);
     let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
     let tagged = [card_tag(card), words("context")]
         .into_iter()
@@ -3081,12 +3083,13 @@ pub(crate) fn card_text(card: &Value) -> String {
             .map(str::trim)
             .filter(|t| !t.is_empty()),
     ) {
-        (Some(ctx), Some(thread)) => Some(format!("{ctx} · on “{}”", cut_to(thread, 60))),
+        (Some(ctx), Some(thread)) => Some(format!("{ctx} · on “{}”", escape(&cut_to(thread, 60)))),
         (Some(ctx), None) => Some(ctx.to_owned()),
-        (None, Some(thread)) => Some(format!("on “{}”", cut_to(thread, 60))),
+        (None, Some(thread)) => Some(format!("on “{}”", escape(&cut_to(thread, 60)))),
         (None, None) => None,
     };
-    let text = [context.as_deref(), words("title").or(words("quote"))]
+    let title = words("title").map(escape);
+    let text = [context.as_deref(), title.as_deref().or(words("quote"))]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()

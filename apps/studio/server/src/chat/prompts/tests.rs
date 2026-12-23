@@ -3524,6 +3524,67 @@ async fn mock_slack_server() -> (
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_private_decision_cannot_notify_through_its_titles() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_prompt_title_escape", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, _olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let title = "Tell <!channel> & <@U1>";
+        let item = items(&json!({"name": "decision.requested", "data": {
+            "change": "requested", "documentId": Uuid::new_v4(), "revision": "r1",
+            "title": title, "awaited": true, "summary": "Olga proposes something.",
+            "studioUrl": "https://h.example/#doc", "decideWith": {"tool": "update"},
+            "thread": {"title": "Wake <!here>", "studioUrl": "https://h.example/#thread"},
+        }}))
+        .remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        let token =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "fixture").await?;
+        sqlx::query("UPDATE chat_installs SET app_version=$1,token_reference=$2")
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .bind(&token)
+            .execute(&pool)
+            .await?;
+        // First as a new message, then as an edit of it.
+        assert!(post_next(&state).await?);
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,attempts=0")
+            .execute(&pool)
+            .await?;
+        assert!(refresh_next(&state).await?);
+        let calls = calls.lock().await;
+        for method in ["chat.postMessage", "chat.update"] {
+            let (_, body) = calls
+                .iter()
+                .find(|(called, _)| called == method)
+                .unwrap_or_else(|| panic!("{method}: {calls:?}"));
+            let sent: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+            assert_eq!(
+                sent["text"],
+                "Decision · For you · on “Wake &lt;!here&gt;”: Tell &lt;!channel&gt; &amp; &lt;@U1&gt;",
+                "{method}"
+            );
+            assert!(sent["blocks"].contains("*Tell &lt;!channel&gt; &amp; &lt;@U1&gt;*"), "{sent:?}");
+            assert!(!sent["blocks"].contains("&amp;lt;"), "{sent:?}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_and_handles_double_click()
 -> anyhow::Result<()> {
     let (slack_url, calls, _server) = mock_slack_server().await;
