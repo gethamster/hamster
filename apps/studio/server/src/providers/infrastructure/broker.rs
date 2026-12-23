@@ -45,8 +45,9 @@ const GRANTS: &str = "
            (s.free_slots>0 AND s.free_disk_bytes>=4294967296 AND s.free_cpu>0
              AND s.free_memory_bytes>0 AND NOT EXISTS (
              SELECT FROM build_runner_jobs j WHERE j.runner_id=r.id AND NOT j.cancelled
-             AND NOT j.finished AND j.expires_at>now() AND j.given<=3
-             AND j.contacted_at>now()-interval '10 minutes')) AS free
+             AND NOT j.finished AND j.expires_at>now() AND j.contacted_at>now()-interval '10 minutes'
+             AND NOT EXISTS (SELECT FROM build_runner_handouts h
+             WHERE h.operation_id=j.operation_id AND h.given>3))) AS free
     FROM build_runners r JOIN build_runner_projects g ON g.runner_id=r.id
     JOIN build_runner_sessions s ON s.runner_id=r.id
     WHERE r.tenant_id=$1 AND g.project_id=$2 AND g.allow_releases
@@ -139,7 +140,6 @@ struct Job {
     result: Option<Value>,
     ready: bool,
     finished: bool,
-    given: i64,
 }
 
 fn field<'a>(value: &'a Value, name: &str) -> AppResult<&'a str> {
@@ -417,7 +417,14 @@ async fn controller(
                     .execute(&mut *tx)
                     .await?;
             }
-            json!({"result":job.result.filter(|_|job.finished),"lost":job.given>ATTEMPTS})
+            let lost: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM build_runner_handouts WHERE operation_id=$1 AND given>$2)",
+            )
+            .bind(id)
+            .bind(ATTEMPTS)
+            .fetch_one(&mut *tx)
+            .await?;
+            json!({"result":job.result.filter(|_|job.finished),"lost":lost})
         }
         Request::Output { sha384, offset } if job.finished => {
             get(&mut tx, id, true, &sha384, offset).await?
@@ -466,7 +473,7 @@ enum Action {
 
 /// Give the build to this attempt only: every call of an earlier one is refused from here on,
 /// and what it returned is dropped. False when the commit is no longer approved, or when the
-/// Mac lost the build ATTEMPTS times; the controller then ends it.
+/// Mac lost the build ATTEMPTS times: the build is then lost, and the controller ends it.
 async fn hand_out(
     pool: &sqlx::PgPool,
     tx: &mut Tx<'_>,
@@ -498,16 +505,23 @@ async fn hand_out(
         .bind(job.operation_id)
         .execute(&mut **tx)
         .await?;
-    sqlx::query(
-        "UPDATE build_runner_jobs SET executor=$2,result=NULL,given=given+1,cancelled=NOT $3
-        WHERE operation_id=$1",
+    sqlx::query("UPDATE build_runner_jobs SET executor=$2,result=NULL WHERE operation_id=$1")
+        .bind(job.operation_id)
+        .bind(executor)
+        .execute(&mut **tx)
+        .await?;
+    let given: i64 = sqlx::query_scalar(
+        "INSERT INTO build_runner_handouts AS h(operation_id,given)
+        VALUES($1,CASE WHEN $2 THEN 1 ELSE $3+1 END)
+        ON CONFLICT(operation_id) DO UPDATE SET given=CASE WHEN $2 THEN h.given+1 ELSE $3+1 END
+        RETURNING given",
     )
     .bind(job.operation_id)
-    .bind(executor)
     .bind(approved)
-    .execute(&mut **tx)
+    .bind(ATTEMPTS)
+    .fetch_one(&mut **tx)
     .await?;
-    Ok(approved && job.given < ATTEMPTS)
+    Ok(given <= ATTEMPTS)
 }
 
 async fn machine(
@@ -529,8 +543,10 @@ async fn machine(
     // lost, so it is handed out again. A short loss of the controller (Releases restarts
     // take minutes) does not stop a running build; it only delays handing one out.
     let job: Option<Job> = sqlx::query_as(
-        "SELECT * FROM build_runner_jobs WHERE runner_id=$1
-        AND expires_at>now() AND ready AND NOT cancelled AND given<=$5
+        "SELECT j.* FROM build_runner_jobs j WHERE runner_id=$1
+        AND expires_at>now() AND ready AND NOT cancelled
+        AND NOT EXISTS(SELECT FROM build_runner_handouts h
+            WHERE h.operation_id=j.operation_id AND h.given>$5)
         AND CASE WHEN $3 THEN NOT finished AND contacted_at>now()-interval '90 seconds'
             ELSE operation_id=$4 AND (executor IS NULL OR executor=$2)
                 AND contacted_at>now()-interval '10 minutes' END

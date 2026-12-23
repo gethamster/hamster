@@ -164,6 +164,14 @@ fn real_darwin_recipe_and_tampered_tree() -> Result<()> {
 }
 
 #[test]
+fn a_build_can_open_sockets_in_its_folder() {
+    // What a temporary folder of its own would give a build, and a few bytes more.
+    let own = std::env::temp_dir().join(".tmpXXXXXX/tmp/");
+    let place = folder(Uuid::new_v4()).join("w/tmp/");
+    assert!(place.as_os_str().len() <= own.as_os_str().len() + 4);
+}
+
+#[test]
 fn a_new_attempt_stops_and_removes_what_a_crash_left() -> Result<()> {
     let root = tempfile::tempdir()?;
     let folder = root.path().join("runner");
@@ -174,7 +182,7 @@ fn a_new_attempt_stops_and_removes_what_a_crash_left() -> Result<()> {
     );
     drop(place);
     // A crash: the step's processes live on, and nothing is cleaned up.
-    let work = folder.join("work");
+    let work = folder.join("w");
     fs::create_dir(&work)?;
     let log = File::create_new(work.join("build.log"))?;
     log.lock()?;

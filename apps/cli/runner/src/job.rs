@@ -148,7 +148,7 @@ impl Session {
 
     fn run(mut self, id: Uuid) -> Result<()> {
         // Before asking for work: a lost build may be handed out again.
-        let place = Place::claim(&std::env::temp_dir().join(format!("com.tryhamster.build.{id}")))?;
+        let place = Place::claim(&folder(id))?;
         let next = self.call(json!({"type":"next"}))?;
         if next.is_null() {
             return Ok(());
@@ -400,6 +400,11 @@ impl Session {
     }
 }
 
+/// Short, because a build puts Unix sockets below it, and macOS allows 104 bytes for their path.
+fn folder(id: Uuid) -> PathBuf {
+    std::env::temp_dir().join(format!("hb-{}", &id.simple().to_string()[24..]))
+}
+
 /// The one work folder of this runner. One attempt at a time owns it, also with a second copy
 /// of the program. After a crash the processes of the earlier attempt may still run: each
 /// holds the lock of its step's log, so the recorded group is theirs and not a reused number.
@@ -414,7 +419,7 @@ impl Place {
         private(folder)?;
         let held = File::create(folder.join("held"))?;
         held.try_lock().context("This Mac already runs a build.")?;
-        let work = folder.join("work");
+        let work = folder.join("w");
         if work.exists() {
             let group = fs::read_to_string(work.join("group")).unwrap_or_default();
             for entry in fs::read_dir(&work)? {

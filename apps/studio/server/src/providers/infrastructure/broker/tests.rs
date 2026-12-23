@@ -115,7 +115,7 @@ async fn postgres_registered_dispatch() -> anyhow::Result<()> {
             assert!(mac(&machine_token,earlier,action).await.is_err());
         }
         assert_eq!(mac(&machine_token,executor,Action::Take).await?.0,taken);
-        assert!(sqlx::query_scalar::<_,bool>("SELECT result IS NULL AND given=1 FROM build_runner_jobs")
+        assert!(sqlx::query_scalar::<_,bool>("SELECT result IS NULL AND given=1 FROM build_runner_jobs JOIN build_runner_handouts USING(operation_id)")
             .fetch_one(&pool).await?);
         // Three times is the limit. Then the controller hears it, and the Mac is free.
         assert!(!next(Uuid::new_v4()).await?.0.is_null());
@@ -125,14 +125,15 @@ async fn postgres_registered_dispatch() -> anyhow::Result<()> {
         assert!(next(Uuid::new_v4()).await?.0.is_null());
         assert_eq!(send(json!({"type":"poll"})).await?.0["lost"],true);
         assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],1);
-        let restore=||sqlx::query("UPDATE build_runner_jobs SET given=1,cancelled=false,executor=$1").bind(executor).execute(&pool);
+        let restore=||sqlx::query("WITH h AS (UPDATE build_runner_handouts SET given=1) UPDATE build_runner_jobs SET executor=$1").bind(executor).execute(&pool);
         restore().await?;
-        // A commit that lost its approval is not handed out again.
+        // A commit that lost its approval is not handed out again: the build ends at once.
         let approve=|state:&'static str|sqlx::query("UPDATE source_merged_revisions SET approval_reference=$1")
             .bind(format!("our_git:{state}")).execute(&pool);
         approve("export-import:test").await?;
         assert!(next(Uuid::new_v4()).await?.0.is_null());
-        assert!(send(json!({"type":"poll"})).await.is_err());
+        assert_eq!(send(json!({"type":"poll"})).await?.0["lost"],true);
+        assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],1);
         restore().await?;
         let fresh="c".repeat(96);
         sqlx::query("UPDATE build_runner_sessions SET session_id=$2,token_hash=$3 WHERE runner_id=$1")

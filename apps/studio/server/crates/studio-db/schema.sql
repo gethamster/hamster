@@ -998,6 +998,15 @@ CREATE TABLE public.build_runner_chunks (
 );
 
 --
+-- Name: build_runner_handouts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_handouts (
+    operation_id uuid NOT NULL,
+    given bigint NOT NULL
+);
+
+--
 -- Name: build_runner_jobs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1016,8 +1025,7 @@ CREATE TABLE public.build_runner_jobs (
     executor uuid,
     result jsonb,
     finished boolean DEFAULT false NOT NULL,
-    cancelled boolean DEFAULT false NOT NULL,
-    given bigint DEFAULT 0 NOT NULL
+    cancelled boolean DEFAULT false NOT NULL
 );
 
 --
@@ -5704,6 +5712,13 @@ ALTER TABLE ONLY public.build_runner_chunks
     ADD CONSTRAINT build_runner_chunks_pkey PRIMARY KEY (operation_id, output, sha384, byte_offset);
 
 --
+-- Name: build_runner_handouts build_runner_handouts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_handouts
+    ADD CONSTRAINT build_runner_handouts_pkey PRIMARY KEY (operation_id);
+
+--
 -- Name: build_runner_jobs build_runner_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9945,6 +9960,13 @@ ALTER TABLE ONLY public.build_runner_challenges
 
 ALTER TABLE ONLY public.build_runner_chunks
     ADD CONSTRAINT build_runner_chunks_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES public.build_runner_jobs(operation_id) ON DELETE CASCADE;
+
+--
+-- Name: build_runner_handouts build_runner_handouts_operation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_handouts
+    ADD CONSTRAINT build_runner_handouts_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES public.build_runner_jobs(operation_id) ON DELETE CASCADE;
 
 --
 -- Name: build_runner_jobs build_runner_jobs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
