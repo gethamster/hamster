@@ -5,11 +5,11 @@ pub(crate) mod coding;
 mod connections;
 mod permits;
 pub mod platform;
-#[cfg(test)]
-pub(crate) use permits::reserve_selected;
 pub(crate) use permits::{
-    aggregate, budget_usage, interactive_window, reserve_output, reserve_selected_scoped,
+    MAX_CALL_OUTPUT_BYTES, aggregate, interactive_window, reserve_output, reserve_selected_scoped,
 };
+#[cfg(test)]
+pub(crate) use permits::{budget_usage, reserve_selected};
 pub(crate) mod router_providers;
 mod routes;
 pub(crate) mod sessions;

@@ -100,7 +100,7 @@ test("a team share that is full says the team is making too many calls, with no 
   const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM,
     details: { personFacingReason: "team_model_calls_full", retryable: false } } };
   assert.equal(agentFailureReason(failure),
-    "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.");
+    "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.");
   assert.equal(turnFailure(failure).retryable, true);
   assert.deepEqual(failureParts(agentFailureReason(failure)), [{ text: agentFailureReason(failure) }]);
 });

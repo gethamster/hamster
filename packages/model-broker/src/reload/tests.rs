@@ -280,6 +280,50 @@ async fn a_header_fault_refuses_start_and_a_reload_keeps_the_last_good_table() {
     logs.assert_no_secret();
 }
 
+/// An operator lowers every tenant's share in the file, without a new release: the next
+/// reload applies it, and counts the calls that already run. A file that asks for more than
+/// the broker was measured to carry, or for nothing, is refused as a whole.
+#[tokio::test]
+async fn a_lowered_share_applies_with_the_next_reload() {
+    use crate::proxy::throttle;
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = tenants_config(directory.path(), &["one"]);
+    let path = write_config(directory.path(), &config);
+    let broker = Broker::load(&path).unwrap();
+    let mut watcher = broker.watcher(path.clone());
+    let running = broker.table().tenants[0].clone();
+    let mut calls: Vec<_> = (0..3).map(|_| throttle(&running).unwrap()).collect();
+
+    config["calls_at_once"] = 2.into();
+    config["calls_per_minute"] = 5.into();
+    write_config(directory.path(), &config);
+    watcher.tick();
+    let lowered = broker.table().tenants[0].clone();
+    assert!(throttle(&lowered).is_err(), "3 calls run, 2 may");
+    calls.pop();
+    assert!(throttle(&lowered).is_err(), "2 calls run");
+    calls.clear();
+    // Three calls started in this minute; two more may.
+    drop(throttle(&lowered).unwrap());
+    drop(throttle(&lowered).unwrap());
+    assert!(throttle(&lowered).is_err(), "5 calls started this minute");
+
+    let loaded = broker.table().inputs.sha256.clone();
+    for (field, value) in [
+        ("calls_at_once", 0),
+        ("calls_at_once", crate::config::CALLS_AT_ONCE + 1),
+        ("calls_per_minute", 0),
+        ("calls_per_minute", crate::config::CALLS_PER_MINUTE + 1),
+    ] {
+        let mut wrong = config.clone();
+        wrong[field] = value.into();
+        write_config(directory.path(), &wrong);
+        watcher.tick();
+        assert_eq!(broker.table().inputs.sha256, loaded, "{field} {value}");
+        assert_eq!(broker.state().rejected_sha256, Some(digest(&path)));
+    }
+}
+
 /// A tenant whose binding is unchanged is the running tenant itself after a reload: the
 /// same limits, outboxes and credential sources. A changed binding starts new credential
 /// sources and keeps the tenant's limits and outboxes.
@@ -295,7 +339,7 @@ async fn a_kept_tenant_keeps_its_runtime_and_a_changed_one_keeps_its_limits() {
     let mut watcher = broker.watcher(path.clone());
     let before = broker.table().tenants[0].clone();
     // A request without a call permit uses the rate window and is refused before Studio.
-    for _ in 0..60 {
+    for _ in 0..crate::config::CALLS_PER_MINUTE {
         assert_eq!(
             status(&broker, without_permit("one")).await,
             StatusCode::UNAUTHORIZED

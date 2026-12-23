@@ -108,6 +108,10 @@ pub const HEALTH_PATH: &str = "/internal/minion/health";
 pub struct Health {
     pub binding_id: uuid::Uuid,
     pub generation: u64,
+    /// The shell commands running now. The owner of a team workspace holds an update for
+    /// them. An agent from before 24 December 2026 does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_commands: Option<u32>,
 }
 
 impl From<&Binding> for Health {
@@ -115,6 +119,7 @@ impl From<&Binding> for Health {
         Self {
             binding_id: binding.binding_id,
             generation: binding.generation,
+            running_commands: Some(crate::command_journal::running()),
         }
     }
 }
