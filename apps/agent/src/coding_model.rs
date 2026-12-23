@@ -1,5 +1,6 @@
-//! Which model built-in coding runs on: the team's own setting for that job, read from Studio
-//! when a session starts or is steered. It is never the model somebody chose for Chief.
+//! Which model built-in coding runs on: the instance's Default, else the installation's model,
+//! read from Studio when a session starts or is steered. It is never the model somebody chose
+//! for Chief.
 //!
 //! This says only which model. `native_coding` runs the coding loop on it.
 use crate::client::StudioClient;
@@ -7,7 +8,7 @@ use crate::native_coding::Route;
 use anyhow::Context;
 use serde_json::{Value, json};
 
-/// The settings job. A Studio that knows it says so in its answer.
+/// The work the model is for. A Studio that knows it repeats it in its answer.
 const JOB: &str = "coding";
 
 /// The model as the session is told it: `provider`, `modelId` and what Studio says about it.

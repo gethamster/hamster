@@ -408,7 +408,10 @@ fn hosted(platform: &str) {
             "STUDIO_PROVIDER_CREDENTIALS_CONFIG",
             "/fixture/operator-config",
         );
-        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", AUTH);
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "isolated-harness-authority-not-production-000",
+        );
         if platform == PARTICLE {
             std::env::set_var("STUDIO_MODEL_TENANT_ID", "tenant-fixture");
             std::env::set_var("STUDIO_MODEL_BROKER_AUTHORITY", AUTH);
