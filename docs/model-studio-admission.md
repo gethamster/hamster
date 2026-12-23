@@ -493,8 +493,13 @@ not rebuild it from history, and the thread's stored failure text (below) is wha
 stays. Studio's tests check that the map holds exactly Studio's table, and the
 Agent's tests that its codes (`ADMISSION_REASONS` and `AGENT_REASONS`) are exactly the map's.
 
-Several codes in the table are the Agent's own and Studio never answers with them. When a
-hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
+Several codes in the table are the Agent's own and Studio never answers with them.
+`outside_agent_not_allowed` and `outside_agent_check_failed` are about a message of an outside
+agent: Studio did not admit its connection, or gave the Agent no answer about it. That turn
+fails before any model call or tool, the conversation stays open, and the next message asks
+Studio again. The Agent sends both as their sentence in the failed turn's `message`.
+
+When a hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
 up to 120 seconds, following the provider's `Retry-After` or `X-RateLimit-Reset`, which the
 model broker passes on as `retryAfterMs`), the failed turn carries
 `team_model_busy` (the provider limited it) or `team_model_calls_full` (the
