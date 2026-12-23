@@ -2,6 +2,7 @@
 """Authored-source contracts and an explicit isolated native build gate; no model."""
 import contextlib
 import hashlib
+import json
 import os
 import pathlib
 import re
@@ -863,6 +864,41 @@ class UnconfiguredProcessTests(unittest.TestCase):
                     process.kill()
                     process.wait(timeout=5)
                 process.stderr.close()
+
+
+class ProviderListTests(unittest.TestCase):
+    """The packaged provider list is the schema list; native-host-amd64 omits two names."""
+
+    ROOT = pathlib.Path(__file__).resolve().parents[3]
+
+    def schema_providers(self):
+        schema = json.loads((self.ROOT / "apps/agent/docs/native-package.schema.json").read_text())
+        return schema["properties"]["build"]["properties"]["execution"]["properties"]["modelProvider"]["enum"]
+
+    def test_agent_and_packagers_match_the_native_package_schema(self):
+        expected = self.schema_providers()
+        execution = (self.ROOT / "apps/agent/src/execution.rs").read_text()
+        block = re.search(r"model_providers!\s*\{([^}]+)\}", execution).group(1)
+        agent = re.findall(r'=\s*"([a-z]+)"', block)
+        package_src = (self.ROOT / "apps/agent/scripts/native_package.py").read_text()
+        packaged = re.search(
+            r'modelProvider"\) not in \(([^)]+)\)', package_src
+        ).group(1)
+        packaged = re.findall(r'"([a-z]+)"', packaged)
+        managed = (self.ROOT / "scripts/managed-agent.py").read_text()
+        managed_list = re.search(
+            r"MODEL_PROVIDER'\] in \{([^}]+)\}", managed
+        ).group(1)
+        managed_list = re.findall(r"'([a-z]+)'", managed_list)
+        self.assertEqual(sorted(agent), sorted(expected))
+        self.assertEqual(sorted(packaged), sorted(expected))
+        self.assertEqual(sorted(managed_list), sorted(expected))
+
+    def test_native_host_amd64_omits_openrouter_and_bedrock(self):
+        expected = set(self.schema_providers()) - {"openrouter", "bedrock"}
+        host = (self.ROOT / "scripts/native-host-amd64.py").read_text()
+        listed = re.search(r"modelProvider'\] in \{([^}]+)\}", host).group(1)
+        self.assertEqual(set(re.findall(r"'([a-z]+)'", listed)), expected)
 
 
 if __name__ == "__main__":

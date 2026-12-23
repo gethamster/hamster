@@ -3137,3 +3137,76 @@ async fn only_a_refused_entered_key_is_class_key() {
         assert_eq!(f.receipt().await["outcome"], "failed");
     }
 }
+
+/// Today's token charges: each hosted wire's terminal stream yields the same receipt.
+#[test]
+fn todays_broker_usage_charges_stay_on_their_provider() {
+    let cases: &[(&str, &str, (u64, u64))] = &[
+        ("openai.responses", TERMINAL, (2, 3)),
+        (
+            "openai.chat",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            (2, 3),
+        ),
+        (
+            "openrouter.chat",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            (2, 3),
+        ),
+        (
+            "tuara.chat",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
+            (2, 3),
+        ),
+        (
+            "anthropic.messages",
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":2}}}\n\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\ndata: {\"type\":\"message_stop\"}\n\n",
+            (2, 3),
+        ),
+        (
+            "google.vertex.chat",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"candidatesTokenCount\":3}}\n\n",
+            (2, 3),
+        ),
+        // Google counts the prompt tokens of its own tool use apart; they are charged input.
+        (
+            "google.vertex.chat",
+            "data: {\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":2,\"toolUsePromptTokenCount\":4,\"candidatesTokenCount\":3}}\n\n",
+            (6, 3),
+        ),
+    ];
+    for (provider, stream, receipt) in cases {
+        let mut usage = super::stream::Usage::default();
+        usage.push(stream.as_bytes(), provider).unwrap();
+        assert_eq!(usage.receipt(), Some(*receipt), "{provider}");
+    }
+}
+
+/// Shared billing still charges only OpenRouter; every other route stays on the tenant bill
+/// only when the tenant has no shared directory.
+#[test]
+fn todays_billing_enabled_charges_stay_on_their_route() {
+    let mut tenant = config::Tenant::fixture("one", "http://studio".into());
+    let routes = [
+        "openrouter.chat",
+        "tuara.chat",
+        "openai.chat",
+        "openai.responses",
+        "anthropic.messages",
+        "google.vertex.chat",
+    ];
+    for route in routes {
+        assert!(tenant.billing_enabled(route), "{route}");
+    }
+    tenant.binding.shared_billing_dir = Some("/tmp/shared-billing".into());
+    assert!(tenant.billing_enabled("openrouter.chat"));
+    for route in [
+        "tuara.chat",
+        "openai.chat",
+        "openai.responses",
+        "anthropic.messages",
+        "google.vertex.chat",
+    ] {
+        assert!(!tenant.billing_enabled(route), "{route}");
+    }
+}
