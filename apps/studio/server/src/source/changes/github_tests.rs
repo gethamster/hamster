@@ -209,9 +209,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .iter()
             .any(|text| text.contains("could not be verified"))
     );
-    let rules = super::super::access_rules(&pool, org).await?;
+    let rules = studio_db::test_util::access_rules(&pool, org).await?;
     let merged = approve_with(context(), input(operation, &"a".repeat(40))).await?;
-    assert_eq!(super::super::access_rules(&pool, org).await?, rules);
+    assert_eq!(studio_db::test_util::access_rules(&pool, org).await?, rules);
     assert_eq!(merged.state, "merged");
     assert_eq!(merged.merge_sha, Some("c".repeat(40)));
     let ended = json!({
@@ -1026,7 +1026,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
         let key1 = Uuid::new_v4();
 
         // 1. Idempotent re-raise: adopt twice with one key -> one row, same receipt.
-        let rules = super::super::access_rules(&pool, org).await?;
+        let rules = studio_db::test_util::access_rules(&pool, org).await?;
         let r1 = super::super::raise_as_member(
             &state,
             &grant,
@@ -1041,7 +1041,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             key1,
         )
         .await?;
-        assert_eq!(super::super::access_rules(&pool, org).await?, rules);
+        assert_eq!(studio_db::test_util::access_rules(&pool, org).await?, rules);
         assert_eq!(r1["changeId"], "github:9:7");
         assert_eq!(r1["state"], "pending");
         assert_eq!(r1["prUrl"], "https://github.com/owner/repo/pull/7");

@@ -164,7 +164,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Err(AppError::Conflict(_))
     ));
     let refs = git(&repo, &["show-ref"])?;
-    let rules = crate::source::changes::access_rules(&pool, org).await?;
+    let rules = studio_db::test_util::access_rules(&pool, org).await?;
     let (first, retry) = tokio::join!(
         approve(
             State(state.clone()),
@@ -181,10 +181,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
     let first = first?.0;
     assert_eq!(first, retry?.0);
-    assert_eq!(
-        crate::source::changes::access_rules(&pool, org).await?,
-        rules
-    );
+    assert_eq!(studio_db::test_util::access_rules(&pool, org).await?, rules);
     assert_eq!(refs, git(&repo, &["show-ref"])?);
     let next = commit(&repo, "contribution after approval")?;
     assert_eq!(

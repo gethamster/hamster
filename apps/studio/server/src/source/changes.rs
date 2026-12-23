@@ -38,14 +38,6 @@ pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 mod rejection;
 pub(super) use rejection::reject;
 
-/// The organization's access-rule revision and the invalidations written with it. Raising or
-/// deciding a change moves neither: it changes nobody's access.
-#[cfg(test)]
-pub(super) async fn access_rules(pool: &sqlx::PgPool, org: Uuid) -> anyhow::Result<(i64, i64)> {
-    Ok(sqlx::query_as("SELECT auth_revision,(SELECT count(*) FROM authz_invalidation_outbox WHERE org_id=o.id) FROM organizations o WHERE id=$1")
-        .bind(org).fetch_one(pool).await?)
-}
-
 /// Record the open change `id` merged, as the Source worker does once its head is on its base.
 #[cfg(test)]
 pub(crate) async fn record_landed_for_test(pool: &sqlx::PgPool, id: Uuid) -> AppResult<bool> {

@@ -99,7 +99,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // Raised on a thread with no source binding: pending, frozen at the head, and the same
     // key again is the same change.
-    let rules = super::super::access_rules(&pool, org).await?;
+    let rules = studio_db::test_util::access_rules(&pool, org).await?;
     let id = raise_as(&state, actor, org, project, raise("r1", branch, &first)).await?;
     assert_eq!(
         id,
@@ -290,9 +290,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
 
     // Raising, approving, rejecting and merging are audited and change nobody's access.
-    assert_eq!(super::super::access_rules(&pool, org).await?, rules);
+    // The repeated r1 and the approval of the held change record nothing.
+    assert_eq!(studio_db::test_util::access_rules(&pool, org).await?, rules);
     for (action, times) in [
-        ("source.raise", 5),
+        ("source.raise", 4),
         ("source.approve", 3),
         ("source.reject", 1),
     ] {
