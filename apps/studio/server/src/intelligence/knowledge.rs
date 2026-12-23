@@ -28,10 +28,11 @@ pub(crate) fn limit(args: &Value) -> AppResult<i64> {
         .get("limit")
         .map(|v| v.as_i64().unwrap_or(0))
         .unwrap_or(10);
-    if !(1..=20).contains(&value) {
+    if value < 1 {
         return Err(AppError::Invalid("Limit must be between 1 and 20.".into()));
     }
-    Ok(value)
+    // More than a page holds gets a full page; the answer says when more is left.
+    Ok(value.min(20))
 }
 /// What a read refused because the access rules changed after its context was built says.
 pub(crate) const ACCESS_RULES_CHANGED: &str = "Access rules changed. Retry the request.";

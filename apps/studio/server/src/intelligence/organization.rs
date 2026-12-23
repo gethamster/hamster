@@ -84,6 +84,7 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
     let ids: Vec<Uuid> = sqlx::query_scalar("SELECT r.id FROM resources r LEFT JOIN projects p ON p.id=r.id LEFT JOIN business_units b ON b.id=r.id WHERE r.org_id=$1 AND r.kind IN ('project','business_unit') AND position(lower($2) in lower(coalesce(p.name,b.name)))>0 ORDER BY coalesce(p.name,b.name),r.id LIMIT 500")
         .bind(ctx.organization_id).bind(query).fetch_all(&mut *tx).await?;
     let mut items = Vec::new();
+    let mut truncated = false;
     for id in ids {
         let visible = if store::accessible(state, &mut tx, ctx, id).await? {
             true
@@ -96,14 +97,15 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
             false
         };
         if visible {
-            items.push(project(&mut tx, ctx.organization_id, id).await?);
             if items.len() == limit {
+                truncated = true;
                 break;
             }
+            items.push(project(&mut tx, ctx.organization_id, id).await?);
         }
     }
     tx.commit().await?;
-    Ok(json!({"items":items}))
+    Ok(json!({"items":items,"truncated":truncated}))
 }
 
 async fn directory(state: &AppState, ctx: &ExecutionContext) -> AppResult<Value> {
