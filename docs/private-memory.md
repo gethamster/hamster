@@ -44,6 +44,46 @@ deletion. Explicit temporary credentials additionally require
 bucket, including version reads and deletion; sandbox workloads receive no
 storage credentials.
 
+## A workspace restored from another installation
+
+The tenant manager copies every stored version into the new bucket, with its old version
+number and SHA-256 next to it, and gives Studio two settings. No other workspace has them.
+
+| Setting | Meaning |
+|---|---|
+| `SYSTEM_KNOWLEDGE_S3_RESTORED_FROM` | The earlier store, `<endpoint>/<bucket>`, as the restored references name it. |
+| `STUDIO_RESTORED_AT` | When the import started, in milliseconds since 1970. |
+
+**Stored files.** References to the earlier store stay as they are. Studio finds each
+copy by key, old version number and SHA-256. If none or several match, only that file
+fails, with one log line. References to any other store fail as they always did. New
+versions are written as usual. Deleting media removes only its own copy, and only when
+nothing else names it. Many copies are older versions of their key: never remove old
+versions as unused, and never add a lifecycle rule for them.
+
+`studio storage check` reads every reference and counts for each kind of file how many
+copies are found, missing or not unique. It also counts, for each kind of row sealed with
+the service secret, how many open, are lost, have expired, or none of these (`other`). It
+changes nothing, and fails if a copy is missing or not unique, or if a message, a webhook, an
+alert destination or a pending sign-in is `other`. Slack subscriptions are counted too, but
+never fail the check: they work without their secret. Only a sign-in can be `expired`, and
+then nobody can use it. Run the check with both settings in its environment before Studio
+gets them.
+
+**Rows sealed with a service secret that no longer exists.** `STUDIO_HARNESS_SERVICE_SECRET`
+seals webhook subscriptions, messages between members, alert destinations and pending
+sign-ins. A row that does not open never stops the others. Studio treats it as lost only
+if it was last sealed before `STUDIO_RESTORED_AT`, and the first row sealed since then opens.
+That row shows that the secret is the restored workspace's own, and not a wrong setting:
+
+- A webhook gets no more events, and Settings asks the member to set it up again.
+- A message keeps its sender and date, and says that its text could not be restored.
+- An alert destination stays in the list and works again once its owner saves it.
+
+Slack notifications and the Slack thread list need no secret and go on. For every other row
+that does not open, Studio logs one error and changes nothing. If nothing was sealed since
+the restore, no row is lost yet: one message to a teammate is enough.
+
 ## Operator commands
 
 - `studio memory reindex` rebuilds the recall projection from each owner's head

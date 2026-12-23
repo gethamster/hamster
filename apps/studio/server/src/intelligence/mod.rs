@@ -322,6 +322,8 @@ fn minion_authority_excludes_chief_operations() {
         "organization.update_project",
         "goals.list",
         "goals.get",
+        "incidents.list",
+        "incidents.get",
     ] {
         assert!(!minion_permits(denied, true), "{denied}");
     }
@@ -440,6 +442,8 @@ const RETRIED_READS: &[&str] = &[
     "source.changes.list",
     "source.changes.get",
     "workspace.setup_help",
+    "incidents.list",
+    "incidents.get",
 ];
 
 /// `runtime`: the call is for one of [`system_identity::RUNTIME_CAPABILITIES`]
@@ -845,6 +849,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "signals.inspect",
         "signals.investigate",
         "signals.lookup_error",
+        "incidents.list",
+        "incidents.get",
         "goals.list",
         "goals.get",
         "organization.list",
@@ -1455,6 +1461,12 @@ pub async fn execute(
                 AppError::Invalid("Choose an exact thread for Signals inspection.".into())
             })?;
             crate::integrations::inspect_signals(state, context, input.thread_id).await
+        }
+        "incidents" => {
+            Box::pin(crate::telemetry::answer_incidents(
+                state, context, capability, args,
+            ))
+            .await
         }
         "research" => research::execute(state, context, capability, args).await,
         "projects" => projects::execute(state, context, capability, args).await,

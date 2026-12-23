@@ -2,6 +2,7 @@
 // Match Adam’s public model boundary without changing its structured provider error.
 #![allow(clippy::result_large_err)]
 use crate::client::StudioClient;
+use crate::safety_identifier;
 use adam::model::{
     LanguageModel, ModelError, ModelRequest, ModelResult, ModelStream, ModelStreamPart, SharedModel,
 };
@@ -604,8 +605,9 @@ pub(crate) fn request_bytes(
                 .as_object()
                 .ok_or_else(|| error("Invalid provider options"))?;
             if object.keys().any(|key| {
-                if key == "safetyIdentifier" {
-                    // The authenticated SDK harness adds this principal digest. Accept only
+                if key == safety_identifier::HARNESS || key == safety_identifier::OPENAI {
+                    // The authenticated SDK harness adds this principal digest, and
+                    // `safety_identifier::place` gives it OpenAI's field name. Accept only
                     // that exact value, never an authored identity or an external state input.
                     return provider != "openai"
                         || auth.is_none_or(|auth| {
@@ -748,6 +750,8 @@ impl LanguageModel for BudgetedModel {
                 request.abort.clone(),
             );
             let model = crate::model_selection::bind_attached_model(self.inner.clone())?;
+            let endpoint = crate::model_selection::on_compatible_endpoint(model.model_id());
+            safety_identifier::place(&mut request, model.provider(), endpoint);
             let vertex = model.provider() == "google.vertex.chat";
             if vertex && !request.headers.is_empty() {
                 return Err(error("Native Vertex request headers are host-owned"));
@@ -1373,6 +1377,31 @@ mod tests {
             .unwrap(),
         );
         assert!(request_bytes(&request).is_err());
+    }
+    #[test]
+    fn openai_safety_identifier_is_only_the_authenticated_digest() {
+        let auth = adam_protocol::SessionAuthContext {
+            authenticator: "oidc".into(),
+            issuer: Some("https://identity.example".into()),
+            principal_id: "member".into(),
+            principal_type: "user".into(),
+            subject: Some("member".into()),
+            attributes: Default::default(),
+        };
+        let digest = adam_harness::provider_safety::invocation_owner_key(Some(&auth));
+        let request = |provider: &str, value: Value| ModelRequest {
+            provider_options: json!({provider: {"safety_identifier": value}})
+                .as_object()
+                .cloned(),
+            ..ModelRequest::new(vec![ModelMessage::user_text("hello")])
+        };
+        let accepted = |provider: &str, value: Value, auth| {
+            super::request_bytes(&request(provider, value), auth).is_ok()
+        };
+        assert!(accepted("openai", json!(digest), Some(&auth)));
+        assert!(!accepted("openai", json!(digest), None));
+        assert!(!accepted("openai", json!("a".repeat(64)), Some(&auth)));
+        assert!(!accepted("anthropic", json!(digest), Some(&auth)));
     }
     #[test]
     fn anthropic_metadata_accepts_only_the_authenticated_safety_identifier() {

@@ -543,6 +543,7 @@ async fn list_changes(state: &AppState, ctx: &ExecutionContext, args: Value) -> 
             "Provide optional projectId, states (array of state names), and limit (1-50).".into(),
         )
     })?;
+    crate::source::known_states(input.states.as_deref().unwrap_or_default())?;
     let limit = input
         .limit
         .unwrap_or(DEFAULT_CHANGES_LIMIT)
