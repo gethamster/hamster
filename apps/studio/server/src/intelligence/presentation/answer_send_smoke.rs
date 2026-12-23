@@ -779,3 +779,84 @@ async fn revoked(pool: sqlx::PgPool) -> anyhow::Result<()> {
     asked.server.abort();
     Ok(())
 }
+
+#[test]
+fn only_a_refusal_that_cannot_pass_is_final() {
+    let conflict = |reason: &str| AppError::Conflict(reason.into());
+    let changed = crate::intelligence::knowledge::ACCESS_RULES_CHANGED;
+    for error in [
+        conflict(AUTHORITY_CHANGED),
+        conflict(changed),
+        AppError::Unavailable("Slack channel members are unavailable.".into()),
+        AppError::TooMany("Another answer is still being sent.".into()),
+    ] {
+        let failure = DispatchFailure::pre(error);
+        assert!(!failure.is_final(), "{failure:?}");
+    }
+    // The agent restarts, or its new version is not known everywhere yet.
+    for error in [
+        AppError::Forbidden,
+        AppError::NotFound,
+        conflict("The backend rejected a conflicting operation or version."),
+        AppError::AgentSessionStarting,
+    ] {
+        let failure = DispatchFailure::post(error);
+        assert!(!failure.is_final(), "{failure:?}");
+    }
+    for failure in [
+        DispatchFailure::pre(AppError::Unauthorized),
+        DispatchFailure::pre(AppError::Forbidden),
+        DispatchFailure::pre(conflict("The input target changed.")),
+        DispatchFailure::post(AppError::AnswerSessionEnded),
+        DispatchFailure::post(AppError::Invalid(
+            "The backend rejected this request.".into(),
+        )),
+    ] {
+        assert!(failure.is_final(), "{failure:?}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_saved_answer_outlives_an_access_change_during_its_send() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_rules", rules).await
+}
+
+async fn rules(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool.clone(), &["date"]).await?;
+    asked.refused("date").await?;
+    asked.age("date").await?;
+    // Somebody changes a role. The send has read the old rules and waits for the change.
+    let mut change = pool.begin().await?;
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(asked.fixture.org)
+        .execute(&mut *change)
+        .await?;
+    asked.open().await?;
+    let started = std::time::Instant::now();
+    while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock')")
+        .fetch_one(&pool)
+        .await?
+    {
+        anyhow::ensure!(started.elapsed() < Duration::from_secs(20), "the send never checked");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    change.commit().await?;
+    asked.nothing_sent().await;
+    // Nothing is decided: the question did not end.
+    assert_eq!(
+        asked.operation("date").await?.as_deref(),
+        Some("dispatching")
+    );
+    let ended = questions::ended(&pool, asked.conversation, asked.actor).await?;
+    assert!(ended.is_empty(), "{ended:?}");
+
+    // The next one who opens the conversation sends it, under the new rules.
+    asked.age("date").await?;
+    asked.open().await?;
+    asked.outcome("date", "complete").await?;
+    assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+    asked.server.abort();
+    Ok(())
+}

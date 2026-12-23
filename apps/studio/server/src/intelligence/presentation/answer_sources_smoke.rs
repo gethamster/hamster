@@ -378,7 +378,8 @@ async fn lost(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "answer-date",
             &response,
         )
-        .await;
+        .await
+        .map_err(|failure| failure.error);
         assert!(
             matches!(&refused, Err(AppError::Conflict(reason)) if reason == refusal),
             "{name}: {refused:?}"
@@ -396,7 +397,8 @@ async fn lost(pool: sqlx::PgPool) -> anyhow::Result<()> {
             "answer-date",
             &response,
         )
-        .await;
+        .await
+        .map_err(|failure| failure.error);
         assert!(
             matches!(&refused, Err(AppError::Conflict(reason)) if reason == "The input authority changed."),
             "{name}: {refused:?}"
@@ -415,7 +417,8 @@ async fn lost(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "answer-date",
         &response,
     )
-    .await?;
+    .await
+    .map_err(|failure| failure.error)?;
     assert_eq!(receipt["state"], "submitted");
     assert_eq!(delivered(), before + 1);
     server.abort();

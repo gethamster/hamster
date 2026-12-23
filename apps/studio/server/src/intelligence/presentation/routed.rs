@@ -189,9 +189,9 @@ pub(super) async fn flush_held(
             .await?;
     for row in &held {
         if !batch_waiting(state, row).await?
-            && let Err(error) = send_saved(state, conversation, creator, row).await
+            && let Err(failure) = send_saved(state, conversation, creator, row).await
         {
-            not_sent(row, &error);
+            not_sent(row, &failure.error);
         }
     }
     if !unfinished.is_empty() {
@@ -250,19 +250,9 @@ async fn finish_send(
     let result = send_saved(state, conversation, creator, row).await;
     let decided = match &result {
         Ok(_) => true,
-        Err(error) => matches!(
-            error,
-            AppError::Conflict(_)
-                | AppError::ConflictWithRecovery { .. }
-                | AppError::Invalid(_)
-                | AppError::Unauthorized
-                | AppError::Forbidden
-                | AppError::ForbiddenBecause(_)
-                | AppError::NotFound
-                | AppError::AgentSessionEnded
-                | AppError::AnswerSessionEnded
-        ),
+        Err(failure) => failure.is_final(),
     };
+    let result = result.map_err(|failure| failure.error);
     // The question then ends, so that a message carries the conversation on. A session that ended
     // has ended its questions already.
     if decided
@@ -344,7 +334,7 @@ async fn send_saved(
     conversation: &conversations::Conversation,
     creator: Uuid,
     row: &PgRow,
-) -> AppResult<Value> {
+) -> Result<Value, DispatchFailure> {
     let replier: Uuid = row.get("replied_by");
     let operation: String = row.get("reply_operation_id");
     let state = &given_over(state, conversation, replier, &operation).await?;
@@ -361,15 +351,21 @@ async fn send_saved(
     } else if super::super::runtime_limits::ordinary_question(conversation, &request) {
         // Another member of the shared conversation answered Chief's own question.
         held.reader = true;
-        held.steers = conversations::readers::steers(
+        let steers = conversations::readers::steers(
             state,
             replier,
             conversation.org,
             conversation.id,
             conversation.project,
         )
-        .await?
-        .is_ok();
+        .await?;
+        // Slack failed, which says nothing about the person: a later read tries again.
+        if steers == Err(conversations::readers::Refusal::ChannelUnverified) {
+            return Err(
+                AppError::Unavailable("Slack channel members are unavailable.".into()).into(),
+            );
+        }
+        held.steers = steers.is_ok();
         input_context(state, replier, conversation, true).await?
     } else {
         private_respondent_context(state, replier, conversation).await?
@@ -381,7 +377,13 @@ async fn send_saved(
         &row.get::<Value, _>("reply_value"),
     )?;
     let result = dispatch_reply(state, &context, &held, row, &operation, &response).await;
-    if matches!(result, Err(AppError::AnswerSessionEnded)) {
+    if matches!(
+        &result,
+        Err(DispatchFailure {
+            error: AppError::AnswerSessionEnded,
+            ..
+        })
+    ) {
         end_refused_session(state, &held, replier).await?;
     }
     result
