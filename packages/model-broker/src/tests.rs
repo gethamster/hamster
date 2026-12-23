@@ -1995,6 +1995,8 @@ async fn a_google_continuation_request_is_refused_before_its_claim() {
 
 /// Exercises the actual broker and a disposable Dashboard over authenticated TLS.
 /// Provider/Studio fixtures supply deterministic terminal evidence, never credentials.
+/// A `.settled` entry says only that the Dashboard answered: that a hold is free is read from
+/// the Dashboard's own reservation of the call id each line prints.
 #[tokio::test]
 #[ignore = "requires local BILLING_QUALIFICATION_CONFIG and BILLING_QUALIFICATION_RESOURCE"]
 async fn local_dashboard_records_only_verified_platform_usage() {

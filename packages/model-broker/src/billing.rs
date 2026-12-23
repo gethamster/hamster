@@ -28,6 +28,7 @@ pub(crate) struct Billing {
     pub(crate) tenant: String,
 }
 /// The credit billing holds for one call.
+#[must_use = "dropping it gives the credit back at once, before the call has run"]
 pub(crate) struct Hold {
     billing: Arc<Billing>,
     tenant_id: String,
@@ -181,19 +182,36 @@ impl Billing {
         Ok(())
     }
     /// Sends this tenant's pending receipts and releases; one that names another tenant stays.
+    /// A refused receipt stays pending, because its usage is not charged yet. A refused release
+    /// is done: the same request is refused again, and billing gives back a hold that nobody
+    /// released by itself after the longest call.
     async fn flush(&self, until: Instant) -> anyhow::Result<()> {
         self.outbox
             .flush(
                 |receipt| receipt["resourceId"] == self.tenant.as_str(),
                 |receipt| async move {
                     // Only a usage receipt is an event; a release names the hold alone.
-                    let path = if receipt.get("eventId").is_some() {
-                        "/api/internal/billing/usage"
-                    } else {
-                        RELEASE
-                    };
-                    let _: Value = self.authority.post(path, &receipt).await?;
-                    Ok(())
+                    if receipt.get("eventId").is_some() {
+                        let _: Value = self
+                            .authority
+                            .post("/api/internal/billing/usage", &receipt)
+                            .await?;
+                        return Ok(());
+                    }
+                    let released: anyhow::Result<Value> =
+                        self.authority.post(RELEASE, &receipt).await;
+                    match released {
+                        Err(error) => {
+                            let status = authority::refusal(&error).ok_or(error)?;
+                            tracing::warn!(
+                                call_id = %receipt["reservationId"].as_str().unwrap_or_default(),
+                                %status,
+                                "Billing refused to release a credit hold; billing releases it later"
+                            );
+                            Ok(())
+                        }
+                        Ok(_) => Ok(()),
+                    }
                 },
                 until,
             )
@@ -298,6 +316,59 @@ mod tests {
         restarted.flush(later()).await.unwrap();
         restarted.flush(later()).await.unwrap();
         server.verify().await;
+    }
+
+    /// Billing refuses a release: it is sent once and settled, not sent again in every round.
+    /// The refused usage receipt beside it stays pending.
+    #[tokio::test]
+    async fn a_refused_release_is_settled_and_a_refused_receipt_is_not() {
+        for status in [403, 404, 409] {
+            let server = MockServer::start().await;
+            let directory = tempfile::tempdir().unwrap();
+            let billing = billing(&server, directory.path());
+            let (released, used) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+            for (id, entry) in [
+                (
+                    released,
+                    json!({"resourceId":"one","reservationId":released}),
+                ),
+                (used, json!({"resourceId":"one","eventId":used,"units":3})),
+            ] {
+                billing
+                    .outbox
+                    .put(&id.to_string(), &entry, |existing| existing == &entry)
+                    .await
+                    .unwrap();
+            }
+            Mock::given(method("POST"))
+                .and(path(RELEASE))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/api/internal/billing/usage"))
+                .respond_with(ResponseTemplate::new(status))
+                .expect(3)
+                .mount(&server)
+                .await;
+            let logs = Logs::capture();
+            for _ in 0..3 {
+                billing
+                    .deliver_pending(Instant::now() + std::time::Duration::from_secs(60))
+                    .await;
+            }
+            let lines = logs.lines("Billing refused to release a credit hold");
+            assert_eq!(lines.len(), 1, "{lines:#?}");
+            assert!(
+                lines[0].contains(&released.to_string()) && lines[0].contains(&status.to_string()),
+                "{lines:#?}"
+            );
+            let kept = |id: uuid::Uuid, name: &str| directory.path().join(format!("{id}.{name}"));
+            assert!(kept(released, "settled").exists() && !kept(released, "json").exists());
+            assert!(kept(used, "json").exists() && !kept(used, "settled").exists());
+            server.verify().await;
+        }
     }
 
     /// A refused receipt is logged against the call it belongs to. A receipt an earlier

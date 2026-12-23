@@ -6,9 +6,9 @@ import { createActivityFixture, evidenceThemes, threadId, threadSnapshot } from 
 // Ended billing: a failed turn shows the sentence and its next step. Only an admin gets the link
 // to the instance's page on the account site, and a link to any other address stays text.
 const settings = 'https://account.example/tenants/t-1/settings';
-const step = url => `Ask the people who run this Hamster installation to start billing again for [this instance](${url}).`;
-const linked = 'Ask the people who run this Hamster installation to start billing again for this instance.';
-const asked = 'Ask an organization admin to get billing started again.';
+const step = url => `To start billing again, suspend this instance and then resume it in the [Dashboard](${url}).`;
+const linked = 'To start billing again, suspend this instance and then resume it in the Dashboard.';
+const asked = 'Ask an organization admin to start billing again.';
 const failed = [
   { type: 'turn.started', meta: { id: 'start' }, data: { turnId: 'turn' } },
   { type: 'turn.failed', meta: { id: 'failed' }, data: { turnId: 'turn', code: 'MODEL_CALL_FAILED', message: 'upstream text',
@@ -34,7 +34,7 @@ try {
     await page.goto(`${fixture.base}#thread=${threadId}`);
     await page.getByText(refusals.sentences.installation_billing_ended).first().waitFor();
     await page.getByText(shown, { exact: true }).first().waitFor();
-    const link = page.getByRole('link', { name: 'this instance', exact: true });
+    const link = page.getByRole('link', { name: 'Dashboard', exact: true });
     assert.equal(await link.count() > 0, Boolean(href), `${name}: the link shows only for its page and reader`);
     if (href) assert.equal(await link.first().getAttribute('href'), href);
     assert.equal(await page.getByText('upstream text').count(), 0, `${name}: the upstream text is nowhere on the page`);

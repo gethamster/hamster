@@ -41,17 +41,16 @@ fn credit_line(page: Option<&str>, slack: bool) -> String {
 /// Billing has ended for this instance, so the broker refused the call.
 const BILLING_ENDED: &str = "installation_billing_ended";
 
-/// The step after ended billing: the operator starts it again, and a person who may open the
-/// instance's page on the account site gets its link. A resume there also starts billing, but
-/// the copy does not say so: a resume of an archived instance can come back empty.
+/// The step after ended billing: a resume starts it again, and only a suspended instance can
+/// be resumed. A person who may do both gets the link to the instance's page in the Dashboard,
+/// and anyone else reads whom to ask.
 fn ended_line(page: Option<&str>, slack: bool) -> String {
     match page {
         Some(url) => format!(
-            "Ask the people who run this {} installation to start billing again for {}.",
-            studio_core::product_name!(),
-            link(slack, "this instance", url)
+            "To start billing again, suspend this instance and then resume it in the {}.",
+            link(slack, "Dashboard", url)
         ),
-        None => "Ask an organization admin to get billing started again.".into(),
+        None => "Ask an organization admin to start billing again.".into(),
     }
 }
 
@@ -468,24 +467,24 @@ mod tests {
         }
     }
 
-    /// Ended billing never asks for credit and never tells anyone to resume. Only a person who
-    /// may open the instance's page gets its link.
+    /// Ended billing never asks for credit. A person who may open the instance's page reads the
+    /// step that starts billing again, with its link; anyone else reads whom to ask.
     #[test]
     fn ended_billing_links_to_the_instance_or_names_whom_to_ask() {
         let page = "https://account.example/tenants/t/settings";
-        let ask = "Ask the people who run this Hamster installation to start billing again for";
+        let step = "To start billing again, suspend this instance and then resume it in the";
         assert_eq!(
             ended_line(Some(page), false),
-            format!("{ask} [this instance]({page}).")
+            format!("{step} [Dashboard]({page}).")
         );
         assert_eq!(
             ended_line(Some(page), true),
-            format!("{ask} <{page}|this instance>.")
+            format!("{step} <{page}|Dashboard>.")
         );
         for slack in [false, true] {
             assert_eq!(
                 ended_line(None, slack),
-                "Ask an organization admin to get billing started again."
+                "Ask an organization admin to start billing again."
             );
         }
     }

@@ -737,8 +737,8 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
     if *status == 403 && class == system_model_federation::CLASS_BILLING_ENDED {
         return Some(Attempt::Failed(person_refusal(
             "installation_billing_ended",
-            "Billing has ended for this instance, so it cannot use hosted models. Ask an \
-             organization admin to get billing started again.",
+            "Billing has ended for this instance, so it cannot use hosted models. Suspend and \
+             resume the instance in the Dashboard to start billing again.",
         )));
     }
     if system_model_federation::long_lasting_class(class) {
