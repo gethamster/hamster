@@ -3,7 +3,7 @@ import { formatHistoryDate } from "../history-timeline.mjs";
 import type { DocumentView } from "../knowledge-types";
 
 /** Under a document's title, in place of its frontmatter, one line: its kind and who proposed it
- * when ("Decision · Proposed by Ana Ruiz · Nov 27th, 1:35PM"), who a proposal waits on, and the
+ * when ("Decision · Proposed by Ana Ruiz · Nov 27, 1:35 PM"), who a proposal waits on, and the
  * threads it came from ("From thread: …", each a link) other than the one it is viewed in. Its standing has its home in the pane's
  * status footer, so a kind that is the same word is left out. */
 export function DocumentByline({ type, standing, proposedBy, waitingOn, viewerId, threads }: {
