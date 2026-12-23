@@ -264,6 +264,8 @@ async fn serve() -> anyhow::Result<()> {
     tokio::spawn(studio::github::run_device_codes(state.clone()));
     // As `studio serve`: chat apps' events become asks, and answers go back to the chat.
     let _chat_worker = studio::chat::worker::start(state.clone());
+    // As `studio serve`: incidents of projects with the hand-off on are analyzed.
+    let _signals_discovery = studio::signal_discovery::start(state.clone())?;
     // As `studio serve`: production incidents notify the people chosen in Settings → Telemetry.
     let _incident_notices = studio::signal_discovery::incident_reader::start(state.clone());
     // As `studio serve`: project snapshot rebuild triggers.
