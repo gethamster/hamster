@@ -5,6 +5,7 @@ import { Bell } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
 import { settingsQueryKey } from './workspace-query-keys.mjs';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
+import { SignalTime } from './SignalList';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { Checkbox } from './components/ui/checkbox';
@@ -38,7 +39,7 @@ function condition(rule: AlertRule) {
 function delivery(rule: AlertRule) {
   if (rule.deliveryPending) return 'Delivery pending';
   if (rule.lastDeliveryError) return rule.lastDeliveryError;
-  if (rule.lastDeliveryAt) return `Last delivered ${new Date(rule.lastDeliveryAt).toLocaleString()}`;
+  if (rule.lastDeliveryAt) return <>Last delivered <SignalTime value={rule.lastDeliveryAt} /></>;
   return 'No notifications yet';
 }
 
@@ -210,7 +211,7 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
             <p>{condition(rule)}</p>
             <p>Send to <strong className="font-medium">{agent?.label ?? destination?.name ?? 'Destination unavailable'}</strong></p>
             <p className="text-muted-foreground">{delivery(rule)}</p>
-            {rule.lastEvaluatedAt && <p className="text-muted-foreground">Last checked {new Date(rule.lastEvaluatedAt).toLocaleString()}{rule.lastValue !== null ? ` · Count ${rule.lastValue}` : ''}</p>}
+            {rule.lastEvaluatedAt && <p className="text-muted-foreground">Last checked <SignalTime value={rule.lastEvaluatedAt} />{rule.lastValue !== null ? ` · Count ${rule.lastValue}` : ''}</p>}
           </div>
         </DetailRow>;
       })}</DividedList>}

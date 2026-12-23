@@ -98,10 +98,10 @@ import {
   isKeyTimelineEvent,
   messageMilestone,
   resolveMilestoneMessageIndex,
-  shortDate,
   threadMilestones,
   type MilestoneTarget,
 } from "./thread-milestones.mjs";
+import { shortDate } from "./reader-dates.mjs";
 import type { ConversationNode, ThreadDetail } from "./thread-shapes";
 import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
