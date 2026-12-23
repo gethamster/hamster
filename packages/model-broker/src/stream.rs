@@ -2,6 +2,7 @@ use crate::{
     config::Tenant,
     contract::{Completion, Lease, Outcome, Route},
     proxy,
+    written::{self, Written},
 };
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
@@ -45,15 +46,20 @@ pub(crate) fn relay(
     capacity: OwnedSemaphorePermit,
     mut timing: crate::telemetry::RequestTrace,
 ) -> impl Stream<Item = Result<Bytes, io::Error>> + Send + 'static {
-    let (send, mut receive) = mpsc::channel(2);
+    let (send, mut receive) = mpsc::channel(3);
+    // One place is kept for the error that interrupts a body. Without it a client slower
+    // than the provider had a full queue, the error was dropped, and the body ended cleanly.
+    let interrupt = send.clone().try_reserve_owned();
+    let stream_ceiling = written::stream_ceiling(lease.max_output_tokens);
     tokio::spawn(async move {
         let _capacity = capacity;
         let _cancel = cancel.clone().drop_guard();
         let mut upstream = response.bytes_stream();
-        let mut bytes = 0_u64;
+        let mut stream_bytes = 0_u64;
         let mut usage = Usage::default();
-        // Set once the provider's own failure event has reached the client.
-        let mut reported = false;
+        // Set once the client has the end of the body: the provider's own failure event, or
+        // the length finish the broker writes when it stops a stream at a limit.
+        let mut ended = false;
         let mut failure_code = "incomplete_stream";
         let started = std::time::Instant::now();
         // Which side ended the stream, for the log line below. The stored outcome
@@ -75,31 +81,60 @@ pub(crate) fn relay(
                 ended_by = "the connection to the provider failed";
                 break Outcome::Unknown;
             };
-            bytes = bytes.saturating_add(chunk.len() as u64);
-            if bytes > lease.max_output_bytes {
-                failure_code = "output_budget_exceeded";
-                ended_by = "the broker stopped it: output byte reservation exceeded";
-                break Outcome::Failed;
-            }
-            if usage.push(&chunk, route).is_err() {
+            let read = usage.push_within(&chunk, route, |usage, read| {
+                if usage.written.bytes() > lease.max_output_bytes {
+                    Some("the broker stopped it: output byte reservation exceeded")
+                } else if stream_bytes.saturating_add(read as u64) > stream_ceiling {
+                    Some("the broker stopped it: too many stream bytes for the call's tokens")
+                } else {
+                    None
+                }
+            });
+            stream_bytes = stream_bytes.saturating_add(chunk.len() as u64);
+            let Ok(limit) = read else {
                 failure_code = "stream_decode";
                 ended_by = "the broker stopped it: it could not read a provider event";
                 break Outcome::Failed;
-            }
+            };
             timing.chunk(usage.first_content);
             let downstream_started = std::time::Instant::now();
+            // At a limit the client gets the stream up to the event that crossed it, then
+            // the end the provider itself gives a reply at its length limit. It keeps the
+            // text it has and sends nothing again.
+            let chunk = match &limit {
+                Some(limit) => {
+                    let mut last = chunk[..limit.read].to_vec();
+                    last.extend_from_slice(usage.written.ending(route).as_bytes());
+                    Bytes::from(last)
+                }
+                None => chunk,
+            };
             let stopped = tokio::select! {biased;_=cancel.cancelled()=>Some(WATCHDOG),result=send.send(Ok(chunk))=>result.is_err().then_some(CLIENT),};
             if let Some(side) = stopped {
                 ended_by = side;
                 break Outcome::Cancelled;
             }
             timing.downstream(downstream_started.elapsed());
+            if let Some(limit) = limit {
+                ended = true;
+                failure_code = "output_budget_exceeded";
+                ended_by = limit.why;
+                break Outcome::Failed;
+            }
             if usage.failed {
-                reported = true;
+                ended = true;
                 failure_code = "provider_error";
                 ended_by = "the provider reported an error";
                 break Outcome::Failed;
             }
+        };
+        // What the call is charged. A stream that sent bytes but no content still counts as a
+        // call that ran, and only `0` says the provider sent nothing. The event that finishes
+        // a reply may cross its reservation; Studio takes no completed receipt above it.
+        let output_bytes = match (stream_bytes, outcome) {
+            (0, _) => 0,
+            (_, Outcome::Completed) => usage.written.bytes().clamp(1, lease.max_output_bytes),
+            _ => usage.written.bytes().max(1),
         };
         if !matches!(outcome, Outcome::Completed) {
             // The client only sees a body that broke off, and Studio stores the outcome
@@ -108,8 +143,9 @@ pub(crate) fn relay(
                 call_id = %lease.call_id,
                 provider = %lease.provider,
                 ended_by,
-                output_bytes = bytes,
+                output_bytes,
                 max_output_bytes = lease.max_output_bytes,
+                stream_bytes,
                 elapsed_ms = started.elapsed().as_millis() as u64,
                 "hosted model stream ended early"
             );
@@ -120,10 +156,14 @@ pub(crate) fn relay(
         drop(upstream);
         // A body the provider ended with its own failure event finishes as the provider
         // finished it, so the client reads that failure and classifies it as the provider
-        // reported it. Any other unfinished body is interrupted, which the client cannot
+        // reported it, and one the broker stopped at a limit finishes as a length finish.
+        // Any other unfinished body is interrupted, which the client cannot
         // tell from a dropped connection: its outcome is unknown and it is never replayed.
-        if !matches!(outcome, Outcome::Completed) && !reported {
-            let _ = send.try_send(Err(io::Error::other("Model stream interrupted.")));
+        if !matches!(outcome, Outcome::Completed)
+            && !ended
+            && let Ok(interrupt) = interrupt
+        {
+            interrupt.send(Err(io::Error::other("Model stream interrupted.")));
         }
         let timed_out =
             matches!(outcome, Outcome::Cancelled) && proxy::now_ms() >= lease.deadline_unix_ms;
@@ -135,7 +175,7 @@ pub(crate) fn relay(
                 Outcome::Failed => "failed",
                 Outcome::Unknown => "unknown",
             },
-            bytes,
+            output_bytes,
             usage.receipt(),
         );
         timing.response_id(usage.id.take());
@@ -153,7 +193,15 @@ pub(crate) fn relay(
         }
         let error_code = timing.error_code();
         drop(timing);
-        complete(&tenant, &lease, outcome, bytes, usage.receipt(), error_code).await;
+        complete(
+            &tenant,
+            &lease,
+            outcome,
+            output_bytes,
+            usage.receipt(),
+            error_code,
+        )
+        .await;
     });
     async_stream::stream! {while let Some(chunk)=receive.recv().await {yield chunk;}}
 }
@@ -210,6 +258,14 @@ pub(crate) struct Usage {
     /// OpenRouter's generation id (each chunk's `id`), OpenAI's `response.id`, Anthropic's
     /// `message.id`, Google's `responseId`.
     pub id: Option<String>,
+    /// The text, reasoning and tool calls in the events read so far.
+    pub written: Written,
+}
+/// A limit the stream crossed.
+struct Limit {
+    /// Bytes of the chunk up to the end of the event that crossed it.
+    read: usize,
+    why: &'static str,
 }
 impl Usage {
     pub fn receipt(&self) -> Option<(u64, u64)> {
@@ -217,8 +273,40 @@ impl Usage {
             .then(|| Some((self.input?, self.output?)))
             .flatten()
     }
+    #[cfg(test)]
     pub fn push(&mut self, bytes: &[u8], route: Route) -> anyhow::Result<()> {
-        for byte in bytes {
+        self.push_within(bytes, route, |_, _| None).map(|_| ())
+    }
+    /// Reads a chunk event by event, also when an event is split across chunks. After each
+    /// whole event `limit` gets the bytes of this chunk read so far and says why the stream
+    /// must stop there. A stream whose end has arrived is never stopped.
+    fn push_within(
+        &mut self,
+        bytes: &[u8],
+        route: Route,
+        limit: impl Fn(&Self, usize) -> Option<&'static str>,
+    ) -> anyhow::Result<Option<Limit>> {
+        let mut start = 0;
+        while let Some(length) = self.event(&bytes[start..], route)? {
+            start += length;
+            // Nothing after a provider's own failure is read, except in a chat stream,
+            // whose usage may follow it.
+            if self.failed && !written::is_chat(route) {
+                break;
+            }
+            if !self.failed
+                && !self.terminal
+                && let Some(why) = limit(self, start)
+            {
+                return Ok(Some(Limit { read: start, why }));
+            }
+        }
+        Ok(None)
+    }
+    /// Reads up to the end of the next event and returns its length in `bytes`, or `None`
+    /// when `bytes` ends inside an event.
+    fn event(&mut self, bytes: &[u8], route: Route) -> anyhow::Result<Option<usize>> {
+        for (at, byte) in bytes.iter().enumerate() {
             self.pending.push(*byte);
             anyhow::ensure!(self.pending.len() <= 256 * 1024, "oversized event");
             if self.pending.ends_with(b"\n\n") || self.pending.ends_with(b"\r\n\r\n") {
@@ -234,15 +322,16 @@ impl Usage {
                         if data == "[DONE]" {
                             anyhow::ensure!(!self.terminal, "duplicate terminal receipt");
                             self.terminal = true;
-                            continue;
+                            return Ok(Some(at + 1));
                         }
                     }
                     Route::OpenAiResponses | Route::Anthropic | Route::Google => {}
                 }
                 if data.is_empty() || data == "[DONE]" {
-                    continue;
+                    return Ok(Some(at + 1));
                 }
                 let value: Value = serde_json::from_str(&data)?;
+                self.written.read(&value, route);
                 if self.id.is_none() {
                     self.id = [
                         &value["id"],
@@ -308,7 +397,7 @@ impl Usage {
                 match route {
                     Route::Google if value.get("error").is_some_and(|error| !error.is_null()) => {
                         self.failed = true;
-                        return Ok(());
+                        return Ok(Some(at + 1));
                     }
                     Route::Google => {
                         if let Some(usage) = value.get("usageMetadata") {
@@ -408,7 +497,7 @@ impl Usage {
                         Some("error" | "response.failed"),
                     ) => {
                         self.failed = true;
-                        return Ok(());
+                        return Ok(Some(at + 1));
                     }
                     (
                         Route::OpenRouter
@@ -420,11 +509,16 @@ impl Usage {
                         _,
                     ) => {}
                 }
+                return Ok(Some(at + 1));
             }
         }
-        Ok(())
+        Ok(None)
     }
 }
+
+#[cfg(test)]
+#[path = "stream_limit_tests.rs"]
+mod limit_tests;
 
 #[cfg(test)]
 mod content_tests {

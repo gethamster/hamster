@@ -232,7 +232,7 @@ try{
             return {inset:run.querySelector('time').getBoundingClientRect().x-body.x, rails:[...run.querySelectorAll('.timeline-event-icon')].map(icon=>icon.getBoundingClientRect().x)};
           });
           assert.ok(Math.abs(geometry.inset-8)<1&&geometry.rails.every(x=>Math.abs(x-geometry.rails[0])<1),'Activity uses one shared dated rail at the document inset');
-          assert.match(await rail.locator('time').first().innerText(), /^Nov (10th|11th), \d{1,2}:\d{2}(AM|PM)$/);
+          assert.equal(await rail.locator('time').first().getAttribute('datetime'),'2026-11-11T01:00:00Z');
         }
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'tabs fit the viewport');
         if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-${tab.toLowerCase()}-${viewport.width}-${dark?'dark':'light'}.png`,animations:'disabled'});

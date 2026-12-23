@@ -12,7 +12,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{Read, Write},
-    os::unix::process::CommandExt,
+    os::unix::{fs::symlink, process::CommandExt},
     path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -27,6 +27,8 @@ use uuid::Uuid;
 const CHUNK: usize = 524_288;
 const MAX: u64 = 2 * 1024 * 1024 * 1024;
 const LOG: u64 = 4 * 1024 * 1024;
+/// Retained outputs of earlier builds, in one archive.
+const ARTIFACT_INPUTS: &str = "artifact-inputs.tar";
 
 #[derive(Default)]
 pub(super) struct Worker {
@@ -219,7 +221,8 @@ impl Session {
         for item in &manifest.files {
             ensure!(item.size <= remaining);
             remaining -= item.size;
-            let path = if item.name == "source.tar" {
+            // A second file with either archive name already exists, so it fails here.
+            let path = if ["source.tar", ARTIFACT_INPUTS].contains(&item.name.as_str()) {
                 root.join(&item.name)
             } else {
                 ensure!(
@@ -243,6 +246,11 @@ impl Session {
         }
         extract(&root.join("source.tar"), &source)?;
         verify_tree(&source, &manifest.tree_sha)?;
+        if manifest.has(|name| name == ARTIFACT_INPUTS) {
+            let artifacts = root.join("artifact-inputs");
+            fs::create_dir(&artifacts)?;
+            extract(&root.join(ARTIFACT_INPUTS), &artifacts)?;
+        }
         ensure!(safe(&manifest.recipe));
         let recipe: Recipe = serde_json::from_reader(File::open(source.join(&manifest.recipe))?)?;
         let native_path = manifest
@@ -316,7 +324,7 @@ impl Session {
             let mut command = Command::new(program);
             let home = PathBuf::from(std::env::var_os("HOME").context("No Mac user home.")?);
             command.args(arguments).current_dir(root.join("source")).env_clear()
-                .env("PATH",format!("{}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",home.display()))
+                .env("PATH",format!("{}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/nix/var/nix/profiles/default/bin",home.display()))
                 .env("RUSTUP_HOME",home.join(".rustup")).env("HOME",root.join("home"))
                 .env("CARGO_HOME",root.join("cargo")).env("TMPDIR",root.join("tmp"))
                 .env("CARGO_TARGET_DIR",root.join("target")).env("CARGO_BUILD_JOBS","2").env("CARGO_INCREMENTAL","0")
@@ -330,10 +338,16 @@ impl Session {
                 "--remap-path-prefix={}=~\x1f--remap-path-prefix={}=/build\x1f--remap-path-prefix={}=/build",
                 home.display(),root.display(),root.canonicalize()?.display()
             ));
-            if job.manifest.files.len() > 1 {
+            if job.manifest.has(|name| name.ends_with(".bundle")) {
                 command.env(
                     "RELEASE_SOURCE_INPUTS",
                     root.join("bundles").canonicalize()?,
+                );
+            }
+            if job.manifest.has(|name| name == ARTIFACT_INPUTS) {
+                command.env(
+                    "RELEASE_ARTIFACT_INPUTS",
+                    root.join("artifact-inputs").canonicalize()?,
                 );
             }
             for (key, value) in &job.manifest.variables {
@@ -403,17 +417,81 @@ fn safe(name: &str) -> bool {
 
 fn extract(path: &Path, root: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(File::open(path)?);
+    // Two names can be one file on a Mac. The second must fail, not replace the first.
+    archive.set_overwrite(false);
     let mut remaining = MAX;
+    let mut links = Vec::new();
     for (i, item) in archive.entries()?.enumerate() {
         let mut entry = item?;
         let kind = entry.header().entry_type();
-        ensure!(i < 100_000 && entry.size() <= remaining && (kind.is_dir() || kind.is_file()));
+        ensure!(
+            i < 100_000
+                && entry.size() <= remaining
+                && (kind.is_dir() || kind.is_file() || kind.is_symlink())
+        );
         ensure!(entry.path()?.components().all(
             |part| matches!(part,Component::Normal(value) if !value.eq_ignore_ascii_case(".git"))
         ));
         remaining -= entry.size();
-        ensure!(entry.unpack_in(root)?);
+        if kind.is_dir() {
+            // Its mode is ignored: a read-only folder could not be removed after the job.
+            fs::create_dir_all(root.join(entry.path()?))?;
+        } else if kind.is_symlink() {
+            let target = entry.link_name()?.context("A link has no target.")?;
+            links.push((entry.path()?.into_owned(), target.into_owned()));
+        } else {
+            ensure!(entry.unpack_in(root)?);
+        }
     }
+    // Links come after every file and folder, so nothing is written through one. Their own
+    // folders are made before the first link: a path through a link's name finds a real
+    // folder there, and creating that link then fails, as it does for any used name.
+    for (path, _) in &links {
+        fs::create_dir_all(root.join(path).parent().context("A link has no folder.")?)?;
+    }
+    for (path, target) in &links {
+        symlink(target, root.join(path))?;
+    }
+    for (path, _) in &links {
+        follow(root, path)?;
+    }
+    Ok(())
+}
+
+/// Follows a link as the system does and fails at the first step outside `root`. Checking only
+/// where it ends would accept a target that leaves the folder and comes back by its name.
+fn follow(root: &Path, link: &Path) -> Result<()> {
+    let mut place = root.to_owned();
+    let mut links = 0;
+    // The next step is last.
+    let mut steps: Vec<PathBuf> = Vec::new();
+    let add = |steps: &mut Vec<PathBuf>, path: &Path| {
+        steps.extend(path.components().rev().map(|step| step.as_os_str().into()));
+    };
+    add(&mut steps, link);
+    while let Some(step) = steps.pop() {
+        match step.components().next() {
+            None | Some(Component::CurDir) => {}
+            Some(Component::ParentDir) => {
+                ensure!(place != root, "A link leaves its folder.");
+                place.pop();
+            }
+            Some(Component::Normal(name)) => {
+                ensure!(!name.eq_ignore_ascii_case(".git"), "A link names .git.");
+                let next = place.join(name);
+                if fs::symlink_metadata(&next)?.is_symlink() {
+                    links += 1;
+                    ensure!(links <= 32, "A link does not end.");
+                    add(&mut steps, &fs::read_link(&next)?);
+                } else {
+                    place = next;
+                }
+            }
+            Some(_) => bail!("A link has an absolute target."),
+        }
+    }
+    // Opening it must work too. The steps above accept `file/..`, which the system refuses.
+    fs::metadata(root.join(link))?;
     Ok(())
 }
 
@@ -494,6 +572,11 @@ struct Manifest {
     recipe: String,
     required_checks: Vec<String>,
     variables: BTreeMap<String, String>,
+}
+impl Manifest {
+    fn has(&self, matches: impl Fn(&str) -> bool) -> bool {
+        self.files.iter().any(|file| matches(&file.name))
+    }
 }
 #[derive(Deserialize)]
 struct Input {
