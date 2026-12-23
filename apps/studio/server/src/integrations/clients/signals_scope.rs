@@ -171,8 +171,15 @@ pub(super) fn named(segments: &[&str]) -> bool {
                 "sources" | "credentials" | "traces" | "errors" | "metrics"
             ]
             | ["v1", "telemetry", "credentials" | "traces", _]
+            | ["v1", "telemetry", "traces", _, "errors"]
             | ["v1", "telemetry", "metrics", "series"]
     )
+}
+
+/// Error text is shown for the project's own applications only: an item that does not say
+/// it is Product is dropped, on the private platform Signals too.
+fn trace_error(record: &Value, tenant: &str, project: &str) -> bool {
+    record["scope"] == "product" && telemetry_row(record, tenant, project)
 }
 
 /// Keeps a Product read to this project's records. A read of one record answers not found
@@ -226,6 +233,9 @@ pub(super) fn response(
         ["v1", "telemetry", "traces" | "errors" | "metrics"] => keep(&mut data, "items", telemetry),
         ["v1", "telemetry", "metrics", "series"] => keep(&mut data, "series", telemetry),
         ["v1", "telemetry", "traces", _] => keep(&mut data, "spans", telemetry),
+        ["v1", "telemetry", "traces", _, "errors"] => {
+            keep(&mut data, "items", |r| trace_error(r, tenant, project));
+        }
         _ => return Err(AppError::Forbidden),
     }
     Ok(data)
@@ -234,7 +244,7 @@ pub(super) fn response(
 /// The private platform Signals keeps its own scopes, so its lists pass as Signals sends
 /// them; a read of one record still answers not found unless the record is this project's.
 pub(super) fn private_response(
-    data: Value,
+    mut data: Value,
     segments: &[&str],
     tenant: &str,
     project: &str,
@@ -243,6 +253,9 @@ pub(super) fn private_response(
         ["v1", "issues", id] => single(&data["issue"], id, owned(&data["issue"], tenant, project))?,
         ["v1", "findings" | "incidents", id] | ["v1", "telemetry", "credentials", id] => {
             single(&data, id, owned(&data, tenant, project))?;
+        }
+        ["v1", "telemetry", "traces", _, "errors"] => {
+            keep(&mut data, "items", |r| trace_error(r, tenant, project));
         }
         _ => {}
     }
@@ -500,7 +513,7 @@ mod tests {
     }
 
     /// Every read a Studio call site sends (`Clients::signals_read_query` callers).
-    const CALLED: [&[&str]; 17] = [
+    const CALLED: [&[&str]; 18] = [
         &["v1", "findings"],
         &["v1", "findings", "x"],
         &["v1", "findings", "x", "resolutions"],
@@ -515,6 +528,7 @@ mod tests {
         &["v1", "telemetry", "credentials", "x"],
         &["v1", "telemetry", "traces"],
         &["v1", "telemetry", "traces", "x"],
+        &["v1", "telemetry", "traces", "x", "errors"],
         &["v1", "telemetry", "metrics"],
         &["v1", "telemetry", "metrics", "series"],
         &["v1", "telemetry", "errors"],
@@ -608,5 +622,21 @@ mod tests {
         }
         let list = json!({"items":[foreign]});
         assert!(private_response(list, &["v1", "incidents"], "t", "p").is_ok());
+    }
+
+    #[test]
+    fn error_text_is_kept_only_for_items_that_say_they_are_product() {
+        let segments = &["v1", "telemetry", "traces", "x", "errors"];
+        let data = json!({"items":[
+            {"scope":"product","message":"own"}, {"scope":"system"}, {"message":"unnamed"},
+            {"scope":"product","project_id":"other"}
+        ]});
+        for shown in [
+            response(data.clone(), segments, "t", "p").unwrap(),
+            private_response(data, segments, "t", "p").unwrap(),
+        ] {
+            assert_eq!(shown["items"], json!([{"scope":"product","message":"own"}]));
+        }
+        assert!(platform_request(segments).is_err());
     }
 }

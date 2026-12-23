@@ -11,6 +11,15 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
+/// Posts to a `response_url`: a redirect would carry the reply to an address nobody checked.
+static RESPONSE_HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("a client with only a timeout and a redirect policy builds")
+});
+
 /// Slack's Web API; a live eval points it at a stub.
 pub(crate) fn base() -> String {
     studio_core::env::var("STUDIO_SLACK_API_URL").unwrap_or_else(|_| "https://slack.com/api".into())
@@ -247,7 +256,28 @@ fn retry_after_delay(response: &reqwest::Response) -> Option<std::time::Duration
     Some(std::time::Duration::from_secs(seconds).min(RESPOND_MAX_RETRY_AFTER))
 }
 
-/// Answers a slash command at its `response_url`, in place of the first reply.
+/// Where Slack takes a replacement for the private "Did you mean to ask me?" note, from a
+/// verified click on its button. `None` for any other click. The address acts for the app
+/// without a token, so it is never stored or logged.
+pub(crate) fn ask_note_address(body: &[u8]) -> Option<String> {
+    let (_, payload) = url::form_urlencoded::parse(body).find(|(key, _)| key == "payload")?;
+    let click: Value = serde_json::from_str(&payload).ok()?;
+    let action = &click["actions"][0];
+    let asks = click["type"] == "block_actions"
+        && click["container"]["type"] == "message"
+        && click["container"]["is_ephemeral"] == true
+        && action["type"] == "button"
+        && action["action_id"] == "ask_action"
+        && action["value"]
+            .as_str()
+            .is_some_and(|value| value.starts_with("named:"));
+    click["response_url"]
+        .as_str()
+        .filter(|address| asks && super::allowed_response_url(address))
+        .map(str::to_owned)
+}
+
+/// Answers a slash command or a click at its `response_url`, in place of what Slack shows there.
 ///
 /// Retries up to [`RESPOND_MAX_ATTEMPTS`] times on transient HTTP 429 (honoring `Retry-After`),
 /// 5xx, and transport errors. Fails fast without retrying on 4xx client errors (such as 400, 404,
@@ -262,7 +292,7 @@ pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> 
             .get(attempt)
             .copied()
             .unwrap_or(RESPOND_BACKOFF[RESPOND_BACKOFF.len() - 1]);
-        match HTTP
+        match RESPONSE_HTTP
             .post(response_url)
             .json(&body)
             .timeout(std::time::Duration::from_secs(10))
@@ -723,6 +753,18 @@ pub(crate) async fn views_update_with_hash(
     hash: Option<&str>,
     view: Value,
 ) -> AppResult<bool> {
+    Ok(views_update_response(token, view_id, hash, view)
+        .await?
+        .is_some())
+}
+
+/// [`views_update_with_hash`] with Slack's answer, whose `view.hash` names the updated view.
+pub(crate) async fn views_update_response(
+    token: &str,
+    view_id: &str,
+    hash: Option<&str>,
+    view: Value,
+) -> AppResult<Option<Value>> {
     let mut body = json!({
         "view_id": view_id,
         "view": view,
@@ -730,7 +772,7 @@ pub(crate) async fn views_update_with_hash(
     if let Some(hash) = hash.filter(|s| !s.is_empty()) {
         body["hash"] = json!(hash);
     }
-    Ok(post_view_json(token, "views.update", body).await?.is_some())
+    post_view_json(token, "views.update", body).await
 }
 
 async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<Option<Value>> {

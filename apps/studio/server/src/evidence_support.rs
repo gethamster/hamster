@@ -36,6 +36,21 @@ pub fn normalize(text: &str) -> String {
         .join(" ")
 }
 
+/// Takes the one-time order to count `kind`'s earlier runs without an answer apart, and when it
+/// was given: only runs that ended before then were counted the old way. The order is gone once
+/// the caller commits, so of several Studios one does the work and a later start finds nothing.
+pub async fn take_recount(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    kind: &str,
+) -> AppResult<Option<chrono::DateTime<chrono::Utc>>> {
+    Ok(
+        sqlx::query_scalar("DELETE FROM evidence_recounts WHERE kind=$1 RETURNING requested_at")
+            .bind(kind)
+            .fetch_optional(&mut **tx)
+            .await?,
+    )
+}
+
 pub fn digest(text: &str) -> String {
     hex::encode(Sha256::digest(normalize(text).as_bytes()))
 }

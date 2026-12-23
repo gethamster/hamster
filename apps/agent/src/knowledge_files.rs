@@ -101,10 +101,10 @@ pub enum Input {
 /// enum remains the strict per-action validator after model input is received.
 pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
-        "action":{"type":"string","enum":["read","list","search","grep","glob","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
+        "action":{"type":"string","enum":["read","list","search","grep","glob","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"],"description":crate::knowledge_input::fields_by_action()},
         "query":{"type":"string","description":"Use search for a literal phrase in paths and content (3 to 200 characters), grep for a line regex, or glob for a path pattern with *, ** or ?. Grep and glob scan up to 2 MiB or about half a second per page and return up to 20 matches. Pass next as after until next is null, including on empty pages."},
-        "prefix":{"type":"string","description":"Optional for list and search: only files whose path starts with this folder or prefix, for example decisions/."},
-        "after":{"type":"string","description":"For list or search, pass the previous page’s next value to continue."},
+        "prefix":{"type":"string","description":"Optional for list, search, grep and glob: only files whose path starts with this folder or prefix, for example decisions/."},
+        "after":{"type":"string","description":"For list, search, grep or glob, pass the previous page’s next value to continue."},
         "limit":{"type":"integer","minimum":1,"maximum":200,"description":"Optional for list: at most this many files (default 100). Use after=next for another page."},
         "paths":{"type":"array","items":{"type":"string"},"description":"For read: only these files, by relative path or file ID (from list or search). Choose up to 20 per read."},
         "applies_to":{"type":"string","description":"Optional for accepted; limit to accepted records whose supabuild.applies_to names this key."},

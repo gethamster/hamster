@@ -81,22 +81,70 @@ pub async fn tick(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-async fn release(
-    tx: &mut Transaction<'_, Postgres>,
-    run: Uuid,
-    count_attempt: bool,
-) -> AppResult<()> {
-    sqlx::query("UPDATE vocabulary_evidence SET attempts=attempts+$2,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'expired' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed'")
-        .bind(run).bind(i64::from(count_attempt)).bind(MAX_ATTEMPTS).execute(&mut **tx).await?;
+/// How a run ended for the evidence it leased and did not use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// The model answered and its proposal was judged: an attempt, and the last one deletes
+    /// the text.
+    Judged,
+    /// Nobody could send it, it ran out of time or a restart ended it. That says nothing about
+    /// the evidence, so its text is kept; after repeated runs like this it is set aside.
+    Unanswered,
+    /// Knowledge moved meanwhile, so the proposal was not judged.
+    Stale,
+}
+
+async fn release(tx: &mut Transaction<'_, Postgres>, run: Uuid, ended: Ended) -> AppResult<()> {
+    let judged = i64::from(ended == Ended::Judged);
+    let unanswered = i64::from(ended == Ended::Unanswered);
+    let tried: Vec<(i64, Uuid)> = sqlx::query_as("UPDATE vocabulary_evidence SET attempts=attempts+$2,unanswered=unanswered+$4,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'expired' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' RETURNING attempts+unanswered,project_id")
+        .bind(run).bind(judged).bind(MAX_ATTEMPTS).bind(unanswered).fetch_all(&mut **tx).await?;
+    let set_aside = tried.iter().filter(|(n, _)| *n >= MAX_ATTEMPTS).count();
+    if let (Ended::Unanswered, 1.., Some(&(_, project))) = (ended, set_aside, tried.first()) {
+        tracing::warn!(%run, set_aside, "Evidence is set aside after runs that gave no answer; its text is kept");
+        evidence::drop_over_limit(tx, project, &aside()).await?;
+    }
     Ok(())
+}
+
+/// Evidence a run may lease: waiting, and not set aside. Evidence is tried at most
+/// `MAX_ATTEMPTS` times in all. What only judged proposals used up is deleted; what other runs
+/// used up is set aside with its text until its retention ends.
+pub(super) fn ready() -> String {
+    format!("state='pending' AND excerpt IS NOT NULL AND attempts+unanswered<{MAX_ATTEMPTS}")
+}
+
+/// Evidence set aside after runs that gave no answer.
+pub(super) fn aside() -> String {
+    format!("state='pending' AND excerpt IS NOT NULL AND attempts+unanswered>={MAX_ATTEMPTS}")
+}
+
+/// Evidence still waiting from before runs without an answer were counted apart carries them as
+/// attempts; the run records say which they were. The migration that added the count orders this
+/// once per installation. Evidence a live run holds is corrected too: that run is not among the
+/// counted ones, and its end adds to whichever count is right.
+pub async fn separate_unanswered(state: &AppState) -> AppResult<u64> {
+    let mut tx = state.pool.begin().await?;
+    let Some(before) = crate::evidence_support::take_recount(&mut tx, "vocabulary").await? else {
+        return Ok(0);
+    };
+    let rows = sqlx::query("UPDATE vocabulary_evidence e SET unanswered=e.unanswered+LEAST(e.attempts,runs.n),attempts=e.attempts-LEAST(e.attempts,runs.n) FROM (SELECT item AS id,count(*) AS n FROM vocabulary_runs r,unnest(r.evidence_ids) AS item WHERE r.state IN ('failed','expired') AND r.updated_at<=$1 GROUP BY item) runs WHERE runs.id=e.id AND e.attempts>0 AND e.state IN ('pending','claimed','held')")
+        .bind(before).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    Ok(rows)
 }
 
 pub async fn expire_leases(state: &AppState) -> AppResult<u64> {
     let mut tx = state.pool.begin().await?;
-    let runs: Vec<Uuid> = sqlx::query_scalar("UPDATE vocabulary_runs SET state='expired',error='Lease expired before a verified proposal.',updated_at=now() WHERE id IN (SELECT id FROM vocabulary_runs WHERE state='proposing' AND lease_until<=now() FOR UPDATE SKIP LOCKED) RETURNING id")
+    // The run keeps why it ended: a run nobody could deliver is ours to repair.
+    let runs: Vec<(Uuid, Uuid, String)> = sqlx::query_as("UPDATE vocabulary_runs SET state='expired',error='Lease expired before a verified proposal.'||CASE WHEN dispatch_operation IS NULL THEN ' It was never sent.' WHEN error LIKE 'Dispatch pending:%' THEN ' It was never delivered. '||error ELSE ' The agent had taken it.' END,updated_at=now() WHERE id IN (SELECT id FROM vocabulary_runs WHERE state='proposing' AND lease_until<=now() FOR UPDATE SKIP LOCKED) RETURNING id,project_id,error")
         .fetch_all(&mut *tx).await?;
-    for run in &runs {
-        release(&mut tx, *run, true).await?;
+    for (run, project, reason) in &runs {
+        tracing::warn!(%run, %project, %reason, "Vocabulary run ran out of time");
+        release(&mut tx, *run, Ended::Unanswered).await?;
+        let failures = unanswered_runs(&mut tx, *project).await?;
+        let seconds = backoff_seconds(300, 6 * 3600, failures);
+        wait(&mut tx, *project, seconds, failures).await?;
     }
     tx.commit().await?;
     Ok(runs.len() as u64)
@@ -118,15 +166,16 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     if active >= MAX_ACTIVE {
         return Ok(None);
     }
-    let row = sqlx::query(
+    let ready = ready();
+    let row = sqlx::query(&format!(
         "SELECT s.project_id,s.org_id,s.due_reason,(s.review_due_at<=now()) AS review FROM vocabulary_settings s \
          JOIN projects p ON p.id=s.project_id \
          WHERE NOT s.paused AND p.archived_at IS NULL \
-         AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND e.state='pending' AND e.excerpt IS NOT NULL)) \
+         AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND {ready})) \
               OR (s.review_due_at<=now() AND EXISTS(SELECT 1 FROM knowledge_file_heads h WHERE h.project_id=s.project_id AND h.revision IS NOT NULL))) \
          AND NOT EXISTS(SELECT 1 FROM vocabulary_runs r WHERE r.project_id=s.project_id AND r.state='proposing') \
          ORDER BY LEAST(s.next_due_at,s.review_due_at), s.project_id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
-    )
+    ))
     .fetch_optional(&mut *tx)
     .await?;
     let Some(row) = row else { return Ok(None) };
@@ -138,20 +187,20 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         .bind(project).bind(settings::CADENCE_HOURS).bind(settings::REVIEW_HOURS).execute(&mut *tx).await?;
     // At most one author's private text per run: the author of the oldest private item.
     // Their run conversation is their own, so the text stays with them.
-    let private_author: Option<Uuid> = sqlx::query_scalar(
+    let private_author: Option<Uuid> = sqlx::query_scalar(&format!(
         "SELECT author_id FROM vocabulary_evidence \
-         WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND private \
+         WHERE project_id=$1 AND {ready} AND private \
          AND author_id IS NOT NULL \
          AND authz_permission_valid(org_id,author_id,project_id,'read',false,ARRAY[]::uuid[]) \
          ORDER BY captured_at,id LIMIT 1",
-    )
+    ))
     .bind(project)
     .fetch_optional(&mut *tx)
     .await?
     .flatten();
     // Bootstrap reads one code area per run, most identifier-rich first, so the first
     // vocabulary arrives in bounded batches; the project stays due until every area ran.
-    let area: Option<Uuid> = sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED")
+    let area: Option<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"))
         .bind(project).fetch_optional(&mut *tx).await?;
     let (leased, private_author): (Vec<Uuid>, Option<Uuid>) = match area {
         Some(area) => {
@@ -160,7 +209,7 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
             (vec![area], None)
         }
         None => (
-            sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED")
+            sqlx::query_scalar(&format!("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
                 .bind(project).bind(private_author).bind(BATCH).fetch_all(&mut *tx).await?,
             private_author,
         ),
@@ -168,7 +217,7 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     // A backlog drains: while a full batch still waits after this lease, stay due, within
     // the project's daily run budget (each run is one model conversation).
     if area.is_none() && leased.len() as i64 >= BATCH {
-        sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1 AND (SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND NOT (id=ANY($2)))>=$3 AND (SELECT count(*) FROM vocabulary_runs WHERE project_id=$1 AND created_at>now()-interval '1 day')<$4")
+        sqlx::query(&format!("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1 AND (SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND NOT (id=ANY($2)))>=$3 AND (SELECT count(*) FROM vocabulary_runs WHERE project_id=$1 AND created_at>now()-interval '1 day')<$4"))
             .bind(project).bind(&leased).bind(BATCH).bind(DRAIN_RUNS_PER_DAY).execute(&mut *tx).await?;
     }
     let review = if review_due || leased.is_empty() {
@@ -362,8 +411,61 @@ fn dispatch_backoff_seconds(error: &AppError, consecutive_failures: i64) -> i64 
         AppError::Forbidden => (3600_i64, 24 * 3600_i64),
         _ => (300_i64, 6 * 3600_i64),
     };
+    backoff_seconds(base, cap, consecutive_failures)
+}
+
+/// `base` seconds after the first of consecutive failures, twice as long after each next one, at
+/// most `cap`.
+fn backoff_seconds(base: i64, cap: i64, consecutive_failures: i64) -> i64 {
     let shift = (consecutive_failures - 1).clamp(0, 10) as u32;
     base.saturating_mul(1_i64 << shift).min(cap)
+}
+
+/// The project's runs in the last week that ended without an answer, since one gave one.
+async fn unanswered_runs(tx: &mut Transaction<'_, Postgres>, project: Uuid) -> AppResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM vocabulary_runs \
+         WHERE project_id=$1 AND state IN ('failed','expired') \
+         AND created_at > GREATEST(\
+             now() - interval '7 days', \
+             COALESCE(\
+                 (SELECT max(created_at) FROM vocabulary_runs \
+                  WHERE project_id=$1 AND state NOT IN ('failed','expired')), \
+                 '-infinity'::timestamptz\
+             )\
+         )",
+    )
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Keeps the project from being claimed again for `seconds`. A project on its schedule, which
+/// waits longer than that anyway, waits a cadence after the first of `failures` in a row and
+/// twice as long after each next one, at most a day.
+async fn wait(
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    seconds: i64,
+    failures: i64,
+) -> AppResult<()> {
+    let hour = 3600;
+    let scheduled = backoff_seconds(
+        i64::from(settings::CADENCE_HOURS) * hour,
+        24 * hour,
+        failures,
+    );
+    sqlx::query(
+        "UPDATE vocabulary_settings \
+         SET next_due_at=GREATEST(next_due_at, now()+make_interval(secs=>CASE WHEN next_due_at>now() THEN GREATEST($2,$3) ELSE $2 END)) \
+         WHERE project_id=$1",
+    )
+    .bind(project)
+    .bind(seconds as f64)
+    .bind(scheduled as f64)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResult<()> {
@@ -377,33 +479,11 @@ async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResu
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(project) = project {
-        release(&mut tx, run, true).await?;
-        let consecutive_failures: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM vocabulary_runs \
-             WHERE project_id=$1 AND state='failed' \
-             AND created_at > GREATEST(\
-                 now() - interval '24 hours', \
-                 COALESCE(\
-                     (SELECT max(created_at) FROM vocabulary_runs \
-                      WHERE project_id=$1 AND state NOT IN ('failed','expired')), \
-                     '-infinity'::timestamptz\
-                 )\
-             )",
-        )
-        .bind(project)
-        .fetch_one(&mut *tx)
-        .await?;
-        let backoff_secs = dispatch_backoff_seconds(error, consecutive_failures);
+        release(&mut tx, run, Ended::Unanswered).await?;
+        let failures = unanswered_runs(&mut tx, project).await?;
         // Back off rather than claiming the same project again at once.
-        sqlx::query(
-            "UPDATE vocabulary_settings \
-             SET next_due_at=GREATEST(next_due_at, now()+make_interval(secs=>$2)) \
-             WHERE project_id=$1",
-        )
-        .bind(project)
-        .bind(backoff_secs as f64)
-        .execute(&mut *tx)
-        .await?;
+        let seconds = dispatch_backoff_seconds(error, failures);
+        wait(&mut tx, project, seconds, failures).await?;
     }
     tx.commit().await?;
     tracing::warn!(%error, %run, "Vocabulary dispatch failed");
@@ -934,7 +1014,7 @@ pub async fn propose(
             .flatten();
     if head != run.revision {
         // Knowledge changed since the snapshot: yield and re-snapshot soon.
-        release(&mut tx, run_id, false).await?;
+        release(&mut tx, run_id, Ended::Stale).await?;
         sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1")
             .bind(run.project)
             .execute(&mut *tx)
@@ -948,7 +1028,7 @@ pub async fn propose(
         Some(p) => p,
         None => {
             // Knowledge head moved away in Phase 1 and somehow reverted; treat as stale.
-            release(&mut tx, run_id, false).await?;
+            release(&mut tx, run_id, Ended::Stale).await?;
             sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1")
                 .bind(run.project)
                 .execute(&mut *tx)
@@ -963,7 +1043,7 @@ pub async fn propose(
         Err(refusals) => {
             let reasons: Vec<Value> = refusals.iter().map(verify::Refusal::json).collect();
             let outcome = json!({"runId":proposal.run_id,"outcome":"rejected","reasons":reasons,"summary":{"outcome":"rejected","reasons":reasons}});
-            release(&mut tx, proposal.run_id, true).await?;
+            release(&mut tx, proposal.run_id, Ended::Judged).await?;
             settle_run(&mut tx, proposal.run_id, &fingerprint, "rejected", &outcome).await?;
             outcome
         }
@@ -1166,6 +1246,13 @@ pub async fn status(state: &AppState, project: Uuid) -> AppResult<Value> {
         .bind(project).fetch_optional(&state.pool).await?;
     let counts: Vec<(String, i64)> = sqlx::query_as("SELECT state,count(*) FROM vocabulary_evidence WHERE project_id=$1 GROUP BY state ORDER BY state")
         .bind(project).fetch_all(&state.pool).await?;
+    let set_aside: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {}",
+        aside()
+    ))
+    .bind(project)
+    .fetch_one(&state.pool)
+    .await?;
     let runs: Vec<Value> = sqlx::query("SELECT id,mode,state,created_at,error,outcome->'summary' AS summary FROM vocabulary_runs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 10")
         .bind(project).fetch_all(&state.pool).await?
         .iter().map(|r| json!({"runId":r.get::<Uuid,_>("id"),"mode":r.get::<String,_>("mode"),"state":r.get::<String,_>("state"),
@@ -1185,6 +1272,7 @@ pub async fn status(state: &AppState, project: Uuid) -> AppResult<Value> {
         "dropped": settings.as_ref().map_or(0, |s| s.get::<i64,_>("dropped")),
         "expired": settings.as_ref().map_or(0, |s| s.get::<i64,_>("expired")),
         "evidence": counts.into_iter().collect::<BTreeMap<_,_>>(),
+        "setAside": set_aside,
         "runs": runs,
         "held": held,
         "inventories": inventory::receipts(state, project).await?,

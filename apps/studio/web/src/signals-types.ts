@@ -42,6 +42,11 @@ export type TraceSpan = TraceSummary & {
   inference?: Partial<SignalRecord>;
 };
 
+/** One error an application recorded in a trace. `cut` says that a text was too long: it holds only its start, or is empty. */
+export type TraceError = { error_type: string; message: string; stacktrace: string; cut: boolean };
+/** `available` is false when this installation's Signals cannot read error details yet. */
+export type TraceErrors = { available: boolean; items: TraceError[]; truncated: boolean };
+
 export type MetricType = "gauge" | "sum" | "histogram" | "exponential_histogram" | "summary";
 export type MetricDescriptor = { name: string; type: MetricType; unit: string; description?: string };
 export type MetricEvidence = SignalWindow & Pick<MetricDescriptor, "name" | "type" | "unit"> & {

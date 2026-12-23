@@ -94,7 +94,7 @@
       "consumers": {}
     },
     "releases-release-holds": {
-      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds, beside the settings they already read; a failed read keeps the last read's holds until their own expiry. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
+      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds. A failed read keeps the last good read's holds until their own expiry; after 4 hours, releases that change that repository's components wait (contracts/v1/README.md). Only Foundry acts on holds today. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
       "provider": "releases",
       "consumers": {}
     },
@@ -187,16 +187,16 @@
       }
     },
     "signals-api": {
-      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP, POST /v1/metrics). Level 2 sends optional error_id on platform error records (requires Signals level 2). Signals declares what it serves in its own repository.",
+      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP, POST /v1/metrics). Level 2 sends optional error_id on platform error records (requires Signals level 2). Trace errors (/v1/telemetry/traces/{id}/errors) are optional: an older Signals answers 400 invalid_trace_id. Signals declares what it serves in its own repository.",
       "provider": "signals",
       "consumers": {
         "studio": {"speaks": 2}
       }
     },
     "studio-agent-api": {
-      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys. L47 team.delegate gate and receipt delivery. L48 projects.read by path or without projectId. L49 optional repository in workspace.setup_help.",
+      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys. L47 team.delegate gate and receipt delivery. L48 projects.read by path or without projectId. L49 setup_help repository. L50 model.selection job, budget codingModel.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 49},
+      "serves": {"min": 30, "max": 50},
       "consumers": {
         "agent": {"speaks": 40}
       }

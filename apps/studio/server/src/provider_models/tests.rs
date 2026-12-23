@@ -29,6 +29,7 @@ fn an_openai_compatible_connection_is_a_model_choice() {
         base_url: Some("http://host.openshell.internal:11434/v1".into()),
         transport: None,
         context_window_tokens: None,
+        context_window_unavailable: false,
         connection_id: Uuid::new_v4(),
         connection_revision: 1,
         work: "discovery",
@@ -51,6 +52,7 @@ fn wire_provider_names_every_saved_provider() {
         base_url: None,
         transport: transport.map(str::to_owned),
         context_window_tokens: None,
+        context_window_unavailable: false,
         connection_id: Uuid::new_v4(),
         connection_revision: 1,
         work: "discovery",
@@ -743,6 +745,28 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
         assert_eq!(capable_packaged["maxOutputTokens"], 12_288);
         assert_eq!(jev_calls.load(Ordering::SeqCst), 1);
 
+        // While the model list cannot be read, only an agent that knows the field is told so.
+        catalog::set_unreadable_for_test();
+        for capable in [false, true] {
+            let packaged = selection::native(
+                &roles.state,
+                &roles.chief,
+                &json!({"role":"discovery","contextWindowStateCapable":capable,
+                    "model":{"provider":"vertex","modelId":"gemini-4-argon"}}),
+            )
+            .await?;
+            assert!(packaged["contextWindowTokens"].is_null());
+            let told = packaged.get("contextWindowUnavailable");
+            assert_eq!(told, capable.then_some(&json!(true)));
+        }
+        // A limit the model's maker sets does not come from that list.
+        let sonnet = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+        let known = catalog::advertised_window("bedrock", sonnet).await;
+        assert_eq!(known, catalog::Window::Tokens(200_000));
+        catalog::set_for_test(json!([{"id":"google/gemini-4-argon","context_length":1_048_576,
+            "reasoning":{"supported_efforts":["low","medium","high"],"default_effort":"medium"}}]))
+        .await;
+
         // Unconfigured Jev falls back safely to `medium` (24,576) without failing.
         reasoning::set_classifier_for_test(None::<fn(&str, &[_]) -> Result<Answers, String>>);
         let fallback_packaged = selection::native(
@@ -1351,3 +1375,5 @@ fn hosted_provider_predicate_distinguishes_all_three_outcomes() -> anyhow::Resul
     }
     Ok(())
 }
+
+mod coding_job;

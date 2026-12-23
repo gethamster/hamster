@@ -34,26 +34,39 @@ fn the_card_names_what_failed_without_messages_or_traces() {
 fn the_guide_names_exactly_the_enabled_destinations() {
     let settings = "[Settings → Telemetry](https://h/#settings/projects/p/telemetry)";
     let signals = "[Signals](https://h/#signals)";
-    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let both = guide_line(&names(&["Ana", "Ben"]), Some("ops"), settings, signals);
+    let guide = |names: &[&str], channel: Option<&str>, named: bool| {
+        let told = Told {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            channel: channel.map(str::to_owned),
+        };
+        guide_line(&told, named, settings, signals)
+    };
+    let both = guide(&["Ana", "Ben"], Some("ops"), true);
     assert!(
         both.contains("I will DM Ana and Ben and post in #ops."),
         "{both}"
     );
-    let dm = guide_line(&names(&["Ana", "Ben", "Cy"]), None, settings, signals);
+    let dm = guide(&["Ana", "Ben", "Cy"], None, true);
     assert!(dm.contains("I will DM Ana, Ben and Cy."), "{dm}");
     assert!(!dm.contains("post in"), "{dm}");
-    let channel = guide_line(&[], Some("ops"), settings, signals);
+    let channel = guide(&[], Some("ops"), true);
     assert!(
         channel.contains("I will post in #ops.") && !channel.contains("DM"),
         "{channel}"
     );
-    let nobody = guide_line(&[], None, settings, signals);
+    let nobody = guide(&[], None, true);
     assert!(
-        nobody.contains("Nobody is told") && nobody.contains(signals),
+        nobody.contains("nobody gets them now") && nobody.contains(signals),
         "{nobody}"
     );
-    for line in [both, dm, channel, nobody] {
+    // Where others read it: how many, and no name.
+    let shared = guide(&["Ana", "Ben"], Some("ops"), false);
+    assert!(
+        shared.contains("I will send a direct message to 2 people and post in the project's incident channel. Change"),
+        "{shared}"
+    );
+    assert_eq!(guide(&[], None, false), nobody);
+    for line in [both, dm, channel, nobody, shared] {
         assert!(line.contains(settings), "{line}");
         assert!(!line.contains("Today nobody is messaged"));
         assert!(!line.contains("Chief"));

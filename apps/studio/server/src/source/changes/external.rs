@@ -68,6 +68,9 @@ pub(super) struct Verified {
     pub files: Vec<Value>,
     /// Whether Studio opened a new pull request in this call (`true`) or adopted an existing one.
     pub opened: bool,
+    /// When the host merged it, for a change linked after its merge.
+    pub merged_at: Option<DateTime<Utc>>,
+    pub merge_sha: Option<String>,
 }
 
 fn refused(message: String, recovery: String) -> AppError {
@@ -97,7 +100,7 @@ pub(super) async fn require_joined(pool: &PgPool, thread: Uuid, actor: Uuid) -> 
         return Err(refused(
             "You have not joined this thread, so you can't raise a pull request on it.".into(),
             format!(
-                "Join it first: create threads/{thread}/participants?key=<key>&repository=<name>&branch=<branch>. The join runs the overlap check. Then raise the pull request again."
+                "Join it first: create threads/{thread}/participants?key=<key>[&repository=<fullName>]&branch=<branch>. Use the checkout's fullName from read source, not its repositoryId. If no repository matches, use the checkout folder name from the kit's join line if it gives one; otherwise omit repository. Omit repository if the name is over 200 bytes; never shorten it. The join runs the overlap check. Then raise the pull request again."
             ),
         ));
     }
@@ -115,8 +118,9 @@ pub(super) enum AdoptMode {
     DeliverySandbox { defer_if_short_of_evidence: bool },
 }
 
-/// Adopts an existing open pull request on an external Git host as a change on `adopt.thread_id`,
-/// or opens one as `actor` when none exists and `title` is provided.
+/// Adopts an existing pull request on an external Git host as a change on `adopt.thread_id`
+/// (open, or merged when `number` names it), or opens one as `actor` when none exists and
+/// `title` is provided.
 pub(super) async fn adopt_as(
     state: &AppState,
     actor: Uuid,
@@ -309,7 +313,8 @@ async fn adopt_with_mode(
         .as_deref()
         .or(stored.as_deref())
         .or(verified.body.as_deref());
-    if matches!(mode, AdoptMode::MemberMcp) {
+    // Merged code has landed: missing evidence is reported, never a reason to refuse the link.
+    if matches!(mode, AdoptMode::MemberMcp) && verified.merged_at.is_none() {
         evidence_check::refusal(&paths, adopt.media.len(), items, effective_description)?;
     }
 
@@ -319,10 +324,11 @@ async fn adopt_with_mode(
         .check_in_tx(&mut tx, actor, org, project, "git_write")
         .await?;
     let upserted: Option<(Option<String>,)> = sqlx::query_as(
-        "INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,description,operation_id)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+        "INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,description,operation_id,merged_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
          ON CONFLICT (project_id,provider,external_repository_id,external_change_id) DO UPDATE
-         SET raised_by=excluded.raised_by,
+         SET raised_by=CASE WHEN thread_external_changes.merged_at IS NULL AND excluded.merged_at IS NULL
+                            THEN excluded.raised_by ELSE thread_external_changes.raised_by END,
              description=COALESCE(excluded.description,thread_external_changes.description),
              operation_id=excluded.operation_id,
              closed_at=NULL,
@@ -338,6 +344,7 @@ async fn adopt_with_mode(
     .bind(actor)
     .bind(description.as_deref())
     .bind(adopt.operation_id)
+    .bind(verified.merged_at)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| {
@@ -383,29 +390,52 @@ async fn adopt_with_mode(
         ));
     };
 
-    crate::thread_conversation::record(
-        &mut tx,
-        Entry {
-            org,
-            project: Some(project),
-            thread: Some(adopt.thread_id),
-            actor: Some(actor),
-            kind: "change",
-            subject: Some(Subject::Change(&change_id)),
-            addressed: Vec::new(),
-            body: None,
-            data: json!({
-                "state": "raised",
-                "title": verified.title,
-                "description": saved_description,
-                "headSha": adopt.head_sha,
-            }),
-            operation: format!("change:raised:{project}:{change_id}:{}", adopt.head_sha),
-        },
-    )
-    .await?;
-    crate::thread_conversation::subscribe(&mut tx, org, adopt.thread_id, &[actor], Reason::Raised)
+    if let Some(merged_at) = verified.merged_at {
+        // Linking work that merged before is no news, so the new row records nothing. A row
+        // linked while it was open records its merge here, once.
+        record_merged_in_tx(
+            &mut tx,
+            project,
+            host,
+            &adopt.repository_id,
+            &verified.number,
+            merged_at,
+            None,
+            Some(&verified.title),
+            &adopt.head_sha,
+        )
         .await?;
+    } else {
+        crate::thread_conversation::record(
+            &mut tx,
+            Entry {
+                org,
+                project: Some(project),
+                thread: Some(adopt.thread_id),
+                actor: Some(actor),
+                kind: "change",
+                subject: Some(Subject::Change(&change_id)),
+                addressed: Vec::new(),
+                body: None,
+                data: json!({
+                    "state": "raised",
+                    "title": verified.title,
+                    "description": saved_description,
+                    "headSha": adopt.head_sha,
+                }),
+                operation: format!("change:raised:{project}:{change_id}:{}", adopt.head_sha),
+            },
+        )
+        .await?;
+        crate::thread_conversation::subscribe(
+            &mut tx,
+            org,
+            adopt.thread_id,
+            &[actor],
+            Reason::Raised,
+        )
+        .await?;
+    }
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -438,12 +468,18 @@ async fn adopt_with_mode(
     let effective_description = saved_description.as_deref().or(verified.body.as_deref());
     let evidence =
         evidence_check::of_change(state, &change_id, &verified.files, effective_description).await;
-    let state_name = if verified.draft { "draft" } else { "pending" };
+    let open_state = if verified.draft { "draft" } else { "pending" };
+    let (state_name, action) = match (verified.merged_at, verified.opened) {
+        (Some(_), _) => ("merged", "linked"),
+        (None, true) => (open_state, "opened"),
+        (None, false) => (open_state, "adopted"),
+    };
     Ok(json!({
         "changeId": change_id,
         "state": state_name,
-        "action": if verified.opened { "opened" } else { "adopted" },
+        "action": action,
         "headSha": adopt.head_sha,
+        "mergeSha": verified.merge_sha,
         "branch": adopt.branch,
         "baseBranch": verified.base_branch,
         "threadId": adopt.thread_id,

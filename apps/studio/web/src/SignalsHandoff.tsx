@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { apiSession, canOpenProjectSource, request } from './api';
 import { SettingsRow, SettingsSection } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
@@ -8,6 +9,7 @@ import { Switch } from './components/ui/switch';
 import { useMountEffect } from './hooks/useMountEffect';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
+import { signalsQueryKey } from './workspace-query-keys.mjs';
 
 /** Why a hand-off that is on cannot run: its member lost the access it needs, its connection ended, its saved event is missing, or its read from Signals failed. */
 type Stopped = 'access' | 'connection' | 'signals' | 'cursor' | null;
@@ -25,6 +27,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const id = useId();
+  const queryClient = useQueryClient();
   useMountEffect(() => {
     const abort = new AbortController();
     request<Handoff>(path, { signal: abort.signal })
@@ -37,7 +40,10 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     setBusy(true);
     try {
       await runAction(async () => {
-        setHandoff(await request<Handoff>(target, body ? { method, body: JSON.stringify(body) } : { method }));
+        const saved = await request<Handoff>(target, body ? { method, body: JSON.stringify(body) } : { method });
+        setHandoff(saved);
+        // Investigate in Signals reads the same hand-off, so it is right as soon as the person goes back.
+        queryClient.setQueryData(signalsQueryKey(orgId, projectId, apiSession()?.user.id, path), saved);
       }, { toastId });
     } finally { setBusy(false); }
   }
@@ -66,6 +72,7 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     {handoff && <DividedList card>
       <SettingsRow label="Analyze new incidents" controlLayout="inline" htmlFor={handoff.canManage ? `${id}-analyze` : undefined} description={<>
         <p className="m-0">When Signals opens an incident, Chief records its analysis on the issue’s thread.</p>
+        <p className="m-0">Only incidents of production applications are analyzed.</p>
         <p className="m-0">{state}</p>
       </>}
         control={handoff.canManage && <>
