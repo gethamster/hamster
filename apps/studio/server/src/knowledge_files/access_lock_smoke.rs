@@ -177,6 +177,186 @@ async fn postgres_a_stream_of_shared_checks_does_not_keep_a_withdrawal_waiting()
     .await
 }
 
+/// The reads of Studio that only share the organization's row.
+const READS: [&str; 6] = [
+    "people.list",
+    "guidance.get",
+    "organization.directory",
+    "teammates.list",
+    "messages.list",
+    "messages.get",
+];
+
+/// What each of [`READS`] needs: who asks, and the skill and the message it opens.
+#[derive(Clone)]
+struct Reader {
+    context: crate::intelligence::ExecutionContext,
+    grant: crate::agent_access::Grant,
+    skill: Uuid,
+    message: Uuid,
+}
+
+impl Reader {
+    async fn new(world: &World) -> anyhow::Result<Self> {
+        let teammate = Uuid::new_v4();
+        let mut tx = world.state.pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Teammate')")
+            .bind(teammate)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(world.org)
+            .bind(teammate)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+            .bind(Uuid::new_v4())
+            .bind(world.org)
+            .bind(world.project)
+            .bind(teammate)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        let context = || {
+            crate::intelligence::browser_context(
+                &world.state,
+                world.owner,
+                world.org,
+                Some(world.project),
+            )
+        };
+        let skill = crate::intelligence::execute(
+            &world.state,
+            &context().await?,
+            "guidance.put",
+            json!({
+                "operationId": Uuid::new_v4(),
+                "name": "shared-reads",
+                "title": "Ship safely",
+                "description": "How the team ships.",
+                "markdown": "Check the evidence.",
+                "enabled": true,
+            }),
+        )
+        .await?;
+        let grant = crate::agent_access::Grant {
+            id: Uuid::new_v4(),
+            actor_id: world.owner,
+            org_id: world.org,
+            project_id: world.project,
+            client_id: "test".into(),
+        };
+        let sent = crate::team_messages::execute(
+            &world.state,
+            &grant,
+            "messages.send",
+            &json!({"operationId": "shared-reads", "memberId": teammate, "body": "Ready."}),
+        )
+        .await?;
+        Ok(Self {
+            // A new skill moves the access rules on, so this one is read last.
+            context: context().await?,
+            grant,
+            skill: serde_json::from_value(skill["id"].clone())?,
+            message: serde_json::from_value(sent["messageId"].clone())?,
+        })
+    }
+
+    async fn read(&self, world: &World, operation: &str) -> AppResult<serde_json::Value> {
+        if operation.starts_with("messages.") || operation == "teammates.list" {
+            let args = match operation {
+                "messages.get" => json!({"messageId": self.message}),
+                _ => json!({}),
+            };
+            return crate::team_messages::execute(&world.state, &self.grant, operation, &args)
+                .await;
+        }
+        let args = match operation {
+            "guidance.get" => json!({"id": self.skill}),
+            _ => json!({}),
+        };
+        crate::intelligence::execute(&world.state, &self.context, operation, args).await
+    }
+}
+
+/// Reads go on beside another check that takes its time, a write waits for it, and a read that
+/// meets a withdrawal waits for that and is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_reads_pass_each_other_and_are_refused_after_a_withdrawal() -> anyhow::Result<()> {
+    on_studio_pool("access_lock_reads", 12, |world| async move {
+        let reader = Reader::new(&world).await?;
+        let mut other = world.state.pool.begin().await?;
+        check(&world.state.authz.sharing_revision(), &world, &mut other).await?;
+        for operation in READS {
+            tokio::time::timeout(Duration::from_secs(3), reader.read(&world, operation))
+                .await
+                .map_err(|_| anyhow::anyhow!("{operation} waited for another check"))??;
+        }
+        let write = tokio::spawn({
+            let (world, reader) = (world.clone(), reader.clone());
+            async move {
+                crate::team_messages::execute(
+                    &world.state,
+                    &reader.grant,
+                    "messages.respond",
+                    &json!({"operationId": "answer", "messageId": reader.message}),
+                )
+                .await
+            }
+        });
+        tokio::time::sleep(HELD).await;
+        anyhow::ensure!(
+            !write.is_finished(),
+            "a write shared the organization's row"
+        );
+        other.commit().await?;
+        // The sender is no recipient, so the answer is refused, but only after its turn came.
+        let _ = write.await?;
+
+        let mut withdrawal = world.state.pool.begin().await?;
+        sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+            .bind(world.org)
+            .bind(world.owner)
+            .execute(&mut *withdrawal)
+            .await?;
+        Authorization::bump_in_tx(
+            &mut withdrawal,
+            world.org,
+            world.owner,
+            world.org,
+            "membership.suspended",
+            json!({}),
+        )
+        .await?;
+        let waiting: Vec<_> = READS
+            .into_iter()
+            .map(|operation| {
+                let (world, reader) = (world.clone(), reader.clone());
+                let read = tokio::spawn(async move { reader.read(&world, operation).await });
+                (operation, read)
+            })
+            .collect();
+        tokio::time::sleep(HELD).await;
+        for (operation, read) in &waiting {
+            anyhow::ensure!(
+                !read.is_finished(),
+                "{operation} passed a withdrawal in progress"
+            );
+        }
+        withdrawal.commit().await?;
+        for (operation, read) in waiting {
+            let answer = read.await?;
+            anyhow::ensure!(
+                matches!(answer, Err(AppError::Forbidden)),
+                "{operation} after the withdrawal: {answer:?}"
+            );
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// The media a message shows is checked before the message locks the organization, so it needs no
 /// second connection while others wait for that lock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -78,8 +78,17 @@ pub(crate) async fn execute(
             return Err(AppError::Forbidden);
         }
     } else {
-        state
-            .authz
+        // Reading shares the organization's row; a send or an answer holds it alone.
+        let reads = matches!(
+            operation,
+            "teammates.list" | "messages.list" | "messages.get"
+        );
+        let authz = if reads {
+            state.authz.sharing_revision()
+        } else {
+            crate::authz::Authorization::clone(&state.authz)
+        };
+        authz
             .check_in_tx(
                 &mut tx,
                 grant.actor_id,
