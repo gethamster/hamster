@@ -1122,10 +1122,10 @@ async fn reply_in(
         clear_reply_freeze(&state.pool, input_id, &input.operation_id).await?;
     }
     let mut result: AppResult<Value> = dispatch.map_err(|failure| failure.error);
-    if matches!(
-        result,
-        Err(AppError::AgentSessionEnded | AppError::AnswerSessionEnded)
-    ) && let Err(error) = end_refused_session(state, conversation, actor).await
+    // A teammate's refused private answer (`AgentSessionEnded`) changes nothing: they cannot carry
+    // the asker's conversation on.
+    if matches!(result, Err(AppError::AnswerSessionEnded))
+        && let Err(error) = end_refused_session(state, conversation, actor).await
     {
         result = Err(error);
     }
@@ -1179,9 +1179,10 @@ async fn resolve_destination(
     Ok(destination)
 }
 
-/// The agent refused an answer because its session ended, which guarantees it took nothing.
-/// Studio keeps the session's transcript and ends it, as a refused message does
-/// (`send_upstream_once`), so its questions count as ended from now on.
+/// The agent refused an answer because its session ended, which guarantees it took nothing, and
+/// the person can carry the conversation on with a message, which opens a new one. Studio keeps
+/// the session's transcript and ends it, as a refused message does (`send_upstream_once`), so its
+/// questions count as ended from now on.
 async fn end_refused_session(
     state: &AppState,
     conversation: &conversations::Conversation,

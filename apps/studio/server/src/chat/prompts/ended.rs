@@ -75,9 +75,6 @@ pub(super) async fn pass_by(
     if !is_ended(state, prompt).await? {
         return Ok(());
     }
-    if settle(&state.pool, prompt.id, "closed", outcome(event_id)).await? {
-        touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
-    }
     sqlx::query(
         "UPDATE chat_asks SET state='answered',updated_at=now() \
          WHERE install_id=$1 AND invocation_id=$2 AND state='waiting'",
@@ -86,6 +83,19 @@ pub(super) async fn pass_by(
     .bind(prompt.target)
     .execute(&state.pool)
     .await?;
+    close_card(state, install, prompt, event_id).await
+}
+
+/// Closes `prompt`'s card with the plain ending.
+async fn close_card(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    event_id: &str,
+) -> AppResult<()> {
+    if settle(&state.pool, prompt.id, "closed", outcome(event_id)).await? {
+        touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+    }
     if let Err(error) = show_prompt_outcome(state, install, prompt.id).await {
         tracing::warn!(prompt = %prompt.id, %error, "ended question card not updated");
     }
@@ -116,7 +126,12 @@ pub(super) async fn reply(
         .await
         .map(Some);
     }
-    pass_by(state, install, prompt, event_id).await?;
+    if is_ended(state, prompt).await? {
+        pass_by(state, install, prompt, event_id).await?;
+    } else {
+        // The agent refused a teammate's answer to a private question: only their card closes.
+        close_card(state, install, prompt, event_id).await?;
+    }
     Ok(None)
 }
 
