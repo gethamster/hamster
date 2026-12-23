@@ -9,6 +9,8 @@ pub(super) struct Told {
     pub names: Vec<String>,
     /// The incident channel that gets posts now.
     pub channel: Option<String>,
+    /// Some service has its own alerts. Which one the application reports as is not known yet.
+    pub routed: bool,
 }
 
 /// The line for this setup. A failed read is logged and gives no line: the reply matters more.
@@ -23,7 +25,14 @@ pub(super) async fn read_line(
         let names = incident_notice::recipient_names(&state.pool, org, project).await?;
         let channel = incident_notice::channel(&state.pool, project).await?.live();
         let channel = channel.map(|(_, c)| c.name.unwrap_or(c.id));
-        Ok::<_, AppError>(Told { names, channel })
+        let routed = !incident_notice::routes::load(&state.pool, project)
+            .await?
+            .is_empty();
+        Ok::<_, AppError>(Told {
+            names,
+            channel,
+            routed,
+        })
     };
     let told = read
         .await
@@ -68,13 +77,17 @@ pub(super) fn line(
     let does: Vec<String> = people.into_iter().chain(post).collect();
     let opens = format!("When errors repeat in *{name}*, I open an incident");
     let settings = format!("[Settings → Telemetry]({settings})");
+    let own = match told.routed {
+        true => " A service with its own alerts tells the people chosen for it instead.",
+        false => "",
+    };
     Some(if does.is_empty() {
         format!(
-            "{opens}, but nobody gets a message about it now. Choose who is told in {settings}."
+            "{opens}, but nobody gets a message about it now. Choose who is told in {settings}.{own}"
         )
     } else {
         format!(
-            "{opens} and {}. Change this in {settings}.",
+            "{opens} and {}. Change this in {settings}.{own}",
             does.join(" and ")
         )
     })
