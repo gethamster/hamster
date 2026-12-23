@@ -1365,16 +1365,10 @@ pub(super) async fn execute_base(state: &AppState, row: sqlx::postgres::PgRow) -
     let mut current_lease = lease;
     let result = match prepared {
         Ok((mut target, token)) => {
-            let res = export_import::reconcile_target(
-                state,
-                &mut target,
-                &token,
-                development,
-                None,
-                false,
-            )
-            .await
-            .map(|_| ());
+            let res =
+                export_import::reconcile_target(state, &mut target, &token, development, None)
+                    .await
+                    .map(|_| ());
             current_lease = target.lease;
             res
         }

@@ -281,7 +281,7 @@ pub(crate) async fn export_import(
             "This project has no Our Git repository.".into(),
         ));
     };
-    super::export_import::import_in(state, user(actor), org, project, repository, false).await
+    super::export_import::import_in(state, user(actor), org, project, repository).await
 }
 
 /// Remove the selected repository's export target and revoke its token, as the Source

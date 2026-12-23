@@ -100,9 +100,6 @@ struct Extra {
     /// The page of the thing the change was made to, from Studio's origin and the route's own
     /// answer, passed on as `url`.
     link: Option<fn(&str, &Value) -> Option<String>>,
-    /// Whether the route's own answer says something changed, for a route that can succeed and
-    /// change nothing.
-    changed: fn(&Value) -> bool,
 }
 
 impl Extra {
@@ -112,7 +109,6 @@ impl Extra {
         organization_action: None,
         receipt: &[],
         link: None,
-        changed: |_| true,
     };
 }
 
@@ -1903,17 +1899,6 @@ fn two_way_exports(read: &Value) -> Vec<Value> {
     exports(read, |export| export["syncMode"] == "two_way")
 }
 
-/// Import commits shows beside an export the other host moved ahead of, unless a conflict has
-/// to be resolved first or the two share no history. After the other host's branch was
-/// rewritten it also brings back commits removed there, so that one stays with the person.
-fn importable_exports(read: &Value) -> Vec<Value> {
-    exports(read, |export| {
-        export["state"] == "diverged"
-            && !["conflict", "unrelated", "remote_rewritten"]
-                .contains(&export["reason"].as_str().unwrap_or_default())
-    })
-}
-
 /// How search learns that the person can open a page without changing anything.
 enum Who {
     /// The read route has no side effects, so its own answer decides.
@@ -2449,8 +2434,8 @@ pub(super) const PAGES: &[Page] = &[
         }],
         // GitHub repositories are chosen through `update source/repositories`. Connecting or
         // replacing an export carries the other host's token, force sync overwrites commits on
-        // another host, and two-way sync brings in commits nobody reviewed here, so those stay
-        // with the person.
+        // another host, and two-way sync and an import bring in commits nobody reviewed here, so
+        // those stay with the person.
         writes: &[
             Write {
                 name: "our-git",
@@ -2493,27 +2478,6 @@ pub(super) const PAGES: &[Page] = &[
                 },
                 offered: |read| !connected_exports(read).is_empty(),
                 extra: Extra::NONE,
-            },
-            Write {
-                name: "export-import",
-                router: crate::source::router,
-                method: Method::POST,
-                path: "/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export/import",
-                send: Send::Choice {
-                    form: r#"{"repository":"the repositoryId of a diverged export in exports; this brings the other host's commits into Our Git, or into a branch there when they conflict, and overwrites nothing"}"#,
-                    name: "repository",
-                    ids: importable_exports,
-                    request: None,
-                },
-                offered: |read| !importable_exports(read).is_empty(),
-                extra: Extra {
-                    receipt: &["import"],
-                    changed: |answer| {
-                        ["fast_forwarded", "merged", "conflict"]
-                            .contains(&answer["import"]["outcome"].as_str().unwrap_or_default())
-                    },
-                    ..Extra::NONE
-                },
             },
         ],
         withhold: &[
@@ -3331,7 +3295,7 @@ fn stays_with_person(origin: &str, page: &Page, value: &Value) -> Option<String>
             "This is the current month; the page shows earlier ones. When billed is false this instance shows no costs, and decisions is only what the chat bot spent deciding whether to answer, not all AI use."
         }
         (Scope::Project, "source") => {
-            "Choose GitHub repositories with update source/repositories. The older source/export paths refuse when the project has more than one repository; the changes here name one. Done on the page: turning on two-way sync, importing after the other host's branch was rewritten, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
+            "Choose GitHub repositories with update source/repositories. The older source/export paths refuse when the project has more than one repository; the changes here name one. Done on the page: turning on two-way sync, importing the other host's commits, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
         }
         (Scope::Project, "telemetry") => {
             "handoff-off stops Chief analyzing new incidents; start-work only stops it starting a sandbox for them. Done on the page: turning on the hand-off, Start work or GitHub intake, changing its routes, adding an application, and storing a new application's token, which is shown once. Revoke an application with update signals/credentials/<credentialId>/revocation."
@@ -3528,7 +3492,6 @@ async fn send(
             error => error,
         });
     }
-    let happened = (write.extra.changed)(&answered);
     // The route has run: a failed audit must not turn it into a reported failure.
     if let Err(error) = studio_identity::agent_access::audit_operation_on(
         state,
@@ -3536,7 +3499,7 @@ async fn send(
         super::UPDATE,
         &Value::Null,
         super::audit_subject(page.scope.as_str(), key),
-        happened,
+        true,
     )
     .await
     {
@@ -3551,7 +3514,7 @@ async fn send(
             Value::Null
         }
     };
-    let mut changed = json!({"key": key, "changed": happened, "answer": answer});
+    let mut changed = json!({"key": key, "changed": true, "answer": answer});
     if !write.extra.receipt.is_empty() {
         changed["receipt"] = write
             .extra
@@ -4029,7 +3992,6 @@ fn secret(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::Path;
 
     /// A route that answers every request with 401, as an identity route does when the
     /// person's recent sign-in is missing.
@@ -4144,75 +4106,6 @@ mod tests {
                 crate::settings::needs_sign_in(&changed),
                 "a page whose read needs the sign-in asks for it: {changed}"
             );
-            Ok(())
-        })
-        .await
-    }
-
-    /// An import that brings nothing in is neither answered nor recorded as a change. One that
-    /// conflicts brings the commits in on a branch of their own.
-    #[tokio::test]
-    #[ignore = "requires TEST_DATABASE_URL; isolated schema"]
-    async fn postgres_an_import_is_a_change_only_when_commits_came_in() -> anyhow::Result<()> {
-        studio_db::test_util::isolated("settings_import_outcome", |pool| async move {
-            use crate::system_mcp::events::tests::{member, state_for};
-            fn importing() -> Router<AppState> {
-                Router::new()
-                    .route("/page", axum::routing::get(|| async { axum::Json(json!({})) }))
-                    .route(
-                        "/import/{outcome}",
-                        axum::routing::post(|Path(outcome): Path<String>| async move {
-                            axum::Json(json!({"import": {"outcome": outcome}}))
-                        }),
-                    )
-            }
-            let state = state_for(pool.clone()).await?;
-            let grant = member(&state, "Import fixture").await?;
-            let caller = Caller {
-                authority: Authority::Agent(&grant),
-                target: Target::Project(grant.project_id),
-            };
-            let source = find(caller, "source").expect("the Source page");
-            let import = source.writes.iter().find(|write| write.name == "export-import");
-            let page = Page {
-                key: "source",
-                scope: Scope::Project,
-                label: "Project source",
-                search_words: &[],
-                who: Who::Anyone,
-                router: importing,
-                read: "/page",
-                fields: &[],
-                also: &[],
-                writes: &[],
-                withhold: &[],
-                hidden: None,
-                reach: Reach::Grant,
-                link: Link::Project(ProjectSettingsPage::Source),
-            };
-            for (path, changed) in [
-                ("/import/up_to_date", false),
-                ("/import/conflict", true),
-                ("/import/fast_forwarded", true),
-                ("/import/merged", true),
-            ] {
-                let write = Write {
-                    name: "export-import",
-                    router: importing,
-                    method: Method::POST,
-                    path,
-                    send: Send::Fixed(None),
-                    offered: always,
-                    extra: Extra {
-                        changed: import.expect("its import").extra.changed,
-                        ..Extra::NONE
-                    },
-                };
-                let answer = send(&state, caller, "source/export-import", &page, &write, None).await?;
-                let recorded: Value = sqlx::query_scalar("SELECT data->'succeeded' FROM audit_events WHERE action='agent.operation' ORDER BY id DESC LIMIT 1")
-                    .fetch_one(&pool).await?;
-                assert_eq!((&answer["changed"], &recorded), (&json!(changed), &json!(changed)), "{path}");
-            }
             Ok(())
         })
         .await

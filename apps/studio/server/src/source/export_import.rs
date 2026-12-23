@@ -15,17 +15,16 @@ use super::{
     git::{hardened, our_git_token},
     landing::{self, Landing},
     our_git::merge_tip,
-    readiness,
 };
 use crate::{
     AppState,
-    auth::{AgentPerson, CurrentUser},
+    auth::CurrentUser,
     authz::Authorization,
     error::{AppError, AppResult},
     variables::secret_store,
 };
 use axum::{
-    Extension, Json,
+    Json,
     extract::{Path, State},
 };
 use chrono::{DateTime, Utc};
@@ -825,15 +824,13 @@ async fn cleanup_reconcile_branch_if_present(target: &TargetRow) {
 }
 
 /// Core reconciliation loop for both the background worker (`manual_actor = None`)
-/// and `POST …/export/import` (`manual_actor = Some(user_id)`). `import_rewritten` is true only
-/// for the person in Settings, who confirms it: it brings back commits removed on the other host.
+/// and `POST …/export/import` (`manual_actor = Some(user_id)`).
 pub(super) async fn reconcile_target(
     state: &AppState,
     target: &mut TargetRow,
     token: &str,
     development: bool,
     manual_actor: Option<Uuid>,
-    import_rewritten: bool,
 ) -> AppResult<Outcome> {
     recover_intent(state, target).await?;
 
@@ -1106,7 +1103,7 @@ pub(super) async fn reconcile_target(
                     detail,
                 });
             }
-            Classification::RemoteRewritten if !import_rewritten => {
+            Classification::RemoteRewritten if manual_actor.is_none() => {
                 export_cache::finish_use(cache).await;
                 let detail = export_errors::REMOTE_REWRITTEN.to_owned();
                 let reconcile = json!({
@@ -1644,12 +1641,9 @@ async fn finish_plain_push(
 pub(super) async fn import(
     State(state): State<AppState>,
     user: CurrentUser,
-    agent: Option<Extension<AgentPerson>>,
     Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> AppResult<Json<Value>> {
-    import_in(&state, user, org, project, id, agent.is_none())
-        .await
-        .map(Json)
+    import_in(&state, user, org, project, id).await.map(Json)
 }
 
 /// Non-destructive manual import (`POST …/export/import` and MCP `update source/export/import`).
@@ -1660,7 +1654,6 @@ pub(super) async fn import_in(
     org: Uuid,
     project: Uuid,
     id: Uuid,
-    import_rewritten: bool,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
     require_our_git_access_in(state, &mut tx, user.user_id, org, project, id, "git_merge").await?;
@@ -1751,15 +1744,8 @@ pub(super) async fn import_in(
             reconcile: row.get("reconcile"),
             lease: current_lease,
         };
-        let res = reconcile_target(
-            state,
-            &mut target,
-            &token,
-            development,
-            Some(user.user_id),
-            import_rewritten,
-        )
-        .await;
+        let res =
+            reconcile_target(state, &mut target, &token, development, Some(user.user_id)).await;
         current_lease = target.lease;
         res
     }
@@ -1807,13 +1793,10 @@ pub(super) async fn import_in(
             "branch": branch,
         }),
         Outcome::Diverged {
-            reason: Reason::RemoteRewritten,
-            ..
+            reason: Reason::Unrelated,
+            detail,
         } => {
-            return Err(AppError::Conflict(format!(
-                "The other host's branch was rewritten, so importing also brings back commits removed there. The person can import them at {}.",
-                readiness::settings_url(state.config.origin(), project)
-            )));
+            return Err(AppError::Conflict(detail));
         }
         Outcome::Diverged { detail, .. } => {
             return Err(AppError::Conflict(detail));

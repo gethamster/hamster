@@ -639,7 +639,7 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         }
         let (alpha, beta) = (repositories[0], repositories[1]);
         let entry = settings::read(&state, project, "source").await?;
-        assert_eq!(entry["changes"], json!(["source/our-git", "source/export-remove"]), "no two-way export and nothing to import yet: {entry}");
+        assert_eq!(entry["changes"], json!(["source/our-git", "source/export-remove"]), "no two-way export yet: {entry}");
         let change = |key: &'static str, form: Value| {
             let state = &state;
             async move { settings::update(state, project, key, Some(&form.to_string()), None).await }
@@ -665,15 +665,6 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         assert_eq!(rows().await?, before, "a refused mode writes nothing");
         assert_eq!(change("source/export-mode", json!({"repository": beta})).await?["changed"], true);
         assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned()), (beta, "mirror_only".to_owned())]);
-
-        let entry = settings::read(&state, project, "source").await?;
-        assert!(entry["changes"].to_string().contains("source/export-import"), "{entry}");
-        sqlx::query("UPDATE source_export_targets SET state='diverged',reason=CASE WHEN repository_id=$1 THEN 'unrelated' ELSE 'remote_rewritten' END").bind(alpha).execute(&pool).await?;
-        let entry = settings::read(&state, project, "source").await?;
-        assert!(!entry["changes"].to_string().contains("source/export-import"), "{entry}");
-        for repository in [alpha, beta] {
-            assert!(change("source/export-import", json!({"repository": repository})).await.is_err(), "{repository}");
-        }
 
         assert_eq!(change("source/export-remove", json!({"repository": beta})).await?["changed"], true);
         assert_eq!(stored().await?, [(alpha, "mirror_only".to_owned())], "the first repository's export stays");
