@@ -55,26 +55,35 @@ try {
   // The analysis row names its outcome, state, who it runs as and its controls. It runs as the member who
   // turns it on, with nothing to pick.
   const off = await open({ on: false, canManage: true });
-  await off.section.getByText('Runs with your project access.', { exact: true }).waitFor();
+  await off.section.getByText('Off. Runs with your project access.', { exact: true }).waitFor();
   await off.section.getByText('Analyze new incidents', { exact: true }).waitFor();
   await off.section.getByText('When Signals opens an incident, Chief records its analysis on the issue’s thread.', { exact: true }).waitFor();
   assert.equal(await off.section.getByText('Hand-off', { exact: true }).count(), 0, 'The row names the outcome instead of repeating the section title');
   assert.equal(await off.section.getByText('State', { exact: true }).count(), 0, 'No row names nothing but a state');
   await capture(off, 'analysis-off');
-  await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
+  await off.section.getByRole('switch', { name: 'Analyze new incidents', exact: true }).click();
   await off.section.getByText('Running as you.', { exact: true }).waitFor();
   assert.equal(await off.section.getByRole('combobox').count(), 0, 'There is no connection to pick');
   assert.equal(await off.section.getByText(/connection|expires/).count(), 0, 'A running hand-off names no connection or expiry');
   assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => request.body), [null]);
-  assert.equal(await off.section.getByRole('button', { name: /^(Turn on|Run as you)$/ }).count(), 0, 'Running as you, it only turns off');
-  await off.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).click();
-  await off.section.getByText('Runs with your project access.', { exact: true }).waitFor();
+  assert.equal(await off.section.getByRole('button').count(), 0, 'Running as you, the switch is the only control');
+  assert.equal(await off.section.getByRole('switch', { name: 'Analyze new incidents', exact: true }).isChecked(), true);
+  await off.section.getByRole('switch', { name: 'Analyze new incidents', exact: true }).click();
+  await off.section.getByText('Off. Runs with your project access.', { exact: true }).waitFor();
   assert.deepEqual(off.errors, []);
   await off.page.close();
 
+  // A refused change shows the error and leaves the switch at what the server last said.
+  const refused = await open({ on: false, canManage: true });
+  await refused.page.route('**/telemetry/handoff', route => route.request().method() === 'PUT' ? reply(route, { error: 'You cannot change this project’s access.' }, 403) : route.fallback());
+  await refused.section.getByRole('switch', { name: 'Analyze new incidents', exact: true }).click();
+  await refused.page.getByText('You cannot change this project’s access.', { exact: true }).waitFor();
+  assert.equal(await refused.section.getByRole('switch', { name: 'Analyze new incidents', exact: true }).isChecked(), false);
+  await refused.page.close();
+
   const unavailable = await open({ on: false, canManage: false }, false);
   await unavailable.section.getByText('Off. Ask a member who manages this project’s access to turn this on.', { exact: true }).waitFor();
-  assert.equal(await unavailable.section.getByRole('button').count(), 0, 'A viewer cannot enable analysis without managing project access');
+  assert.equal(await unavailable.section.getByRole('switch').count(), 0, 'A viewer cannot enable analysis without managing project access');
   assert.equal(await unavailable.section.getByText('Start work', { exact: true }).count(), 0, 'Automatic work is not offered before analysis is on');
   await capture(unavailable, 'analysis-unavailable');
   assert.deepEqual(unavailable.errors, []);
@@ -91,12 +100,12 @@ try {
   await taking.page.close();
 
   const starting = await open({ ...on, startWork: false });
-  await starting.section.getByText('Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
-  await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
+  await starting.section.getByText('Off. Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
+  await starting.section.getByRole('switch', { name: 'Start work', exact: true }).click();
   await starting.section.getByText(/^When Chief recommends work .* as you\. It uses your edit and approve permission\./).waitFor();
   await capture(starting, 'analysis-and-work-on');
-  await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
-  await starting.section.getByText('Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
+  await starting.section.getByRole('switch', { name: 'Start work', exact: true }).click();
+  await starting.section.getByText('Off. Starts a delivery sandbox when Chief recommends work and the issue’s thread has none.', { exact: true }).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
@@ -108,7 +117,7 @@ try {
   await select.waitFor();
   assert.equal(await select.locator('xpath=..').innerText(), 'Work won’t start until a repository is selected in Source.');
   assert.equal(await select.getAttribute('href'), '#settings/projects/project-1/source');
-  assert.equal(await unlinked.section.getByRole('button', { name: 'Turn Start work on', exact: true }).isDisabled(), true);
+  assert.equal(await unlinked.section.getByRole('switch', { name: 'Start work', exact: true }).isDisabled(), true);
   await capture(unlinked, 'start-work-without-repository');
   await select.click();
   await unlinked.page.waitForURL(/#settings\/projects\/project-1\/source$/);
@@ -118,7 +127,7 @@ try {
   const removed = await open({ ...on, repository: false, startWork: true });
   await removed.section.getByText('Work won’t start until a repository is selected in Source.', { exact: true }).waitFor();
   assert.equal(await removed.section.getByText(/work starts there/).count(), 0);
-  assert.equal(await removed.section.getByRole('button', { name: 'Turn Start work off', exact: true }).isDisabled(), false);
+  assert.equal(await removed.section.getByRole('switch', { name: 'Start work', exact: true }).isDisabled(), false);
   await removed.page.close();
   // A member who cannot open Project Source reads the sentence without a link.
   const unsourced = await open({ ...on, repository: false }, true, false);
@@ -129,17 +138,17 @@ try {
 
   const another = await open({ ...on, canManage: false, canStartWork: false }, false);
   await another.section.getByText('Off. Chief analyzes incidents without starting work. You need permission to manage this project’s access to change this setting.', { exact: true }).waitFor();
-  assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, 'The enabling member still needs permission to manage access');
+  assert.equal(await another.section.getByRole('switch').count(), 0, 'The enabling member still needs permission to manage access');
   await another.page.close();
 
   const operator = await open({ on: true, operator: true, canManage: false, active: true, stopped: null });
   await operator.section.getByText('Running, managed by this installation.', { exact: true }).waitFor();
-  assert.equal(await operator.section.getByRole('button').count(), 0, "The operator's hand-off has no controls");
+  assert.equal(await operator.section.getByRole('switch').count(), 0, "The operator's hand-off has no controls");
   await operator.page.close();
 
   const recovering = await open({ ...on, active: false, stopped: 'cursor' });
   await recovering.section.getByText(/will check open incidents and restart automatically/).waitFor();
-  assert.equal(await recovering.section.getByRole('button', { name: 'Turn on', exact: true }).count(), 0);
+  assert.equal(await recovering.section.getByRole('button', { name: 'Restart', exact: true }).count(), 0);
   await capture(recovering, 'recovering');
   await recovering.page.close();
 
@@ -157,8 +166,8 @@ try {
     await stopped.section.getByText(why).waitFor();
     assert.equal(await stopped.section.getByText(/^Running/).count(), 0, 'A hand-off that cannot run is not shown as running');
     if (!handoff.operator) {
-      // A manager turns a stopped hand-off on again as themselves; a Signals outage is not theirs to fix.
-      assert.equal(await stopped.section.getByRole('button', { name: 'Turn on', exact: true }).count(), handoff.stopped === 'signals' ? 0 : 1, why.source);
+      // A manager restarts a stopped hand-off as themselves; a Signals outage is not theirs to fix.
+      assert.equal(await stopped.section.getByRole('button', { name: 'Restart', exact: true }).count(), handoff.stopped === 'signals' ? 0 : 1, why.source);
     }
     assert.deepEqual(stopped.errors, []);
     await stopped.page.close();
@@ -166,9 +175,9 @@ try {
 
   const reader = await open({ ...on, turnedOnBy: other, canManage: false, canStartWork: false, startWork: true }, false);
   await reader.section.getByText('Running as Other.', { exact: true }).waitFor();
-  await reader.section.getByText(/^When Chief recommends work .* as Other\. It uses their edit and approve permission\./).waitFor();
+  await reader.section.getByText(/^On\. When Chief recommends work .* as Other\. It uses their edit and approve permission\./).waitFor();
   await reader.section.getByText(/Only Other can change this setting\./).waitFor();
-  assert.equal(await reader.section.getByRole('button').count(), 0, 'A member who does not manage access only reads it');
+  assert.equal(await reader.section.getByRole('switch').count(), 0, 'A member who does not manage access only reads it');
   await reader.page.close();
   console.log('PASS A member who manages access turns the incident hand-off on as themselves and its Start work on and off; others only read it.');
 } finally {

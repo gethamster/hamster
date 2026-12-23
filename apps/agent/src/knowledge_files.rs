@@ -1,5 +1,6 @@
 //! A sparse, conversation-private draft over Chief’s shared published files.
 use crate::client::StudioClient;
+use crate::knowledge_elsewhere::{self, Elsewhere};
 use crate::project_files::Project;
 use adam::{RuntimeSandboxSession, ToolContext};
 use anyhow::{Context, ensure};
@@ -800,21 +801,35 @@ pub async fn execute(
             let paths = paths.context("Choose document paths or IDs from search or list.")?;
             ensure!(paths.len() <= 20, "Read up to 20 documents at once.");
             let mut files = Vec::new();
+            let mut absent = Vec::new();
             for path in paths {
-                files.push(
-                    working_file(&mut published, &copy, &path)
-                        .await?
-                        .context("No matching document. Search again.")?,
-                );
+                match working_file(&mut published, &copy, &path).await? {
+                    Some(file) => files.push(file),
+                    None => absent.push(path),
+                }
             }
             let allowed = visible(&client, files.iter().map(|f| f.id).collect()).await?;
             ensure!(
                 files.iter().all(|f| allowed.contains(&f.id)),
                 "The conversation cannot read this document."
             );
-            Ok(
-                json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision!=copy.revision.as_deref(),"files":files,"sandboxId":sandbox_id(sandbox.as_ref())}),
-            )
+            // A delivery reads the knowledge its thread is bound to, and nothing else.
+            let elsewhere = if !crate::minion::thread_minion()
+                && authority.capabilities.iter().any(|c| c == "projects.read")
+            {
+                knowledge_elsewhere::find(absent, &copy.project, |args| {
+                    client.execute("projects.read", args)
+                })
+                .await?
+            } else {
+                Elsewhere {
+                    files: Vec::new(),
+                    missing: absent,
+                }
+            };
+            let mut result = json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision!=copy.revision.as_deref(),"files":files,"sandboxId":sandbox_id(sandbox.as_ref())});
+            elsewhere.add_to(&mut result);
+            Ok(result)
         }
         Input::Save { operation_id } => {
             for file in &mut copy.files {

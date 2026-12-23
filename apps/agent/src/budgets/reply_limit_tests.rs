@@ -152,8 +152,11 @@ fn only_a_turns_own_calls_answer_a_person() {
 /// module, so such an agent is served too.
 #[tokio::test]
 async fn every_client_reads_the_brokers_end_of_a_cut_stream_as_a_length_finish() {
-    use adam::model::{AnthropicModel, OpenAiResponsesModel};
-    use adam::model::{LanguageModel, ModelAuth, OpenAiChatModel};
+    use adam::model::{
+        LanguageModel,
+        model_auth::transport::ModelAuth,
+        providers::{AnthropicModel, OpenAiChatModel, OpenAiResponsesModel},
+    };
     use std::sync::Arc;
     use wiremock::{Mock, MockServer, ResponseTemplate, matchers::any};
     const MARK: &str = " This reply reached its length limit before the tool call was complete so the call did not run";
