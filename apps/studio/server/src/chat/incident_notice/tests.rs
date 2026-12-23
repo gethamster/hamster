@@ -50,7 +50,7 @@ fn the_guide_names_exactly_the_enabled_destinations() {
     );
     let nobody = guide_line(&[], None, settings, signals);
     assert!(
-        nobody.contains("Nobody is told") && nobody.contains(signals),
+        nobody.contains("nobody gets them now") && nobody.contains(signals),
         "{nobody}"
     );
     for line in [both, dm, channel, nobody] {
