@@ -9,6 +9,7 @@ mod client_transport;
 pub mod conversation_auth;
 mod integration_config;
 mod session_proof;
+mod setup_help;
 
 pub mod capabilities;
 pub mod clock;
