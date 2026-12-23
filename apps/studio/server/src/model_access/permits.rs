@@ -506,8 +506,9 @@ fn reserve_framed_output(
     remaining.min(framed(max_tokens, bytes_per_token).min(share))
 }
 
-/// The output reservation of each wire's calls. OpenRouter pays for per-event reasoning
-/// metadata; every other wire uses the Vertex figure.
+/// The output reservation of each wire's calls. The broker counts only what the model wrote,
+/// but an earlier one also counts OpenRouter's framing, which repeats the reasoning in each
+/// event, so an OpenRouter call reserves more. Every other wire uses the Vertex figure.
 fn reserve_provider_output(wire: Wire, remaining: i64, window: i64, max_tokens: i64) -> i64 {
     match wire {
         Wire::OpenRouter => {
