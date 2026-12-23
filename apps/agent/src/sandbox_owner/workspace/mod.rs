@@ -192,7 +192,7 @@ impl Owner {
             failed = presence == Presence::Failed(Failure::Other)
                 && !record.agent_update
                 && takeover::due(record);
-            self.note_disk(&key, &presence);
+            self.note_presence_disk(&key, &presence);
             match presence {
                 Presence::Unschedulable => {
                     return Err(backoff::no_capacity("OpenShell placement returned"));

@@ -1486,7 +1486,7 @@ impl Owner {
                 self.presence(&prior).await
             };
             let running = matches!(presence, Presence::Ready);
-            self.note_disk(thread, &presence);
+            self.note_presence_disk(thread, &presence);
             // A sandbox that waits for a node, a first launch or a suspended thread's wake,
             // is left alone for as long as that lasts (`delivery/start_wait.rs`). Restarting
             // it instead deleted it while it provisioned (Test Instance 2, 14 Nov 2026: eight
@@ -2380,7 +2380,7 @@ impl Owner {
     }
 
     /// Ends the count of `disk_stays_lost` when a look finds the disk again.
-    fn note_disk(&mut self, key: &str, presence: &Presence) {
+    fn note_presence_disk(&mut self, key: &str, presence: &Presence) {
         if !matches!(presence, Presence::DiskLost | Presence::Unknown(_)) {
             self.disk_lost.remove(key);
         }

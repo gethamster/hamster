@@ -346,9 +346,10 @@ async fn move_that_waits(step_up: bool) -> (Harness, String) {
     }
     h.owner.converge(&desired("run", "ready")).await.unwrap();
     assert_eq!(moves(&h).await, 1);
-    let mut full = h.placement.unschedulable_starts.lock().unwrap();
-    full.insert(TARGET.into());
-    drop(full);
+    {
+        let mut full = h.placement.unschedulable_starts.lock().unwrap();
+        full.insert(TARGET.into());
+    }
     let error = converge_complete(&mut h, &desired("run", "lost"))
         .await
         .unwrap_err();
