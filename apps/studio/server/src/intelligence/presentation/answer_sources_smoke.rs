@@ -12,18 +12,18 @@ use std::time::{Duration, Instant};
 /// and six members. Each grant but the founder's has a lineage the policy must prove.
 const MEMBERS: usize = 7;
 
-struct Fixture {
-    state: AppState,
-    org: Uuid,
+pub(super) struct Fixture {
+    pub(super) state: AppState,
+    pub(super) org: Uuid,
     project: Uuid,
     founder: Uuid,
     /// The starter first.
-    members: Vec<Uuid>,
-    thread: Uuid,
+    pub(super) members: Vec<Uuid>,
+    pub(super) thread: Uuid,
 }
 
 impl Fixture {
-    async fn seed(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+    pub(super) async fn seed(pool: sqlx::PgPool) -> anyhow::Result<Self> {
         let state = state(pool).await?;
         let (founder, project, thread) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let members: Vec<Uuid> = (0..MEMBERS).map(|_| Uuid::new_v4()).collect();
@@ -135,7 +135,7 @@ const HIDE: &str = "UPDATE resources SET private=true WHERE id=$1";
 const SHOW: &str = "UPDATE resources SET private=false WHERE id=$1";
 const DELETE: &str = "UPDATE intelligence_records SET tombstoned_at=now() WHERE resource_id=$1";
 const RESTORE: &str = "UPDATE intelligence_records SET tombstoned_at=NULL WHERE resource_id=$1";
-const WITHDRAW: &str = "UPDATE memberships SET active=false WHERE user_id=$1";
+pub(super) const WITHDRAW: &str = "UPDATE memberships SET active=false WHERE user_id=$1";
 const REJOIN: &str = "UPDATE memberships SET active=true WHERE user_id=$1";
 
 fn snapshot(sources: &[Uuid]) -> Value {
