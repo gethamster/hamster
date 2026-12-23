@@ -10,6 +10,13 @@ use crate::{
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+/// Seen on Vercel: the trace came 11 ms after the response, and the log 5 seconds later.
+macro_rules! flush {
+    () => {
+        "On a serverless host such as Vercel, flush both traces and logs at the end of each request, because the host can pause the app before they are sent."
+    };
+}
+
 const TOKEN_PLACEHOLDER: &str = "<your token>";
 const APP_PLACEHOLDER: &str = "<your app>";
 const NAMED_ADMINS: i64 = 3;
@@ -667,8 +674,9 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
             .replacen("&view=incidents&", "&view=traces&", 1),
     );
     let env_step = format!(
-        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):{env_block}After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
-        facts.grpc_endpoint
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):{env_block}{} After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
+        facts.grpc_endpoint,
+        flush!()
     );
     let incident_step = crate::chat::incident_notice::guide_line(
         &facts.incident_dms,
@@ -704,9 +712,12 @@ pub(crate) fn merge_order_ask() -> String {
     format!("Put this line in the pull request description: \"{MERGE_ORDER}\"")
 }
 
-/// Where every telemetry thread starts: a plain read of a repository can miss an exporter, and
+/// What every telemetry thread is told. A plain read of a repository can miss an exporter, and
 /// two of them send everything twice.
-pub(crate) const CHECK_FIRST: &str = "The repository may already have OpenTelemetry code. First check what exists and what it sends. Extend it, and never add a second exporter.";
+pub(crate) const CHECK_FIRST: &str = concat!(
+    "The repository may already have OpenTelemetry code. First check what exists and what it sends. Extend it, and never add a second exporter. ",
+    flush!()
+);
 
 fn thread_brief(repo: &str) -> String {
     format!(
@@ -957,6 +968,22 @@ mod tests {
         }
     }
 
+    /// Seen on Vercel: the trace came 11 ms after the response, and the log 5 seconds later.
+    #[test]
+    fn a_coding_agent_is_told_to_flush_traces_and_logs_on_a_serverless_host() {
+        let flush = "On a serverless host such as Vercel, flush both traces and logs at the end of each request";
+        for state in ACTIONABLE {
+            let guide = receipt(&facts(state, true, true));
+            for field in ["answer", "threadBrief"] {
+                let text = guide[field].as_str().unwrap();
+                assert_eq!(text.matches(flush).count(), 1, "{state:?} {field}: {text}");
+            }
+        }
+        // The brief of a thread that Set it up opens.
+        let brief = crate::chat::slack::views::telemetry_setup::thread_brief("shop", "shop");
+        assert_eq!(brief.matches(flush).count(), 1, "{brief}");
+    }
+
     #[test]
     fn no_application_admin_copy_matches_the_plan() {
         let guide = receipt(&facts(SetupState::NoApplication, true, true));
@@ -969,7 +996,7 @@ mod tests {
         assert_eq!(blocks[0]["type"], "markdown");
         let traces = "https://foundry.tryhamster.com/#signals&view=traces&project=00000000-0000-0000-0000-000000000001";
         let check = format!(
-            "After deploying, make one request, wait a minute, reload [Telemetry]({LINK}) for Last received, then find the service or trace ID in [Traces]({traces}). If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings."
+            "On a serverless host such as Vercel, flush both traces and logs at the end of each request, because the host can pause the app before they are sent. After deploying, make one request, wait a minute, reload [Telemetry]({LINK}) for Last received, then find the service or trace ID in [Traces]({traces}). If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings."
         );
         for text in [answer, slack] {
             assert!(text.contains(&format!(
