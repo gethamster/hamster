@@ -71,6 +71,10 @@ adam-oauth = { git = "https://github.com/gethamster/adam.git", rev = "6d4fe0a82a
 adam-build = { git = "https://github.com/gethamster/adam.git", rev = "6d4fe0a82a1dc4f63cabe0de74ece918b3c09233" }
 
 [dev-dependencies]
+adam-channel = { git = "https://github.com/gethamster/adam.git", rev = "6d4fe0a82a1dc4f63cabe0de74ece918b3c09233" }
+adam-compiler = { git = "https://github.com/gethamster/adam.git", rev = "6d4fe0a82a1dc4f63cabe0de74ece918b3c09233" }
+adam-model = { git = "https://github.com/gethamster/adam.git", rev = "6d4fe0a82a1dc4f63cabe0de74ece918b3c09233" }
+adam-test-runtime = { git = "https://github.com/gethamster/adam.git", rev = "6d4fe0a82a1dc4f63cabe0de74ece918b3c09233" }
 system-identity = { path = "../../packages/identity", features = ["test-util"] }
 tokio = { version = "1", features = ["test-util"] }
 rcgen = "0.14"

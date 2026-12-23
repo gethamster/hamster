@@ -265,6 +265,12 @@ model_refusals! {
         "I can't run this right now: the key for the personal model provider used for this no longer works.";
     PersonalModelNotOffered: "personal_model_not_offered", false,
         "I can't run this right now: the model chosen in personal settings is no longer offered.";
+    /// The agent's own reasons about an outside agent's message: Studio did not admit the
+    /// connection, or gave the agent no answer about it. The model was not asked.
+    OutsideAgentNotAllowed: "outside_agent_not_allowed", false,
+        "This agent is not allowed to work here.";
+    OutsideAgentCheckFailed: "outside_agent_check_failed", true,
+        "The check whether this agent may work here did not work. Send the message again.";
 }
 
 impl std::fmt::Display for ModelRefusal {
@@ -314,6 +320,15 @@ impl ModelRefusal {
             .iter()
             .copied()
             .find(|refusal| refusal.code() == code)
+    }
+
+    /// The refusal whose sentence is exactly `sentence`, for a failed turn that carries the
+    /// sentence and no code.
+    pub fn from_sentence(sentence: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|refusal| refusal.sentence() == sentence)
     }
 
     /// The sentence for a failed turn's event (`turn.failed`, `session.failed`): a failed model
