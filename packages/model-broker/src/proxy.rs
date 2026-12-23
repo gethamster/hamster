@@ -394,8 +394,9 @@ async fn admit(
             connection.ok_or(StatusCode::FORBIDDEN)?
         };
         // Only the billing authority's own "no credit" is a 402: the person is told to add
-        // credit. Any other failure is a 503, like an unreachable claim: the lease settles
-        // as failed below and the caller may reserve a fresh call. Neither reaches a provider.
+        // credit. Any other refusal is a 403, because the same call is refused again. A
+        // failure of the authority is a 503, like an unreachable claim: the lease settles as
+        // failed below and the caller may reserve a fresh call. None reaches a provider.
         if connection.platform_funded
             && tenant.billing_enabled(wire)
             && let Some(billing) = &tenant.billing
@@ -405,7 +406,8 @@ async fn admit(
                     Some(StatusCode::PAYMENT_REQUIRED | StatusCode::CONFLICT) => {
                         StatusCode::PAYMENT_REQUIRED
                     }
-                    _ => StatusCode::SERVICE_UNAVAILABLE,
+                    Some(_) => StatusCode::FORBIDDEN,
+                    None => StatusCode::SERVICE_UNAVAILABLE,
                 }
             })?;
         }
