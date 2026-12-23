@@ -289,41 +289,177 @@ async fn past_retention(copied: bool, present: bool) -> (Harness, String, Value,
     (h, key, env, signals)
 }
 
-#[tokio::test]
-async fn an_uncopied_disk_past_its_retention_is_kept_and_reported_once() {
-    let (mut h, key, env, signals) = past_retention(false, true).await;
-    sweep(&mut h, &env).await;
-    let kept = journal(&h)
+/// Adds replaced workspaces with these names, as old and as uncopied as the first.
+fn add_replaced(h: &mut Harness, key: &str, names: &[String]) {
+    h.owner
+        .store
+        .update(key, |mut record| {
+            for name in names {
+                let mut old = record.replaced[0].clone();
+                old["name"] = json!(name);
+                old["sandboxId"] = json!(format!("{name}-id"));
+                record.replaced.push(old);
+            }
+            record
+        })
+        .unwrap();
+}
+
+/// One pass over every replaced workspace, without the pauses between them.
+async fn whole_sweep(h: &mut Harness, work: &Value, turns: usize) {
+    h.owner.retained_checks.clear();
+    for _ in 0..turns {
+        h.owner.reconcile_replaced_workspace_compute(work).await;
+        h.owner.next_retained_cleanup = Instant::now();
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// The texts of the alerts with `code`, as the receiver got them.
+async fn alert_texts(signals: &MockServer, code: &str) -> Vec<String> {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    signals
+        .received_requests()
+        .await
+        .unwrap_or_default()
         .iter()
-        .filter(|event| event["event"] == "retained_workspace_uncopied_kept")
-        .count();
-    assert_eq!(kept, 1);
-    assert_eq!(alerted(&signals).await, ["workspace_disk_uncopied"]);
-    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+        .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+        .map(|log| log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
+        .filter(|record| record["attributes"][1]["value"]["stringValue"] == code)
+        .map(|record| record["body"]["stringValue"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Hosted, December 2026: 4,604 old records in 15 workspaces have no sandbox any more, and
+/// each would have sent its own alert as it reached seven days. A disk whose sandbox is
+/// there still gets a person's look, and nothing is deleted.
+#[tokio::test]
+async fn hundreds_of_old_records_make_one_summary_and_disks_that_exist_are_named() {
+    let (mut h, key, work, signals) = past_retention(false, true).await;
+    let gone: Vec<String> = (0..400).map(|n| format!("tw-gone-{n}")).collect();
+    let there: Vec<String> = (0..3).map(|n| format!("tw-there-{n}")).collect();
+    add_replaced(&mut h, &key, &gone);
+    add_replaced(&mut h, &key, &there);
+    for name in &there {
+        let sandbox = (format!("{name}-id"), Phase::Stopped);
+        let mut sandboxes = h.placement.sandboxes.lock().unwrap();
+        sandboxes.insert(name.clone(), sandbox);
+    }
+    whole_sweep(&mut h, &work, 900).await;
+    assert!(alerted(&signals).await.is_empty(), "it collects them first");
+    h.owner.kept_disks.age();
+    for _ in 0..3 {
+        whole_sweep(&mut h, &work, 20).await;
+        h.owner.kept_disks.age();
+        h.owner.kept_disks.next_day();
+    }
+    let unchecked = alert_texts(&signals, "workspace_disk_unchecked").await;
+    assert_eq!(unchecked.len(), 1, "{unchecked:?}");
+    assert!(unchecked[0].starts_with("400 replaced"), "{unchecked:?}");
+    let kept = alert_texts(&signals, "workspace_disk_uncopied").await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].starts_with("4 disk(s)"), "{kept:?}");
+    for name in there.iter().map(String::as_str).chain(["tw-project1"]) {
+        assert!(kept[0].contains(name), "{kept:?}");
+    }
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 404);
     let calls = h.placement.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("delete")));
+    // Nothing is left to look up for those that are gone.
+    h.placement.sandbox_authorities.lock().unwrap().clear();
+    whole_sweep(&mut h, &work, 40).await;
+    let looked_up = h.placement.sandbox_authorities.lock().unwrap().clone();
+    assert!(!looked_up.is_empty());
     assert!(
-        !calls.iter().any(|call| call.starts_with("delete")),
-        "{calls:?}"
+        !looked_up
+            .iter()
+            .any(|(name, _)| name.starts_with("tw-gone-"))
     );
 }
 
+/// The first summary covers the gone sandboxes that are not seven days old yet, so they do
+/// not come up one by one on the following days.
 #[tokio::test]
-async fn a_missing_sandbox_is_not_reported_as_deleted() {
+async fn a_summary_covers_gone_sandboxes_still_in_their_retention() {
+    let (mut h, key, work, signals) = past_retention(false, false).await;
+    let recent: Vec<String> = (0..200).map(|n| format!("tw-recent-{n}")).collect();
+    add_replaced(&mut h, &key, &recent);
+    let ids: Vec<String> = recent.iter().map(|name| format!("{name}-id")).collect();
+    let yesterday = super::workspace::image::now() - 24 * 60 * 60;
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            for old in record.replaced.iter_mut().skip(1) {
+                old["replacedAt"] = json!(yesterday);
+            }
+            record
+        })
+        .unwrap();
+    h.owner.mark_gone(&key, &ids).unwrap();
+    whole_sweep(&mut h, &work, 10).await;
+    h.owner.kept_disks.age();
+    whole_sweep(&mut h, &work, 10).await;
+    age_replaced(&mut h, &key, 8);
+    h.owner.kept_disks.next_day();
+    whole_sweep(&mut h, &work, 300).await;
+    h.owner.kept_disks.age();
+    whole_sweep(&mut h, &work, 10).await;
+    let texts = alert_texts(&signals, "workspace_disk_unchecked").await;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].starts_with("201 replaced"), "{texts:?}");
+}
+
+/// No answer is not "no disk". It is reported once it lasted, and once.
+#[tokio::test]
+async fn a_disk_that_could_not_be_checked_is_reported_once() {
+    let (mut h, key, work, signals) = past_retention(false, true).await;
+    *h.placement.unreachable.lock().unwrap() = true;
+    h.owner.kept_disks = Default::default();
+    sweep(&mut h, &work).await;
+    assert!(alerted(&signals).await.is_empty());
+    for _ in 0..3 {
+        h.owner.kept_disks.age();
+        sweep(&mut h, &work).await;
+        h.owner.kept_disks.next_day();
+    }
+    let texts = alert_texts(&signals, "workspace_disk_unchecked").await;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains("could not be looked up"), "{texts:?}");
+    assert!(texts[0].contains("tw-project1"), "{texts:?}");
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+    assert_eq!(alerted(&signals).await.len(), 1);
+}
+
+/// A volume the provider says no longer exists leaves nothing to look at.
+#[tokio::test]
+async fn a_disk_the_provider_says_is_gone_sends_no_alert_and_keeps_its_record() {
+    let (mut h, key, work, signals) = past_retention(false, true).await;
+    h.owner.kept_disks = Default::default();
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::DiskLost);
+    for _ in 0..3 {
+        sweep(&mut h, &work).await;
+        h.owner.kept_disks.age();
+    }
+    assert!(alerted(&signals).await.is_empty());
+    let journal = journal(&h);
+    let noted = journal
+        .iter()
+        .filter(|event| event["event"] == "retained_workspace_without_disk");
+    assert_eq!(noted.count(), 1);
+    assert_eq!(h.owner.store.get(&key).unwrap().replaced.len(), 1);
+}
+
+#[tokio::test]
+async fn a_missing_sandbox_keeps_its_record_unless_its_files_were_copied() {
     for copied in [false, true] {
-        let (h, key, _, signals) = past_retention(copied, false).await;
-        assert!(h.owner.store.get(&key).unwrap().replaced.is_empty());
-        let events = journal(&h);
-        let missing: Vec<_> = events
-            .iter()
-            .filter(|event| event["event"] == "retained_workspace_missing")
-            .collect();
-        assert_eq!(missing.len(), 1);
-        assert_eq!(missing[0]["detail"], "sandbox missing, disk not checked");
-        assert!(
-            !events
-                .iter()
-                .any(|event| event["event"] == "retained_workspace_deleted")
-        );
+        let (mut h, key, work, signals) = past_retention(copied, false).await;
+        h.owner.kept_disks.age();
+        sweep(&mut h, &work).await;
+        let replaced = h.owner.store.get(&key).unwrap().replaced.clone();
+        assert_eq!(replaced.is_empty(), copied);
+        let journal = journal(&h);
+        let deleted = |event: &&Value| event["event"] == "retained_workspace_deleted";
+        assert!(!journal.iter().any(|event| deleted(&event)));
         // Only files nobody copied are worth a person's look.
         let expected: &[&str] = if copied {
             &[]
@@ -332,4 +468,19 @@ async fn a_missing_sandbox_is_not_reported_as_deleted() {
         };
         assert_eq!(alerted(&signals).await, expected);
     }
+}
+
+/// A report whose mark was not saved would come again at every pass: it waits instead.
+#[tokio::test]
+async fn a_disk_whose_mark_is_not_saved_is_reported_later() {
+    let (mut h, _key, work, signals) = past_retention(false, true).await;
+    let blocked = h.owner.config.root.join("owner-state.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    h.owner.kept_disks.age();
+    sweep(&mut h, &work).await;
+    assert!(alerted(&signals).await.is_empty());
+    std::fs::remove_dir(&blocked).unwrap();
+    sweep(&mut h, &work).await;
+    sweep(&mut h, &work).await;
+    assert_eq!(alerted(&signals).await, ["workspace_disk_uncopied"]);
 }

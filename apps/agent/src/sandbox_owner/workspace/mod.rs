@@ -736,7 +736,7 @@ impl Owner {
                 _ => Ok(cleanup::Found::Missing),
             };
             match deleted {
-                Ok(cleanup::Found::Present) => {
+                Ok(cleanup::Found::Present | cleanup::Found::NoDisk) => {
                     self.store
                         .record(json!({"event": "workspace_replaced_deleted",
                         "sandboxName": old.name, "sandboxId": old.sandbox_id}));
