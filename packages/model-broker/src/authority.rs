@@ -29,6 +29,19 @@ impl std::fmt::Display for Refused {
 }
 impl std::error::Error for Refused {}
 
+/// The billing authority refused because billing has ended for the tenant (a 403 with this
+/// code). Held beside the [`Refused`] it explains, so it stays a refusal for every reader.
+#[derive(Debug)]
+struct BillingEnded;
+impl BillingEnded {
+    const CODE: &'static str = "billing_ended";
+}
+impl std::fmt::Display for BillingEnded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("billing has ended")
+    }
+}
+
 /// The authority refused the request itself (a 4xx): its final word on that request.
 /// No answer, a timeout or a 5xx says nothing about the request: the authority is down.
 pub(crate) fn is_refusal(error: &anyhow::Error) -> bool {
@@ -77,36 +90,58 @@ impl std::fmt::Display for Credit {
     }
 }
 
-/// What the billing authority's error means to the caller; `holding` says whether other
-/// calls of the tenant hold credit now.
-///
-/// Only a lack of credit is a 402: the person is told to add credit. Credit that running
-/// calls hold comes back when they end, so that is a 429, as for a full share. A credential,
-/// an address or a pace the authority does not take, and a reservation it already has, are
-/// faults of ours that another try can clear: a 503, like a failure of the authority. Any
-/// other refusal is a 403, because the same request is refused again.
-pub(crate) fn billing_status(error: &anyhow::Error, holding: bool) -> reqwest::StatusCode {
-    use reqwest::StatusCode;
-    match (refusal(error), error.downcast_ref::<Credit>()) {
-        (Some(StatusCode::PAYMENT_REQUIRED), _) | (Some(_), Some(Credit::Gone)) => {
-            StatusCode::PAYMENT_REQUIRED
+/// Why billing does not allow a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BillingDenied {
+    /// No credit is left: the person is told to add credit.
+    NoCredit,
+    /// Calls of the tenant that still run hold the credit. It comes back when they end, so
+    /// this reads as a full share.
+    CreditHeld,
+    /// Billing has ended for the tenant: adding credit changes nothing.
+    Ended,
+    /// Any other refusal: the same request is refused again.
+    Refused,
+    /// The authority failed, there is none, or it refused for a fault of ours that another
+    /// try can clear: a credential, an address or a pace it does not take, or a reservation
+    /// it already has.
+    Unavailable,
+}
+impl BillingDenied {
+    /// What the billing authority's error means to the caller; `holding` says whether other
+    /// calls of the tenant hold credit now.
+    pub(crate) fn of(error: &anyhow::Error, holding: bool) -> Self {
+        use reqwest::StatusCode;
+        let Some(status) = refusal(error) else {
+            return Self::Unavailable;
+        };
+        if error.downcast_ref::<BillingEnded>().is_some() {
+            return Self::Ended;
         }
-        (Some(_), Some(Credit::Held)) => StatusCode::TOO_MANY_REQUESTS,
-        (Some(_), Some(Credit::Short)) if holding => StatusCode::TOO_MANY_REQUESTS,
-        (Some(_), Some(Credit::Short)) => StatusCode::PAYMENT_REQUIRED,
-        (
-            None
-            | Some(
+        match (status, error.downcast_ref::<Credit>()) {
+            (StatusCode::PAYMENT_REQUIRED, _) | (_, Some(Credit::Gone)) => Self::NoCredit,
+            (_, Some(Credit::Held)) => Self::CreditHeld,
+            (_, Some(Credit::Short)) if holding => Self::CreditHeld,
+            (_, Some(Credit::Short)) => Self::NoCredit,
+            (
                 StatusCode::UNAUTHORIZED
                 | StatusCode::NOT_FOUND
                 | StatusCode::REQUEST_TIMEOUT
                 | StatusCode::CONFLICT
                 | StatusCode::TOO_MANY_REQUESTS,
-            ),
-            None,
-        )
-        | (None, Some(_)) => StatusCode::SERVICE_UNAVAILABLE,
-        (Some(_), None) => StatusCode::FORBIDDEN,
+                None,
+            ) => Self::Unavailable,
+            (_, None) => Self::Refused,
+        }
+    }
+    pub(crate) fn status(self) -> reqwest::StatusCode {
+        use reqwest::StatusCode;
+        match self {
+            Self::NoCredit => StatusCode::PAYMENT_REQUIRED,
+            Self::CreditHeld => StatusCode::TOO_MANY_REQUESTS,
+            Self::Ended | Self::Refused => StatusCode::FORBIDDEN,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
     }
 }
 
@@ -270,20 +305,32 @@ async fn bounded(response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// The status alone is the refusal. A 409's body is read only to tell credit from every
-/// other conflict; a body that is late, too large or not JSON leaves the plain refusal.
+/// The status alone is the refusal. The body is read only where a code has its own next
+/// step: ended billing in a 403, and credit in a 409, whose other conflicts no credit helps.
+/// A body that is late, too large or not JSON leaves the plain refusal.
 async fn refused_error(response: reqwest::Response) -> anyhow::Error {
+    use reqwest::StatusCode;
     let status = response.status();
     let refused = anyhow::Error::new(Refused(status));
-    if status != reqwest::StatusCode::CONFLICT {
+    if !matches!(status, StatusCode::FORBIDDEN | StatusCode::CONFLICT) {
         return refused;
     }
-    let body = tokio::time::timeout(Duration::from_secs(1), bounded(response)).await;
-    let credit = body
+    let body = tokio::time::timeout(Duration::from_secs(1), bounded(response))
+        .await
         .ok()
         .and_then(Result::ok)
-        .and_then(|bytes| Credit::of(&serde_json::from_slice(&bytes).ok()?));
-    match credit {
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+    let Some(body) = body else {
+        return refused;
+    };
+    if status == StatusCode::FORBIDDEN {
+        return if body["code"] == BillingEnded::CODE {
+            refused.context(BillingEnded)
+        } else {
+            refused
+        };
+    }
+    match Credit::of(&body) {
         Some(credit) => refused.context(credit),
         None => refused,
     }

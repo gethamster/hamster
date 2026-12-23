@@ -374,6 +374,12 @@ async fn model_refusals_answer_their_code_and_sentence() {
             "I can't run this right now: your organization has no credit left.",
         ),
         (
+            InstallationBillingEnded,
+            "installation_billing_ended",
+            false,
+            "I can't run this right now: billing has ended for this instance.",
+        ),
+        (
             PersonalModelOutOfCredit,
             "personal_model_out_of_credit",
             false,

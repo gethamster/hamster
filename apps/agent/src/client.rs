@@ -109,6 +109,7 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     "team_model_not_offered",
     "team_model_unreachable",
     "installation_model_billing",
+    "installation_billing_ended",
     "personal_model_out_of_credit",
     "personal_model_key_invalid",
     "personal_model_not_offered",

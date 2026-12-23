@@ -255,6 +255,10 @@ model_refusals! {
     /// (`provider_models::outage::credit_line`).
     InstallationModelBilling: "installation_model_billing", false,
         "I can't run this right now: your organization has no credit left.";
+    /// Billing ended for an instance that still runs. Adding credit changes nothing
+    /// (`provider_models::outage::ended_line` names the step that does).
+    InstallationBillingEnded: "installation_billing_ended", false,
+        "I can't run this right now: billing has ended for this instance.";
     PersonalModelOutOfCredit: "personal_model_out_of_credit", false,
         "I can't run this right now: the personal model provider used for this is out of credit.";
     PersonalModelKeyInvalid: "personal_model_key_invalid", false,
