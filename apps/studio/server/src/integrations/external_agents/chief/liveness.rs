@@ -122,6 +122,7 @@ pub(super) fn open_call(turn: &[Value]) -> Option<Call> {
 /// One message Studio delivered (or is delivering) into the conversation.
 #[derive(Debug, Clone)]
 pub(super) struct Delivery {
+    pub actor: Uuid,
     pub operation: String,
     pub state: String,
     pub at: DateTime<Utc>,
@@ -218,17 +219,19 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
         }
         let operation: String = row.get("operation_id");
         found.accepted.push(Delivery {
+            actor: row.get("actor_id"),
             eve: principal
                 .as_ref()
                 .map(|principal| {
                     // Namespaced by the session's actor, keyed by the sender's message.
                     let actor: Uuid = row.get("actor_id");
-                    crate::intelligence::presentation::eve_delivery(
+                    crate::integrations::conversations::turns::message_delivery(
                         principal,
                         row.get("org_id"),
                         conversation,
                         row.get("session_actor"),
-                        &format!("{actor}:{operation}"),
+                        actor,
+                        &operation,
                     )
                 })
                 .unwrap_or_default(),

@@ -118,17 +118,31 @@ async fn senders(
         messages
             .into_iter()
             .filter(|(actor, operation)| {
-                ids.contains(&crate::intelligence::presentation::eve_delivery(
-                    &principal,
-                    org,
-                    id,
-                    creator,
-                    &format!("{actor}:{operation}"),
+                ids.contains(&message_delivery(
+                    &principal, org, id, creator, *actor, operation,
                 ))
             })
             .map(|(actor, _)| actor)
             .collect(),
     ))
+}
+
+/// The session owner signs the delivery, but the sender names the operation.
+pub(crate) fn message_delivery(
+    principal: &system_identity::Principal,
+    org: Uuid,
+    id: Uuid,
+    owner: Uuid,
+    sender: Uuid,
+    operation: &str,
+) -> String {
+    crate::intelligence::presentation::eve_delivery(
+        principal,
+        org,
+        id,
+        owner,
+        &format!("{sender}:{operation}"),
+    )
 }
 
 fn remembered(id: Uuid, turn: &str) -> Option<BTreeSet<Uuid>> {
