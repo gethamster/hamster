@@ -207,6 +207,10 @@ where
                         crate::decisions_list::read(args, |args| client.execute(capability, args))
                             .await
                             .and_then(|result| crate::delivery_tools::tool_result(name, result))
+                    } else if name == "workspace_setup_help" {
+                        crate::setup_help::read(args, |args| client.execute(capability, args))
+                            .await
+                            .and_then(|result| crate::delivery_tools::tool_result(name, result))
                     } else if capability == "outreach.prepare" {
                         crate::channels::outreach::prepare(client, args).await
                     } else {

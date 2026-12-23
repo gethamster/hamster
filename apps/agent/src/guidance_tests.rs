@@ -172,6 +172,7 @@ fn chief_instructions_cover_workspace_setup_help_and_omit_stale_rules() {
         "send the guide's `answer` as your whole reply, word for word with its links and env lines; add nothing before or after it, and no steps, settings, explanations or offers of your own.",
         "Offer a thread only when the guide's `offerThread` is true;",
         "whether Signals is connected or receiving telemetry, call `workspace_setup_help` with topic `telemetry` each time (never answer from an earlier reply)",
+        "When the person named the repository their app runs from, also pass that name as `repository`, as they wrote it; never guess one.",
         "tell the member right away to connect GitHub in Settings → Personal → Source",
         "awaits acceptance in Hamster",
     ] {

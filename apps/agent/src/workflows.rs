@@ -213,6 +213,10 @@ pub struct SetupHelpQuery {
     /// (or `error_alerts`), or `source`. Omit for an overview of all workspace setup links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
+    /// Only for `telemetry`: the repository the person said their app runs from, as they wrote
+    /// it, such as `acme/checkout`. Omit when they named none; never guess one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
