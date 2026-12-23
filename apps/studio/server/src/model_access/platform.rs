@@ -302,7 +302,6 @@ async fn postgres_bedrock_first_call_uses_derived_connection_and_bounded_admissi
         config.binding = Binding { region: String::new(), model_id: PARTICLE.into() };
         config.router = true;
         coding.as_object_mut().unwrap().remove("class");
-        // The Bedrock call holds the entire first conversation's output allowance.
         coding["scope"] = super::smoke::conversation(&state, actor, org).await?;
         coding["provider"] = json!(ROUTER);
         assert!(execute_scoped(&state, &config, "budget.reserve", &coding, None).await.is_err());

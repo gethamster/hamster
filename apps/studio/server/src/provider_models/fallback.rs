@@ -279,6 +279,7 @@ mod tests {
         assert!(long_lasting_reason("personal_model_key_invalid"));
         assert!(!long_lasting_reason("team_model_busy"));
         assert!(!long_lasting_reason("installation_model_billing"));
+        assert!(!long_lasting_reason("installation_billing_ended"));
     }
 
     #[test]
