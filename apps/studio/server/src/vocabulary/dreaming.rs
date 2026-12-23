@@ -154,7 +154,41 @@ pub async fn expire_leases(state: &AppState) -> AppResult<u64> {
 /// new evidence, its code moved, its vocabulary is bootstrapping, or a review is due.
 /// Runs while delivery is in progress: each delivery carries the vocabulary it started with
 /// in its scope binding, so a run cannot change a delivery's instructions.
+///
+/// A review reads the project's knowledge, which needs a connection of its own and may wait for
+/// storage. It is read between two claims, never inside one: the background pool has a single
+/// connection on a small workspace, where a claim that asked for another waited for itself.
 pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
+    let mut read = None;
+    for _ in 0..CLAIM_ATTEMPTS {
+        match claim_with(state, read.as_ref()).await? {
+            Claim::Settled(claimed) => return Ok(claimed),
+            Claim::Reads(project) => {
+                read = Some((
+                    project,
+                    knowledge_files::system_graph(state, project).await?,
+                ));
+            }
+        }
+    }
+    // Knowledge kept moving; the project is still due at the next step.
+    Ok(None)
+}
+
+/// How often one step reads the knowledge of the project it is about to claim.
+const CLAIM_ATTEMPTS: usize = 3;
+
+enum Claim {
+    Settled(Option<Claimed>),
+    /// Nothing was claimed: the due project is reviewed, and its current knowledge comes first.
+    Reads(Uuid),
+}
+
+/// One claim, given the knowledge `read` for one project, if any.
+async fn claim_with(
+    state: &AppState,
+    read: Option<&(Uuid, Arc<knowledge_files::graph::Graph>)>,
+) -> AppResult<Claim> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('vocabulary-dream-claim',0))")
         .execute(&mut *tx)
@@ -164,7 +198,7 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
             .fetch_one(&mut *tx)
             .await?;
     if active >= MAX_ACTIVE {
-        return Ok(None);
+        return Ok(Claim::Settled(None));
     }
     let ready = ready();
     let row = sqlx::query(&format!(
@@ -178,7 +212,9 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     ))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(row) = row else { return Ok(None) };
+    let Some(row) = row else {
+        return Ok(Claim::Settled(None));
+    };
     let project: Uuid = row.get("project_id");
     let org: Uuid = row.get("org_id");
     let reason: String = row.get("due_reason");
@@ -220,14 +256,30 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         sqlx::query(&format!("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1 AND (SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND NOT (id=ANY($2)))>=$3 AND (SELECT count(*) FROM vocabulary_runs WHERE project_id=$1 AND created_at>now()-interval '1 day')<$4"))
             .bind(project).bind(&leased).bind(BATCH).bind(DRAIN_RUNS_PER_DAY).execute(&mut *tx).await?;
     }
+    let head: Option<Uuid> =
+        sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     let review = if review_due || leased.is_empty() {
-        review_slice(state, &mut tx, project).await?
+        match read {
+            Some((of, graph))
+                if *of == project && graph.revision == head.unwrap_or(Uuid::nil()) =>
+            {
+                review_slice(&mut tx, project, graph).await?
+            }
+            _ => {
+                tx.rollback().await?;
+                return Ok(Claim::Reads(project));
+            }
+        }
     } else {
         Vec::new()
     };
     if leased.is_empty() && review.is_empty() {
         tx.commit().await?;
-        return Ok(None);
+        return Ok(Claim::Settled(None));
     }
     let actor = match private_author {
         Some(author) => Some(author),
@@ -236,14 +288,8 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     let Some(actor) = actor else {
         tracing::warn!(%project, "No project member can host a vocabulary run");
         tx.commit().await?;
-        return Ok(None);
+        return Ok(Claim::Settled(None));
     };
-    let head: Option<Uuid> =
-        sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
-            .bind(project)
-            .fetch_optional(&mut *tx)
-            .await?
-            .flatten();
     let mode = if area.is_some() || reason == "bootstrap" {
         "bootstrap"
     } else if leased.is_empty() {
@@ -262,26 +308,25 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Some(Claimed {
+    Ok(Claim::Settled(Some(Claimed {
         id,
         org,
         project,
         actor,
-    }))
+    })))
 }
 
 /// Terms least recently reviewed, plus any with a fresh signal (dangling anchors).
 async fn review_slice(
-    state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     project: Uuid,
+    graph: &knowledge_files::graph::Graph,
 ) -> AppResult<Vec<Uuid>> {
     let reviewed: Value =
         sqlx::query_scalar("SELECT reviewed FROM vocabulary_settings WHERE project_id=$1")
             .bind(project)
             .fetch_one(&mut **tx)
             .await?;
-    let graph = knowledge_files::system_graph(state, project).await?;
     let index = graph.vocabulary();
     let mut terms: Vec<(String, Uuid)> = index
         .entries

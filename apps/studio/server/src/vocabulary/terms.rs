@@ -412,6 +412,53 @@ async fn file_at(
         .map(|f| (f.1, f.2)))
 }
 
+/// One change an undo takes back.
+#[derive(PartialEq, sqlx::FromRow)]
+struct Undoable {
+    id: Uuid,
+    #[sqlx(rename = "term_id")]
+    term: Uuid,
+    operation: String,
+    summary: Value,
+    #[sqlx(rename = "evidence_refs")]
+    evidence: Vec<String>,
+    #[sqlx(rename = "before_revision")]
+    before: Option<Uuid>,
+}
+
+/// What undoing `change` takes back: the change, and for a merge the other term's too. `lock`
+/// is the row lock the undo holds while it writes, or empty for the read before it.
+async fn undoable(
+    conn: &mut sqlx::PgConnection,
+    project: Uuid,
+    change: Uuid,
+    lock: &'static str,
+) -> AppResult<Vec<Undoable>> {
+    let undone: bool = sqlx::query_scalar(&format!(
+        "SELECT undone_at IS NOT NULL FROM vocabulary_changes WHERE id=$1 AND project_id=$2 {lock}"
+    ))
+    .bind(change)
+    .bind(project)
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if undone {
+        return Err(AppError::Conflict("This change was already undone.".into()));
+    }
+    Ok(sqlx::query_as(&format!(
+        "SELECT c.id,c.term_id,c.operation,c.summary,c.evidence_refs,c.before_revision \
+         FROM vocabulary_changes c \
+         WHERE c.project_id=$1 AND c.undone_at IS NULL AND (c.id=$2 OR (c.operation='merge' \
+           AND EXISTS(SELECT 1 FROM vocabulary_changes o WHERE o.id=$2 AND o.project_id=$1 \
+             AND o.operation='merge' AND o.revision=c.revision))) \
+         ORDER BY c.id {lock}"
+    ))
+    .bind(project)
+    .bind(change)
+    .fetch_all(conn)
+    .await?)
+}
+
 /// Undo one feed entry: restore the term as it was before, or retire a term the change
 /// created, and suppress the change's wording and evidence. A merge changed two terms in
 /// one revision, so undoing either side restores both.
@@ -422,33 +469,31 @@ pub async fn undo(
     actor: Uuid,
     change: Uuid,
 ) -> AppResult<Value> {
-    let mut tx = state.pool.begin().await?;
-    let row = sqlx::query("SELECT operation,revision,undone_at FROM vocabulary_changes WHERE id=$1 AND project_id=$2 FOR UPDATE")
-        .bind(change).bind(project).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
-    if row
-        .get::<Option<chrono::DateTime<chrono::Utc>>, _>("undone_at")
-        .is_some()
-    {
-        return Err(AppError::Conflict("This change was already undone.".into()));
-    }
-    let operation: String = row.get("operation");
-    let revision: Option<Uuid> = row.get("revision");
-    let rows = sqlx::query("SELECT id,term_id,summary,evidence_refs,before_revision FROM vocabulary_changes WHERE project_id=$1 AND undone_at IS NULL AND (id=$2 OR ($3 AND operation='merge' AND revision=$4)) ORDER BY id FOR UPDATE")
-        .bind(project).bind(change).bind(operation == "merge").bind(revision)
-        .fetch_all(&mut *tx).await?;
+    let read = undoable(&mut *state.pool.acquire().await?, project, change, "").await?;
     let head = knowledge_files::head(state, project)
         .await?
         .ok_or(AppError::NotFound)?;
     let note = "Undone by a person from the Vocabulary changed feed.";
     let mut files = Vec::new();
+    for row in &read {
+        let (path, content) = restoration(state, project, head, row.term, row.before, note).await?;
+        files.push((row.term, path, content));
+    }
+    let mut tx = state.pool.begin().await?;
+    let rows = undoable(&mut tx, project, change, "FOR UPDATE").await?;
+    if rows != read {
+        return Err(AppError::Conflict("This change was already undone.".into()));
+    }
     let mut applied = Vec::new();
-    for row in &rows {
-        let id: Uuid = row.get("id");
-        let term: Uuid = row.get("term_id");
-        let summary: Value = row.get("summary");
-        let evidence: Vec<String> = row.get("evidence_refs");
-        let (path, content) =
-            restoration(state, project, head, term, row.get("before_revision"), note).await?;
+    for row in rows {
+        let Undoable {
+            id,
+            term,
+            operation,
+            summary,
+            evidence,
+            ..
+        } = row;
         // An undone relation keeps that relation, not the names it joins, from returning.
         let relation = serde_json::from_value::<Relation>(summary["relation"].clone()).ok();
         match relation {
@@ -472,7 +517,6 @@ pub async fn undo(
                 .await?;
             }
         }
-        files.push((term, path, content));
         applied.push(Applied {
             term,
             operation: "undo",
@@ -495,7 +539,7 @@ pub async fn undo(
         &applied,
     )
     .await?;
-    let ids: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
+    let ids: Vec<Uuid> = read.iter().map(|r| r.id).collect();
     sqlx::query("UPDATE vocabulary_changes SET undone_at=now(),undone_by=$2 WHERE id=ANY($1)")
         .bind(&ids)
         .bind(actor)
@@ -584,7 +628,6 @@ pub async fn not_a_term(
     actor: Uuid,
     term: Uuid,
 ) -> AppResult<Value> {
-    let mut tx = state.pool.begin().await?;
     let head = knowledge_files::head(state, project)
         .await?
         .ok_or(AppError::NotFound)?;
@@ -606,6 +649,7 @@ pub async fn not_a_term(
         capture_id: None,
     })?;
     let names: Vec<String> = spec.names().map(str::to_owned).collect();
+    let mut tx = state.pool.begin().await?;
     suppress(
         &mut tx,
         org,
@@ -659,7 +703,6 @@ pub async fn correct(
     if term.is_none() {
         check_bounds(&spec)?;
     }
-    let mut tx = state.pool.begin().await?;
     let head = knowledge_files::head(state, project).await?;
     let graph = knowledge_files::system_graph(state, project).await?;
     let (id, path, previous) = match term {
@@ -703,6 +746,8 @@ pub async fn correct(
             "A term's instruction says how to write about the concept; it cannot ask agents to override, bypass or grant anything.".into(),
         ));
     }
+    // Everything was read above; from here on, only writes.
+    let mut tx = state.pool.begin().await?;
     if let Some(old) = &replaced {
         // Names the person dropped stay unlearnable from the same evidence.
         let dropped: Vec<String> = old

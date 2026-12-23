@@ -1,6 +1,8 @@
 //! Filesystem OKF knowledge: the only store for documents, decisions and the graph.
 //! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
 pub(crate) mod acceptance;
+#[cfg(test)]
+mod access_lock_smoke;
 mod amend;
 pub mod artifacts;
 #[cfg(test)]
@@ -658,19 +660,8 @@ async fn authorize_file(
     id: Uuid,
     action: &str,
 ) -> AppResult<()> {
-    let resource = sqlx::query("SELECT org_id,project_id,kind,data FROM resources WHERE id=$1")
-        .bind(id)
-        .fetch_optional(&state.pool)
-        .await?;
-    let Some(resource) = resource else {
+    if !governed_file(&state.pool, authority, id).await? {
         return Ok(());
-    };
-    if resource.get::<Uuid, _>("org_id") != authority.org_id
-        || resource.get::<Option<Uuid>, _>("project_id") != Some(authority.project_id)
-        || resource.get::<String, _>("kind") != "document"
-        || resource.get::<Value, _>("data")["format"] != "okf"
-    {
-        return Err(AppError::Forbidden);
     }
     state
         .authz
@@ -685,6 +676,48 @@ async fn authorize_file(
         }
     }
     Ok(())
+}
+
+/// [`authorize_file`] for a member's own authority, inside the transaction that then writes:
+/// it takes no connection of its own.
+async fn authorize_file_in(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    authority: &Authority<'_>,
+    id: Uuid,
+    action: &str,
+) -> AppResult<()> {
+    if !governed_file(&mut *conn, authority, id).await? {
+        return Ok(());
+    }
+    state
+        .authz
+        .check_in_tx(conn, authority.actor_id, authority.org_id, id, action)
+        .await
+}
+
+/// Whether file `id` has a document resource whose policy applies; refused when that resource
+/// belongs elsewhere.
+async fn governed_file(
+    db: impl sqlx::PgExecutor<'_>,
+    authority: &Authority<'_>,
+    id: Uuid,
+) -> AppResult<bool> {
+    let resource = sqlx::query("SELECT org_id,project_id,kind,data FROM resources WHERE id=$1")
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    let Some(resource) = resource else {
+        return Ok(false);
+    };
+    if resource.get::<Uuid, _>("org_id") != authority.org_id
+        || resource.get::<Option<Uuid>, _>("project_id") != Some(authority.project_id)
+        || resource.get::<String, _>("kind") != "document"
+        || resource.get::<Value, _>("data")["format"] != "okf"
+    {
+        return Err(AppError::Forbidden);
+    }
+    Ok(true)
 }
 
 async fn readable_files(
@@ -1790,6 +1823,10 @@ pub(crate) async fn apply_system(
 /// As `apply_system`, inside the caller's transaction so receipts commit with the
 /// publication. `expected` refuses the change when the head moved since review.
 /// Returns the revision and whether it replays an earlier identical operation.
+///
+/// The transaction stays open while files are read from and written to storage. A caller that
+/// can say what it publishes before its transaction uses [`stage_system`] and
+/// [`commit_staged_tx`] instead.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn apply_system_tx(
     state: &AppState,
@@ -1802,7 +1839,49 @@ pub(crate) async fn apply_system_tx(
     storage: &Storage,
 ) -> AppResult<(Uuid, bool)> {
     crate::integrations::operations::validate_operation(operation)?;
-    let fingerprint = digest(&serde_json::to_vec(&upserts).map_err(anyhow::Error::from)?);
+    let fingerprint = upserts_fingerprint(&upserts)?;
+    let (head, prior) = lock_head(tx, project, actor, operation, &fingerprint).await?;
+    if let Some(prior) = prior {
+        return Ok((prior, true));
+    }
+    if expected.is_some() && head != expected {
+        return Err(AppError::Conflict(
+            "Published knowledge changed; review the current revision first.".into(),
+        ));
+    }
+    // The caller holds a connection: the manifest is found on it, never on a second one.
+    let current = match head {
+        Some(head) => {
+            let reference = manifest_reference(&mut **tx, project, head)
+                .await?
+                .ok_or(AppError::NotFound)?;
+            let manifest = read_manifest(storage, project, head, reference).await?;
+            manifest_files(project, head, manifest, storage)
+                .await?
+                .files
+        }
+        None => Vec::new(),
+    };
+    let staged = stage_on(project, actor, operation, head, current, upserts, storage).await?;
+    staged.commit(tx).await?;
+    Ok((staged.revision, false))
+}
+
+fn upserts_fingerprint(upserts: &[(Uuid, String, String)]) -> AppResult<String> {
+    Ok(digest(
+        &serde_json::to_vec(upserts).map_err(anyhow::Error::from)?,
+    ))
+}
+
+/// Locks the project's head until the transaction ends. Returns it, and the revision an earlier
+/// identical operation published.
+async fn lock_head(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    actor: Uuid,
+    operation: &str,
+    fingerprint: &str,
+) -> AppResult<(Option<Uuid>, Option<Uuid>)> {
     sqlx::query("INSERT INTO knowledge_file_heads(project_id) VALUES($1) ON CONFLICT DO NOTHING")
         .bind(project)
         .execute(&mut **tx)
@@ -1813,19 +1892,61 @@ pub(crate) async fn apply_system_tx(
     .bind(project)
     .fetch_one(&mut **tx)
     .await?;
-    if let Some(prior) = sqlx::query("SELECT revision,request_sha256 FROM knowledge_file_publications WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
-        .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?
+    let prior = sqlx::query("SELECT revision,request_sha256 FROM knowledge_file_publications WHERE project_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(project).bind(actor).bind(operation).fetch_optional(&mut **tx).await?;
+    if let Some(prior) = &prior
+        && prior.get::<String, _>("request_sha256") != fingerprint
     {
-        if prior.get::<String, _>("request_sha256") != fingerprint {
-            return Err(AppError::Conflict("Studio already used this request with different content. Reload the page and try again.".into()));
-        }
-        return Ok((prior.get("revision"), true));
+        return Err(AppError::Conflict("Studio already used this request with different content. Reload the page and try again.".into()));
     }
-    if expected.is_some() && head != expected {
-        return Err(AppError::Conflict(
-            "Published knowledge changed; review the current revision first.".into(),
-        ));
+    Ok((head, prior.map(|prior| prior.get("revision"))))
+}
+
+/// A system publication whose files and manifest are in storage, built on one exact head and
+/// not yet the project's head. Dropped without a commit, it publishes nothing.
+pub(crate) struct Staged {
+    commit: Commit,
+    revision: Uuid,
+    reference: Value,
+    files: Vec<ManifestFile>,
+    titles: std::collections::HashMap<Uuid, String>,
+}
+
+impl Staged {
+    /// Whether this is the publication of `upserts` on `head`.
+    pub(crate) fn is_for(
+        &self,
+        head: Option<Uuid>,
+        upserts: &[(Uuid, String, String)],
+    ) -> AppResult<bool> {
+        Ok(self.commit.head == head && self.commit.fingerprint == upserts_fingerprint(upserts)?)
     }
+
+    async fn commit(&self, tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> AppResult<()> {
+        commit_head(
+            tx,
+            &self.commit,
+            self.revision,
+            &self.reference,
+            &self.files,
+            &self.titles,
+        )
+        .await
+    }
+}
+
+/// Reads the project's files at `head` and writes `upserts` and the manifest that joins them to
+/// storage. Storage can be slow: call it before a transaction, then [`commit_staged_tx`] inside
+/// a short one.
+pub(crate) async fn stage_system(
+    state: &AppState,
+    project: Uuid,
+    actor: Uuid,
+    operation: &str,
+    head: Option<Uuid>,
+    upserts: Vec<(Uuid, String, String)>,
+    storage: &Storage,
+) -> AppResult<Staged> {
     let current = match head {
         Some(head) => {
             load_unchecked(state, project, Some(head), storage)
@@ -1834,6 +1955,21 @@ pub(crate) async fn apply_system_tx(
         }
         None => Vec::new(),
     };
+    stage_on(project, actor, operation, head, current, upserts, storage).await
+}
+
+/// [`stage_system`] for a caller that already read the project's files at `head`.
+async fn stage_on(
+    project: Uuid,
+    actor: Uuid,
+    operation: &str,
+    head: Option<Uuid>,
+    current: Vec<(Uuid, String, String, ObjectRef)>,
+    upserts: Vec<(Uuid, String, String)>,
+    storage: &Storage,
+) -> AppResult<Staged> {
+    crate::integrations::operations::validate_operation(operation)?;
+    let fingerprint = upserts_fingerprint(&upserts)?;
     let mut all: Vec<File> = current
         .iter()
         .filter(|f| !upserts.iter().any(|u| u.0 == f.0))
@@ -1882,8 +2018,47 @@ pub(crate) async fn apply_system_tx(
         head,
     };
     let (revision, reference) = write_manifest(storage, &commit, &files).await?;
-    commit_head(tx, &commit, revision, &reference, &files, &titles).await?;
-    Ok((revision, false))
+    Ok(Staged {
+        commit,
+        revision,
+        reference,
+        files,
+        titles,
+    })
+}
+
+/// Makes `staged` the project's head inside the caller's transaction, without touching storage.
+/// Returns the revision and whether it replays an earlier identical operation, or `None` when
+/// the head moved since it was staged: nothing is published, and the caller stages it again.
+pub(crate) async fn commit_staged_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    staged: &Staged,
+) -> AppResult<Option<(Uuid, bool)>> {
+    let commit = &staged.commit;
+    let (head, prior) = lock_head(
+        tx,
+        commit.project,
+        commit.actor,
+        &commit.operation,
+        &commit.fingerprint,
+    )
+    .await?;
+    if let Some(prior) = prior {
+        return Ok(Some((prior, true)));
+    }
+    if head != commit.head {
+        return Ok(None);
+    }
+    staged.commit(tx).await?;
+    Ok(Some((staged.revision, false)))
+}
+
+/// How often a publication is loaded and staged again when the head keeps moving under it.
+pub(crate) const STAGE_ATTEMPTS: usize = 4;
+
+/// What a publication answers when the head moved under each of its [`STAGE_ATTEMPTS`].
+pub(crate) fn head_kept_moving() -> AppError {
+    AppError::Conflict("Published knowledge changed; review the current revision first.".into())
 }
 
 /// One exact published revision, typed for internal readers.
@@ -1942,6 +2117,16 @@ pub(crate) async fn load_unchecked(
     storage: &Storage,
 ) -> AppResult<Snapshot> {
     let (revision, manifest) = manifest_at(state, project, revision, storage).await?;
+    manifest_files(project, revision, manifest, storage).await
+}
+
+/// The files a published manifest names, from the cached graph or from storage.
+async fn manifest_files(
+    project: Uuid,
+    revision: Uuid,
+    manifest: Manifest,
+    storage: &Storage,
+) -> AppResult<Snapshot> {
     if let Some(graph) = graph::cached_graph(project, revision, storage.identity())
         && graph.nodes.len() == manifest.files.len()
         && manifest.files.iter().all(|file| {
@@ -2018,7 +2203,7 @@ async fn manifest_at(
         .flatten()
         .ok_or(AppError::NotFound)?,
     };
-    let reference = manifest_reference(state, project, revision)
+    let reference = manifest_reference(&state.pool, project, revision)
         .await?
         .ok_or(AppError::NotFound)?;
     Ok((
@@ -2028,7 +2213,7 @@ async fn manifest_at(
 }
 
 async fn manifest_reference(
-    state: &AppState,
+    db: impl sqlx::PgExecutor<'_>,
     project: Uuid,
     revision: Uuid,
 ) -> AppResult<Option<Value>> {
@@ -2037,7 +2222,7 @@ async fn manifest_reference(
     )
     .bind(project)
     .bind(revision)
-    .fetch_optional(&state.pool)
+    .fetch_optional(db)
     .await?)
 }
 
@@ -2075,7 +2260,7 @@ pub(crate) async fn published_readable_candidates(
     let Some(revision) = head(state, project).await? else {
         return Ok(Some((Uuid::nil(), Vec::new())));
     };
-    let reference = manifest_reference(state, project, revision).await?;
+    let reference = manifest_reference(&state.pool, project, revision).await?;
     let load = async {
         let reference = reference.ok_or(AppError::NotFound)?;
         read_manifest(&Storage::configured()?, project, revision, reference).await

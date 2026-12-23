@@ -74,7 +74,7 @@ pub(crate) async fn authorize_credential(
             let authz = crate::authz::Authorization::new(pool.clone()).await?;
             let mut tx = pool.begin().await?;
             authz
-                .for_callback_reads()
+                .sharing_revision()
                 .check_in_tx(&mut tx, actor, org, resource, action)
                 .await
         }

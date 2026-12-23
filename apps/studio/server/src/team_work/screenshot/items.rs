@@ -84,12 +84,15 @@ pub(super) async fn moved(state: &AppState, ids: &[Uuid]) -> AppResult<HashSet<U
 }
 
 /// The thread's live, ready walkthrough media items.
-pub(super) async fn placed_media(state: &AppState, thread: Uuid) -> AppResult<Vec<Placed>> {
+pub(super) async fn placed_media(
+    db: impl sqlx::PgExecutor<'_>,
+    thread: Uuid,
+) -> AppResult<Vec<Placed>> {
     let rows = sqlx::query(
         "SELECT m.id,m.uploader_id,m.caption,m.size,m.sha256,m.object,a.side,a.pair,a.generation,a.walkthrough_index,a.attached_at FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.source='walkthrough' AND a.removed_at IS NULL AND m.state='ready' AND a.generation IS NOT NULL AND a.walkthrough_index IS NOT NULL ORDER BY a.attached_at,a.id",
     )
     .bind(thread.to_string())
-    .fetch_all(&state.pool)
+    .fetch_all(db)
     .await?;
     rows.iter()
         .map(|row| {
@@ -162,7 +165,7 @@ pub(super) async fn current(state: &AppState, org: Uuid, thread: Uuid) -> AppRes
             },
         );
     }
-    for placed in placed_media(state, thread).await? {
+    for placed in placed_media(&state.pool, thread).await? {
         let Some(object) = placed.object.clone() else {
             continue;
         };

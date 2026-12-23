@@ -62,6 +62,9 @@ pub async fn seed_pending(state: &AppState) -> AppResult<()> {
 
 /// Adds the seed terms a project does not already have a term for, once.
 pub async fn seed(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
+    // Read before the transaction: the background pool has one connection on a small
+    // workspace, and storage can be slow.
+    let graph = knowledge_files::system_graph(state, project).await?;
     let mut tx = state.pool.begin().await?;
     super::settings::ensure(&mut tx, org, project).await?;
     let seeded: bool = sqlx::query_scalar(
@@ -73,7 +76,16 @@ pub async fn seed(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
     if seeded {
         return Ok(());
     }
-    let graph = knowledge_files::system_graph(state, project).await?;
+    let head: Option<Uuid> =
+        sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+    if head.unwrap_or(Uuid::nil()) != graph.revision {
+        // Someone published meanwhile; the project stays unseeded, and the next check seeds it.
+        return Ok(());
+    }
     let index = graph.vocabulary();
     let taken: Vec<String> = graph.nodes.values().map(|n| n.path.clone()).collect();
     let mut files = Vec::new();
@@ -115,12 +127,6 @@ pub async fn seed(state: &AppState, org: Uuid, project: Uuid) -> AppResult<()> {
         });
     }
     if !files.is_empty() {
-        let head: Option<Uuid> =
-            sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
-                .bind(project)
-                .fetch_optional(&mut *tx)
-                .await?
-                .flatten();
         terms::apply(
             state,
             &mut tx,

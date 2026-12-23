@@ -27,6 +27,7 @@ pub(crate) async fn read_for_restore(
     args: &Value,
 ) -> AppResult<Value> {
     let checkpoint = id(args, "checkpointId")?;
+    let state = &state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -79,6 +80,8 @@ pub(crate) async fn read_for_restore(
     let row = sqlx::query("SELECT p.sha256,p.object FROM team_code_checkpoints c JOIN team_code_checkpoint_parts p ON p.thread_id=c.thread_id AND p.digest=c.digest WHERE c.id=$1 AND p.part=$2 AND p.part<c.parts")
         .bind(checkpoint).bind(part).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let object = serde_json::from_value(row.get("object")).map_err(anyhow::Error::from)?;
+    // Authorized as of here. Reading the part can be slow, and holds no connection.
+    tx.commit().await?;
     let data = Storage::configured()?.read(&object).await?;
     Ok(json!({"part":part,"sha256":row.get::<String,_>("sha256"),
         "data":base64::engine::general_purpose::STANDARD.encode(data)}))

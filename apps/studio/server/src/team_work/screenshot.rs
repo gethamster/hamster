@@ -280,6 +280,7 @@ async fn record(
     let mut tx = state.pool.begin().await?;
     state
         .authz
+        .sharing_revision()
         .check_in_tx(
             &mut tx,
             context.actor_id,
@@ -314,8 +315,10 @@ async fn record(
     .bind(&data)
     .fetch_one(&mut *tx)
     .await?;
-    // Still under the lock, so a later retake at this index never sees this item as current.
-    for replaced in items::placed_media(state, binding.thread)
+    // Chosen under the lock, so a later retake at this index is never among them. Detached after
+    // it, as that takes connections of its own; until then this newest item already reads as
+    // the current one.
+    let replaced: Vec<Uuid> = items::placed_media(&mut *tx, binding.thread)
         .await?
         .into_iter()
         .filter(|placed| {
@@ -323,10 +326,12 @@ async fn record(
                 && placed.generation == binding.generation
                 && placed.index == shot.index as i64
         })
-    {
-        discard(state, binding.actor, replaced.media).await;
-    }
+        .map(|placed| placed.media)
+        .collect();
     tx.commit().await?;
+    for media in replaced {
+        discard(state, binding.actor, media).await;
+    }
     Ok((data, at, true))
 }
 
@@ -389,7 +394,7 @@ pub(crate) async fn to_change(
     change: media::TargetRef,
     head_sha: Option<&str>,
 ) {
-    let placed = match items::placed_media(state, thread).await {
+    let placed = match items::placed_media(&state.pool, thread).await {
         Ok(placed) => placed,
         Err(error) => {
             tracing::warn!(%thread, %error, "The thread's walkthrough could not be read for its change");

@@ -2,19 +2,20 @@
 //! from everyone else. Each test runs the real call on a pool of Studio's own size and limits
 //! while other members' ordinary requests go on.
 use super::*;
+use crate::db_watch::MAX_CONNECTIONS;
 use crate::source::{Provider, RepositoryBinding, require_repository_access};
 use std::sync::{Arc, atomic::Ordering};
 use std::time::{Duration, Instant};
 
-struct World {
-    state: AppState,
-    org: Uuid,
-    project: Uuid,
-    owner: Uuid,
+pub(super) struct World {
+    pub state: AppState,
+    pub org: Uuid,
+    pub project: Uuid,
+    pub owner: Uuid,
 }
 
 impl World {
-    async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
+    pub async fn new(pool: sqlx::PgPool) -> anyhow::Result<Self> {
         let config = Arc::new(crate::config::Config {
             local_auth: Default::default(),
             federation: Default::default(),
@@ -62,11 +63,12 @@ impl World {
     }
 
     /// Publishes a pair of documents without loading them, so the next read goes to storage.
-    async fn publish(&self, tag: &str) -> anyhow::Result<Uuid> {
+    pub async fn publish(&self, tag: &str) -> anyhow::Result<Uuid> {
         let file = Uuid::new_v4();
         let text = |title: &str| {
             format!("---\ntype: note\ntitle: \"{title}\"\n---\nGuidance about {title}.\n")
         };
+        let head = head(&self.state, self.project).await?;
         let mut tx = self.state.pool.begin().await?;
         apply_system_tx(
             &self.state,
@@ -74,7 +76,7 @@ impl World {
             self.project,
             self.owner,
             &format!("seed-{tag}"),
-            head(&self.state, self.project).await?,
+            head,
             vec![
                 (file, format!("notes/{tag}-a.md"), text(tag)),
                 (Uuid::new_v4(), format!("notes/{tag}-b.md"), text(tag)),
@@ -104,6 +106,28 @@ impl World {
         context.conversation_id = Some(conversation);
         context.capabilities = maintenance::CAPABILITIES.map(String::from).to_vec();
         Ok(context)
+    }
+
+    async fn thread(&self) -> anyhow::Result<Uuid> {
+        let thread = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,'{\"title\":\"Slow\"}')")
+            .bind(thread).bind(self.org).bind(self.project).bind(self.owner).execute(&self.state.pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Slow','Slow')")
+            .bind(thread)
+            .execute(&self.state.pool)
+            .await?;
+        Ok(thread)
+    }
+
+    async fn attach(&self, thread: Uuid, file: Uuid) -> AppResult<Value> {
+        let authority = Authority {
+            actor_id: self.owner,
+            org_id: self.org,
+            project_id: self.project,
+            grant: None,
+            native: None,
+        };
+        thread::attach(&self.state, &authority, thread, file).await
     }
 
     /// The check a thread's page makes for each of its repositories.
@@ -250,15 +274,19 @@ impl Others {
     }
 }
 
-/// Runs `exercise` on a pool with Studio's own size, wait limit and settings.
-async fn on_studio_pool<F, Fut>(prefix: &str, exercise: F) -> anyhow::Result<()>
+/// Runs `exercise` on a pool of `connections` with Studio's own wait limit and settings.
+pub(super) async fn on_studio_pool<F, Fut>(
+    prefix: &str,
+    connections: u32,
+    exercise: F,
+) -> anyhow::Result<()>
 where
     F: FnOnce(Arc<World>) -> Fut,
     Fut: Future<Output = anyhow::Result<()>>,
 {
     let scratch = studio_db::test_util::TestSchema::create(prefix, 2).await?;
     let result = async {
-        let pool = crate::db_watch::pool_options(crate::db_watch::MAX_CONNECTIONS)
+        let pool = crate::db_watch::pool_options(connections)
             .connect_with(
                 scratch
                     .options()
@@ -278,7 +306,7 @@ where
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
 async fn postgres_s3_slow_storage_in_the_nightly_review_holds_nobody_back() -> anyhow::Result<()> {
-    on_studio_pool("connections_review", |world| async move {
+    on_studio_pool("connections_review", MAX_CONNECTIONS, |world| async move {
         world.publish("first").await?;
         let context = world.review().await?;
         let state = world.state.clone();
@@ -296,28 +324,167 @@ async fn postgres_s3_slow_storage_in_the_nightly_review_holds_nobody_back() -> a
 #[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
 async fn postgres_s3_slow_storage_while_a_document_joins_a_thread_holds_nobody_back()
 -> anyhow::Result<()> {
-    on_studio_pool("connections_attach", |world| async move {
+    on_studio_pool("connections_attach", MAX_CONNECTIONS, |world| async move {
         let file = world.publish("first").await?;
-        let thread = Uuid::new_v4();
-        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,'{\"title\":\"Slow\"}')")
-            .bind(thread).bind(world.org).bind(world.project).bind(world.owner).execute(&world.state.pool).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Slow','Slow')")
-            .bind(thread).execute(&world.state.pool).await?;
-        let (state, owner, org, project) =
-            (world.state.clone(), world.owner, world.org, world.project);
-        let others = beside(&world, async move {
-            let authority = Authority {
-                actor_id: owner,
-                org_id: org,
-                project_id: project,
-                grant: None,
-                native: None,
-            };
-            thread::attach(&state, &authority, thread, file).await
-        })
-        .await?;
+        let thread = world.thread().await?;
+        let caller = world.clone();
+        let others = beside(&world, async move { caller.attach(thread, file).await }).await?;
         others.report("a document is put on a thread");
         others.unharmed()
+    })
+    .await
+}
+
+/// Each call that once asked for a second connection while it held one, on a pool that has only
+/// one. It would wait for itself until the pool refuses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_s3_no_call_asks_for_a_second_connection_while_it_holds_one() -> anyhow::Result<()>
+{
+    on_studio_pool("connections_one", 1, |world| async move {
+        let file = world.publish("first").await?;
+        let thread = world.thread().await?;
+        let mut refused = Vec::new();
+        let mut answered = |name: &str, answer: AppResult<Value>| {
+            let waited = matches!(&answer, Err(AppError::Database(sqlx::Error::PoolTimedOut)));
+            println!(
+                "MEASURE {name} on one connection: {}",
+                match &answer {
+                    Ok(_) => "answered".to_owned(),
+                    Err(error) => format!("{error:?}"),
+                }
+            );
+            if waited {
+                refused.push(name.to_owned());
+            }
+            answer
+        };
+
+        let context = world.review().await?;
+        let read =
+            maintenance::execute(&world.state, &context, "knowledge.dream_read", json!({})).await;
+        answered("the nightly review", read).ok();
+        answered("a document put on a thread", world.attach(thread, file).await).ok();
+
+        let suggestion = Uuid::new_v4();
+        sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,state,thread_id,start_actor_id) VALUES($1,$2,$3,'feedback:one','feedback','Slow page','{}','started',$4,$5)")
+            .bind(suggestion).bind(world.org).bind(world.project).bind(thread).bind(world.owner)
+            .execute(&world.state.pool).await?;
+        let started = crate::signal_discovery::start_suggested(
+            &world.state, world.owner, world.org, world.project, suggestion,
+        )
+        .await;
+        answered("a suggested thread", started).ok();
+
+        let request = json!({"threadId":thread,"action":"build","payload":{},"expectedVersion":1});
+        sqlx::query("INSERT INTO commands(org_id,actor_id,operation_id,kind,payload_hash,request,state) VALUES($1,$2,'one','external:build','hash',$3,'pending')")
+            .bind(world.org).bind(world.owner).bind(&request).execute(&world.state.pool).await?;
+        let build = crate::workspace::commands::execute_agent(
+            &world.state,
+            world.owner,
+            thread,
+            serde_json::from_value(json!({"operationId":"one","expectedVersion":1,"action":"build","payload":{}}))?,
+        )
+        .await;
+        let build = answered("the build command", build);
+        anyhow::ensure!(refused.is_empty(), "waited for themselves: {refused:?}");
+        anyhow::ensure!(
+            matches!(build, Err(AppError::Conflict(_))),
+            "a recorded build that is not finished stays read-only"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// The vocabulary's own background steps and a person's corrections, on the single connection a
+/// small workspace gives its background work. The review step once logged a pool timeout there
+/// every twenty seconds, and such a workspace never learned a term.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_s3_vocabulary_works_on_a_single_connection() -> anyhow::Result<()> {
+    use crate::vocabulary::{dreaming, seed, settings, terms};
+    on_studio_pool("connections_vocabulary", 1, |world| async move {
+        world.publish("first").await?;
+        let (state, org, project, owner) = (&world.state, world.org, world.project, world.owner);
+        let mut failed = Vec::new();
+        let mut step = |name: &str, at: Instant, error: Option<String>| {
+            println!(
+                "MEASURE {name} on one connection: {} after {:?}",
+                error.as_deref().unwrap_or("done"),
+                at.elapsed()
+            );
+            if error.is_some() {
+                failed.push(name.to_owned());
+            }
+        };
+
+        let at = Instant::now();
+        let seeded = seed::seed(state, org, project).await;
+        step(
+            "the starter terms",
+            at,
+            seeded.err().map(|e| format!("{e:?}")),
+        );
+        settings::due_now(state, org, project, "schedule").await?;
+        let at = Instant::now();
+        let run = dreaming::claim(state).await;
+        let claimed = matches!(&run, Ok(Some(_)));
+        step(
+            "the vocabulary review",
+            at,
+            run.err().map(|e| format!("{e:?}")),
+        );
+
+        let mut written = Vec::new();
+        for name in ["Harbour", "Quay"] {
+            let draft = terms::Draft {
+                preferred: name.into(),
+                definition: "Where ships are loaded.".into(),
+                ..terms::Draft::default()
+            };
+            let at = Instant::now();
+            let term = terms::correct(
+                state,
+                org,
+                project,
+                owner,
+                None,
+                &draft,
+                "studio:test",
+                &format!("correct-{name}"),
+            )
+            .await;
+            written.extend(
+                term.as_ref()
+                    .ok()
+                    .and_then(|t| t["term"].as_str()?.parse::<Uuid>().ok()),
+            );
+            step("a person's term", at, term.err().map(|e| format!("{e:?}")));
+        }
+        if let [first, second] = written[..] {
+            let change: Uuid =
+                sqlx::query_scalar("SELECT id FROM vocabulary_changes WHERE term_id=$1")
+                    .bind(first)
+                    .fetch_one(&state.pool)
+                    .await?;
+            let at = Instant::now();
+            let undone = terms::undo(state, org, project, owner, change).await;
+            step("an undo", at, undone.err().map(|e| format!("{e:?}")));
+            anyhow::ensure!(
+                matches!(
+                    terms::undo(state, org, project, owner, change).await,
+                    Err(AppError::Conflict(_))
+                ),
+                "a change is undone once"
+            );
+            let at = Instant::now();
+            let retired = terms::not_a_term(state, org, project, owner, second).await;
+            step("not a term", at, retired.err().map(|e| format!("{e:?}")));
+        }
+        anyhow::ensure!(failed.is_empty(), "waited for themselves: {failed:?}");
+        anyhow::ensure!(claimed, "the due review was claimed");
+        Ok(())
     })
     .await
 }

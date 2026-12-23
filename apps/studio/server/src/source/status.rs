@@ -21,6 +21,7 @@ pub(super) async fn get(
     let mut tx = state.pool.begin().await?;
     state
         .authz
+        .sharing_revision()
         .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     let project_exists: Option<Uuid> =

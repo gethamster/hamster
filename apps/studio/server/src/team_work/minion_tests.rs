@@ -503,8 +503,19 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         ));
     }
     let after = png(4, super::super::screenshot::MAX_BYTES);
+    // On a pool of one connection: recording a retake never asks for a second one.
+    let single = AppState {
+        pool: crate::db_watch::pool_options(1)
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await?,
+        ..state.clone()
+    };
+    let single = AppState {
+        authz: std::sync::Arc::new(state.authz.on_pool(single.pool.clone())),
+        ..single
+    };
     for (index, operation) in [(2, "s-4"), (1, "s-5"), (2, "s-6")] {
-        super::super::screenshot::save(&state, &delivery, &gen1, &shoot(index, operation, &after))
+        super::super::screenshot::save(&single, &delivery, &gen1, &shoot(index, operation, &after))
             .await?;
     }
     let shown = status(&state, actor, org, thread).await?;
