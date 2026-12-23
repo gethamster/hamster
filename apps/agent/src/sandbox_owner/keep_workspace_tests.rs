@@ -238,6 +238,15 @@ fn journal(h: &Harness) -> Vec<Value> {
         .collect()
 }
 
+/// The value of the attribute `key` of a log record; null when it has none.
+fn alert_value(record: &Value, key: &str) -> Value {
+    let attributes = record["attributes"].as_array().cloned().unwrap_or_default();
+    attributes
+        .into_iter()
+        .find(|attribute| attribute["key"] == key)
+        .map_or(Value::Null, |attribute| attribute["value"].clone())
+}
+
 /// The error codes of the alerts the receiver got as log records.
 async fn alerted(signals: &MockServer) -> Vec<String> {
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -250,8 +259,10 @@ async fn alerted(signals: &MockServer) -> Vec<String> {
         .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
         .map(|log| {
             let record = &log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
-            let code = &record["attributes"][1]["value"]["stringValue"];
-            code.as_str().unwrap().to_owned()
+            alert_value(record, "error.code")["stringValue"]
+                .as_str()
+                .unwrap()
+                .to_owned()
         })
         .collect()
 }
@@ -328,7 +339,7 @@ async fn alert_texts(signals: &MockServer, code: &str) -> Vec<String> {
         .iter()
         .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
         .map(|log| log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
-        .filter(|record| record["attributes"][1]["value"]["stringValue"] == code)
+        .filter(|record| alert_value(record, "error.code")["stringValue"] == code)
         .map(|record| record["body"]["stringValue"].as_str().unwrap().to_owned())
         .collect()
 }
@@ -361,6 +372,27 @@ async fn hundreds_of_old_records_make_one_summary_and_disks_that_exist_are_named
     assert!(unchecked[0].starts_with("400 replaced"), "{unchecked:?}");
     let kept = alert_texts(&signals, "workspace_disk_uncopied").await;
     assert_eq!(kept.len(), 1, "{kept:?}");
+    // Only the disks a person must decide about open an incident.
+    let requests = signals.received_requests().await.unwrap();
+    for (code, health, count) in [
+        ("workspace_disk_unchecked", json!(null), "400"),
+        (
+            "workspace_disk_uncopied",
+            json!({"stringValue":"failed"}),
+            "4",
+        ),
+    ] {
+        let sent = requests
+            .iter()
+            .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+            .map(|log| log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
+            .find(|record| alert_value(record, "error.code")["stringValue"] == code)
+            .unwrap();
+        assert_eq!(alert_value(&sent, "health.status"), health, "{code}");
+        assert_eq!(alert_value(&sent, "affected.count")["intValue"], count);
+    }
+    let spans = requests.iter().filter(|r| r.url.path() == "/v1/traces");
+    assert_eq!(spans.count(), 1);
     assert!(kept[0].starts_with("4 disk(s)"), "{kept:?}");
     for name in there.iter().map(String::as_str).chain(["tw-project1"]) {
         assert!(kept[0].contains(name), "{kept:?}");
