@@ -44,6 +44,39 @@ deletion. Explicit temporary credentials additionally require
 bucket, including version reads and deletion; sandbox workloads receive no
 storage credentials.
 
+## A workspace restored from another installation
+
+The tenant manager copies every stored version into the new bucket, with its old version
+number and SHA-256 next to it, and gives Studio two settings. No other workspace has them.
+
+| Setting | Meaning |
+|---|---|
+| `SYSTEM_KNOWLEDGE_S3_RESTORED_FROM` | The earlier store, `<endpoint>/<bucket>`, as the restored references name it. |
+| `STUDIO_RESTORED_AT` | When the import started, in milliseconds since 1970. |
+
+**Stored files.** References to the earlier store stay as they are. Studio finds each
+copy by key, old version number and SHA-256. If none or several match, only that file
+fails, with one log line. References to any other store fail as they always did. New
+versions are written as usual. Deleting media removes only its own copy, and only when
+nothing else names it. Many copies are older versions of their key: never remove old
+versions as unused, and never add a lifecycle rule for them.
+
+`studio storage check` reads every reference and counts for each kind of file how many
+copies are found, missing or not unique. It changes nothing, and fails if one is missing
+or not unique.
+
+**Rows sealed with a service secret that no longer exists.** `STUDIO_HARNESS_SERVICE_SECRET`
+seals webhook subscriptions, messages between members, alert destinations and pending
+sign-ins. A row that does not open never stops the others. Studio treats it as lost only
+if it was last sealed before `STUDIO_RESTORED_AT`:
+
+- A webhook gets no more events, and Settings asks the member to set it up again.
+- A message keeps its sender and date, and says that its text could not be restored.
+- An alert destination stays in the list and works again once its owner saves it.
+
+Slack notifications and the Slack thread list need no secret and go on. A later row that
+does not open means a wrong setting: Studio logs one error and changes nothing.
+
 ## Operator commands
 
 - `studio memory reindex` rebuilds the recall projection from each owner's head
