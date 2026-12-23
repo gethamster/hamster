@@ -343,6 +343,31 @@ try {
   await dialog.getByText('Only an instance administrator can change these defaults.', { exact: true }).waitFor();
   assert.equal(await dialog.getByText('No instance model providers', { exact: true }).count(), 0);
 
+  // Built-in coding: one choice for the instance. It follows Default, never Discovery.
+  const shared = { ...connection, id: 'shared', name: 'Team OpenRouter', scope: 'instance' };
+  const shares = (role, modelId) => ({ scope: 'instance', role, connectionId: 'shared', modelId });
+  catalogModels = [{ id: 'particle-ai/particle-1', name: 'Particle' }, { id: 'vendor/chief', name: 'Chief only' }, { id: 'vendor/coder', name: 'Coder' }];
+  settings = { ...complete, canManageInstance: true, connections: [shared],
+    defaults: [shares('system', 'particle-ai/particle-1'), shares('discovery', 'vendor/chief')] };
+  await open();
+  assert.equal(await dialog.getByRole('region', { name: 'Built-in coding model', exact: true }).count(), 0, 'Personal has no Built-in coding');
+  await modelScope('instance');
+  const builtIn = dialog.getByRole('region', { name: 'Built-in coding model', exact: true });
+  await builtIn.getByText('particle-ai/particle-1', { exact: true }).waitFor();
+  assert.equal(await builtIn.getByText('vendor/chief', { exact: true }).count(), 0, 'built-in coding never follows Discovery');
+  await builtIn.scrollIntoViewIfNeeded();
+  if (shots) await dialog.screenshot({ path: `${shots}/built-in-coding-default.png` });
+  await builtIn.getByRole('combobox', { name: 'Built-in coding provider', exact: true }).click();
+  await page.getByRole('option', { name: 'Team OpenRouter', exact: true }).click();
+  await builtIn.getByRole('combobox', { name: 'Built-in coding model', exact: true }).click();
+  const codingSaved = page.waitForResponse(response => response.url().endsWith('/api/v1/models/settings') && response.request().method() === 'GET');
+  await page.getByRole('option', { name: 'Coder', exact: true }).click();
+  await codingSaved;
+  await builtIn.getByRole('combobox', { name: 'Built-in coding model', exact: true }).filter({ hasText: 'Coder' }).waitFor();
+  assert.deepEqual(writes.at(-1), { scope: 'instance', role: 'coding', connectionId: 'shared', modelId: 'vendor/coder' });
+  if (shots) await dialog.screenshot({ path: `${shots}/built-in-coding-own.png` });
+  catalogModels = [{ id: 'particle-ai/particle-1', name: 'Particle' }];
+
   // Decisions: instance-wide, so only Instance Models shows it; nothing chosen is Automatic.
   const team = { ...connection, id: 'team', name: 'Team OpenRouter', scope: 'instance' };
   settings = { ...complete, canManageInstance: true, connections: [team],

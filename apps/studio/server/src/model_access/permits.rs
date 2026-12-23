@@ -103,10 +103,11 @@ pub(crate) async fn reserve_selected_scoped(
     selection: &crate::provider_models::Selection,
     pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Value> {
-    let coding = coding::switched_on();
+    // Only the Built-in coding choice pays for coding, never Chief's or the thread's.
+    let coding = selection.work == crate::provider_models::coding::ROLE && coding::switched_on();
     if !coding && BudgetClass::of(args)? == BudgetClass::Coding {
         return Err(denied(
-            "reserve: coding class needs the installation’s brokered model",
+            "reserve: coding class needs the model chosen for built-in coding",
         ));
     }
     if args["hostedBroker"] != true {

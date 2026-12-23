@@ -518,6 +518,21 @@ mod advertised_tests {
         assert_eq!(name_in(&models, "other/model"), None);
     }
     #[test]
+    fn a_model_says_whether_it_calls_tools_or_says_nothing() {
+        let models = parse(&json!({"data":[
+            {"id":"particle-ai/particle-1","supported_parameters":["temperature","tools"]},
+            {"id":"vendor/talker","supported_parameters":["temperature"]},
+            {"id":"vendor/empty","supported_parameters":[]},
+            {"id":"vendor/unsaid"}
+        ]}))
+        .unwrap();
+        assert_eq!(tools_in(&models, "particle-ai/particle-1"), Some(true));
+        assert_eq!(tools_in(&models, "vendor/talker"), Some(false));
+        assert_eq!(tools_in(&models, "vendor/empty"), None);
+        assert_eq!(tools_in(&models, "vendor/unsaid"), None);
+        assert_eq!(tools_in(&models, "vendor/missing"), None);
+    }
+    #[test]
     fn a_model_advertises_its_reasoning_levels_least_first() {
         let models = parse(&json!({"data":[
             {"id":"particle-ai/particle-1","reasoning":{"supported_efforts":["max","xhigh","high","medium","low","minimal","none","turbo"],"default_effort":"high"}},
