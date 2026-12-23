@@ -362,6 +362,7 @@ pub(super) async fn messages(
     .bind(MESSAGES)
     .fetch_all(pool)
     .await?;
+    let restore = studio_core::restored::Restore::read_from(pool, None).await?;
     let cutoff = Utc::now() - chrono::Duration::days(DAYS);
     Ok(waiting
         .iter()
@@ -370,7 +371,7 @@ pub(super) async fn messages(
             let thread: Option<Uuid> = found.get("thread_id");
             let name: String = found.get("name");
             let at: DateTime<Utc> = found.get("created_at");
-            let body = crate::team_messages::body(id, found).unwrap_or_else(|error| {
+            let body = crate::team_messages::body(id, found, &restore).unwrap_or_else(|error| {
                 tracing::info!(%error, "Slack Home shows a message without its words");
                 String::new()
             });

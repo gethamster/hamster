@@ -743,18 +743,29 @@ fn rebind_attached_api_model(inner: SharedModel) -> SharedModel {
     if !matches!(family, "openrouter" | "tuara" | "openai" | "anthropic") {
         return inner;
     }
-    let selected = adam::context::load_context().ok().and_then(|context| {
-        adam::context::get_effective_model_selection(&*context.lock())
-            .ok()
-            .flatten()
-            .and_then(|selected| selected.model)
-    });
-    match selected {
+    match selected_instance() {
         Some(instance) if same_attached_model(&instance, family, inner.model_id()) => {
             attached_model(&instance).unwrap_or(inner)
         }
         _ => inner,
     }
+}
+
+/// The connection the session's effective model selection names.
+fn selected_instance() -> Option<ModelInstance> {
+    let context = adam::context::load_context().ok()?;
+    let selected = adam::context::get_effective_model_selection(&*context.lock()).ok()?;
+    selected?.model
+}
+
+/// Whether the session's model runs on a server that only speaks OpenAI's API. Only such a
+/// connection names a base URL. A direct Responses call has the same provider name as OpenAI.
+pub(crate) fn on_compatible_endpoint(model_id: &str) -> bool {
+    selected_instance().is_some_and(|instance| {
+        instance.provider == "openai"
+            && instance.model_id == model_id
+            && instance.base_url.is_some()
+    })
 }
 
 fn same_attached_model(instance: &ModelInstance, family: &str, model_id: &str) -> bool {
@@ -846,6 +857,45 @@ mod advertised_window_tests {
             assert!(!compatible_base_url(refused), "{refused}");
         }
         assert!(compatible_base_url("https://models.example.com/v1"));
+    }
+
+    /// A direct Responses call names its provider the same for OpenAI and for a team's own
+    /// server, so only the chosen connection tells them apart.
+    #[tokio::test]
+    async fn only_a_connection_with_a_base_url_is_a_compatible_endpoint() {
+        use adam::context::keys::{
+            LIVE_STEP_DYNAMIC_MODEL_SELECTION_KEY, LiveDynamicModelSelection,
+        };
+        let on_endpoint = |provider: &str, base_url: Option<&str>| {
+            let context: adam::context::SharedContext = Default::default();
+            context.lock().set(
+                &LIVE_STEP_DYNAMIC_MODEL_SELECTION_KEY,
+                Some(LiveDynamicModelSelection {
+                    model: Some(ModelInstance {
+                        provider: provider.into(),
+                        model_id: "chosen".into(),
+                        base_url: base_url.map(Into::into),
+                        api_key_env: Some("OPENAI_API_KEY".into()),
+                        api: Some(ModelApi::Responses),
+                        provider_options: None,
+                    }),
+                    reference: adam::model::reference_for_id("openai/chosen"),
+                }),
+            );
+            adam::context::scoped(context, async {
+                (
+                    on_compatible_endpoint("chosen"),
+                    on_compatible_endpoint("another"),
+                )
+            })
+        };
+        let server = Some("https://models.example/v1");
+        assert_eq!(on_endpoint("openai", server).await, (true, false));
+        assert_eq!(on_endpoint("openai", None).await, (false, false));
+        assert!(
+            !on_compatible_endpoint("chosen"),
+            "no session is no endpoint"
+        );
     }
 
     #[test]

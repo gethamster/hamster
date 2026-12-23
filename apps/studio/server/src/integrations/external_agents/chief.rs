@@ -879,6 +879,7 @@ pub(crate) fn activity_for(tool: &str, input: Option<&Value>) -> String {
         "bash" => "working in its workspace".into(),
         "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
         "signals_lookup_error" => "looking up an error record".into(),
+        "incidents_list" | "incident_get" => "checking your project's incidents".into(),
         other => format!("using its {} tool", other.replace('_', " ")),
     }
 }

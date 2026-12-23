@@ -51,22 +51,17 @@ impl Application {
         })
     }
 
-    fn production(&self) -> bool {
+    pub(super) fn production(&self) -> bool {
         production_environment(&self.environment)
     }
 
-    fn sentence(&self) -> String {
+    pub(super) fn sentence(&self) -> String {
         let name: String = self.name.split_whitespace().collect::<Vec<_>>().join(" ");
         let name = match name.chars().take(NAME_MAX).collect::<String>() {
             name if name.is_empty() => "an unnamed application".into(),
             name => code(&name),
         };
-        let environment: String = self
-            .environment
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || "._:-".contains(*c))
-            .take(NAME_MAX)
-            .collect();
+        let environment = plain_environment(&self.environment);
         let app = if environment.is_empty() {
             name
         } else {
@@ -89,9 +84,18 @@ impl Application {
     }
 }
 
+/// An environment name without anything Slack or Markdown reads as formatting.
+pub(super) fn plain_environment(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "._:-".contains(*c))
+        .take(NAME_MAX)
+        .collect()
+}
+
 /// The live applications in Signals' credential records: production first, then what is silent.
 /// A revoked key makes no application, but its last batch is still the application's: an app that
-/// kept the old token has stopped, and did not "never send".
+/// kept the old token has stopped, and did not "never send". The platform's own applications,
+/// which the installer makes, say nothing about the ones people add.
 pub(crate) fn applications(items: &[Value], now: DateTime<Utc>) -> Vec<Application> {
     let key = |item: &Value| {
         let text = |field: &str| item[field].as_str().unwrap_or_default().trim().to_owned();
@@ -101,6 +105,7 @@ pub(crate) fn applications(items: &[Value], now: DateTime<Utc>) -> Vec<Applicati
         |item: &Value| -> Option<DateTime<Utc>> { item["last_received_at"].as_str()?.parse().ok() };
     let (revoked, live): (Vec<&Value>, Vec<&Value>) = items
         .iter()
+        .filter(|item| item.get("scope").is_none_or(|scope| scope == "product"))
         .partition(|item| reading(item) == Reading::Revoked);
     let mut found: Vec<Application> = Vec::new();
     for item in live {
@@ -224,6 +229,23 @@ mod tests {
                 ("staging", Status::NeverSent)
             ]
         );
+    }
+
+    #[test]
+    fn the_platforms_own_applications_are_left_out() {
+        let own = |scope: &str| {
+            let mut item = app("shop", "production", "2026-12-23T14:00:00Z");
+            item["scope"] = json!(scope);
+            item
+        };
+        assert!(applications(&[own("system"), own("inference")], now()).is_empty());
+        let mut revoked = own("system");
+        revoked["revoked_at"] = json!("2026-12-23T14:30:00Z");
+        let mut added = app("shop", "production", "");
+        added["scope"] = json!("product");
+        let apps = applications(&[revoked, added], now());
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].state, Status::NeverSent);
     }
 
     /// The app may still use the old token, so it did not "never send", and it does not send now.

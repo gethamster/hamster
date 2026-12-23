@@ -35,10 +35,11 @@ struct Change {
     document: String,
     /// Supporting document, or the duplicate to absorb when consolidating.
     evidence: String,
-    /// For repair only, the unique obsolete passage verbatim.
+    /// Required for repair, unless an explicit replacement is applied: the unique obsolete passage
+    /// verbatim. Leave out for retire and consolidate.
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<String>,
-    /// For repair only, the replacement verbatim from the evidence.
+    /// Required with before: the replacement verbatim from the evidence.
     #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<String>,
     reason: String,

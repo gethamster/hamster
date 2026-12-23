@@ -16,14 +16,14 @@ const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https
 ] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = []) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = [], others = []) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/auth/session', route => reply(route, {
     user: { id: 'user-1', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
-    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }, ...others],
   }));
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints, ...list }));
@@ -124,6 +124,48 @@ try {
   await onlyRevoked.page.close();
   console.log('PASS Telemetry keeps revoked applications in a closed group under the active ones.');
 
+  // The installer's own applications are listed beside the ones people add, and cannot be revoked.
+  const platformItems = [
+    { id: 'platform-1', name: 'model-broker', scope: 'inference', environment: 'production', last_received_at: '2026-12-22T10:00:00Z' },
+    { id: 'added-1', name: 'failure-alerts', scope: 'product', environment: 'production' },
+  ];
+  for (const [who, canManageAccess] of [['A member who manages access', true], ['A member who does not', false]]) {
+    const platform = await open(canManageAccess, platformItems, undefined, {}, { addRefusal: null });
+    const own = platform.telemetry.getByRole('listitem').filter({ hasText: 'model-broker' });
+    await own.getByText('Used by the platform', { exact: true }).waitFor();
+    await own.getByText(/Last received/).waitFor();
+    assert.equal(await own.getByRole('button').count(), 0, `${who}: the platform's application has no Revoke and no Edit alerts`);
+    const added = platform.telemetry.getByRole('listitem').filter({ hasText: 'failure-alerts' });
+    assert.equal(await added.getByRole('button', { name: 'Revoke failure-alerts', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Revoke on an added application`);
+    assert.equal(await added.getByText('Used by the platform', { exact: true }).count(), 0);
+    assert.equal(await platform.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application`);
+    await added.getByText(/^Incident alerts:/).waitFor();
+    assert.equal(await added.getByRole('button', { name: 'Edit alerts for failure-alerts', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Edit alerts`);
+    assert.equal(await own.getByText(/^Incident alerts:/).count(), 0, `${who}: only an added application's incidents notify people`);
+    if (canManageAccess && process.env.PLATFORM_SOURCE_SCREENSHOT) await platform.page.screenshot({ path: process.env.PLATFORM_SOURCE_SCREENSHOT });
+    assert.deepEqual(platform.errors, []);
+    await platform.page.close();
+    const reason = 'This project\'s telemetry is kept in a separate Signals, which your app cannot reach. Add the application in another project.';
+    const otherProject = { orgId: 'org-1', backendProjectId: 'backend-2', telemetryConfigured: true };
+    const refused = await open(canManageAccess, platformItems.slice(0, 1), undefined, {}, { addRefusal: reason }, [], [
+      { ...otherProject, id: 'project-2', name: 'Read only', canManageAccess: false },
+      { ...otherProject, id: 'project-3', name: 'Checkout', canManageAccess },
+    ]);
+    await refused.telemetry.getByText('model-broker', { exact: true }).waitFor();
+    assert.equal(await refused.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, `${who}: no Add application when the server refuses it`);
+    assert.equal(await refused.telemetry.getByText(reason).count(), canManageAccess ? 1 : 0, `${who}: the reason`);
+    const elsewhere = refused.telemetry.getByRole('link', { name: 'Open Telemetry in Checkout', exact: true });
+    assert.equal(await elsewhere.count(), canManageAccess ? 1 : 0, `${who}: a link to a project that takes one`);
+    if (canManageAccess) assert.equal(await elsewhere.getAttribute('href'), '#settings/projects/project-3/telemetry');
+    if (canManageAccess && process.env.PLATFORM_REFUSED_SCREENSHOT) await refused.page.screenshot({ path: process.env.PLATFORM_REFUSED_SCREENSHOT });
+    if (canManageAccess) {
+      await elsewhere.click();
+      await refused.page.waitForURL(/#settings\/projects\/project-3\/telemetry$/);
+    }
+    assert.deepEqual(refused.errors, []);
+    await refused.page.close();
+  }
+  console.log('PASS Telemetry marks applications the platform uses, revokes only the added ones, and says why none can be added.');
   // The app still uses the token that was replaced: the server's own rule says it stopped, so it is not "waiting for the first" batch.
   const shop = { ...credential, id: 'credential-5', name: 'shop', environment: 'production' };
   const replaced = await open(true, [shop, { ...shop, id: 'credential-6', name: 'new-shop' }, { ...shop, id: 'credential-7', revoked_at: '2026-12-23T14:30:00Z', last_received_at: '2026-12-23T14:00:00Z' }], undefined, {}, {
