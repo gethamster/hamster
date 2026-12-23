@@ -171,17 +171,24 @@ async fn list(State(state): State<AppState>, user: CurrentUser) -> AppResult<Res
             p.get("backend_tenant_id"),
             p.get("backend_project_id"),
         );
-        let configured = match scope {
+        // `Some(true)`: rules here count the platform's records only (see `worker`), and the
+        // form says so.
+        let platform = match scope {
             Ok((tenant, backend)) => Clients::configured(org)
                 .and_then(|c| {
-                    c.within_signals_project(id)
-                        .signals_read_enabled(&backend, &tenant)
+                    let c = c.within_signals_project(id);
+                    if !c.signals_read_enabled(&backend, &tenant)? {
+                        return Ok(None);
+                    }
+                    Ok(Some(!c.product_telemetry(&backend, &tenant)?))
                 })
-                .unwrap_or(false),
-            Err(_) => false,
+                .unwrap_or_default(),
+            Err(_) => None,
         };
-        if configured {
-            visible.push(json!({"id":id,"orgId":org,"name":p.get::<String,_>("name")}));
+        if let Some(platform) = platform {
+            visible.push(
+                json!({"id":id,"orgId":org,"name":p.get::<String,_>("name"),"platform":platform}),
+            );
         }
     }
     let connections: Vec<(Uuid,String)> = sqlx::query_as("SELECT id,label FROM agent_connections WHERE actor_id=$1 AND revoked_at IS NULL AND expires_at>now() AND token_hash IS NOT NULL ORDER BY label,id LIMIT 200")
