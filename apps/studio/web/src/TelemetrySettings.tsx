@@ -60,6 +60,8 @@ function configurationFromGuide(lines: string[], token: string, protocol: string
 export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId: string; projectId: string; canManageAccess: boolean }) {
   const { session } = useAuth();
   const configured = !!session.projects.find(project => project.orgId === orgId && project.id === projectId)?.telemetryConfigured;
+  // Where this person can add an application when this project cannot take one.
+  const elsewhere = session.projects.find(project => project.orgId === orgId && project.id !== projectId && !project.archived && project.telemetryConfigured && project.canManageAccess);
   const [loaded, setData] = useState<(Data & { selection: string; confirmed: RecordRow[] }) | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -188,7 +190,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !data.addRefusal && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
     <div className="grid min-w-0 gap-5">
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
-    {canManageAccess && data?.addRefusal && <SettingsNote>{data.addRefusal}</SettingsNote>}
+    {canManageAccess && data?.addRefusal && <SettingsNote>{data.addRefusal}{elsewhere && <> <a className="underline underline-offset-4" href={`#settings/projects/${encodeURIComponent(elsewhere.id)}/telemetry`}>Open Telemetry in {elsewhere.name}</a></>}</SettingsNote>}
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
     {loading && <LoadingPulse label="Loading telemetry credentials…" />}
     <StatusRegion className="sr-only">{revokedNotice}</StatusRegion>

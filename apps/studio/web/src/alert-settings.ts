@@ -26,7 +26,8 @@ export type AlertRule = AlertInput & {
 export type AlertSettings = {
   items: AlertRule[];
   agents: { id: string; label: string; projectIds: string[]; webhookHost: string }[];
-  projects: { id: string; orgId: string; name: string }[];
+  /** `platform`: rules in this project count the platform's own records only. */
+  projects: { id: string; orgId: string; name: string; platform?: boolean }[];
   destinations: AlertDestination[];
 };
 const base = '/api/v1/alerts';

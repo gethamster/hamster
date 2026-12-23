@@ -16,14 +16,14 @@ const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https
 ] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = []) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = [], others = []) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/auth/session', route => reply(route, {
     user: { id: 'user-1', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
-    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }, ...others],
   }));
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints, ...list }));
@@ -146,11 +146,22 @@ try {
     assert.deepEqual(platform.errors, []);
     await platform.page.close();
     const reason = 'This project\'s telemetry is kept in a separate Signals, which your app cannot reach. Add the application in another project.';
-    const refused = await open(canManageAccess, platformItems.slice(0, 1), undefined, {}, { addRefusal: reason });
+    const otherProject = { orgId: 'org-1', backendProjectId: 'backend-2', telemetryConfigured: true };
+    const refused = await open(canManageAccess, platformItems.slice(0, 1), undefined, {}, { addRefusal: reason }, [], [
+      { ...otherProject, id: 'project-2', name: 'Read only', canManageAccess: false },
+      { ...otherProject, id: 'project-3', name: 'Checkout', canManageAccess },
+    ]);
     await refused.telemetry.getByText('model-broker', { exact: true }).waitFor();
     assert.equal(await refused.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, `${who}: no Add application when the server refuses it`);
-    assert.equal(await refused.telemetry.getByText(reason, { exact: true }).count(), canManageAccess ? 1 : 0, `${who}: the reason`);
+    assert.equal(await refused.telemetry.getByText(reason).count(), canManageAccess ? 1 : 0, `${who}: the reason`);
+    const elsewhere = refused.telemetry.getByRole('link', { name: 'Open Telemetry in Checkout', exact: true });
+    assert.equal(await elsewhere.count(), canManageAccess ? 1 : 0, `${who}: a link to a project that takes one`);
+    if (canManageAccess) assert.equal(await elsewhere.getAttribute('href'), '#settings/projects/project-3/telemetry');
     if (canManageAccess && process.env.PLATFORM_REFUSED_SCREENSHOT) await refused.page.screenshot({ path: process.env.PLATFORM_REFUSED_SCREENSHOT });
+    if (canManageAccess) {
+      await elsewhere.click();
+      await refused.page.waitForURL(/#settings\/projects\/project-3\/telemetry$/);
+    }
     assert.deepEqual(refused.errors, []);
     await refused.page.close();
   }

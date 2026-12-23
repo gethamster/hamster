@@ -187,37 +187,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Unavailable,
         Empty,
         Observed(f64),
-        /// The product and system counts; none where Signals has no such source.
-        Scoped(Option<f64>, Option<f64>),
     }
     let evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
+    // What the platform's own records answer. `evaluation` answers for an application's key.
+    let platform_evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
     let queries = Arc::new(Mutex::new(Vec::<Value>::new()));
     let evaluator = Router::new().route(
         "/v1/telemetry/alerts/evaluate",
         post({
             let queries = queries.clone();
             let evaluation = evaluation.clone();
+            let platform_evaluation = platform_evaluation.clone();
             move |axum::Json(body): axum::Json<Value>| {
                 let queries = queries.clone();
-                let evaluation = evaluation.clone();
+                let evaluation = if body["scope"] == "system" {
+                    platform_evaluation.clone()
+                } else {
+                    evaluation.clone()
+                };
                 async move {
                     queries.lock().unwrap().push(body.clone());
                     let mode = *evaluation.lock().unwrap();
-                    let mode = match mode {
-                        Evaluation::Scoped(product, system) => {
-                            let count = if body["scope"] == "product" { product } else { system };
-                            let Some(count) = count else {
-                                return (
-                                    StatusCode::CONFLICT,
-                                    axum::Json(json!({"error":"telemetry_source_unavailable"})),
-                                );
-                            };
-                            Evaluation::Observed(count)
-                        }
-                        mode => mode,
-                    };
                     match mode {
-                        Evaluation::Scoped(..) => unreachable!("resolved above"),
                         Evaluation::Unavailable => (
                             StatusCode::SERVICE_UNAVAILABLE,
                             axum::Json(json!({"error":"Alert evaluation is temporarily unavailable."})),
@@ -419,38 +410,56 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         "A successful delivery clears its own warning"
     );
-    // A project with its own Signals connection holds the platform's records and its
-    // applications'. A rule there counts both, and either may have no source yet.
+    // In a project with its own Signals connection an ordinary key may send records under a
+    // platform service's name. They neither fire nor clear a rule for that service.
     unsafe {
-        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsToken":"signals","signalsConnection":{"studioProjectId":project,"url":evaluation_url,"token":"platform"}}}).to_string());
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsConnection":{"studioProjectId":project,"url":evaluation_url,"token":"test-platform-token"}}}).to_string());
     }
     queries.lock().unwrap().clear();
-    for (minutes, product, system, fires) in [
-        (7, None, Some(0.0), false),
-        (8, None, Some(1.0), true),
-        (9, Some(0.0), Some(0.0), false),
-        (10, Some(1.0), Some(0.0), true),
-        (11, Some(0.0), None, false),
+    let (failing, healthy, silent) = (
+        Evaluation::Observed(5.0),
+        Evaluation::Observed(0.0),
+        Evaluation::Empty,
+    );
+    for (minute, application, platform, firing, why) in [
+        (7, healthy, healthy, false, "a healthy platform clears it"),
+        (8, failing, healthy, false, "an application cannot fire it"),
+        (
+            9,
+            failing,
+            silent,
+            false,
+            "nor while the platform is silent",
+        ),
+        (10, healthy, failing, true, "a failing platform fires it"),
+        (11, healthy, silent, true, "an application cannot clear it"),
+        (
+            12,
+            failing,
+            healthy,
+            false,
+            "the platform's recovery clears it",
+        ),
     ] {
-        *evaluation.lock().unwrap() = Evaluation::Scoped(product, system);
-        worker::evaluate(&state, id, latest + TimeDelta::minutes(minutes)).await?;
-        let firing: bool = sqlx::query_scalar("SELECT firing FROM telemetry_alerts WHERE id=$1")
+        *evaluation.lock().unwrap() = application;
+        *platform_evaluation.lock().unwrap() = platform;
+        worker::evaluate(&state, id, latest + TimeDelta::minutes(minute)).await?;
+        let now: bool = sqlx::query_scalar("SELECT firing FROM telemetry_alerts WHERE id=$1")
             .bind(id)
             .fetch_one(&pool)
             .await?;
-        assert_eq!(firing, fires, "product {product:?}, system {system:?}");
-        let scopes: Vec<Value> = std::mem::take(&mut *queries.lock().unwrap())
-            .iter()
-            .map(|query| query["scope"].clone())
-            .collect();
-        assert_eq!(scopes, ["product", "system"]);
+        assert_eq!(now, firing, "{why}");
     }
-    *evaluation.lock().unwrap() = Evaluation::Scoped(None, None);
-    assert!(
-        worker::evaluate(&state, id, latest + TimeDelta::minutes(12))
-            .await
-            .is_err()
-    );
+    {
+        let queries = queries.lock().unwrap();
+        assert_eq!(queries.len(), 6);
+        assert!(queries.iter().all(|query| query["scope"] == "system"));
+        assert!(
+            queries
+                .iter()
+                .all(|query| query["service"] == "tenant-manager")
+        );
+    }
     // A saved edit cancels an old, pending revision before it can send.
     let old = Uuid::new_v4();
     sqlx::query(

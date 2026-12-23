@@ -300,6 +300,14 @@ async fn postgres_a_project_with_its_own_signals_connection_takes_applications_a
             assert!(signals.0.lock().unwrap().landed.is_empty());
         }
 
+        // Alert rules count only the platform's records in the one with its own connection.
+        let (_, alerts) = browser.get("/api/v1/alerts").await?;
+        for (id, platform) in [(project, true), (ordinary, false)] {
+            let listed = alerts["projects"].as_array().expect("projects");
+            let found = listed.iter().find(|item| item["id"] == id.to_string());
+            assert_eq!(found.expect("a project")["platform"], platform, "{alerts}");
+        }
+
         let before = signals.writes();
         let denied = super::application::create(
             &state,

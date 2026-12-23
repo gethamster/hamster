@@ -408,9 +408,12 @@ route. Settings > Telemetry also lists the producers that provisioning created f
 platform services. Studio refuses to revoke those (every scope except `product`).
 The public OTLP route feeds the Signals at `STUDIO_SIGNALS_URL`. If
 `signalsConnection.url` names a different Signals, Studio refuses to add an
-application, because the public route would refuse its token. An alert rule in this
-project counts the platform's `system` records and its applications' `product`
-records together.
+application, because the public route would refuse its token.
+
+Alert rules in this project count the platform's `system` records only. The service
+name in a record is not tied to the key that sent it, so counting `product` records
+would let an application raise or clear an alert about a platform service. Failures
+of added applications open incidents, and incident alerts tell people about them.
 
 Keep qualification reports in the separate test environment.
 
