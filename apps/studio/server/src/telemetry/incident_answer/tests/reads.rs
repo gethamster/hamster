@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     agent_access::Grant,
     chat::{alignment, incident_thread::host_entry},
+    intelligence::sources,
     system_mcp::events::tests as events,
 };
 use axum::{
@@ -13,7 +14,7 @@ use axum::{
 use sqlx::PgPool;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering::SeqCst},
+    atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
 };
 
 const TENANT: &str = "repository-tenant";
@@ -26,7 +27,11 @@ struct Stub {
     incidents: Arc<Mutex<Vec<Value>>>,
     /// Who is in every Slack channel.
     members: Arc<Mutex<Vec<&'static str>>>,
+    /// What `conversations.info` says of every Slack channel, over a private one of this workspace.
+    channel: Arc<Mutex<Value>>,
     signals_down: Arc<AtomicBool>,
+    /// Seconds before Signals answers one read.
+    signals_slow: Arc<AtomicU64>,
     slack_down: Arc<AtomicBool>,
 }
 
@@ -34,6 +39,7 @@ async fn reply(State(stub): State<Stub>, uri: Uri) -> (StatusCode, Json<Value>) 
     let ok = |body| (StatusCode::OK, Json(body));
     let missing = (StatusCode::NOT_FOUND, Json(json!({"error": "not_found"})));
     if uri.path().starts_with("/v1/") {
+        tokio::time::sleep(Duration::from_secs(stub.signals_slow.load(SeqCst))).await;
         if stub.signals_down.load(SeqCst) {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
         }
@@ -62,9 +68,22 @@ async fn reply(State(stub): State<Stub>, uri: Uri) -> (StatusCode, Json<Value>) 
         return ok(json!({"ok": false, "error": "internal_error"}));
     }
     ok(match uri.path() {
-        "/conversations.info" => json!({"ok": true, "channel": {"id": "C1", "name": "ops",
-            "is_private": true, "is_archived": false, "is_member": true, "is_shared": false,
-            "is_ext_shared": false, "is_org_shared": false, "is_pending_ext_shared": false}}),
+        "/conversations.info" => {
+            let mut channel = json!({"id": "C1", "name": "ops", "is_channel": true,
+                "is_private": true, "is_archived": false, "is_member": true, "is_shared": false,
+                "is_ext_shared": false, "is_org_shared": false, "is_pending_ext_shared": false});
+            for (field, value) in stub
+                .channel
+                .lock()
+                .unwrap()
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                channel[field] = value.clone();
+            }
+            json!({"ok": true, "channel": channel})
+        }
         "/conversations.members" => json!({"ok": true, "members": *stub.members.lock().unwrap(),
             "response_metadata": {"next_cursor": ""}}),
         "/users.info" => json!({"ok": true, "user": {"is_bot": false}}),
@@ -208,6 +227,32 @@ impl World {
         })
     }
 
+    /// Lets `member` open the conversation too.
+    async fn adds(&self, conversation: Option<Uuid>, member: &Grant) -> anyhow::Result<()> {
+        sqlx::query("INSERT INTO agent_conversation_readers(conversation_id,member_id,org_id,added_by) VALUES($1,$2,$3,$4)")
+            .bind(conversation).bind(member.actor_id).bind(self.owner.org_id).bind(self.owner.actor_id)
+            .execute(&self.state.pool).await?;
+        Ok(())
+    }
+
+    /// Whether `who` can open the conversation after its answers used what they used.
+    async fn opens_for(&self, who: &Grant, conversation: Option<Uuid>) -> anyhow::Result<bool> {
+        match sources::revalidate_conversation(&self.state, who.actor_id, conversation.unwrap())
+            .await
+        {
+            Ok(()) => Ok(true),
+            Err(AppError::Forbidden) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Every active member of the organization can read the project from now on.
+    async fn open_to_all(&self) -> anyhow::Result<()> {
+        sqlx::query("UPDATE memberships SET active=false WHERE user_id IN (SELECT id FROM users WHERE name='Outsider')")
+            .execute(&self.state.pool).await?;
+        Ok(())
+    }
+
     async fn shared(&self, who: &Grant, operation: &str) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience,external,fallback) VALUES($1,$2,$3,ARRAY[$2],false,false)")
             .bind(who.org_id).bind(who.actor_id).bind(operation).execute(&self.state.pool).await?;
@@ -309,13 +354,7 @@ async fn postgres_the_open_incidents_or_why_they_are_not_known() -> anyhow::Resu
         assert!(said.starts_with("1 open incident in Payroll:"), "{said}");
 
         // The owner lets a teammate open the conversation, who reads only its own project.
-        sqlx::query("INSERT INTO agent_conversation_readers(conversation_id,member_id,org_id,added_by) VALUES($1,$2,$3,$4)")
-            .bind(owner.conversation_id)
-            .bind(world.editor.actor_id)
-            .bind(world.owner.org_id)
-            .bind(world.owner.actor_id)
-            .execute(&pool)
-            .await?;
+        world.adds(owner.conversation_id, &world.editor).await?;
         let other = json!({"projectId": world.other});
         assert_eq!(
             world.says(&owner, "incidents.list", other).await?,
@@ -354,6 +393,10 @@ async fn postgres_the_open_incidents_or_why_they_are_not_known() -> anyhow::Resu
             said.starts_with("Signals is not set up for this project"),
             "{said}"
         );
+        // SAFETY: as in world.
+        unsafe { std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "not JSON") };
+        let failed = world.broken(&web).await;
+        assert!(failed.is_err(), "another failure is not that: {failed:?}");
         Ok(())
     })
     .await
@@ -491,6 +534,146 @@ async fn postgres_a_channel_hears_of_incidents_only_when_all_may_read_them() -> 
         world.stub.slack_down.store(true, SeqCst);
         let unknown = world.asks(&world.editor, Some(("C3", "1.1")), false).await?;
         refused(world.broken(&unknown).await?, UNCHECKED);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_answer_closes_the_conversation_to_who_cannot_read_its_project()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_answer_readers", |pool| async move {
+        let world = world(&pool).await?;
+        *world.stub.members.lock().unwrap() = vec!["UBOT", "UOWNER"];
+        let foreign = world.opens(OTHER_BACKEND, "production");
+        world.opens(BACKEND, "production");
+        let payroll = json!({"projectId": world.other});
+        let link = json!({"incident": links::incident(world.state.config.origin(), world.other, &foreign.to_string())});
+        // The web app, a Slack channel and a direct message; the teammate is added after or before.
+        for (n, (place, before, capability, args)) in [
+            (None, false, "incidents.list", &payroll),
+            (None, false, "incidents.get", &link),
+            (Some(("C7", "1.1")), false, "incidents.list", &payroll),
+            (Some(("C7", "1.2")), true, "incidents.list", &payroll),
+            (Some(("D7", "1.3")), false, "incidents.get", &link),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut asked = world.asks(&world.owner, place, false).await?;
+            let mut state = world.state.clone();
+            if place.is_some() {
+                // As a message from Slack runs: under the person's grant for the home project.
+                asked.external_grant_id = Some(world.owner.id);
+                let (org, home) = (world.owner.org_id, world.owner.project_id);
+                state.authz = Arc::new(state.authz.within_project(org, home, world.owner.id));
+                sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) SELECT $1,$2,$3,id,$4,'e' FROM chat_links WHERE external_user_id='UOWNER'")
+                    .bind(world.install).bind(place.unwrap().0).bind(place.unwrap().1).bind(asked.conversation_id).execute(&pool).await?;
+            }
+            if before {
+                world.adds(asked.conversation_id, &world.editor).await?;
+            }
+            let result = execute(&state, &asked, capability, args.clone()).await?;
+            assert!(result["answer"].as_str().unwrap().contains(&foreign.to_string()), "{n}: {result}");
+            sources::capture(&state, &asked, &result).await?;
+            if !before {
+                world.adds(asked.conversation_id, &world.editor).await?;
+            }
+            assert!(!world.opens_for(&world.editor, asked.conversation_id).await?, "{n}");
+            assert!(world.opens_for(&world.owner, asked.conversation_id).await?, "{n}: the asker");
+        }
+        // An answer about a project the teammate reads keeps the conversation open to them.
+        let asked = world.asks(&world.owner, None, false).await?;
+        let result = execute(&world.state, &asked, "incidents.list", json!({})).await?;
+        sources::capture(&world.state, &asked, &result).await?;
+        assert!(world.opens_for(&world.editor, asked.conversation_id).await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_public_channel_hears_of_a_project_every_member_reads() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_answer_public", |pool| async move {
+        let world = world(&pool).await?;
+        world.opens(BACKEND, "production");
+        let is = |fields: Value| *world.stub.channel.lock().unwrap() = fields;
+        let ask = async |channel: &str| -> anyhow::Result<String> {
+            let context = world
+                .asks(&world.editor, Some((channel, "1.1")), false)
+                .await?;
+            world.broken(&context).await
+        };
+        // Private, then made public: who is there no longer counts.
+        assert!(ask("C1").await?.starts_with("1 open incident"));
+        is(json!({"is_private": false}));
+        assert_eq!(ask("C1").await?, RESTRICTED);
+        assert_eq!(ask("C2").await?, RESTRICTED);
+        // The project is outside what the channel's people may read together.
+        let outsider: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE name='Outsider'")
+            .fetch_one(&pool)
+            .await?;
+        let mut mixed = world
+            .asks(&world.editor, Some(("C2", "1.1")), false)
+            .await?;
+        mixed.audience.push(outsider);
+        assert_eq!(world.broken(&mixed).await?, RESTRICTED);
+
+        world.open_to_all().await?;
+        assert!(ask("C2").await?.starts_with("1 open incident"));
+        for other in [
+            "is_shared",
+            "is_ext_shared",
+            "is_org_shared",
+            "is_pending_ext_shared",
+            "is_archived",
+        ] {
+            is(json!({"is_private": false, other: true}));
+            assert_eq!(ask("C2").await?, NOT_THIS_CHANNEL, "{other}");
+        }
+        is(json!({"is_ext_shared": true}));
+        assert_eq!(
+            ask("C3").await?,
+            NOT_THIS_CHANNEL,
+            "a private channel shared with a company"
+        );
+        // As the incident card: in a private channel, a person who is not linked to Hamster sees
+        // what every member of the organization can read.
+        is(json!({}));
+        world.stub.members.lock().unwrap().push("USTRANGER");
+        assert!(ask("C4").await?.starts_with("1 open incident"));
+        world.stub.slack_down.store(true, SeqCst);
+        assert_eq!(ask("C5").await?, UNCHECKED);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_slow_signals_does_not_hold_the_answer() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_answer_slow", |pool| async move {
+        let world = world(&pool).await?;
+        let ids: Vec<Uuid> = (0..4).map(|_| world.opens(BACKEND, "production")).collect();
+        world.posted("1.1", ids[0]).await?;
+        for id in &ids[1..] {
+            world.joined(ids[0], *id).await?;
+        }
+        let asked = world
+            .asks(&world.editor, Some(("C1", "1.1")), false)
+            .await?;
+        // No single read is over the limit, all of them together are.
+        world.stub.signals_slow.store(7, SeqCst);
+        let started = std::time::Instant::now();
+        let said = world.here(&asked).await?;
+        assert!(said.starts_with("I cannot reach Signals now"), "{said}");
+        assert!(
+            started.elapsed() < ANSWER_WITHIN + Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
         Ok(())
     })
     .await

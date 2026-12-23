@@ -14,6 +14,7 @@ use crate::{
         incident_thread::{self, Readers, Told},
         media::escape,
         project_routing::WRONG_PROJECT,
+        slack::{UnfurlChannel, classify_answer_channel},
     },
     integrations::{clients::signals_scope::LIST_LIMIT, conversations::host_context},
     intelligence::{
@@ -25,6 +26,8 @@ use crate::{
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::time::Duration;
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 /// Incidents one answer names.
@@ -33,9 +36,15 @@ const SHOWN: usize = 5;
 const SILENT: usize = 3;
 const PROJECT_NAME_MAX: usize = 80;
 const ANALYSIS_MAX: usize = 300;
+/// The time one answer may take, with all its reads.
+const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 
 const NO_ACCESS: &str = "You cannot read this project. Ask an admin of this instance for access.";
 const NOT_HERE: &str = "I cannot show this here, because not everyone in this channel can read the project. Ask me in a direct message.";
+const RESTRICTED: &str = "This project has restricted access, so I cannot show this in a public channel. Ask me in a direct message.";
+const NOT_THIS_CHANNEL: &str = "I cannot show this in a channel that is archived or shared with another company. Ask me in a direct message.";
+const DIRECT_ONLY: &str = "I cannot show this here. Ask me in a direct message.";
+const SLOW: &str = "I cannot answer this now. Try again in a few minutes.";
 const NOT_WITH_OTHERS: &str = "I cannot show another project here, because other people can open this conversation. Ask me in a new conversation.";
 const UNCHECKED: &str = "I cannot check who reads this channel now, so I cannot show this here. Try again in a few minutes, or ask me in a direct message.";
 const WHICH: &str =
@@ -81,7 +90,9 @@ fn said(answer: impl Into<String>) -> Value {
     json!({"answer": answer.into(), "incidents": []})
 }
 
-/// The answer with the records it names, for the reply's source links.
+/// The answer with the records it names, for the reply's source links. `sourceId` keeps the
+/// project with the conversation (`intelligence::sources`), so a teammate who joins later and
+/// cannot read the project cannot open it.
 fn told(answer: String, project: Uuid, incidents: &[Value]) -> Value {
     let named: Vec<Value> = incidents
         .iter()
@@ -89,7 +100,7 @@ fn told(answer: String, project: Uuid, incidents: &[Value]) -> Value {
             json!({"incidentId": incident["id"], "projectId": project, "title": what(incident)})
         })
         .collect();
-    json!({"answer": answer, "incidents": named})
+    json!({"answer": answer, "sourceId": project, "incidents": named})
 }
 
 /// A project whose incidents everyone who reads the answer may see.
@@ -110,9 +121,14 @@ async fn open(
     let readers = incident_thread::readers(&state.pool, context).await?;
     let allowed = AllowedProjects::load(state, context).await?;
     let Some(found) = allowed.get(project).cloned() else {
-        let theirs = audience::actor_reads_project(state, actor, org, project).await?;
         let refusal = match readers {
-            Readers::Channel(..) | Readers::Unknown if theirs => NOT_HERE,
+            Readers::Channel(..) | Readers::Unknown
+                if audience::actor_reads_project(state, actor, org, project).await? =>
+            {
+                channel_refusal(state, org, project, &readers)
+                    .await?
+                    .unwrap_or(NOT_HERE)
+            }
             _ => NO_ACCESS,
         };
         return Ok(Err(refusal.into()));
@@ -127,21 +143,24 @@ async fn open(
     let (tenant, backend) = match scope(&state, actor, org, project, false).await {
         Ok(scope) => scope,
         Err(AppError::Forbidden | AppError::NotFound) => return Ok(Err(NO_ACCESS.into())),
-        Err(_) => return Ok(Err(not_configured_message(&state, project))),
+        // The project has no telemetry scope. Any other error is not that.
+        Err(AppError::Invalid(_)) => return Ok(Err(not_configured_message(&state, project))),
+        Err(error) => return Err(error),
     };
-    let clients = Clients::configured(org).map(|clients| clients.within_signals_project(project));
-    let connected = clients.as_ref().is_ok_and(|clients| {
-        clients
-            .signals_read_enabled(&backend, &tenant)
-            .unwrap_or(false)
-    });
+    let clients = Clients::configured(org)?.within_signals_project(project);
+    let connected = match clients.signals_read_enabled(&backend, &tenant) {
+        Ok(connected) => connected,
+        // No connection covers the project.
+        Err(AppError::Forbidden) => false,
+        Err(error) => return Err(error),
+    };
     if !connected {
         return Ok(Err(not_configured_message(&state, project)));
     }
-    if clients?.uses_private_signals(&backend, &tenant)?
+    if clients.uses_private_signals(&backend, &tenant)?
         && !audience::execution_context_allows_platform(&state, context).await
     {
-        return Ok(Err(NOT_HERE.into()));
+        return Ok(Err(DIRECT_ONLY.into()));
     }
     Ok(Ok(Open {
         state,
@@ -150,7 +169,11 @@ async fn open(
     }))
 }
 
-/// The incident card's rule for a channel: every person there, linked to Hamster or not.
+/// Why a channel may not see the project's incidents. A public channel of this workspace has the
+/// rule of link previews: every active member of the organization reads the project. A private
+/// channel has the incident card's rule: everyone there is linked and reads the project, or, for a
+/// project that every member reads, one person there does. So a person who is not linked to Hamster
+/// can see such a project's answer in a private channel, as they see its card.
 async fn channel_refusal(
     state: &AppState,
     org: Uuid,
@@ -162,19 +185,67 @@ async fn channel_refusal(
         Readers::Unknown => return Ok(Some(UNCHECKED)),
         Readers::Channel(install, channel) => (*install, channel),
     };
-    let verdict = match crate::chat::install(state, install).await {
-        Ok(Some(install)) => check_post_audience(state, &install, org, project, channel).await,
-        Ok(None) => return Ok(Some(UNCHECKED)),
-        Err(error) => Err(error),
+    let checked = async {
+        let Some(install) = crate::chat::install(state, install).await? else {
+            return Ok(Some(UNCHECKED));
+        };
+        // Asked each time, so a channel that was made public is not still read as private.
+        Ok(
+            match classify_answer_channel(&install.token, channel).await? {
+                UnfurlChannel::OrgPublic => {
+                    let all = audience::resource_permission_for_all_active_members(
+                        state, org, project, "read",
+                    )
+                    .await?;
+                    (!all).then_some(RESTRICTED)
+                }
+                UnfurlChannel::ClosedPrivate => {
+                    match check_post_audience(state, &install, org, project, channel).await? {
+                        AudienceVerdict::Allow => None,
+                        AudienceVerdict::Refused(_) => Some(NOT_HERE),
+                        AudienceVerdict::Stopped(_) => Some(UNCHECKED),
+                    }
+                }
+                UnfurlChannel::Ineligible | UnfurlChannel::DirectIm => Some(NOT_THIS_CHANNEL),
+            },
+        )
     };
-    Ok(match verdict {
-        Ok(AudienceVerdict::Allow) => None,
-        Ok(AudienceVerdict::Stopped(_) | AudienceVerdict::Refused(_)) => Some(NOT_HERE),
-        Err(error) => {
-            tracing::warn!(%error, %project, "could not check who reads an incident answer");
-            Some(UNCHECKED)
-        }
+    checked.await.or_else(|error: AppError| {
+        tracing::warn!(%error, %project, "could not check who reads an incident answer");
+        Ok(Some(UNCHECKED))
     })
+}
+
+/// [`open`] within the answer's time.
+async fn open_by(
+    deadline: Instant,
+    state: &AppState,
+    context: &ExecutionContext,
+    project: Uuid,
+) -> AppResult<Result<Open, String>> {
+    match timeout_at(deadline, open(state, context, project)).await {
+        Ok(opened) => opened,
+        Err(_) => {
+            tracing::warn!(%project, "an incident question took too long before it read Signals");
+            Ok(Err(SLOW.into()))
+        }
+    }
+}
+
+/// What `read` found, or `None` when Signals did not answer in the answer's time.
+async fn read_by<T>(
+    deadline: Instant,
+    project: Uuid,
+    read: impl Future<Output = AppResult<T>>,
+) -> AppResult<Option<T>> {
+    let error = match timeout_at(deadline, read).await {
+        Ok(Ok(found)) => return Ok(Some(found)),
+        Ok(Err(AppError::Unavailable(error))) => error.to_string(),
+        Ok(Err(error)) => return Err(error),
+        Err(_) => "too slow".to_owned(),
+    };
+    tracing::warn!(error, %project, "Signals did not answer an incident question");
+    Ok(None)
 }
 
 async fn list(
@@ -185,7 +256,8 @@ async fn list(
     let Some(project) = project.or(context.project_id) else {
         return Ok(said(NO_PROJECT));
     };
-    let open = match open(state, context, project).await? {
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    let open = match open_by(deadline, state, context, project).await? {
         Ok(open) => open,
         Err(refusal) => return Ok(said(refusal)),
     };
@@ -203,17 +275,17 @@ async fn list(
         }
         _ => false,
     };
-    let (mut incidents, limited) = match newest(&open, context).await {
-        Ok(read) => read,
-        Err(AppError::Unavailable(error)) => {
-            tracing::warn!(error, %project, "Signals did not answer an incident question");
-            return Ok(said(with_guess(unreachable(origin, project, name), guess)));
-        }
-        Err(error) => return Err(error),
+    let read = read_by(deadline, project, newest(&open, context)).await?;
+    let Some((mut incidents, limited)) = read else {
+        let answer = with_guess(unreachable(origin, project, name), guess);
+        return Ok(told(answer, project, &[]));
     };
     incidents.retain(is_open);
     let silent = if incidents.is_empty() && !limited {
-        silent(&open, context).await
+        // Too slow is as unknown as a failed read: the answer stands without it.
+        timeout_at(deadline, silent(&open, context))
+            .await
+            .unwrap_or_default()
     } else {
         Vec::new()
     };
@@ -267,36 +339,52 @@ async fn get(
         return Ok(said(WHICH));
     };
     let project = about.project;
-    let open = match open(state, context, project).await? {
+    let deadline = Instant::now() + ANSWER_WITHIN;
+    let open = match open_by(deadline, state, context, project).await? {
         Ok(open) => open,
         Err(refusal) => return Ok(said(refusal)),
     };
     let origin = state.config.origin();
+    let read = read_by(deadline, project, details(&open, context, &about)).await?;
+    let Some(found) = read else {
+        let answer = unreachable(origin, project, &open.project.name);
+        return Ok(told(answer, project, &[]));
+    };
+    if found.is_empty() {
+        return Ok(said(WHICH));
+    }
+    let lines: Vec<String> = found
+        .iter()
+        .map(|(incident, more)| incident_line(origin, project, incident, more, Utc::now()))
+        .collect();
+    let incidents: Vec<Value> = found.into_iter().map(|(incident, _)| incident).collect();
+    let answer = get_answer(origin, project, about.incidents.len(), &lines);
+    Ok(told(answer, project, &incidents))
+}
+
+/// The newest incidents the question is about, with what Studio knows of each.
+async fn details(
+    open: &Open,
+    context: &ExecutionContext,
+    about: &Told,
+) -> AppResult<Vec<(Value, More)>> {
     let mut incidents = Vec::new();
     let (actor, org) = (context.actor_id, context.organization_id);
     for id in about.incidents.iter().rev().take(SHOWN) {
-        match read_incident(&open.state, actor, org, project, *id).await {
+        match read_incident(&open.state, actor, org, about.project, *id).await {
             Ok(incident) => incidents.push(incident),
             // Not this project's, or Signals no longer has it.
             Err(AppError::NotFound) => {}
-            Err(AppError::Unavailable(error)) => {
-                tracing::warn!(error, %project, "Signals did not answer an incident question");
-                return Ok(said(unreachable(origin, project, &open.project.name)));
-            }
             Err(error) => return Err(error),
         }
     }
-    if incidents.is_empty() {
-        return Ok(said(WHICH));
-    }
     sort(&mut incidents);
-    let mut lines = Vec::new();
-    for incident in &incidents {
-        let more = more(&open, context, incident).await?;
-        lines.push(incident_line(origin, project, incident, &more, Utc::now()));
+    let mut found = Vec::new();
+    for incident in incidents {
+        let more = more(open, context, &incident).await?;
+        found.push((incident, more));
     }
-    let answer = get_answer(origin, project, about.incidents.len(), &lines);
-    Ok(told(answer, project, &incidents))
+    Ok(found)
 }
 
 /// The incidents a question is about: the one it names by link or ID, else the thread's. A bare
