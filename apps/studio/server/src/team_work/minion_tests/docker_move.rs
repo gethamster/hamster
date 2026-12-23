@@ -8,8 +8,8 @@ pub(super) async fn moved_not_lost(
     ids: (Uuid, Uuid, Uuid, Uuid),
 ) -> anyhow::Result<()> {
     let (org, _, actor, _) = ids;
-    let moved = replaced(state, pool, ids, Some("docker")).await?;
-    let lost = replaced(state, pool, ids, None).await?;
+    let moved = replaced(state, pool, ids, Some("docker"), false).await?;
+    let lost = replaced(state, pool, ids, None, false).await?;
     let ended = |thread: Uuid| {
         sqlx::query_scalar::<_, String>(
             "SELECT revoke_reason FROM team_delivery_bindings WHERE thread_id=$1 AND generation=1",
@@ -64,17 +64,46 @@ pub(super) async fn moved_not_lost(
             .starts_with("Delivery sandbox replaced after provider-confirmed loss of generation 1"),
         "{shown}"
     );
+
+    // No machine was free for the move: the owner starts the sandbox the thread had.
+    let back = replaced(state, pool, ids, Some("docker"), true).await?;
+    let shown = Box::pin(status(state, actor, org, back)).await?;
+    let recovery = &shown["recovery"];
+    assert_eq!(
+        (&recovery["moved"], &recovery["restarted"]),
+        (&json!(false), &json!(true)),
+        "{shown}"
+    );
+    assert_eq!(recovery["filesLost"], false, "{shown}");
+    let progress = shown["progress"].as_str().unwrap();
+    assert!(
+        progress.starts_with("Delivery sandbox restarted in place after generation 1")
+            && progress.contains("its move to a sandbox that can run Docker did not take place"),
+        "{progress}"
+    );
+    let continuation: String = sqlx::query_scalar(
+        "SELECT text FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=2",
+    )
+    .bind(back)
+    .fetch_one(pool)
+    .await?;
+    assert!(
+        continuation.starts_with("System restarted this thread's environment after generation 1")
+            && continuation.contains("Do what you can without Docker"),
+        "{continuation}"
+    );
     Ok(())
 }
 
 /// A running thread whose generation 1 saved a checkpoint, then ended with `move` and
-/// was replaced in a new sandbox. While it waits for the new sandbox the thread says what
+/// was replaced in a new sandbox, or with `back` started again in its own. While it waits for the new sandbox the thread says what
 /// is happening: moving, or recovering.
 async fn replaced(
     state: &AppState,
     pool: &PgPool,
     ids: (Uuid, Uuid, Uuid, Uuid),
     to: Option<&str>,
+    back: bool,
 ) -> anyhow::Result<Uuid> {
     let (org, _, actor, _) = ids;
     let thread = bare_thread(pool, ids, "running").await?;
@@ -111,10 +140,15 @@ async fn replaced(
             "{waiting}"
         );
     }
+    let (next, name) = if back {
+        (sandbox, "tm-move")
+    } else {
+        (format!("after-{thread}"), "tm-move-2")
+    };
     lifecycle_action(
         state,
-        &json!({"action":"activate","threadId":thread,"generation":2,"sandboxId":format!("after-{thread}"),
-            "sandboxName":"tm-move-2","routeUrl":"http://127.0.0.1:18853/sandboxes/tm-move-2/"}),
+        &json!({"action":"activate","threadId":thread,"generation":2,"sandboxId":next,
+            "sandboxName":name,"routeUrl":format!("http://127.0.0.1:18853/sandboxes/{name}/")}),
     )
     .await?;
     Ok(thread)

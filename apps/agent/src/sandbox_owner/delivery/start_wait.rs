@@ -46,7 +46,7 @@ impl Owner {
             Presence::Starting(phase) if on_its_way(phase) && holds_files(record) => {
                 Some(StartWait::Slow.into())
             }
-            Presence::DiskLost if !self.start_keeps_failing(thread, now, STARTUP_WINDOW) => {
+            Presence::DiskLost if !self.disk_stays_lost(thread, now) => {
                 Some(StartWait::DiskLost.into())
             }
             _ => None,

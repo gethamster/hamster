@@ -4143,7 +4143,7 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
         lost[0]["reason"]
             .as_str()
             .unwrap()
-            .starts_with("The sandbox ran out of memory and moved up to Large")
+            .starts_with("The sandbox ran out of memory and moves up to Large")
     );
     let intent = h
         .owner

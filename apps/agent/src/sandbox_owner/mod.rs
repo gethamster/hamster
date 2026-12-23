@@ -193,6 +193,10 @@ struct Owner {
     /// When the provider first refused to start each environment's existing sandbox, and how
     /// often since (`Owner::start_keeps_failing`).
     start_failing: HashMap<String, (Instant, u32)>,
+    /// When the volume behind each environment's disk was first seen gone, and how often
+    /// since (`Owner::disk_stays_lost`). Apart from `start_failing`: refusals from before
+    /// say nothing about the disk.
+    disk_lost: HashMap<String, (Instant, u32)>,
     /// Team workspaces and threads whose own sandbox waits to start
     /// (`workspace/start_wait.rs`, `delivery/start_wait.rs`).
     start_waits: workspace::start_wait::StartWaits,
@@ -385,6 +389,19 @@ fn refused_replay(error: &anyhow::Error) -> bool {
         .is_some_and(|status| status.code() == tonic::Code::FailedPrecondition)
 }
 
+/// Counts one more time that `key` was seen in a state; true once the times number at
+/// least three and span `window`.
+fn lasts(
+    seen: &mut HashMap<String, (Instant, u32)>,
+    key: &str,
+    now: Instant,
+    window: Duration,
+) -> bool {
+    let (since, count) = seen.entry(key.to_owned()).or_insert((now, 0));
+    *count += 1;
+    *count >= 3 && now.duration_since(*since) >= window
+}
+
 /// How recovery reuses a recorded sandbox, by the losses counted against it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InPlace {
@@ -559,6 +576,7 @@ impl Owner {
             exec_failing_since: HashMap::new(),
             move_refusals: HashMap::new(),
             start_failing: HashMap::new(),
+            disk_lost: HashMap::new(),
             start_waits: Default::default(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
@@ -1446,12 +1464,15 @@ impl Owner {
             .filter(|record| record.promotion.is_some())
             .cloned()
         {
-            // A move to Docker that keeps failing is made by a replacement instead.
-            match self.move_exhausted(thread, &record) {
-                Some(cause) if !self.promotions.contains_key(thread) => {
-                    self.give_up_move(thread, &record, &cause).await?;
-                }
-                _ => return self.promote(env).await,
+            let idle = !self.promotions.contains_key(thread);
+            if let Some(cause) = self.move_exhausted(thread, &record).filter(|_| idle) {
+                // A move to Docker that keeps failing is made by a replacement instead.
+                self.give_up_move(thread, &record, &cause).await?;
+            } else if idle && self.move_waited_out(&record).await? {
+                // No machine took its target: the thread goes on in the sandbox it has.
+                self.end_waiting_move(thread, &record).await?;
+            } else {
+                return self.promote(env).await;
             }
         }
         let generation = env["generation"].as_i64().context("generation")? + 1;
@@ -1465,6 +1486,7 @@ impl Owner {
                 self.presence(&prior).await
             };
             let running = matches!(presence, Presence::Ready);
+            self.note_disk(thread, &presence);
             // A sandbox that waits for a node, a first launch or a suspended thread's wake,
             // is left alone for as long as that lasts (`delivery/start_wait.rs`). Restarting
             // it instead deleted it while it provisioned (Test Instance 2, 14 Nov 2026: eight
@@ -1492,7 +1514,7 @@ impl Owner {
                         self.resume_launch(thread, &authority, &prior.name, &sandbox, false)
                             .await?;
                     }
-                    self.start_failing.remove(thread);
+                    self.forget_refusals(thread);
                     self.close_windows(thread);
                     self.unforward(thread).await;
                     self.store
@@ -1549,7 +1571,7 @@ impl Owner {
                         .await;
                         match started {
                             Ok(()) => {
-                                self.start_failing.remove(thread);
+                                self.forget_refusals(thread);
                                 self.store
                                     .record(json!({"event": "restarted", "threadId": thread,
                                     "sandboxId": sandbox, "generation": generation,
@@ -1590,7 +1612,7 @@ impl Owner {
                     .await;
                     match restarted {
                         Ok(()) => {
-                            self.start_failing.remove(thread);
+                            self.forget_refusals(thread);
                             self.close_windows(thread);
                             self.store
                                 .record(json!({"event": "restarted", "threadId": thread,
@@ -1611,7 +1633,7 @@ impl Owner {
                             if let Some(wait) = self.thread_start_wait(thread, &prior, &presence) {
                                 return Err(wait);
                             }
-                            self.start_failing.remove(thread);
+                            self.forget_refusals(thread);
                             match presence {
                                 Presence::Starting(_)
                                 | Presence::Unschedulable
@@ -2348,9 +2370,26 @@ impl Owner {
     /// Counts one more refused start of the environment's existing sandbox; true once the
     /// refusals span `window` and number at least three.
     fn start_keeps_failing(&mut self, key: &str, now: Instant, window: Duration) -> bool {
-        let (since, count) = self.start_failing.entry(key.to_owned()).or_insert((now, 0));
-        *count += 1;
-        *count >= 3 && now.duration_since(*since) >= window
+        lasts(&mut self.start_failing, key, now, window)
+    }
+
+    /// Counts one more look that found the volume behind the environment's disk gone; true
+    /// once at least three such looks in a row span STARTUP_WINDOW.
+    fn disk_stays_lost(&mut self, key: &str, now: Instant) -> bool {
+        lasts(&mut self.disk_lost, key, now, STARTUP_WINDOW)
+    }
+
+    /// Ends the count of `disk_stays_lost` when a look finds the disk again.
+    fn note_disk(&mut self, key: &str, presence: &Presence) {
+        if !matches!(presence, Presence::DiskLost | Presence::Unknown(_)) {
+            self.disk_lost.remove(key);
+        }
+    }
+
+    /// The environment's sandbox started, or another takes its place.
+    fn forget_refusals(&mut self, key: &str) {
+        self.start_failing.remove(key);
+        self.disk_lost.remove(key);
     }
 
     /// The not-serving window of `key`'s sandbox, opened now when none is open:

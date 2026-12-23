@@ -144,7 +144,12 @@ async fn a_workspace_the_cluster_lost_or_whose_disk_is_gone_is_replaced() {
             assert_eq!(class, "startup_failed");
             assert!(retry_at.is_some());
             assert_kept(&h, &key);
-            refused_for(&mut h, &key, 4);
+            // Refusals from before say nothing about the disk.
+            refused_for(&mut h, &key, 600);
+            let _ = attempt(&mut h, &lost_workspace()).await;
+            assert_kept(&h, &key);
+            let since = Instant::now() - Duration::from_secs(4 * 60);
+            h.owner.disk_lost.insert(key.clone(), (since, 9));
             // The provider refuses to stop a sandbox that waits to be placed.
             h.placement
                 .stop_denied_names
