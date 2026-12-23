@@ -47,6 +47,8 @@ mod items;
 pub(crate) mod jpeg;
 mod pull_request;
 #[cfg(test)]
+mod retake_tests;
+#[cfg(test)]
 mod store_tests;
 pub(crate) use backfill::backfill;
 pub(super) use pull_request::publish;
