@@ -5,6 +5,7 @@ use crate::{
     outbox::{Outbox, Outboxes, Settled},
 };
 use anyhow::{Context, ensure};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -153,8 +154,10 @@ impl Billing {
             )
             .await;
         if let Err(error) = reserved {
-            // A refusal is billing's word that it holds nothing.
-            hold.held = !authority::is_refusal(&error);
+            // A refusal is billing's word that it holds nothing. A 408 is not: a proxy can send
+            // it after billing took the request.
+            hold.held = authority::refusal(&error)
+                .is_none_or(|status| status == StatusCode::REQUEST_TIMEOUT);
             return Err(error);
         }
         Ok(hold)
@@ -184,7 +187,8 @@ impl Billing {
     /// Sends this tenant's pending receipts and releases; one that names another tenant stays.
     /// A refused receipt stays pending, because its usage is not charged yet. A refused release
     /// is done: the same request is refused again, and billing gives back a hold that nobody
-    /// released by itself after the longest call.
+    /// released by itself after the longest call. A 401, 408 or 429 says nothing about the
+    /// release itself, so it stays pending.
     async fn flush(&self, until: Instant) -> anyhow::Result<()> {
         self.outbox
             .flush(
@@ -202,7 +206,15 @@ impl Billing {
                         self.authority.post(RELEASE, &receipt).await;
                     match released {
                         Err(error) => {
-                            let status = authority::refusal(&error).ok_or(error)?;
+                            let status = authority::refusal(&error).filter(|status| {
+                                !matches!(
+                                    *status,
+                                    StatusCode::UNAUTHORIZED
+                                        | StatusCode::REQUEST_TIMEOUT
+                                        | StatusCode::TOO_MANY_REQUESTS
+                                )
+                            });
+                            let status = status.ok_or(error)?;
                             tracing::warn!(
                                 call_id = %receipt["reservationId"].as_str().unwrap_or_default(),
                                 %status,
@@ -367,6 +379,40 @@ mod tests {
             let kept = |id: uuid::Uuid, name: &str| directory.path().join(format!("{id}.{name}"));
             assert!(kept(released, "settled").exists() && !kept(released, "json").exists());
             assert!(kept(used, "json").exists() && !kept(used, "settled").exists());
+            server.verify().await;
+        }
+    }
+
+    /// These answers are about the broker or the moment, not about the release: it waits and
+    /// goes out once billing takes it.
+    #[tokio::test]
+    async fn a_release_billing_could_not_take_now_waits() {
+        for status in [401, 408, 429] {
+            let server = MockServer::start().await;
+            let directory = tempfile::tempdir().unwrap();
+            let billing = billing(&server, directory.path());
+            let call = uuid::Uuid::new_v4();
+            let entry = json!({"resourceId":"one","reservationId":call});
+            billing
+                .outbox
+                .put(&call.to_string(), &entry, |existing| existing == &entry)
+                .await
+                .unwrap();
+            let later = || Instant::now() + std::time::Duration::from_secs(60);
+            let refusing = Mock::given(method("POST"))
+                .respond_with(ResponseTemplate::new(status))
+                .mount_as_scoped(&server)
+                .await;
+            assert!(billing.flush(later()).await.is_err(), "{status}");
+            drop(refusing);
+            Mock::given(method("POST"))
+                .and(path(RELEASE))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"released":true})))
+                .expect(1)
+                .mount(&server)
+                .await;
+            billing.flush(later()).await.unwrap();
+            billing.flush(later()).await.unwrap();
             server.verify().await;
         }
     }

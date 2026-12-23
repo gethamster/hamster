@@ -3230,6 +3230,7 @@ async fn a_paid_call_that_ends_without_usage_releases_its_hold() {
             stream(TERMINAL).set_delay(std::time::Duration::from_secs(30)),
         ),
         ("billing failed to answer", 500, stream(TERMINAL)),
+        ("a proxy gave up waiting", 408, stream(TERMINAL)),
     ] {
         let mut f = Fixture::new().await;
         let authority = MockServer::start().await;
