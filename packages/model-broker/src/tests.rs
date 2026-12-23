@@ -991,8 +991,8 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
 
 /// A platform-funded call reserves payment after its claim. A billing authority that is
 /// down at that moment (a restart landing between the two hops) is a 503 like Studio
-/// down during the claim, and so is one that fails or refuses the broker itself. Only "no
-/// credit" (402, or the account site's 409) is a 402, which tells the person to add credit.
+/// down during the claim, and so is one that fails. Only "no credit" (402, or the account
+/// site's 409) is a 402, which tells the person to add credit. Any other refusal is a 403.
 /// In every case the claimed lease settles as failed and nothing reaches the provider.
 #[tokio::test]
 async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_failure_is_unavailable()
@@ -1005,7 +1005,7 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
         (Billing::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
         (Billing::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
         (Billing::Answers(500), StatusCode::SERVICE_UNAVAILABLE),
-        (Billing::Answers(403), StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::Answers(403), StatusCode::FORBIDDEN),
         (Billing::Answers(402), StatusCode::PAYMENT_REQUIRED),
         (Billing::Answers(409), StatusCode::PAYMENT_REQUIRED),
     ] {

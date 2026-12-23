@@ -295,7 +295,7 @@ async fn a_kept_tenant_keeps_its_runtime_and_a_changed_one_keeps_its_limits() {
     let mut watcher = broker.watcher(path.clone());
     let before = broker.table().tenants[0].clone();
     // A request without a call permit uses the rate window and is refused before Studio.
-    for _ in 0..60 {
+    for _ in 0..crate::config::CALLS_PER_MINUTE {
         assert_eq!(
             status(&broker, without_permit("one")).await,
             StatusCode::UNAUTHORIZED
