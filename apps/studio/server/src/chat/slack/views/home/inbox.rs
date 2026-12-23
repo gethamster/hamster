@@ -133,7 +133,7 @@ pub(super) fn review_modal(form: Form, approve: bool, title: &str, url: &str) ->
         (
             "Approve & merge",
             "Approve & merge",
-            "This approves the change and starts the merge.",
+            "This approves the change. It merges if nothing blocks it.",
         )
     } else {
         (
