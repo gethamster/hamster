@@ -26,7 +26,9 @@ pub struct MemoryForget {
 pub struct MemorySearch {
     pub query: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 50))]
     pub limit: Option<i64>,
+    #[schemars(range(min = 0, max = 10_000))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<i64>,
 }

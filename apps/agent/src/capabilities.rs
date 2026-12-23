@@ -350,7 +350,8 @@ where
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreatePrototype {
-    /// One-line plain-text caption describing the prototype (1-200 characters).
+    /// One-line plain-text caption describing the prototype, in at most 200 characters.
+    #[schemars(length(min = 1))]
     caption: String,
     /// Complete self-contained UTF-8 HTML document starting with `<!doctype html>` or `<html>` (max 512 KiB).
     html: String,
@@ -394,10 +395,21 @@ fn outside_role(name: &str) -> String {
     )
 }
 
-/// Anthropic requires an object root. A `oneOf` enum root is presented as the
-/// union of its variants' properties; the typed deserializer still validates
-/// every call strictly against the real variants.
-fn object_root(schema: JsonValue) -> JsonValue {
+/// Anthropic and OpenAI require an object root and refuse `oneOf` there. A `oneOf` enum root
+/// is presented as the union of its variants' properties; the typed deserializer still
+/// validates every call strictly against the real variants.
+///
+/// `$schema`, `title` and the type's own doc comment say nothing the tool's name and
+/// description do not, and every request would carry them for every tool.
+///
+/// The tag comes first, because a model writes fields in the order it reads them: with
+/// `origin` in the middle, it went on to fill in the fields of the other variant.
+fn object_root(mut schema: JsonValue) -> JsonValue {
+    if let Some(root) = schema.as_object_mut() {
+        for key in ["$schema", "title", "description"] {
+            root.remove(key);
+        }
+    }
     if schema.get("type") == Some(&JsonValue::String("object".into())) {
         return schema;
     }
@@ -406,8 +418,16 @@ fn object_root(schema: JsonValue) -> JsonValue {
     };
     let mut properties = serde_json::Map::new();
     let mut required: Option<std::collections::BTreeSet<String>> = None;
+    let fields = |variant: &JsonValue, tag: bool| {
+        let fields = variant["properties"].as_object().cloned();
+        fields
+            .into_iter()
+            .flatten()
+            .filter(move |(_, value)| value.get("const").is_some() == tag)
+    };
     for variant in variants {
-        for (key, value) in variant["properties"].as_object().into_iter().flatten() {
+        for (key, value) in fields(variant, true).chain(fields(variant, false)) {
+            let (key, value) = (&key, &value);
             match (properties.get_mut(key), value.get("const")) {
                 // A discriminator keeps every variant selectable as one enum.
                 (Some(existing), Some(tag)) => {
@@ -439,12 +459,32 @@ fn object_root(schema: JsonValue) -> JsonValue {
     }
     let mut root = serde_json::json!({"type":"object","properties":properties,
         "required":required.unwrap_or_default().into_iter().collect::<Vec<_>>()});
-    for key in ["$defs", "definitions", "description", "title"] {
+    if variants
+        .iter()
+        .all(|variant| variant["additionalProperties"] == false)
+    {
+        root["additionalProperties"] = JsonValue::Bool(false);
+    }
+    for key in ["$defs", "definitions"] {
         if let Some(value) = schema.get(key) {
             root[key] = value.clone();
         }
     }
     root
+}
+
+/// Marks an optional text field required for one agent, with what it means there.
+fn require(tool: &mut ToolDefinition, field: &str, description: &str) {
+    if let Some(properties) = tool.input_schema.get_mut("properties") {
+        properties[field] = serde_json::json!({"type": "string", "description": description});
+    }
+    if let Some(required) = tool
+        .input_schema
+        .get_mut("required")
+        .and_then(JsonValue::as_array_mut)
+    {
+        required.push(field.into());
+    }
 }
 
 /// Admits a root session and registers its Studio transport for this turn's
@@ -578,6 +618,16 @@ fn native_tool_definitions(
     groups: Capabilities,
     permitted: Option<Vec<String>>,
 ) -> anyhow::Result<DynamicToolResult> {
+    tool_catalog(auth, groups, permitted, crate::minion::thread_minion())
+}
+
+/// The tools of one session: of a thread's own delivery when `thread`, else of Chief.
+pub(crate) fn tool_catalog(
+    auth: &SessionAuthContext,
+    groups: Capabilities,
+    permitted: Option<Vec<String>>,
+    thread: bool,
+) -> anyhow::Result<DynamicToolResult> {
     let mut out = BTreeMap::new();
     if crate::budgets::signals_discovery(auth) {
         return Ok(DynamicToolResult::Map(out));
@@ -619,7 +669,7 @@ fn native_tool_definitions(
         Research,
         "Read a public HTTPS page linked by the user, search results or a page already read."
     );
-    if crate::minion::thread_minion() {
+    if thread {
         tool!(
             crate::code_checkpoint::RestoreInput,
             "restore_code_checkpoint",
@@ -677,7 +727,7 @@ fn native_tool_definitions(
     // Progress and durable questions belong to a thread's own delivery: Studio grants them only
     // in thread work, so Chief is not offered them. Chief posts on a thread with comment_thread
     // (Foundry, 2026-12-02: Chief's team_progress on a thread it opened was refused).
-    if crate::minion::thread_minion() {
+    if thread {
         tool!(
             crate::knowledge_files::Progress,
             "team_progress",
@@ -690,7 +740,7 @@ fn native_tool_definitions(
             "team_question",
             "team.question",
             Collaboration,
-            "Record a durable question for a permitted teammate using their returned member ID, in the shape people read in their list: prompt is one line of at most 140 characters naming the choice, options are two to four short answers, context (at most 600 characters) is background for agents, and links (up to three) are what the person opens to decide. A blocked delivery_run result gives these fields: pass them as written. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
+            "Record a durable question for a permitted teammate using their returned member ID, in the shape people read in their list: prompt is one line of at most 140 characters naming the choice, options are two to four short answers, context (at most 80 words) is background for agents, and links (up to three) are what the person opens to decide. A blocked delivery_run result gives these fields: pass them as written. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
         );
     }
     tool!(
@@ -701,7 +751,7 @@ fn native_tool_definitions(
         "Search shared OKF documents and private edits in this conversation. Use search for phrases, grep for line regex, glob for paths, list for folder prefixes, read for paths or IDs. Read also finds documents of other projects this conversation can read, and lists under missing what it did not find. Pass next as after to continue. Draft only changes. Checkpoint retains untouched files, publishes without accepting and returns each changed document's studioUrl. Keep one-off fixes out of shared knowledge. Propose only real team choices. Write new and revised decisions for a newcomer. Aim for about 100 words in a few short paragraphs. Link to a page for detail. Explain the problem, choice, alternatives, reasons and impact on people. Set supabuild.status proposed, rationale, applies_to, and typed links. Add deciders (user IDs) only when named. Edit accepted guidance in place for a pending version. Explain changes in supabuild.change_note, never in rationale. Use supabuild.supersedes only for a different decision. If the requesting member explicitly chose the replacement, record it with decision_record after publication without asking again. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief's workspace only; a delivery sandbox gets its media placed read-only.
-    if !crate::minion::thread_minion() {
+    if !thread {
         tool!(
             crate::media_files::Input,
             "media_files",
@@ -725,7 +775,7 @@ fn native_tool_definitions(
         );
     }
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
-    if !crate::minion::thread_minion() {
+    if !thread {
         tool!(
             crate::knowledge_files::Decision,
             "decision_record",
@@ -952,7 +1002,7 @@ fn native_tool_definitions(
         );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
-    if crate::minion::thread_minion() {
+    if thread {
         tool!(
             crate::knowledge_files::Complete,
             "team_complete",
@@ -989,6 +1039,11 @@ fn native_tool_definitions(
         Collaboration,
         "Mark a teammate's comment or thread message that you acted on: it then shows \"Picked up by\" you (Chief, or the delivery sandbox) for the member you act for, under the comment, and only its author is told, once. Use it whenever you act on one: fold it into a revision or a message to the delivery sandbox, change the work for it, answer it, or decide not to act on it. Pass the entryId of the comment from the thread's conversation and, outside a thread's own session, its threadId. A plain comment carries no note: say what you did in your progress or reply when people need to know. A help entry (a teammate's fact or fix for this thread) is answered once with outcome: used, handed-on (note: the member or thread it went to) or declined (note: why, in one line); its helper hears the answer. Marking it again returns the first mark. It starts no work and decides nothing."
     );
+    // Studio takes the thread of a delivery's comment from the delivery. Chief has none, so it
+    // is always refused without one.
+    if !thread && let Some(pickup) = out.get_mut("pickup_comment").and_then(Arc::get_mut) {
+        require(pickup, "threadId", "The thread the comment is on.");
+    }
     tool!(
         crate::channels::outreach::Prepare,
         "teammate_prepare",
@@ -1010,7 +1065,7 @@ fn native_tool_definitions(
         Orientation,
         "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads: a thread matches only when its title or brief holds every word of q, so to find threads or changes by topic use search, which ranks partial matches; pass silent: true for internal or pre-flight overlap checks so no inline Threads card renders; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
     );
-    if !crate::minion::thread_minion() {
+    if !thread {
         tool!(
             SetupHelpQuery,
             "workspace_setup_help",

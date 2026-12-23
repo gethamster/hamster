@@ -30,7 +30,7 @@
 mod events;
 mod history;
 pub(crate) mod hosted;
-mod tools;
+pub(crate) mod tools;
 mod transcript;
 mod turn;
 
