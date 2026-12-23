@@ -354,7 +354,9 @@ It reaches the owner's agent and never blocks their merge, publish or deploy.
 **Hold on the thread, never on a host.** When a release or track must stop for a while (a
 broken build, an outage), place a hold on the thread it affects:
 `create threads/<threadId>/holds?key=<key>&target=track:<track>` (or `release:<buildId>`), with
-what is wrong in body. It acts at once and the thread's owner hears. It ends when that thread
+what is wrong in body. It counts from the next promotion pass, and the thread's owner hears at
+once. Holds work on Foundry only for now: on another instance a hold is recorded but stops
+nothing, and a `rollout` hold does not reach installs outside Foundry. It ends when that thread
 closes (or, with `cause=check:<buildId>:<target>`, when that check passes), when it is lifted,
 or at a backstop of a few hours; renew it with a reason if it is still needed. Never pause,
 stop or object to someone else's work another way: no file edits on a host, no hand-set
