@@ -13,7 +13,7 @@ export function awaitsDecision(view) {
 }
 
 /** The plain line that replaces the decision controls on a decided document, from its newest matching receipt:
- * "Edwin Chow accepted this on Nov 25th, 9:24AM." `null` while it still waits, or when no receipt says who. */
+ * "Edwin Chow accepted this on Nov 25, 9:24 AM." `null` while it still waits, or when no receipt says who. */
 export function settledLine(view, me) {
   if (!view || awaitsDecision(view)) return null;
   const action = ACTION_OF[view.document.status ?? ""];

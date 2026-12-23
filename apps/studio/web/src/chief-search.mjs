@@ -1,5 +1,6 @@
 // @ts-check
 import { PRODUCT_NAME } from "./product-name.mjs";
+import { shortDate } from "./reader-dates.mjs";
 /** Studio-wide search (Cmd+K): ranked partial-token + fuzzy matching and result grouping. */
 
 const WORD_SEPARATOR = /[\s_./:-]/;
@@ -283,7 +284,7 @@ export function relativeTime(at, now = Date.now()) {
   if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.round(minutes / 60);
   if (hours < 24) return `${hours} h ago`;
-  return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return shortDate(at, undefined, new Date(now));
 }
 
 /** Who started a conversation, in plain words.
