@@ -35,6 +35,41 @@ fn candidate(attention: &Value) -> bool {
     attention["key"] == "done_no_change"
 }
 
+/// Why a person closed a thread, with the words the web app, Slack and agent reads show for it.
+/// Only `Finished` carries the done mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CloseReason {
+    Finished,
+    Replaced,
+    Dropped,
+}
+
+impl CloseReason {
+    pub(crate) fn parse(reason: &str) -> Self {
+        match reason {
+            "finished" => Self::Finished,
+            "replaced" => Self::Replaced,
+            _ => Self::Dropped,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Finished => "Finished",
+            Self::Replaced => "Replaced",
+            Self::Dropped => "Dropped",
+        }
+    }
+}
+
+/// The words of a closed thread's status, from its attention; none while it is open.
+pub(crate) fn closed_label(attention: &Value) -> Option<&str> {
+    let status = &attention["status"];
+    (status["key"] == "closed")
+        .then(|| status["label"].as_str())
+        .flatten()
+}
+
 /// The latest Close or Reopen of a thread (`thread_closures`).
 pub(crate) struct Closure {
     /// Closed; false is a Reopen.
@@ -142,7 +177,7 @@ fn status(key: &str, detail: Option<String>, action: Value) -> Value {
     json!({"key":key,"label":label(key),"detail":detail,"waitingOn":Value::Null,"action":action,"closed":Value::Null})
 }
 
-/// Closed, with its reason as the detail and who closed it, when.
+/// Closed, worded by its reason, with the detail and who closed it, when.
 fn closed(
     reason: &str,
     replaced_by: Option<Uuid>,
@@ -162,6 +197,7 @@ fn closed(
         line.push_str(&format!(": {note}"));
     }
     let mut value = status("closed", Some(line), Value::Null);
+    value["label"] = json!(CloseReason::parse(reason).label());
     value["closed"] = json!({
         "reason": reason,
         "note": note,
@@ -847,7 +883,7 @@ mod tests {
             },
         );
         assert_eq!(closed["key"], "closed");
-        assert_eq!(closed["label"], "Closed");
+        assert_eq!(closed["label"], "Finished");
         assert_eq!(closed["detail"], "Finished");
         assert_eq!(closed["closed"]["byName"], "Bo");
         let replaced = read_with(

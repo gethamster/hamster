@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::{Install, Provider};
 use crate::AppState;
 use crate::error::AppResult;
+use crate::team_work::status::CloseReason;
 
 fn is_notice(change: &str) -> bool {
     matches!(
@@ -54,7 +55,18 @@ fn stage(change: &str, data: &Value) -> (&'static str, &'static str, &'static st
         ),
         "completed" => ("Done", "🟢", "the work is finished."),
         "stopped" => ("Stopped", "⚪", "the delivery was stopped."),
-        "closed" => ("Closed", "⚪", "the thread is closed."),
+        "closed" => match data["closedAs"].as_str().map(CloseReason::parse) {
+            Some(CloseReason::Finished) => (
+                CloseReason::Finished.label(),
+                "🟢",
+                "the thread is finished.",
+            ),
+            reason => (
+                reason.map_or("Closed", CloseReason::label),
+                "⚪",
+                "the thread is closed.",
+            ),
+        },
         "reopened" => ("Reopened", "🔵", "the thread was reopened."),
         "available" => (
             "Change ready",

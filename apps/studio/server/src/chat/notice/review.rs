@@ -1189,7 +1189,8 @@ async fn execute_lifecycle(
             .await?;
             tx.commit().await?;
             crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread).await;
-            let data = lifecycle.to_event_data("closed", None);
+            let mut data = lifecycle.to_event_data("closed", None);
+            data["closedAs"] = json!(reason);
             origin.controls =
                 load_controls_for_grant(state, &grant, thread, "closed", &data).await?;
             let key = format!("closed:{}", request.operation);

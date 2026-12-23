@@ -12,6 +12,12 @@ const GROUP_OF = { needs_you: 'Needs you', failed: 'Needs you', waiting: 'Waitin
 /** The group a status key belongs to; a key this build does not know reads as In progress.
  * @param {string | undefined} key */
 export const statusGroup = (key) => GROUP_OF[key ?? ''] ?? 'In progress';
+/** @type {Record<string, import("./components/StatusPill").StatusTone>} */
+const TONES = { needs_you: 'waiting', waiting: 'waiting', failed: 'attention', idle: 'attention', done: 'done', closed: 'ended', stopped: 'ended' };
+/** The pill tone of a status: a thread closed as finished has the done mark, any other close is muted.
+ * @param {string | undefined} key
+ * @param {ThreadStatus["closed"]} [closed] */
+export const statusTone = (key, closed) => key === 'closed' && closed?.reason === 'finished' ? 'done' : TONES[key ?? ''];
 /** Status groups in the fixed order of `STATUS_GROUPS`; a label that is none of them comes last.
  * @param {Map<string, unknown>} grouped */
 export function statusGroupOrder(grouped) {
@@ -36,7 +42,7 @@ export function descriptionLine(value, title) {
  * @param {ConversationRow} row
  * @param {ConversationNode} node
  * @param {ThreadSummary} owner
- * @returns {{ description: string, status: string, statusKey?: string, detail: string, action: ThreadStatus["action"], statusContext?: string }} */
+ * @returns {{ description: string, status: string, statusKey?: string, detail: string, action: ThreadStatus["action"], statusContext?: string, closed?: ThreadStatus["closed"] }} */
 export function threadListPresentation(row, node, owner) {
   const kind = row.object?.kind;
   const candidates = row.parentId
@@ -53,8 +59,8 @@ export function threadListPresentation(row, node, owner) {
     const names = (server.waitingOn?.members ?? [server.waitingOn]).map(person => person?.name).filter(Boolean);
     const waitingLabel = names.length ? `Waiting on ${names.join(', ')}` : server.label;
     const context = owner.teamWork.attention.waitingFor?.message || server.detail;
-    return { description, status: server.label, statusKey: server.key, detail: server.detail ?? '', action: server.action ?? null,
-      ...(server.key === 'waiting' ? { statusContext: [waitingLabel, context].filter(Boolean).join(' · ') } : {}) };
+    return { description, status: server.label, statusKey: server.key, detail: server.detail === server.label ? '' : server.detail ?? '', action: server.action ?? null,
+      ...(server.key === 'waiting' ? { statusContext: [waitingLabel, context].filter(Boolean).join(' · ') } : {}), ...(server.closed ? { closed: server.closed } : {}) };
   }
   return { description, status: statusLabel(row, owner, kind, teamWorkAction), statusKey: undefined, detail: '', action: null };
 }

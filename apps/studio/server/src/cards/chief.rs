@@ -106,6 +106,7 @@ fn thread_state_tone(state: &str) -> (String, &'static str) {
         "needs_you" | "needs you" => ("Needs you".into(), "attention"),
         "waiting" | "blocked" | "needs_input" | "paused" => ("Waiting".into(), "attention"),
         "done" | "completed" | "merged" => ("Done".into(), "success"),
+        "finished" => ("Finished".into(), "success"),
         "failed" | "error" => ("Failed".into(), "danger"),
         // A record thread has no work: say so plainly, never "Active".
         "not_started" | "not started" | "record" => ("Not started".into(), "neutral"),

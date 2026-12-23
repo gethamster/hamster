@@ -1318,7 +1318,7 @@ async fn unfurl_change(
             StateEmphasis::Active,
         ),
         "held" => ("Held", ThreadCardState::Held, StateEmphasis::Active),
-        "rejected" => ("Closed", ThreadCardState::Closed, StateEmphasis::Muted),
+        "rejected" => ("Closed", ThreadCardState::Closed(None), StateEmphasis::Muted),
         _ => (
             "In review",
             ThreadCardState::InReview,
@@ -1528,17 +1528,17 @@ async fn unfurl_knowledge(
                 ),
                 Some(knowledge_files::okf::Status::Rejected) => (
                     format!("{kind} (Rejected)"),
-                    ThreadCardState::Closed,
+                    ThreadCardState::Closed(None),
                     StateEmphasis::Muted,
                 ),
                 Some(knowledge_files::okf::Status::Superseded) => (
                     format!("{kind} (Superseded)"),
-                    ThreadCardState::Closed,
+                    ThreadCardState::Closed(None),
                     StateEmphasis::Muted,
                 ),
                 Some(knowledge_files::okf::Status::Retired) => (
                     format!("{kind} (Archived)"),
-                    ThreadCardState::Closed,
+                    ThreadCardState::Closed(None),
                     StateEmphasis::Muted,
                 ),
                 None => (kind.clone(), ThreadCardState::Working, StateEmphasis::Muted),
@@ -3503,7 +3503,7 @@ async fn flexpane_thread(
     let status_label = card_state.descriptor().label;
     let is_terminal = matches!(
         card_state,
-        ThreadCardState::Done | ThreadCardState::Closed | ThreadCardState::Stopped
+        ThreadCardState::Done | ThreadCardState::Closed(_) | ThreadCardState::Stopped
     );
 
     let description = pick_thread_flexpane_description(
@@ -8163,7 +8163,7 @@ mod tests {
                         ["display_type"]
                         .as_str()
                         .unwrap_or_default()
-                        .contains("Closed")
+                        .contains("Finished")
                 );
 
                 calls.lock().unwrap().clear();
@@ -8912,7 +8912,7 @@ mod tests {
                         "custom_partial_view"
                     );
 
-                    // Proven owner closes thread -> Flexpane refreshes in-place to Closed + Reopen thread.
+                    // Proven owner closes thread -> Flexpane refreshes in-place to Finished + Reopen thread.
                     calls.lock().unwrap().clear();
                     assert!(
                         handle_flexpane_thread_lifecycle(
@@ -8936,7 +8936,7 @@ mod tests {
                             .expect("presentDetails called");
                         assert_eq!(
                             det.1["metadata"]["entity_payload"]["fields"]["status"]["value"],
-                            "Closed"
+                            "Finished"
                         );
                         assert_eq!(
                             det.1["metadata"]["entity_payload"]["actions"]["primary_actions"][1]
