@@ -1593,10 +1593,8 @@ async fn postgres_native_reservations_are_neither_replaced_nor_topped_up() -> an
         .fetch_all(&pool)
         .await?;
         assert_eq!(rows, [(500, true, true), (500, true, true)]);
-        let deadline = chrono::Utc::now() + chrono::Duration::minutes(5);
         let permit =
-            super::super::permits::reserve_native(&state, &cfg.admission, &reserve(&scope), deadline)
-                .await?;
+            super::super::permits::reserve_native(&state, &cfg.admission, &reserve(&scope)).await?;
         let claim = json!({"tenant_id":cfg.admission.tenant,"permit":permit["callPermit"],
             "route":PROVIDER,"model_id":MODEL,"wire_sha256":"b".repeat(64),"input_bytes":501,
             "max_output_tokens":permit["outputTokens"]});

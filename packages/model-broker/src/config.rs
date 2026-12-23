@@ -725,6 +725,11 @@ pub(crate) struct Table {
     pub skipped: Vec<Skipped>,
 }
 
+/// How many calls one tenant may run at once.
+pub(crate) const CALLS_AT_ONCE: usize = 50;
+/// How many calls one tenant may start in a minute.
+pub(crate) const CALLS_PER_MINUTE: usize = 1_000;
+
 /// A tenant's concurrency and rate window. They belong to the tenant id for the life of
 /// the broker, whatever its binding.
 pub(crate) struct Limits {
@@ -734,7 +739,7 @@ pub(crate) struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            capacity: Arc::new(tokio::sync::Semaphore::new(4)),
+            capacity: Arc::new(tokio::sync::Semaphore::new(CALLS_AT_ONCE)),
             rate: Default::default(),
         }
     }

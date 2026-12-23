@@ -305,23 +305,19 @@ async fn model_refusals_answer_their_code_and_sentence() {
             ConversationModelBudgetUsed,
             "conversation_model_budget_used",
             true,
-            "This conversation has used its model allowance for now. Try again later.",
+            "This work reached its model limit for the hour. Try again later.",
         ),
         (
             InstanceModelBudgetUsed,
             "instance_model_budget_used",
             true,
-            concat!(
-                "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this ",
-                studio_core::product_name!(),
-                " installation to raise it.",
-            ),
+            "This installation reached its model limit for the hour. Try again later.",
         ),
         (
             ModelRequestTooLarge,
             "model_request_too_large",
             false,
-            "This message and the conversation before it are too large for one model call.",
+            "This conversation is too large for the model. Start a new one to continue.",
         ),
         (
             ModelProviderRateLimited,
@@ -333,7 +329,7 @@ async fn model_refusals_answer_their_code_and_sentence() {
             TeamModelCallsFull,
             "team_model_calls_full",
             true,
-            "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+            "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.",
         ),
         (
             TeamModelOutOfCredit,
@@ -351,13 +347,13 @@ async fn model_refusals_answer_their_code_and_sentence() {
             TeamModelBusy,
             "team_model_busy",
             true,
-            "I can't run this right now: the model is busy.",
+            "I can't run this right now: the model is busy. Try again in a few minutes.",
         ),
         (
             TeamModelProviderProblems,
             "team_model_provider_problems",
             true,
-            "I can't run this right now: the model provider is having problems.",
+            "I can't run this right now: the model provider is having problems. Try again in a few minutes.",
         ),
         (
             TeamModelNotOffered,
@@ -369,13 +365,13 @@ async fn model_refusals_answer_their_code_and_sentence() {
             TeamModelUnreachable,
             "team_model_unreachable",
             true,
-            "I can't run this right now: I can't reach the model.",
+            "I can't run this right now: I can't reach the model. Try again in a few minutes.",
         ),
         (
             InstallationModelBilling,
             "installation_model_billing",
             false,
-            "I can't run this right now: this installation's model billing refused the call.",
+            "I can't run this right now: your organization has no credit left.",
         ),
         (
             PersonalModelOutOfCredit,
@@ -1172,12 +1168,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .await?;
     assert_ne!(stored, permit["callPermit"].as_str().unwrap());
     assert_eq!(stored, hash(text(&permit, "callPermit", 43)?));
-    // Another request (the same one would replace the pending reservation): the pending
-    // permit owns the conversation's whole remaining output.
-    let error = permits::reserve(&state, &cfg, &request(&scope, "c", 500))
-        .await
-        .unwrap_err();
-    assert_refused(error, "conversation_model_budget_used").await;
+    // Another request beside the pending one: nothing it holds stops the conversation.
+    permits::reserve(&state, &cfg, &request(&scope, "c", 500)).await?;
     let request = claim(&permit);
     let mut wrong = request.clone();
     wrong["tenant_id"] = json!("another-tenant");
@@ -1343,7 +1335,9 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
             .bind(id(&second, "callId")?)
             .fetch_one(&pool)
             .await?;
-    assert_eq!(output, 3996);
+    // Its token limit's need, whatever the calls before it used.
+    assert_eq!(output, second["outputBytes"].as_i64().unwrap());
+    assert_eq!(second["outputBytes"], permit["outputBytes"]);
     // No new identity can reactivate a revoked connection, and no customer can adopt platform subject.
     assert!(
         connections::enroll(&state, &cfg, &enrollment(org, pending, "customer"))
@@ -1388,22 +1382,22 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(windows.len(), 2);
     assert_eq!(windows[0], (ended, 0));
     assert_eq!(windows[1].1, 1);
-    // The pending reservations hold the whole aggregate output window, so the next
-    // conversation's call is refused although input is left.
+    // The instance's count is above every amount of its policy, and the next conversation's
+    // call is still admitted.
     let aggregate: Uuid = sqlx::query_scalar(
         "SELECT id FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture' AND deadline>now()",
     )
     .fetch_one(&pool)
     .await?;
-    let usage = permits::budget_usage(&mut *pool.acquire().await?, aggregate, true).await?;
-    assert_eq!(usage.get::<i64, _>("output"), 8192);
-    assert!(usage.get::<i64, _>("input") < 16_384);
     let scope3 = conversation(&state, actor, org).await?;
-    let error = permits::reserve(&state, &cfg, &reserve(&scope3))
-        .await
-        .unwrap_err();
-    assert_refused(error, "instance_model_budget_used").await;
-    // A second organization in this same trusted tenant cannot reset aggregate spend.
+    for hash in ["1", "2", "3"] {
+        permits::reserve(&state, &cfg, &self::request(&scope3, hash, 8192)).await?;
+    }
+    let usage = permits::budget_usage(&mut *pool.acquire().await?, aggregate, true).await?;
+    assert!(usage.get::<i64, _>("calls") > 6);
+    assert!(usage.get::<i64, _>("input") > 16_384);
+    assert!(usage.get::<i64, _>("output") > 8192);
+    // A second organization in this same trusted tenant is counted in the same window.
     let org2 = Uuid::new_v4();
     let role = Uuid::new_v4();
     sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Second org',$2)")
@@ -1433,10 +1427,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .execute(&pool)
         .await?;
     let scope4 = conversation(&state, actor, org2).await?;
-    let error = permits::reserve(&state, &cfg, &reserve(&scope4))
-        .await
-        .unwrap_err();
-    assert_refused(error, "instance_model_budget_used").await;
+    permits::reserve(&state, &cfg, &reserve(&scope4)).await?;
     let aggregate_count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture'",
     )
@@ -1451,12 +1442,11 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
 }
 
 /// The documented example policy (`docs/model-studio-admission.md`, "Operator
-/// configuration"), as hosted instances run it: 20 calls and 4 MiB of input per
-/// conversation, 1 MiB of output.
+/// configuration"), with the hourly amounts it may still carry.
 fn blueprint() -> config::Config {
     policy(4_194_304, 67_108_864)
 }
-/// The example policy with a conversation and an aggregate input window of the given sizes.
+/// The example policy with the given input limit of one call and hourly input of the instance.
 fn policy(window_input: i64, aggregate_input: i64) -> config::Config {
     config::Config::new(
         "tenant-fixture".into(),
@@ -1509,24 +1499,13 @@ async fn postgres_a_request_too_large_for_one_call_names_what_helps() -> anyhow:
     let pool = scratch.pool();
     let outcome = async {
         let (state, scope) = hosted_conversation(&pool).await?;
-        // A 20 000-byte conversation window and a 16 KiB instance window; one admitted call
-        // leaves the conversation 10 000 bytes.
         let small = policy(20_000, 16_384);
-        permits::reserve(&state, &small, &request(&scope, "a", 10_000)).await?;
-        // Above the instance's whole window and above what the conversation has left: the
-        // request never fits, so it is not the conversation's used allowance.
-        let error = permits::reserve(&state, &small, &request(&scope, "b", 17_000))
+        permits::reserve(&state, &small, &request(&scope, "a", 20_000)).await?;
+        let error = permits::reserve(&state, &small, &request(&scope, "b", 20_001))
             .await
             .unwrap_err();
         assert_refused(error, "model_request_too_large").await;
-        // Above the conversation's whole window.
-        let error = permits::reserve(&state, &small, &request(&scope, "c", 100_000))
-            .await
-            .unwrap_err();
-        assert_refused(error, "model_request_too_large").await;
-        // Above the per-call ceiling with the documented 4 MiB conversation window: the
-        // request never fits, so it is `model_request_too_large`, not the conversation's used
-        // allowance.
+        // Above the 2 MiB ceiling, although the policy says 4 MiB.
         let error = permits::reserve(&state, &blueprint(), &request(&scope, "d", 3_145_728))
             .await
             .unwrap_err();
@@ -1638,41 +1617,46 @@ async fn postgres_a_retried_request_holds_one_reservation_and_one_call() -> anyh
     outcome
 }
 
-/// A call reserves its own input bytes, so two calls of 3,000 bytes fit in an 8 KiB window
-/// at once and a third is refused. An empty request or one above the per-call ceiling is
-/// refused outright.
+/// A conversation goes past every hourly amount and is still admitted: one call an hour, 8 KiB
+/// of input and 4 KiB of output, for itself and for the instance. Each call is counted, and
+/// the last one gets the same limits as the first. An empty request or one above the per-call
+/// ceiling is refused outright.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_a_reservation_takes_its_own_input_bytes() -> anyhow::Result<()> {
-    let scratch = studio_db::test_util::TestSchema::create("reservation_own_bytes", 4).await?;
+async fn postgres_hours_count_a_conversation_and_never_refuse_it() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("no_hourly_refusal", 4).await?;
     let pool = scratch.pool();
     let outcome = async {
         let (state, scope) = hosted_conversation(&pool).await?;
-        let cfg = policy(8192, 16_384);
-        for hash in ["a", "c"] {
-            let permit = permits::reserve(&state, &cfg, &request(&scope, hash, 3000)).await?;
+        let mut cfg = policy(8192, 8192);
+        cfg.policy.max_calls = 1;
+        cfg.policy.max_output_bytes = 4096;
+        cfg.policy.aggregate.max_calls = 1;
+        cfg.policy.aggregate.max_output_bytes = 4096;
+        let mut outputs = Vec::new();
+        for n in 0..30_i64 {
+            let permit =
+                permits::reserve(&state, &cfg, &request(&scope, &format!("{n:x}"), 3000)).await?;
             assert_eq!(permit["policy"]["maxInputBytes"], 3000);
+            outputs.push(permit["outputBytes"].as_i64().unwrap());
+            let lease = claimed(&state, &cfg, &permit, 3100).await?;
+            settle(&state, &cfg, &lease, "completed", 5000).await?;
+            assert_eq!(
+                window_usage(&pool, &scope).await?,
+                (n + 1, (n + 1) * 3100, (n + 1) * 5000)
+            );
         }
-        let third = permits::reserve(&state, &cfg, &request(&scope, "d", 3000)).await;
         assert!(
-            matches!(
-                third,
-                Err(AppError::ModelRefusal(
-                    ModelRefusal::ConversationModelBudgetUsed
-                ))
-            ),
-            "{third:?}"
+            outputs.iter().all(|output| *output == outputs[0]),
+            "{outputs:?}"
         );
-        let empty = permits::reserve(&state, &cfg, &request(&scope, "e", 0)).await;
+        assert!(outputs[0] > 4096);
+        let empty = permits::reserve(&state, &cfg, &request(&scope, "e0", 0)).await;
         assert!(matches!(empty, Err(AppError::Forbidden)), "{empty:?}");
-        let large = permits::reserve(&state, &cfg, &request(&scope, "e", 2_097_153)).await;
-        assert!(
-            matches!(
-                large,
-                Err(AppError::ModelRefusal(ModelRefusal::ModelRequestTooLarge))
-            ),
-            "{large:?}"
-        );
+        let error = permits::reserve(&state, &cfg, &request(&scope, "e1", 8193))
+            .await
+            .unwrap_err();
+        assert_refused(error, "model_request_too_large").await;
         anyhow::Ok(())
     }
     .await;
@@ -1681,12 +1665,12 @@ async fn postgres_a_reservation_takes_its_own_input_bytes() -> anyhow::Result<()
 }
 
 /// The broker measures the provider wire body, which can exceed the request's own size.
-/// The claim tops the reservation up to it when the conversation and the instance both
-/// have room for the difference, and the lease carries the new bound; otherwise the claim
-/// is refused and the permit stays unclaimed.
+/// The claim tops the reservation up to it, whatever the hour already holds, and the lease
+/// carries the new bound. Above the per-call ceiling the claim is refused and the permit
+/// stays unclaimed.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_a_claim_tops_up_to_the_wire_size_only_when_there_is_room() -> anyhow::Result<()> {
+async fn postgres_a_claim_tops_up_to_the_wire_size_within_the_call_limit() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("reservation_top_up", 4).await?;
     let pool = scratch.pool();
     let outcome = async {
@@ -1704,25 +1688,14 @@ async fn postgres_a_claim_tops_up_to_the_wire_size_only_when_there_is_room() -> 
         assert_eq!(lease["max_input_bytes"], 800);
         assert_eq!(reserved(id(&first, "callId")?).await?, (800, true));
 
-        // The conversation has 8192 - 800 - 7000 = 392 bytes left.
+        // 800 + 7000 + 500 is above the hourly 8192, which stops nothing.
         let second = permits::reserve(&state, &cfg, &request(&scope, "c", 7000)).await?;
-        let refused = claimed(&state, &cfg, &second, 7500).await;
+        let refused = claimed(&state, &cfg, &second, 2_097_153).await;
         assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
         assert_eq!(reserved(id(&second, "callId")?).await?, (7000, false));
-        let lease = claimed(&state, &cfg, &second, 7392).await?;
-        assert_eq!(lease["max_input_bytes"], 7392);
-
-        // Another conversation has its whole window, but the instance has
-        // 10,000 - 800 - 7392 - 1500 = 308 bytes left.
-        let actor = id(&scope, "actorId")?;
-        let org = id(&scope, "organizationId")?;
-        let other = conversation(&state, actor, org).await?;
-        let third = permits::reserve(&state, &cfg, &request(&other, "d", 1500)).await?;
-        let refused = claimed(&state, &cfg, &third, 1900).await;
-        assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
-        assert_eq!(reserved(id(&third, "callId")?).await?, (1500, false));
-        let lease = claimed(&state, &cfg, &third, 1808).await?;
-        assert_eq!(lease["max_input_bytes"], 1808);
+        let lease = claimed(&state, &cfg, &second, 7500).await?;
+        assert_eq!(lease["max_input_bytes"], 7500);
+        assert_eq!(window_usage(&pool, &scope).await?.1, 8300);
         anyhow::Ok(())
     }
     .await;
@@ -1959,12 +1932,11 @@ async fn postgres_a_replacement_touches_only_the_same_sessions_request() -> anyh
     outcome
 }
 
-/// A claim that needs a top-up and a reservation of another request race for the
-/// conversation's last room. Exactly one wins, and the window never holds more than it
-/// allows.
+/// A claim that needs a top-up and a reservation of another request run at once: both are
+/// admitted, and the window counts both exactly.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_a_top_up_and_a_reservation_never_both_take_the_last_room() -> anyhow::Result<()> {
+async fn postgres_a_top_up_and_a_reservation_at_once_are_both_counted() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("reservation_top_up_race", 8).await?;
     let pool = scratch.pool();
     let outcome = async {
@@ -1975,7 +1947,6 @@ async fn postgres_a_top_up_and_a_reservation_never_both_take_the_last_room() -> 
         let cfg = policy(8192, 67_108_864);
         for round in 0..20 {
             let scope = conversation(&state, actor, org).await?;
-            // 7,692 bytes are left; the top-up wants 3,500 of them and the reservation 7,000.
             let permit = permits::reserve(&state, &cfg, &request(&scope, "a", 500)).await?;
             let claim = tokio::spawn({
                 let (state, cfg, permit) = (state.clone(), cfg.clone(), permit.clone());
@@ -1985,21 +1956,10 @@ async fn postgres_a_top_up_and_a_reservation_never_both_take_the_last_room() -> 
                 let (state, cfg, args) = (state.clone(), cfg.clone(), request(&scope, "c", 7000));
                 async move { permits::reserve(&state, &cfg, &args).await }
             });
-            let (claim, reserve) = (claim.await?, reserve.await?);
-            match (&claim, &reserve) {
-                (
-                    Ok(lease),
-                    Err(AppError::ModelRefusal(ModelRefusal::ConversationModelBudgetUsed)),
-                ) => {
-                    assert_eq!(lease["max_input_bytes"], 4000)
-                }
-                (Err(AppError::Forbidden), Ok(_)) => {}
-                other => anyhow::bail!("round {round}: {other:?}"),
-            }
-            assert!(
-                window_usage(&pool, &scope).await?.1 <= 8192,
-                "round {round}"
-            );
+            let (lease, _) = (claim.await??, reserve.await??);
+            assert_eq!(lease["max_input_bytes"], 4000);
+            let (calls, input, _) = window_usage(&pool, &scope).await?;
+            assert_eq!((calls, input), (2, 11_000), "round {round}");
         }
         anyhow::Ok(())
     }
@@ -2325,12 +2285,11 @@ async fn postgres_two_retries_across_the_floor_inherit_then_retire() -> anyhow::
     outcome
 }
 
-/// A retry late in its earlier reservation's lifetime, of a request near the room left, is
-/// admitted: the earlier row holds no more bytes once it is not replaced. Another request
-/// that does not fit beside it is still refused.
+/// A retry late in its earlier reservation's lifetime is held once: the earlier row holds no
+/// more bytes once it is not replaced.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_a_late_retry_near_the_room_is_admitted_and_held_once() -> anyhow::Result<()> {
+async fn postgres_a_late_retry_is_held_once() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("reservation_hold_room", 4).await?;
     let pool = scratch.pool();
     let outcome = async {
@@ -2341,105 +2300,7 @@ async fn postgres_a_late_retry_near_the_room_is_admitted_and_held_once() -> anyh
         let retry = permits::reserve(&state, &cfg, &request(&scope, "a", 5000)).await?;
         let (calls, input, _) = window_usage(&pool, &scope).await?;
         assert_eq!((calls, input), (2, 5000));
-        assert!(matches!(
-            permits::reserve(&state, &cfg, &request(&scope, "b", 3193)).await,
-            Err(AppError::ModelRefusal(
-                ModelRefusal::ConversationModelBudgetUsed
-            ))
-        ));
         claimed(&state, &cfg, &retry, 5000).await?;
-        anyhow::Ok(())
-    }
-    .await;
-    scratch.drop().await?;
-    outcome
-}
-
-/// One conversation keeps two 2 MiB requests reserved and never sends them, re-sending
-/// each when its hold ends (every 110 s). It holds 4 MiB at each renewal, pays 2 calls per
-/// 110 s, and is refused at 1,100 s by the window's 20 calls.
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_a_held_request_pays_a_call_per_unclaimed_lifetime() -> anyhow::Result<()> {
-    let scratch = studio_db::test_util::TestSchema::create("reservation_holder", 4).await?;
-    let pool = scratch.pool();
-    let outcome = async {
-        let (state, scope) = hosted_conversation(&pool).await?;
-        let cfg = blueprint();
-        let mut seconds = 0;
-        'held: loop {
-            for hash in ["a", "b"] {
-                match permits::reserve(&state, &cfg, &request(&scope, hash, 2_097_152)).await {
-                    Ok(_) => {}
-                    Err(AppError::ModelRefusal(ModelRefusal::ConversationModelBudgetUsed)) => {
-                        break 'held;
-                    }
-                    Err(error) => anyhow::bail!("at {seconds} s: {error:?}"),
-                }
-            }
-            let (calls, input, _) = window_usage(&pool, &scope).await?;
-            assert_eq!(
-                (calls, input),
-                (2 * (seconds / 110 + 1), 4_194_304),
-                "at {seconds} s"
-            );
-            anyhow::ensure!(seconds < 3000, "still held at {seconds} s");
-            advance(&pool, 110.0).await?;
-            seconds += 110;
-        }
-        assert_eq!(seconds, 1100);
-        assert_eq!(window_usage(&pool, &scope).await?, (20, 0, 0));
-        anyhow::Ok(())
-    }
-    .await;
-    scratch.drop().await?;
-    outcome
-}
-
-/// Sixteen conversations each keep two 2 MiB requests reserved, the instance's whole 64 MiB,
-/// re-sending each when its hold ends. They pay 32 calls per 110 s, so the instance's 200
-/// calls run out: 8 more are admitted at 660 s, none at 770 s, and then nothing is held.
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_holders_of_the_whole_instance_are_bounded_by_its_calls() -> anyhow::Result<()> {
-    let scratch =
-        studio_db::test_util::TestSchema::create("reservation_instance_holders", 4).await?;
-    let pool = scratch.pool();
-    let outcome = async {
-        let (state, app, cookie, session) = seed(pool.clone()).await?;
-        customer_connection(&state, &app, &cookie, &session, "openai.responses").await?;
-        let actor = id(&session["user"], "id")?;
-        let org = id(&session["organizations"][0], "id")?;
-        let cfg = blueprint();
-        let mut holders = Vec::new();
-        for _ in 0..16 {
-            holders.push(conversation(&state, actor, org).await?);
-        }
-        let mut admitted = Vec::new();
-        for _ in 0..8 {
-            let mut now = 0;
-            for scope in &holders {
-                for hash in ["a", "b"] {
-                    match permits::reserve(&state, &cfg, &request(scope, hash, 2_097_152)).await {
-                        Ok(_) => now += 1,
-                        Err(AppError::ModelRefusal(ModelRefusal::InstanceModelBudgetUsed)) => {}
-                        Err(error) => anyhow::bail!("{error:?}"),
-                    }
-                }
-            }
-            admitted.push(now);
-            advance(&pool, 110.0).await?;
-        }
-        // Every 110 s from 0 s to 770 s.
-        assert_eq!(admitted, [32, 32, 32, 32, 32, 32, 8, 0]);
-        let aggregate: Uuid = sqlx::query_scalar(
-            "SELECT id FROM model_aggregate_budgets WHERE tenant_id='tenant-fixture' AND deadline>now()",
-        )
-        .fetch_one(&pool)
-        .await?;
-        let usage = permits::budget_usage(&mut *pool.acquire().await?, aggregate, true).await?;
-        assert_eq!(usage.get::<i64, _>("calls"), 200);
-        assert_eq!(usage.get::<i64, _>("input"), 0);
         anyhow::Ok(())
     }
     .await;

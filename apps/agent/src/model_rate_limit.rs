@@ -35,7 +35,7 @@ pub(crate) const MAX_WAITS: u32 = 8;
 pub(crate) enum Limiter {
     /// The model provider (the broker's 429 typed `model_provider_rate_limited`).
     Provider,
-    /// The team's share of the model broker: 4 calls at once, 60 a minute.
+    /// The team's share of the model broker: 50 calls at once, 1,000 a minute.
     Broker,
 }
 

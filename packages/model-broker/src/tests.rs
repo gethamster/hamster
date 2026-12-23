@@ -991,10 +991,12 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
 
 /// A platform-funded call reserves payment after its claim. A billing authority that is
 /// down at that moment (a restart landing between the two hops) is a 503 like Studio
-/// down during the claim, not a terminal 402. A refusal still denies payment. The claimed
-/// lease settles as failed and nothing reaches the provider.
+/// down during the claim, and so is one that fails or refuses the broker itself. Only "no
+/// credit" (402, or the account site's 409) is a 402, which tells the person to add credit.
+/// In every case the claimed lease settles as failed and nothing reaches the provider.
 #[tokio::test]
-async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_required() {
+async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_failure_is_unavailable()
+ {
     enum Billing {
         Answers(u16),
         RefusesConnection,
@@ -1002,8 +1004,10 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
     for (billing, expected) in [
         (Billing::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
         (Billing::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::Answers(500), StatusCode::SERVICE_UNAVAILABLE),
+        (Billing::Answers(403), StatusCode::SERVICE_UNAVAILABLE),
         (Billing::Answers(402), StatusCode::PAYMENT_REQUIRED),
-        (Billing::Answers(500), StatusCode::PAYMENT_REQUIRED),
+        (Billing::Answers(409), StatusCode::PAYMENT_REQUIRED),
     ] {
         let mut f = Fixture::new().await;
         let authority = MockServer::start().await;
@@ -1601,7 +1605,7 @@ fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
 #[tokio::test]
 async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
     let f = Fixture::new().await;
-    for _ in 0..60 {
+    for _ in 0..super::config::CALLS_PER_MINUTE {
         let mut request = f.request();
         request.headers_mut().remove("authorization");
         assert_eq!(
@@ -1626,6 +1630,29 @@ async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
         StatusCode::TOO_MANY_REQUESTS
     );
     assert!(f.studio.received_requests().await.unwrap().is_empty());
+}
+
+/// A tenant that uses every place it has is refused its next call, and another tenant goes
+/// on as if it were alone. A finished call gives its place back.
+#[tokio::test]
+async fn one_tenants_full_share_holds_up_no_other() {
+    use super::{config, proxy::throttle};
+    let full = config::Tenant::fixture("one", "http://studio".to_owned());
+    let other = config::Tenant::fixture("two", "http://studio".to_owned());
+    let mut running = Vec::new();
+    for _ in 0..config::CALLS_AT_ONCE {
+        running.push(throttle(&full).await.unwrap());
+    }
+    assert_eq!(
+        throttle(&full).await.unwrap_err(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let mut others = Vec::new();
+    for _ in 0..config::CALLS_AT_ONCE {
+        others.push(throttle(&other).await.unwrap());
+    }
+    running.pop();
+    assert!(throttle(&full).await.is_ok());
 }
 
 #[tokio::test]

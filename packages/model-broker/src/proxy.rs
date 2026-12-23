@@ -191,7 +191,8 @@ pub(crate) fn bearer<'a>(headers: &'a HeaderMap, key: &str) -> Result<&'a str, S
         .filter(|s| !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_graphic()))
         .ok_or(StatusCode::UNAUTHORIZED)
 }
-/// A tenant's share of the broker: at most 4 calls at once and 60 a minute, across routes.
+/// Takes one call from a tenant's share of the broker, [`config::CALLS_AT_ONCE`] and
+/// [`config::CALLS_PER_MINUTE`], across routes. One tenant's full share holds up no other.
 pub(crate) async fn throttle(
     tenant: &Tenant,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
@@ -217,7 +218,7 @@ pub(crate) async fn throttle(
         .copied()
         .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
         .collect();
-    if recent.len() >= 60 {
+    if recent.len() >= config::CALLS_PER_MINUTE {
         tracing::info!(
             tenant = %tenant.binding.id,
             limit = "per_minute",
@@ -392,18 +393,19 @@ async fn admit(
             }
             connection.ok_or(StatusCode::FORBIDDEN)?
         };
-        // An unreachable billing authority is a 503, like an unreachable claim: the lease
-        // settles as failed below and the caller may reserve a fresh call. A refusal or a
-        // late reply denies payment.
+        // Only the billing authority's own "no credit" is a 402: the person is told to add
+        // credit. Any other failure is a 503, like an unreachable claim: the lease settles
+        // as failed below and the caller may reserve a fresh call. Neither reaches a provider.
         if connection.platform_funded
             && tenant.billing_enabled(wire)
             && let Some(billing) = &tenant.billing
         {
             billing.reserve(&lease).await.map_err(|error| {
-                if error.is::<crate::authority::Unavailable>() {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::PAYMENT_REQUIRED
+                match crate::authority::refusal(&error) {
+                    Some(StatusCode::PAYMENT_REQUIRED | StatusCode::CONFLICT) => {
+                        StatusCode::PAYMENT_REQUIRED
+                    }
+                    _ => StatusCode::SERVICE_UNAVAILABLE,
                 }
             })?;
         }
