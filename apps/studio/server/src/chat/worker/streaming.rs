@@ -2024,7 +2024,7 @@ mod tests {
         assert_eq!(failed[0]["type"], "plan_update");
         assert_eq!(failed[1..], [step("complete")]);
         assert_eq!(retried[0]["title"], "Chief is working · 2 steps done");
-        assert_eq!(retried[1..], [retry.clone()]);
+        assert_eq!(&retried[1..], std::slice::from_ref(&retry));
         assert_eq!(writing[0]["title"], "Writing the answer · 2 steps");
         assert!(writing.iter().all(|c| c["type"] != "task_update"));
         let (failed, retried, _) = run(Mode::Timeline);
