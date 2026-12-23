@@ -399,7 +399,7 @@ pub(super) struct Member {
 /// A loopback decision model for these tests: routing needs r0, and the delivery gate reads an
 /// ask to "Record" an idea as built elsewhere, "Start the build now" as an explicit go-ahead, and
 /// anything else as a plain build ask.
-async fn gate_and_route(axum::Json(request): axum::Json<Value>) -> axum::Json<Value> {
+pub(super) async fn gate_and_route(axum::Json(request): axum::Json<Value>) -> axum::Json<Value> {
     let said = |words: &str| {
         request["state"]
             .as_str()
@@ -450,7 +450,11 @@ pub(super) async fn member(
 }
 
 /// Another Discovery invocation of the same member: its own Chief conversation.
-async fn invocation(state: &AppState, who: &Member, key: &str) -> anyhow::Result<Member> {
+pub(super) async fn invocation(
+    state: &AppState,
+    who: &Member,
+    key: &str,
+) -> anyhow::Result<Member> {
     let mut context = who.context.clone();
     context.conversation_id = Some(
         conversations::ensure_isolated(
@@ -509,7 +513,7 @@ async fn browser_chief_key(
 }
 
 /// Native dispatch narrows Chief to its member's grant before delegating.
-async fn delegate_as(state: &AppState, who: &Member, args: Value) -> AppResult<Value> {
+pub(super) async fn delegate_as(state: &AppState, who: &Member, args: Value) -> AppResult<Value> {
     let scoped = AppState {
         authz: Arc::new(state.authz.within_project(
             who.grant.org_id,

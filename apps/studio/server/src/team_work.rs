@@ -3817,7 +3817,7 @@ async fn delegate_thread(
             scope = earlier;
         } else {
             if require_contract && earlier.is_none() {
-                crate::knowledge_files::request_scope::contract_project(message)?;
+                crate::knowledge_files::request_scope::contract_project(message, title)?;
             }
             let published = match earlier {
                 Some(_) => None,
@@ -4279,7 +4279,7 @@ async fn scoped_work(
     // minion reads it there instead of a second, possibly drifting, copy.
     let drafted = scope.is_none();
     if drafted && require_contract {
-        crate::knowledge_files::request_scope::contract_project(message)?;
+        crate::knowledge_files::request_scope::contract_project(message, title)?;
     }
     let (scope, request, lead) = match scope {
         Some(scope) => {
@@ -6324,6 +6324,8 @@ mod tests {
 mod browser_message_tests;
 #[cfg(test)]
 mod continuation_link_tests;
+#[cfg(test)]
+mod contract_start_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]
