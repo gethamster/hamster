@@ -22,14 +22,13 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
-use studio_core::PRODUCT_NAME;
+use studio_core::{PRODUCT_NAME, message_seal as seal, restored::Restore};
 use uuid::Uuid;
 
 pub(crate) mod delivery;
-mod seal;
 /// Sealing and digests, for tests that store messages as earlier Studio releases did.
 #[cfg(test)]
-pub(crate) use seal::{
+pub(crate) use studio_core::message_seal::{
     DIGEST_VERSION, VERSION as KEY_VERSION, digest, legacy_digest, seal as seal_body,
 };
 
@@ -858,7 +857,9 @@ pub(crate) async fn thread_message_body(
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?;
-    row.map(|row| body(id, &row)).transpose()
+    let Some(row) = row else { return Ok(None) };
+    let restore = Restore::read(conn, None).await?;
+    body(id, &row, &restore).map(Some)
 }
 
 /// Which of `ids` a message sent in `project` can reach: members of `org` who can read it.
@@ -1075,6 +1076,7 @@ async fn summaries_batch(
             .or_default()
             .push(recipient);
     }
+    let restore = Restore::read(conn, None).await?;
     let mut out = Vec::with_capacity(ids.len());
     for &id in ids {
         let Some(row) = by_id.remove(&id) else {
@@ -1106,7 +1108,7 @@ async fn summaries_batch(
             "messageId": id,
             "from": {"memberId": sender, "name": row.get::<String, _>("sender")},
             "to": to,
-            "body": body(id, &row)?,
+            "body": body(id, &row, &restore)?,
             "replyTo": row.get::<Option<Uuid>, _>("reply_to"),
             "sentAt": row.get::<DateTime<Utc>, _>("created_at"),
             // `path` is the prefix `read projects` names the message's project by, built from its
@@ -1173,14 +1175,14 @@ pub(crate) fn recipient_json(
 /// A message's words: opened from `body_sealed`, or the plain `body` of a message stored
 /// before bodies were sealed. Words that do not open are replaced by a sentence that says so,
 /// so that the message's sender and date, and the messages around it, still show.
-pub(crate) fn body(id: Uuid, row: &sqlx::postgres::PgRow) -> AppResult<String> {
+pub(crate) fn body(id: Uuid, row: &sqlx::postgres::PgRow, restore: &Restore) -> AppResult<String> {
     let Some(sealed) = row.get::<Option<Vec<u8>>, _>("body_sealed") else {
         return Ok(row.get::<Option<String>, _>("body").unwrap_or_default());
     };
     match seal::open(row.get("key_version"), id, &sealed) {
         Err(AppError::Internal(_)) => {
             let sent: DateTime<Utc> = row.get("created_at");
-            let lost = studio_core::column_seal::lost("team_messages", sent.timestamp_millis());
+            let lost = restore.lost("team_messages", sent.timestamp_millis());
             Ok(if lost { LOST_BODY } else { UNREADABLE_BODY }.into())
         }
         opened => opened,

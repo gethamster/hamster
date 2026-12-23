@@ -62,20 +62,24 @@ nothing else names it. Many copies are older versions of their key: never remove
 versions as unused, and never add a lifecycle rule for them.
 
 `studio storage check` reads every reference and counts for each kind of file how many
-copies are found, missing or not unique. It changes nothing, and fails if one is missing
-or not unique.
+copies are found, missing or not unique. It also counts, for each kind of row sealed with
+the service secret, how many open, are lost, or neither (`other`). It changes nothing, and
+fails if a copy is missing or not unique, or if any row is `other`. Run it with both
+settings in its environment before Studio gets them.
 
 **Rows sealed with a service secret that no longer exists.** `STUDIO_HARNESS_SERVICE_SECRET`
 seals webhook subscriptions, messages between members, alert destinations and pending
 sign-ins. A row that does not open never stops the others. Studio treats it as lost only
-if it was last sealed before `STUDIO_RESTORED_AT`:
+if it was last sealed before `STUDIO_RESTORED_AT`, and the first row sealed since then opens.
+That row shows that the secret is the restored workspace's own, and not a wrong setting:
 
 - A webhook gets no more events, and Settings asks the member to set it up again.
 - A message keeps its sender and date, and says that its text could not be restored.
 - An alert destination stays in the list and works again once its owner saves it.
 
-Slack notifications and the Slack thread list need no secret and go on. A later row that
-does not open means a wrong setting: Studio logs one error and changes nothing.
+Slack notifications and the Slack thread list need no secret and go on. For every other row
+that does not open, Studio logs one error and changes nothing. If nothing was sealed since
+the restore, no row is lost yet: one message to a teammate is enough.
 
 ## Operator commands
 

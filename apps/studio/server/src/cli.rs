@@ -109,7 +109,9 @@ async fn run() -> anyhow::Result<()> {
 
 /// Counts, for a workspace restored from another store, the stored files its database and
 /// lists still name there and the copies found for them. It writes nothing: the database
-/// session is read-only. It fails when a file does not have exactly one copy.
+/// session is read-only. It also counts the rows that open with the service secret and those
+/// lost with an earlier one. It fails when a file does not have exactly one copy, or when a
+/// row does not open and is not known to be lost.
 async fn check_storage() -> anyhow::Result<()> {
     let options: sqlx::postgres::PgConnectOptions = std::env::var("DATABASE_URL")?.parse()?;
     let pool = PgPoolOptions::new()
@@ -118,10 +120,18 @@ async fn check_storage() -> anyhow::Result<()> {
         .await?;
     let storage = crate::knowledge_files::Storage::configured()?;
     let report = crate::knowledge_files::storage::check::run(&pool, &storage).await?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
+    let mut conn = pool.acquire().await?;
+    let sealed = studio_core::restored::count(&mut conn, None).await?;
+    let mut printed = serde_json::to_value(&report)?;
+    printed["sealedRows"] = serde_json::to_value(&sealed)?;
+    println!("{}", serde_json::to_string_pretty(&printed)?);
     anyhow::ensure!(
         report.sound(),
         "Some stored files do not have exactly one copy. Nothing was changed."
+    );
+    anyhow::ensure!(
+        sealed.sound(),
+        "Some rows do not open, and nothing shows that their secret is lost. Nothing was changed. Check the service secret. In a restored workspace, set STUDIO_RESTORED_AT, and send a teammate a message if nobody has written one since."
     );
     Ok(())
 }

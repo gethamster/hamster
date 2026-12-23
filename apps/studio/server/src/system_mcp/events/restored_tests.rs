@@ -6,7 +6,10 @@ use crate::{alerts::destinations, error::AppResult, team_messages};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
-use studio_core::column_seal::{self, IDENTITY_LOGIN_FLOW_SESSION_TOKEN};
+use studio_core::{
+    column_seal::{self, IDENTITY_LOGIN_FLOW_SESSION_TOKEN},
+    restored::{self, Counts},
+};
 
 const OLD: &str = "the-service-secret-of-the-earlier-installation";
 const NEW: &str = "the-service-secret-of-the-restored-installation";
@@ -19,9 +22,9 @@ fn studio_with(secret: &str, restored: bool) {
     unsafe {
         std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", secret);
         if restored {
-            std::env::set_var(column_seal::RESTORED_AT, "1000000000000");
+            std::env::set_var(restored::RESTORED_AT, "1000000000000");
         } else {
-            std::env::remove_var(column_seal::RESTORED_AT);
+            std::env::remove_var(restored::RESTORED_AT);
         }
     }
 }
@@ -32,6 +35,46 @@ async fn rows(pool: &PgPool, table: &str) -> anyhow::Result<Vec<Value>> {
             .fetch_all(pool)
             .await?,
     )
+}
+
+/// A pending sign-in sealed with `secret` at `at`: a row that nothing else here reads.
+async fn sign_in(pool: &PgPool, id: &str, secret: &str, at: &str) -> anyhow::Result<()> {
+    let token = column_seal::seal_with(
+        secret,
+        IDENTITY_LOGIN_FLOW_SESSION_TOKEN,
+        id,
+        "binding",
+        "token",
+    )?;
+    sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,expires_at) VALUES($1,'binding','session',$2,$3::timestamptz+interval '5 minutes')")
+        .bind(id)
+        .bind(token)
+        .bind(at)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn sealed(pool: &PgPool) -> anyhow::Result<restored::Report> {
+    let mut conn = pool.acquire().await?;
+    Ok(restored::count(&mut conn, None).await?)
+}
+
+fn counts(opens: usize, lost: usize, other: usize) -> Counts {
+    Counts { opens, lost, other }
+}
+
+async fn save_destination(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+    name: &str,
+    replace: bool,
+) -> AppResult<()> {
+    let headers = BTreeMap::from([("X-Key".to_owned(), "value".to_owned())]);
+    let url = "https://example.com/alerts";
+    destinations::save_for_test(state, actor, id, name, url, headers, None, replace).await?;
+    Ok(())
 }
 
 fn webhook(url: Option<String>) -> settings::Webhook {
@@ -97,18 +140,25 @@ async fn postgres_restored_subscriptions_work_or_ask_to_be_set_up_again() -> any
         let slack = before["chat"];
         assert!(slack >= 4, "{before:?}");
         assert_eq!((before["studio"], before["client"]), (2, 1));
-        let sealed = rows(&pool, "mcp_event_subscriptions").await?;
+        let sealed_rows = rows(&pool, "mcp_event_subscriptions").await?;
 
         // Another key without the mark: Slack goes on, and no row is touched.
         studio_with(NEW, false);
         let live = origins(store::live(&pool).await?.1);
         assert_eq!(live, BTreeMap::from([("chat".to_owned(), slack)]));
-        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, sealed);
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, sealed_rows);
         assert!(client_subscription(&state, &ana).await.is_err());
-        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, sealed);
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, sealed_rows);
 
-        // Sealed after the restore, so not lost: also untouched.
+        // The mark alone does not show that the key is the right one: no row is touched.
         studio_with(NEW, true);
+        let live = origins(store::live(&pool).await?.1);
+        assert_eq!(live, BTreeMap::from([("chat".to_owned(), slack)]));
+        assert!(client_subscription(&state, &ana).await.is_err());
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, sealed_rows);
+
+        // The first row since the restore opens. These were sealed later, so they are not lost.
+        sign_in(&pool, "first", NEW, "2010-01-01").await?;
         sqlx::query("UPDATE mcp_event_subscriptions SET updated_at=now()")
             .execute(&pool)
             .await?;
@@ -124,12 +174,16 @@ async fn postgres_restored_subscriptions_work_or_ask_to_be_set_up_again() -> any
         let live = origins(store::live(&pool).await?.1);
         assert_eq!(live, BTreeMap::from([("chat".to_owned(), slack)]));
         let marked = rows(&pool, "mcp_event_subscriptions").await?;
-        for (row, old) in marked.iter().zip(&sealed) {
+        for (row, old) in marked.iter().zip(&sealed_rows) {
             assert_eq!(row["secret_sealed"], old["secret_sealed"], "kept");
             let told = row["last_delivery_error"] == LOST;
             assert_eq!(told, row["origin"] != "chat", "{row}");
         }
-        assert_eq!(marked.len(), sealed.len());
+        assert_eq!(marked.len(), sealed_rows.len());
+        let report = sealed(&pool).await?;
+        assert_eq!(report.kinds["webhooks"], counts(0, 3, 0));
+        assert_eq!(report.kinds["Slack subscriptions"], counts(0, slack, 0));
+        assert!(report.sound());
         store::live(&pool).await?;
         assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, marked);
         let shown = updates::state(&pool, ana.org_id, ana.actor_id).await?;
@@ -236,7 +290,7 @@ async fn postgres_restored_messages_show_their_sender_and_say_the_text_is_lost()
             .bind(old)
             .execute(&pool)
             .await?;
-        let sealed = rows(&pool, "team_messages").await?;
+        let sealed_rows = rows(&pool, "team_messages").await?;
 
         studio_with(NEW, false);
         let words = |list: Value| -> Vec<String> {
@@ -246,9 +300,16 @@ async fn postgres_restored_messages_show_their_sender_and_say_the_text_is_lost()
         };
         let inbox = team_messages::execute(&state, &bob, "messages.list", &json!({})).await?;
         assert_eq!(words(inbox), ["The text of this message cannot be read right now."]);
-        assert_eq!(rows(&pool, "team_messages").await?, sealed);
+        assert_eq!(rows(&pool, "team_messages").await?, sealed_rows);
 
+        // Marked, but no row since the restore shows that the key is the right one.
         studio_with(NEW, true);
+        let inbox = team_messages::execute(&state, &bob, "messages.list", &json!({})).await?;
+        assert_eq!(words(inbox), ["The text of this message cannot be read right now."]);
+        let report = sealed(&pool).await?;
+        assert_eq!(report.first_since_restore_opens, None);
+        assert_eq!(report.kinds["messages"], counts(0, 0, 1));
+        assert!(!report.sound());
         team_messages::execute(&state, &ana, "messages.send", &send("k2", "After.")).await?;
         for (reader, args) in [(&bob, json!({})), (&ana, json!({"box": "sent"}))] {
             let list = team_messages::execute(&state, reader, "messages.list", &args).await?;
@@ -257,6 +318,10 @@ async fn postgres_restored_messages_show_their_sender_and_say_the_text_is_lost()
         let one = team_messages::execute(&state, &bob, "messages.get", &json!({"messageId": old})).await?;
         assert_eq!(one["body"], team_messages::LOST_BODY);
         assert!(one["sentAt"].as_str().is_some_and(|at| at.starts_with("2000-01-01")));
+        let report = sealed(&pool).await?;
+        assert_eq!(report.first_since_restore_opens, Some(true));
+        assert_eq!(report.kinds["messages"], counts(1, 1, 0));
+        assert!(report.sound());
         let mut conn = pool.acquire().await?;
         assert_eq!(
             team_messages::thread_message_body(&mut conn, old).await?.as_deref(),
@@ -278,45 +343,39 @@ async fn postgres_a_restored_alert_destination_or_sign_in_never_stops_the_others
         let state = state_for(pool.clone()).await?;
         let ana = member(&state, "Ana").await?.actor_id;
         let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
-        let save = |id: Uuid, name: &'static str, replace: bool| {
-            let state = state.clone();
-            async move {
-                let headers = BTreeMap::from([("X-Key".to_owned(), "value".to_owned())]);
-                destinations::save_for_test(&state, ana, id, name, "https://example.com/alerts", headers, None, replace).await
-            }
-        };
-        save(old, "Before", false).await?;
+        save_destination(&state, ana, old, "Before", false).await?;
         sqlx::query("UPDATE alert_destinations SET updated_at='2000-01-01'")
             .execute(&pool)
             .await?;
-        let flow = |secret: &'static str, id: &'static str| {
-            column_seal::seal_with(secret, IDENTITY_LOGIN_FLOW_SESSION_TOKEN, id, "binding", "token")
-        };
-        for (secret, id) in [(OLD, "old"), (NEW, "new")] {
-            sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token) VALUES($1,'binding','session',$2)")
-                .bind(id)
-                .bind(flow(secret, id)?)
-                .execute(&pool)
-                .await?;
-        }
+        sign_in(&pool, "old", OLD, "2000-01-01").await?;
+        sign_in(&pool, "new", NEW, "2010-01-01").await?;
         let flows = rows(&pool, "identity_login_flows").await?;
 
         studio_with(NEW, false);
-        save(new, "After", false).await?;
+        save_destination(&state, ana, new, "After", false).await?;
         let names = |list: Vec<Value>| -> Vec<(String, bool)> {
             list.iter()
-                .map(|d| (d["name"].as_str().expect("name").into(), d["authConfigured"] == true))
+                .map(|d| {
+                    (
+                        d["name"].as_str().expect("name").into(),
+                        d["authConfigured"] == true,
+                    )
+                })
                 .collect()
         };
         let both = [("After".to_owned(), true), ("Before".to_owned(), false)];
         assert_eq!(names(destinations::list_for_test(&state, ana).await?), both);
-        let sealed = rows(&pool, "alert_destinations").await?;
+        let sealed_rows = rows(&pool, "alert_destinations").await?;
         assert!(matches!(
             destinations::load_for_test(&state, ana, old).await,
             Err(AppError::Internal(_))
         ));
-        assert!(save(old, "Again", true).await.is_err());
-        assert_eq!(rows(&pool, "alert_destinations").await?, sealed);
+        assert!(
+            save_destination(&state, ana, old, "Again", true)
+                .await
+                .is_err()
+        );
+        assert_eq!(rows(&pool, "alert_destinations").await?, sealed_rows);
 
         studio_with(NEW, true);
         assert_eq!(names(destinations::list_for_test(&state, ana).await?), both);
@@ -325,19 +384,99 @@ async fn postgres_a_restored_alert_destination_or_sign_in_never_stops_the_others
             Err(AppError::NotFound)
         ));
         destinations::load_for_test(&state, ana, new).await?;
-        save(old, "Again", true).await?;
+        let report = sealed(&pool).await?;
+        assert_eq!(report.kinds["alert destinations"], counts(1, 1, 0));
+        assert_eq!(report.kinds["pending sign-ins"], counts(1, 1, 0));
+        save_destination(&state, ana, old, "Again", true).await?;
         destinations::load_for_test(&state, ana, old).await?;
 
         // Startup leaves the lost sign-in as it is, and the other one opens.
         column_seal::backfill(&pool, None).await?;
         assert_eq!(rows(&pool, "identity_login_flows").await?, flows);
         let open = |id: &str, stored: &Value| {
-            column_seal::open(None, IDENTITY_LOGIN_FLOW_SESSION_TOKEN, id, "binding", stored.as_str().expect("token"))
+            column_seal::open(
+                None,
+                IDENTITY_LOGIN_FLOW_SESSION_TOKEN,
+                id,
+                "binding",
+                stored.as_str().expect("token"),
+            )
         };
         for row in &flows {
             let id = row["id_hash"].as_str().expect("id");
-            assert_eq!(open(id, &row["provider_session_token"]).is_ok(), id == "new");
+            assert_eq!(
+                open(id, &row["provider_session_token"]).is_ok(),
+                id == "new"
+            );
         }
+        Ok(())
+    })
+    .await;
+    studio_with(NEW, false);
+    result
+}
+
+/// The key of a marked workspace is wrong for a while, and rows are sealed with it. Its old
+/// rows are not lost, nothing is written over them, and they open once the key is corrected.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_wrong_secret_makes_no_row_of_a_restored_workspace_lost() -> anyhow::Result<()> {
+    studio_with(OLD, false);
+    let result = studio_db::test_util::isolated("restored_wrong_secret", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let ana = member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        assert!(client_subscription(&state, &ana).await?);
+        let destination = Uuid::new_v4();
+        save_destination(&state, ana.actor_id, destination, "Before", false).await?;
+        let message =
+            json!({"operationId": "k1", "body": "Before.", "recipientIds": [bob.actor_id]});
+        team_messages::execute(&state, &ana, "messages.send", &message).await?;
+        for change in [
+            "UPDATE mcp_event_subscriptions SET updated_at='2000-01-01'",
+            "UPDATE alert_destinations SET updated_at='2000-01-01'",
+            "UPDATE team_messages SET created_at='2000-01-01'",
+        ] {
+            sqlx::query(change).execute(&pool).await?;
+        }
+        sign_in(&pool, "first", OLD, "2010-01-01").await?;
+        let every_row = || async {
+            let mut all = Vec::new();
+            for table in [
+                "mcp_event_subscriptions",
+                "alert_destinations",
+                "team_messages",
+            ] {
+                all.extend(rows(&pool, table).await?);
+            }
+            anyhow::Ok(all)
+        };
+        let before = every_row().await?;
+        studio_with(OLD, true);
+        assert!(sealed(&pool).await?.sound());
+
+        studio_with(NEW, true);
+        sign_in(&pool, "later", NEW, "2020-01-01").await?;
+        let report = sealed(&pool).await?;
+        assert_eq!(report.first_since_restore_opens, Some(false));
+        for kind in ["webhooks", "alert destinations", "messages"] {
+            assert_eq!(report.kinds[kind], counts(0, 0, 1), "{kind}");
+        }
+        assert_eq!(report.kinds["pending sign-ins"], counts(1, 0, 1));
+        assert!(!report.sound());
+        assert!(store::live(&pool).await?.1.is_empty());
+        assert!(client_subscription(&state, &ana).await.is_err());
+        let again = save_destination(&state, ana.actor_id, destination, "Again", true).await;
+        assert!(again.is_err());
+        let inbox = team_messages::execute(&state, &bob, "messages.list", &json!({})).await?;
+        assert_ne!(inbox["messages"][0]["body"], team_messages::LOST_BODY);
+        assert_eq!(every_row().await?, before);
+
+        studio_with(OLD, true);
+        assert_eq!(store::live(&pool).await?.1.len(), 1);
+        destinations::load_for_test(&state, ana.actor_id, destination).await?;
+        let inbox = team_messages::execute(&state, &bob, "messages.list", &json!({})).await?;
+        assert_eq!(inbox["messages"][0]["body"], "Before.");
         Ok(())
     })
     .await;

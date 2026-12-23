@@ -27,8 +27,8 @@
 //!   `mcp_event_subscriptions`, and `identity_login_flows` unreadable (as well as `team_messages`).
 //!   A database restored into another environment—for example, a hosted tenant database restored
 //!   into a new namespace—must keep its original `STUDIO_HARNESS_SERVICE_SECRET`.
-//! - **When the old secret is gone:** the restore passes its time in [`RESTORED_AT`], and
-//!   [`lost`] tells rows that can never be opened again from every other failure.
+//! - **When the old secret is gone:** [`crate::restored`] tells rows that can never be opened
+//!   again from every other row that does not open.
 
 use crate::error::{AppError, AppResult};
 use anyhow::anyhow;
@@ -40,7 +40,6 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::Value;
 use sha2::Sha256;
 use sqlx::{PgPool, Row};
-use std::{collections::BTreeSet, sync::Mutex};
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -65,10 +64,6 @@ pub const IDENTITY_LOGIN_FLOW_SESSION_TOKEN: &str = "identity_login_flows.provid
 /// when the real secret is sealed in `secret_sealed`. Satisfies the legacy CHECK constraint
 /// (`secret ~ '^whsec_' AND char_length(secret) <= 128`) without storing secret material.
 pub const MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL: &str = "whsec_sealed";
-
-/// When this database was restored from an earlier installation, in milliseconds since 1970.
-/// The tenant manager sets it for a workspace it imported, and for no other.
-pub const RESTORED_AT: &str = "STUDIO_RESTORED_AT";
 
 const MINIMUM_SECRET_LEN: usize = 32;
 const KEY_DERIVATION_DOMAIN: &[u8] = b"studio column-seal v1\0";
@@ -119,42 +114,6 @@ pub fn resolve_secret(configured: Option<&str>) -> AppResult<Zeroizing<String>> 
                     .into(),
             )
         })
-}
-
-/// Whether a value in `table` that does not open can never be opened again: its row was last
-/// sealed before this database was restored, so the key was the earlier installation's. Only
-/// then may a caller give the row up. Any other failure can be a wrong setting that someone
-/// corrects, so the row stays as it is. Each answer is logged once for a table.
-pub fn lost(table: &'static str, sealed_at_millis: i64) -> bool {
-    let lost = sealed_before(
-        crate::env::var(RESTORED_AT).ok().as_deref(),
-        sealed_at_millis,
-    );
-    static REPORTED: Mutex<BTreeSet<(&str, bool)>> = Mutex::new(BTreeSet::new());
-    if REPORTED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .insert((table, lost))
-    {
-        if lost {
-            tracing::warn!(
-                table,
-                "rows sealed before the restore do not open; their secrets are lost"
-            );
-        } else {
-            tracing::error!(
-                table,
-                "a sealed row does not open with Studio's service secret; it was not changed"
-            );
-        }
-    }
-    lost
-}
-
-fn sealed_before(restored_at: Option<&str>, sealed_at_millis: i64) -> bool {
-    restored_at
-        .and_then(|at| at.parse::<i64>().ok())
-        .is_some_and(|at| sealed_at_millis < at)
 }
 
 /// Returns true when `stored` carries the v1 sealed column envelope prefix.
@@ -571,15 +530,6 @@ mod tests {
     use super::*;
 
     const SECRET: &str = "a-studio-service-secret-of-32-characters";
-
-    #[test]
-    fn only_a_row_sealed_before_a_known_restore_is_lost() {
-        assert!(sealed_before(Some("1798000000000"), 1_797_999_999_999));
-        assert!(!sealed_before(Some("1798000000000"), 1_798_000_000_000));
-        for no_restore in [None, Some(""), Some("yesterday")] {
-            assert!(!sealed_before(no_restore, 0));
-        }
-    }
 
     #[test]
     fn seal_open_roundtrip_and_aad_isolation() {

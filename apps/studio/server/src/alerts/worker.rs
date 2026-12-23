@@ -317,6 +317,8 @@ async fn send(
         let Some(row) = row else { return Ok(None) };
         let sub_id: String = row.get("id");
         let url: String = row.get("url");
+        let restore =
+            studio_core::restored::Restore::read_from(&state.pool, configured_secret).await?;
         let secret = match studio_core::column_seal::open_required_sealed(
             configured_secret,
             studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
@@ -327,7 +329,7 @@ async fn send(
         ) {
             // Nothing can be sent there until the webhook is set up again.
             Err(AppError::Internal(_))
-                if studio_core::column_seal::lost(
+                if restore.lost(
                     "mcp_event_subscriptions",
                     row.get::<DateTime<Utc>, _>("updated_at").timestamp_millis(),
                 ) =>

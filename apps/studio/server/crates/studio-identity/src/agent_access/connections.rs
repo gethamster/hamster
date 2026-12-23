@@ -464,6 +464,7 @@ pub(super) async fn reconnect(
         let seal_secret = studio_core::column_seal::resolve_secret(
             state.config.harness_service_secret.as_deref(),
         )?;
+        let restore = studio_core::restored::Restore::read(&mut tx, Some(&seal_secret)).await?;
         let old_grant_str = id.to_string();
         let new_grant_str = grant.id.to_string();
         for row in moved_webhooks {
@@ -479,10 +480,7 @@ pub(super) async fn reconnect(
                 // Its secret is lost either way. It moves as it is, so that Settings still
                 // asks the member to set the webhook up again.
                 Err(AppError::Internal(_))
-                    if studio_core::column_seal::lost(
-                        "mcp_event_subscriptions",
-                        row.get("updated_at"),
-                    ) =>
+                    if restore.lost("mcp_event_subscriptions", row.get("updated_at")) =>
                 {
                     sqlx::query("UPDATE mcp_event_subscriptions SET grant_id=$1 WHERE id=$2")
                         .bind(grant.id)

@@ -14,6 +14,7 @@ use studio_core::column_seal::{
     self, MCP_EVENT_SUBSCRIPTION_AUTH_HEADER, MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
     MCP_EVENT_SUBSCRIPTION_SEALED_SENTINEL, MCP_EVENT_SUBSCRIPTION_SECRET,
 };
+use studio_core::restored::Restore;
 use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
@@ -23,9 +24,8 @@ const TABLE: &str = "mcp_event_subscriptions";
 const LOST: &str = "This webhook's secret could not be restored. Set the webhook up again.";
 
 /// Whether `error`, from opening a subscription's columns, means that they are lost for good.
-fn lost(error: &AppError, updated_at: DateTime<Utc>) -> bool {
-    matches!(error, AppError::Internal(_))
-        && column_seal::lost(TABLE, updated_at.timestamp_millis())
+fn lost(restore: &Restore, error: &AppError, updated_at: DateTime<Utc>) -> bool {
+    matches!(error, AppError::Internal(_)) && restore.lost(TABLE, updated_at.timestamp_millis())
 }
 
 /// Subscriptions one grant may hold at once.
@@ -112,6 +112,7 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     .fetch_optional(&mut *tx)
     .await?;
     let created = if let Some(existing) = existing {
+        let restore = Restore::read(&mut tx, Some(&seal_secret)).await?;
         let current_secret = match column_seal::open_required_sealed(
             Some(&seal_secret),
             MCP_EVENT_SUBSCRIPTION_SECRET,
@@ -122,7 +123,7 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
         ) {
             Ok(secret) => Some(secret),
             // Nothing can sign with the lost secret, so the new one takes over at once.
-            Err(error) if lost(&error, existing.get("updated_at")) => None,
+            Err(error) if lost(&restore, &error, existing.get("updated_at")) => None,
             Err(error) => return Err(error),
         };
         let rotated = current_secret
@@ -357,13 +358,14 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
     .await?;
     let mut subscriptions = Vec::with_capacity(rows.len());
     let mut unusable: Vec<String> = Vec::new();
+    let restore = Restore::read_from(pool, None).await?;
     for row in &rows {
         match subscription(row) {
             Ok(subscription) => subscriptions.push(subscription),
             Err(error @ AppError::NotConfigured(_)) => return Err(error),
             // One that does not open is left out; the others still get their events.
             Err(error) => {
-                if lost(&error, row.get("updated_at")) {
+                if lost(&restore, &error, row.get("updated_at")) {
                     unusable.push(row.get("id"));
                 }
             }
@@ -461,9 +463,10 @@ pub async fn by_id(pool: &PgPool, id: &str) -> AppResult<Option<Subscription>> {
     .fetch_optional(pool)
     .await?;
     let Some(row) = row else { return Ok(None) };
+    let restore = Restore::read_from(pool, None).await?;
     match subscription(&row) {
         Ok(subscription) => Ok(Some(subscription)),
-        Err(error) if lost(&error, row.get("updated_at")) => Ok(None),
+        Err(error) if lost(&restore, &error, row.get("updated_at")) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -492,6 +495,7 @@ async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
         return Ok(());
     }
     let seal_secret = column_seal::resolve_secret(None)?;
+    let restore = Restore::read_from(pool, None).await?;
     let origin = serde_json::json!({"origin": "studio"});
     for row in missing {
         let source_id: String = row.get("id");
@@ -520,7 +524,7 @@ async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
             Ok(opened) => opened,
             // A webhook that does not open gets no more events; the others still do.
             Err(error) => {
-                lost(&error, row.get("updated_at"));
+                lost(&restore, &error, row.get("updated_at"));
                 continue;
             }
         };
@@ -697,8 +701,9 @@ pub async fn studio_credentials(
     };
     let sub_id: String = row.get("id");
     let owner = grant_id.to_string();
+    let restore = Restore::read_from(pool, configured_secret).await?;
     let explained = |error: AppError| {
-        if lost(&error, row.get("updated_at")) {
+        if lost(&restore, &error, row.get("updated_at")) {
             AppError::Invalid(LOST.into())
         } else {
             error
