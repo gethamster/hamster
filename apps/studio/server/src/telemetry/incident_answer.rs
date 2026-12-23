@@ -485,7 +485,7 @@ fn sort(incidents: &mut [Value]) {
 
 /// What failed, with its real environment: the incident alert is about production only.
 fn what(incident: &Value) -> String {
-    let failed = what_failed(incident);
+    let failed = what_failed(false, incident);
     let failed = failed.strip_suffix(" (production)").unwrap_or(&failed);
     match plain_environment(incident["environment"].as_str().unwrap_or_default()) {
         environment if environment.is_empty() => failed.to_owned(),
