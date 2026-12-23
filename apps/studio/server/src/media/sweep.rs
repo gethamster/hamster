@@ -11,6 +11,9 @@ const INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Items handled per pass and step; a backlog drains over the following passes.
 const BATCH: i64 = 200;
 
+/// Item `m` is past its time, and no living item still shows it as its poster.
+const DUE: &str = "m.expires_at<now() AND m.state<>'deleted' AND NOT EXISTS(SELECT 1 FROM media p WHERE p.poster_id=m.id AND p.state<>'deleted')";
+
 /// What one pass did.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,10 +72,20 @@ pub async fn run(state: AppState) {
 /// deleted and the item marked swept; the record stays as a tombstone. Last, link records a day past their expiry are deleted.
 pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
     let mut tx = state.pool.begin().await?;
-    let expired: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id IN (SELECT m.id FROM media m WHERE m.expires_at<now() AND m.state<>'deleted' AND NOT EXISTS(SELECT 1 FROM media p WHERE p.poster_id=m.id AND p.state<>'deleted') ORDER BY m.expires_at LIMIT $1 FOR UPDATE OF m SKIP LOCKED) RETURNING id",
-    )
+    // The organizations before the items, as every other writer: `changed` below needs them
+    // too, and would wait for them with the items held. What is due is read again once they
+    // are locked, since an item may have been attached meanwhile.
+    let due: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT m.id FROM media m WHERE {DUE} ORDER BY m.expires_at LIMIT $1"
+    ))
     .bind(BATCH)
+    .fetch_all(&mut *tx)
+    .await?;
+    super::access::lock_organization(&mut tx, &due).await?;
+    let expired: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id IN (SELECT m.id FROM media m WHERE m.id=ANY($1) AND {DUE} FOR UPDATE OF m SKIP LOCKED) RETURNING id"
+    ))
+    .bind(&due)
     .fetch_all(&mut *tx)
     .await?;
     if !expired.is_empty() {
