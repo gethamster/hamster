@@ -341,6 +341,9 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     if close::chooses_reason(action) {
         return close::choose_reason(state, &install, user, raw).await;
     }
+    if action == telemetry_setup::ENVIRONMENT {
+        return telemetry_setup::environment_changed(state, &install, user, raw).await;
+    }
     if !matches!(
         action,
         GLOBAL
