@@ -164,7 +164,7 @@ fn real_darwin_recipe_and_tampered_tree() -> Result<()> {
 }
 
 #[test]
-fn a_build_can_open_sockets_in_its_folder() {
+fn the_build_folder_path_stays_short() {
     // What a temporary folder of its own would give a build, and a few bytes more.
     let own = std::env::temp_dir().join(".tmpXXXXXX/tmp/");
     let place = folder(Uuid::new_v4()).join("w/tmp/");
