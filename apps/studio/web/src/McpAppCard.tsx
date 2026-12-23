@@ -71,7 +71,7 @@ export function McpAppCard({ surface, state, mode, theme, width, fullHeight, set
     const tool = { name: surface.tool, inputSchema: { type: "object" as const } };
     const bridge = new AppBridge(null, { name: "studio-mcp-apps-index", version: "1.0.0" }, { openLinks: {}, serverTools: {}, updateModelContext: { text: {} } }, {
       hostContext: {
-        theme, locale: "en-US", platform: "web", displayMode: mode, availableDisplayModes: ["inline", "fullscreen"],
+        theme, locale: navigator.language, platform: "web", displayMode: mode, availableDisplayModes: ["inline", "fullscreen"],
         safeAreaInsets: { top: 0, right: 0, bottom: 0, left: 0 }, containerDimensions: { maxHeight: 6000 }, toolInfo: { tool },
       },
     });

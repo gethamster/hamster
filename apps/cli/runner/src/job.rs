@@ -27,6 +27,8 @@ use uuid::Uuid;
 const CHUNK: usize = 524_288;
 const MAX: u64 = 2 * 1024 * 1024 * 1024;
 const LOG: u64 = 4 * 1024 * 1024;
+/// Retained outputs of earlier builds, in one archive.
+const ARTIFACT_INPUTS: &str = "artifact-inputs.tar";
 
 #[derive(Default)]
 pub(super) struct Worker {
@@ -219,7 +221,8 @@ impl Session {
         for item in &manifest.files {
             ensure!(item.size <= remaining);
             remaining -= item.size;
-            let path = if item.name == "source.tar" {
+            // A second file with either archive name already exists, so it fails here.
+            let path = if ["source.tar", ARTIFACT_INPUTS].contains(&item.name.as_str()) {
                 root.join(&item.name)
             } else {
                 ensure!(
@@ -243,6 +246,11 @@ impl Session {
         }
         extract(&root.join("source.tar"), &source)?;
         verify_tree(&source, &manifest.tree_sha)?;
+        if manifest.has(|name| name == ARTIFACT_INPUTS) {
+            let artifacts = root.join("artifact-inputs");
+            fs::create_dir(&artifacts)?;
+            extract(&root.join(ARTIFACT_INPUTS), &artifacts)?;
+        }
         ensure!(safe(&manifest.recipe));
         let recipe: Recipe = serde_json::from_reader(File::open(source.join(&manifest.recipe))?)?;
         let native_path = manifest
@@ -330,10 +338,16 @@ impl Session {
                 "--remap-path-prefix={}=~\x1f--remap-path-prefix={}=/build\x1f--remap-path-prefix={}=/build",
                 home.display(),root.display(),root.canonicalize()?.display()
             ));
-            if job.manifest.files.len() > 1 {
+            if job.manifest.has(|name| name.ends_with(".bundle")) {
                 command.env(
                     "RELEASE_SOURCE_INPUTS",
                     root.join("bundles").canonicalize()?,
+                );
+            }
+            if job.manifest.has(|name| name == ARTIFACT_INPUTS) {
+                command.env(
+                    "RELEASE_ARTIFACT_INPUTS",
+                    root.join("artifact-inputs").canonicalize()?,
                 );
             }
             for (key, value) in &job.manifest.variables {
@@ -494,6 +508,11 @@ struct Manifest {
     recipe: String,
     required_checks: Vec<String>,
     variables: BTreeMap<String, String>,
+}
+impl Manifest {
+    fn has(&self, matches: impl Fn(&str) -> bool) -> bool {
+        self.files.iter().any(|file| matches(&file.name))
+    }
 }
 #[derive(Deserialize)]
 struct Input {

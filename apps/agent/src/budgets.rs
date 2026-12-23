@@ -65,6 +65,7 @@ pub fn install_timing() {
     adam::model::install_model_wrapper(Some(Arc::new(timing::wrap)));
 }
 mod prompt_layout;
+mod reply_limit;
 mod timing;
 
 /// A user's files reach the model with the turn that sent them. In later turns they are
@@ -154,9 +155,16 @@ enum ToolPolicy {
     Knowledge,
 }
 
+/// How a call's stream is passed on, decided from its request.
+#[derive(Clone, Copy)]
+struct Confined {
+    tools: ToolPolicy,
+    answers_a_person: bool,
+}
+
 // Static filesystem and skill tools bypass the dynamic Studio catalog. Limit both
 // what the model sees and what Adam receives back from the provider.
-fn confine_model(request: &mut ModelRequest, provider: &str) -> ToolPolicy {
+fn confine_model(request: &mut ModelRequest, provider: &str) -> Confined {
     let policy = adam::context::load_context()
         .ok()
         .and_then(|context| {
@@ -184,7 +192,10 @@ fn confine_model(request: &mut ModelRequest, provider: &str) -> ToolPolicy {
         ToolPolicy::Signals => bound_signals_request(request, provider),
         ToolPolicy::Ordinary => {}
     }
-    policy
+    Confined {
+        tools: policy,
+        answers_a_person: reply_limit::answers_a_person(request),
+    }
 }
 
 /// Reasoning counts as output, so the analysis reasons at most at Low and its answer still
@@ -204,7 +215,14 @@ fn bound_signals_request(request: &mut ModelRequest, provider: &str) {
     }
 }
 
-fn confined_stream(stream: ModelStream, policy: ToolPolicy) -> ModelStream {
+fn confined_stream(stream: ModelStream, confined: Confined) -> ModelStream {
+    reply_limit::finish(
+        allowed_stream(stream, confined.tools),
+        confined.answers_a_person,
+    )
+}
+
+fn allowed_stream(stream: ModelStream, policy: ToolPolicy) -> ModelStream {
     if matches!(policy, ToolPolicy::Knowledge) {
         return stream
             .map(|part| match &part {

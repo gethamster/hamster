@@ -162,7 +162,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         if (current !== generation.current) return;
         const row = { id: result.id, name, environment, scope: 'product' };
         setData(previous => {
-          if (!previous || previous.selection !== selection || !row.id) return previous;
+          // A repeated create answers without a token, and the application may be revoked by now: the reload shows it as it is.
+          if (!previous || previous.selection !== selection || !row.id || !result.token) return previous;
           if (previous.items.some(item => item.id === row.id) || previous.confirmed.some(item => item.id === row.id)) return previous;
           return { ...previous, confirmed: [...previous.confirmed, row] };
         });

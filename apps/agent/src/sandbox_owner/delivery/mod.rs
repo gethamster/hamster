@@ -461,12 +461,20 @@ impl Owner {
                     .delete(authority, &record.name, sandbox)
                     .await?;
             }
-            for retained in &record.replaced {
+            for (deleted, retained) in record.replaced.iter().enumerate() {
                 let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
                     continue;
                 };
-                if let (Some(id), Some(authority)) = (&previous.sandbox_id, &previous.authority) {
-                    self.placement.delete(authority, &previous.name, id).await?;
+                if let (Some(id), Some(authority)) = (&previous.sandbox_id, &previous.authority)
+                    && let Err(error) = self.placement.delete(authority, &previous.name, id).await
+                {
+                    // The next try goes on from here: with more of them than the calls
+                    // access admits a minute, starting over would never finish.
+                    self.store.update(thread, |record| Record {
+                        replaced: record.replaced[deleted..].to_vec(),
+                        ..record
+                    })?;
+                    return Err(error);
                 }
             }
             self.store.remove(thread)?;

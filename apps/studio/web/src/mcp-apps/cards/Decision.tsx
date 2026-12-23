@@ -4,7 +4,8 @@ import { ListRow } from "@/components/ListRow";
 import { PersonAvatar } from "@/components/PersonAvatar";
 import { MarkdownView } from "../../MarkdownView";
 import { receiptSentence } from "../../knowledge.mjs";
-import { CARD_WORDS, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, decisionNote, fence, inlineChips, operationFor, pendingOperation, relationGroups, rereadApplies, rereadOnView, rereadOutcome, shortDate, type DecideOperation, type DecisionCard, type PersonChip as Person, type ToolResultLike } from "../../mcp-apps-cards.mjs";
+import { shortDate } from "../../reader-dates.mjs";
+import { CARD_WORDS, cardModel, decideOutcome, decisionContext, decisionFacts, decisionLabel, decisionNote, fence, inlineChips, operationFor, pendingOperation, relationGroups, rereadApplies, rereadOnView, rereadOutcome, type DecideOperation, type DecisionCard, type PersonChip as Person, type ToolResultLike } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Chip, ExpandButton, Heading, Rows, Section, standingIcon, studioAction, studioLabel, useCardAction, type Action } from "./shared";
 
