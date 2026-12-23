@@ -893,6 +893,78 @@ Quartz decision content in Open project.
         "verified chat link reads must not mutate agent_connection_projects"
     );
 
+    // A path or an id alone finds the document in whichever allowed project holds it.
+    for key in [
+        json!({ "kind": "knowledge", "path": "decisions/quartz.md" }),
+        json!({ "kind": "knowledge", "id": open_doc_id }),
+    ] {
+        let found = read_with_storage(&priv_fenced, &priv_ctx, key.clone(), &storage).await?;
+        assert_eq!(found["project"]["id"], json!(open), "{key}");
+        assert_eq!(found["document"]["id"], json!(open_doc_id), "{key}");
+        assert!(
+            found["studioUrl"]
+                .as_str()
+                .is_some_and(|url| url.contains(&open.to_string())),
+            "{key}"
+        );
+    }
+    // A document of a project this audience cannot read answers like one that does not exist.
+    let secret_doc_id = Uuid::new_v4();
+    publish_knowledge_doc(
+        &pool,
+        &storage,
+        org,
+        restricted_a,
+        alice,
+        secret_doc_id,
+        "lessons/secret.md",
+        &format!("---\nid: {secret_doc_id}\ntype: lesson\ntitle: Secret\n---\n# Secret\n"),
+    )
+    .await?;
+    let alone = read_with_storage(
+        &state,
+        &web_ctx,
+        json!({ "kind": "knowledge", "path": "lessons/secret.md" }),
+        &storage,
+    )
+    .await?;
+    assert_eq!(alone["project"]["id"], json!(restricted_a));
+    for key in [
+        json!({ "kind": "knowledge", "path": "lessons/secret.md" }),
+        json!({ "kind": "knowledge", "id": secret_doc_id }),
+        json!({ "kind": "knowledge", "path": "lessons/none.md" }),
+    ] {
+        let refused = read_with_storage(&priv_fenced, &priv_ctx, key.clone(), &storage).await;
+        assert!(matches!(refused, Err(AppError::NotFound)), "{key}");
+    }
+    // Neither or both keys, and a thread without its project, are refused.
+    for args in [
+        json!({ "kind": "knowledge" }),
+        json!({ "kind": "knowledge", "id": open_doc_id, "path": "decisions/quartz.md" }),
+        json!({ "kind": "thread", "id": open_thread }),
+    ] {
+        let refused = read_with_storage(&priv_fenced, &priv_ctx, args.clone(), &storage).await;
+        assert!(matches!(refused, Err(AppError::Invalid(_))), "{args}");
+    }
+    // A search without words says what to send, and has a code.
+    let unasked = search_with_storage(
+        &priv_fenced,
+        &priv_ctx,
+        json!({ "query": "", "kinds": ["knowledge"] }),
+        &storage,
+        Duration::from_secs(3),
+    )
+    .await
+    .expect_err("a search without a query or since is refused");
+    let (status, body) = unasked.answer();
+    assert_eq!(status, 400);
+    assert_eq!(body["code"], "search_query_missing");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|text| text.contains("`query`"))
+    );
+
     // Check can_decide + card descriptor using item's non-home projectId:
     let alice_can_decide = priv_allowed
         .state_for(&priv_fenced, open)?

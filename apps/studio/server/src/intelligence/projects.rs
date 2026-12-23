@@ -611,9 +611,22 @@ struct SearchInput {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReadInput {
-    project_id: Uuid,
+    /// Omitted for a knowledge document, it is looked for in every allowed project.
+    #[serde(default)]
+    project_id: Option<Uuid>,
     kind: String,
-    id: Uuid,
+    #[serde(default)]
+    id: Option<Uuid>,
+    /// A knowledge document's path, in place of its id.
+    #[serde(default)]
+    path: Option<String>,
+}
+
+/// The one knowledge document a read names.
+#[derive(Clone, Copy)]
+enum DocumentKey<'a> {
+    Id(Uuid),
+    Path(&'a str),
 }
 
 pub(super) async fn execute(
@@ -649,10 +662,19 @@ pub(crate) async fn search_with_storage(
     })?;
     let query = input.query.trim();
     let since = input.since.as_deref().map(parse_since).transpose()?;
-    if (query.is_empty() && since.is_none()) || query.len() > MAX_QUERY_LEN {
-        return Err(AppError::Invalid(format!(
-            "Provide a search query between 1 and {MAX_QUERY_LEN} characters, or since to list recent threads and changes."
-        )));
+    if query.is_empty() && since.is_none() {
+        return Err(AppError::InvalidCode {
+            code: "search_query_missing",
+            message: "Nothing was searched: this call has no `query`. The same call fails again. Send `query` with the topic words first, for example {\"query\":\"slack notifications\"}, then any filters. To list recent threads and changes without words, send `since` with a date.".into(),
+        });
+    }
+    if query.len() > MAX_QUERY_LEN {
+        return Err(AppError::InvalidCode {
+            code: "search_query_too_long",
+            message: format!(
+                "Nothing was searched: `query` is longer than {MAX_QUERY_LEN} characters. Send only the topic words."
+            ),
+        });
     }
     if input
         .standing
@@ -968,32 +990,40 @@ pub(crate) async fn read_with_storage(
     storage: &Storage,
 ) -> AppResult<Value> {
     let input: ReadInput = serde_json::from_value(args).map_err(|_| {
-        AppError::Invalid("Provide projectId, kind (knowledge or thread), and id.".into())
+        AppError::Invalid(
+            "Provide projectId, kind (knowledge or thread), and id. For knowledge, path may replace id, and projectId may be omitted to look in every project this conversation can read."
+                .into(),
+        )
     })?;
     let allowed = AllowedProjects::load(state, ctx).await?;
-    // No-oracle rule: disallowed projectId returns the exact same `NotFound` as a nonexistent id.
-    let proj = allowed.get(input.project_id).ok_or(AppError::NotFound)?;
+    if input.kind == "knowledge" {
+        let key = match (input.id, input.path.as_deref()) {
+            (Some(id), None) => DocumentKey::Id(id),
+            (None, Some(path)) => DocumentKey::Path(path),
+            _ => {
+                return Err(AppError::Invalid(
+                    "Provide exactly one of id or path.".into(),
+                ));
+            }
+        };
+        return match input.project_id {
+            // No-oracle rule: a disallowed projectId returns the exact same `NotFound` as a
+            // nonexistent id.
+            Some(project) => {
+                let proj = allowed.get(project).ok_or(AppError::NotFound)?;
+                read_document(state, ctx, &allowed, proj, key, storage).await
+            }
+            None => find_document(state, ctx, &allowed, key, storage).await,
+        };
+    }
+    let (Some(project), Some(id)) = (input.project_id, input.id) else {
+        return Err(AppError::Invalid("Provide projectId and id.".into()));
+    };
+    let proj = allowed.get(project).ok_or(AppError::NotFound)?;
     let proj_state = allowed.state_for(state, proj.id)?;
     let proj_ctx = allowed.context_for(ctx, proj.id)?;
 
     match input.kind.as_str() {
-        "knowledge" => {
-            let mut doc = crate::knowledge_files::get_project_document_native_with_storage(
-                &proj_state,
-                &proj_ctx,
-                proj.id,
-                input.id,
-                storage,
-            )
-            .await
-            .map_err(|err| match err {
-                AppError::Forbidden => AppError::NotFound,
-                other => other,
-            })?;
-            doc["project"] = json!({ "id": proj.id, "name": proj.name });
-            doc["label"] = json!(format!("[{}]", proj.name));
-            Ok(doc)
-        }
         "thread" => {
             // Verify the thread belongs to the requested project in this organization before
             // projecting it (web requests have no `within_project` authz fence).
@@ -1003,7 +1033,7 @@ pub(crate) async fn read_with_storage(
                     WHERE id = $1 AND org_id = $2 AND project_id = $3 AND kind = 'thread' \
                  )",
             )
-            .bind(input.id)
+            .bind(id)
             .bind(ctx.organization_id)
             .bind(proj.id)
             .fetch_one(&state.pool)
@@ -1011,7 +1041,7 @@ pub(crate) async fn read_with_storage(
             if !in_project {
                 return Err(AppError::NotFound);
             }
-            let mut thread = workspace::projected_thread(&proj_state, &proj_ctx, input.id)
+            let mut thread = workspace::projected_thread(&proj_state, &proj_ctx, id)
                 .await
                 .map_err(|err| match err {
                     AppError::Forbidden => AppError::NotFound,
@@ -1025,6 +1055,76 @@ pub(crate) async fn read_with_storage(
             "Kind must be knowledge or thread.".into(),
         )),
     }
+}
+
+/// One knowledge document of an allowed project, under that project's own state and context.
+/// A document the readers may not see answers like one that does not exist.
+async fn read_document(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    allowed: &AllowedProjects,
+    proj: &AllowedProject,
+    key: DocumentKey<'_>,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let proj_state = allowed.state_for(state, proj.id)?;
+    let proj_ctx = allowed.context_for(ctx, proj.id)?;
+    let args = match key {
+        DocumentKey::Id(id) => json!({ "id": id }),
+        DocumentKey::Path(path) => json!({ "path": path }),
+    };
+    let mut doc = crate::knowledge_files::get_project_document_native_with_storage(
+        &proj_state,
+        &proj_ctx,
+        proj.id,
+        &args,
+        storage,
+    )
+    .await
+    .map_err(|err| match err {
+        AppError::Forbidden => AppError::NotFound,
+        other => other,
+    })?;
+    doc["project"] = json!({ "id": proj.id, "name": proj.name });
+    doc["label"] = json!(format!("[{}]", proj.name));
+    if let Some(id) = doc["document"]["id"].as_str() {
+        doc["studioUrl"] = json!(crate::system_mcp::links::document(
+            state.config.origin(),
+            proj.id,
+            id
+        ));
+    }
+    Ok(doc)
+}
+
+/// The document in the first allowed project that holds it, home first and then by name. A
+/// project that cannot be read right now is an error only when no other project has it.
+async fn find_document(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    allowed: &AllowedProjects,
+    key: DocumentKey<'_>,
+    storage: &Storage,
+) -> AppResult<Value> {
+    // Boxed so the stream's type names no borrowed closure, which would not be `Send`.
+    let reads: Vec<futures::future::BoxFuture<'_, AppResult<Value>>> = allowed
+        .projects()
+        .iter()
+        .map(|proj| {
+            Box::pin(read_document(state, ctx, allowed, proj, key, storage))
+                as futures::future::BoxFuture<'_, AppResult<Value>>
+        })
+        .collect();
+    let mut reads = futures::stream::iter(reads).buffered(KNOWLEDGE_SEARCH_CONCURRENCY);
+    let mut failed = None;
+    while let Some(outcome) = reads.next().await {
+        match outcome {
+            Ok(document) => return Ok(document),
+            Err(AppError::NotFound) => {}
+            Err(error) => failed = failed.or(Some(error)),
+        }
+    }
+    Err(failed.unwrap_or(AppError::NotFound))
 }
 
 /// How far ahead of UTC the earliest time zone runs (UTC+14), so a calendar day starts there first.
