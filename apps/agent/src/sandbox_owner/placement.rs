@@ -53,6 +53,9 @@ pub struct Sandbox {
     /// The provider has no node that can take it yet, as while its node pool
     /// scales up.
     pub unschedulable: bool,
+    /// The provider put its start to sleep: nothing of it runs or asks for a node until
+    /// it is started again, although it is still reported as starting.
+    pub asleep: bool,
     /// What the provider says went wrong, when it says so in a form the owner acts on.
     pub trouble: Option<Trouble>,
 }

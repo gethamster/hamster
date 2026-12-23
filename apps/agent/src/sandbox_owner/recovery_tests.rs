@@ -38,6 +38,8 @@ struct Scripted {
     unreachable: Mutex<bool>,
     /// The provider has no node for the sandbox yet, as during a node scale-up.
     unschedulable: Mutex<bool>,
+    /// The provider put the start of a starting sandbox to sleep, until it takes another.
+    asleep: Mutex<bool>,
     /// Sandboxes, by name, whose start waits for a node no cluster has yet.
     unschedulable_starts: Mutex<std::collections::HashSet<String>>,
     /// Sandboxes, by name, whose start the gateway answers with this status, and the phase
@@ -367,6 +369,7 @@ impl Placement for Scripted {
                 id: id.clone(),
                 phase: *phase,
                 unschedulable: *self.unschedulable.lock().unwrap(),
+                asleep: *phase == Phase::Starting && *self.asleep.lock().unwrap(),
                 trouble: *self.trouble.lock().unwrap(),
             }))
     }
@@ -530,6 +533,7 @@ impl Placement for Scripted {
         }
         self.log(format!("start {name}"));
         if self.unschedulable_starts.lock().unwrap().contains(name) {
+            *self.asleep.lock().unwrap() = false;
             return Err(backoff::no_capacity("OpenShell readiness wait returned"));
         }
         let refused = self.start_errors.lock().unwrap().get(name).cloned();
@@ -635,6 +639,7 @@ impl Placement for Scripted {
             id,
             phase,
             unschedulable: false,
+            asleep: false,
             trouble: None,
         })
     }
