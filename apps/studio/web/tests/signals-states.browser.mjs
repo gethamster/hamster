@@ -362,6 +362,33 @@ async function incidentClose(width, manager, status) {
   } finally { await page.close(); }
 }
 
+async function investigateOff(width, view) {
+  const signal = view === "traces" ? traceId : JSON.stringify([entries.metrics.name, entries.metrics.type, entries.metrics.unit]);
+  let handoff = { on: false, canManage: false };
+  const page = await fixture(width, { manager: true, list: (route, path) => body(route, path === "metrics/series"
+    ? { step_seconds: 60, attributes: [], series: [{ label: "queue", points: [{ timestamp, value: 35 }] }] } : { items: [] }) });
+  await page.route(`**${base}/handoff`, route => {
+    if (route.request().method() === "PUT") handoff = { on: true, operator: false, canManage: true, active: true, stopped: null,
+      startWork: false, canStartWork: true, repository: true, turnedOnBy: { id: "viewer", name: "Viewer", at: timestamp } };
+    return body(route, handoff);
+  });
+  try {
+    await page.goto(`${origin}#${new URLSearchParams({ signals: "", view, signal })}`);
+    const detail = page.locator('[data-panel-id="detail"]');
+    const investigate = detail.getByRole("button", { name: "Investigate", exact: true });
+    await detail.getByText("Investigate is off for this project. A member who manages this project’s access can turn on “Analyze new incidents” in Telemetry settings.", { exact: true }).waitFor();
+    assert.equal(await investigate.count(), 0, "Investigate is not offered while it cannot run");
+    handoff = { on: false, canManage: true };
+    await page.reload();
+    await detail.getByText("Investigate is off for this project. Turn on “Analyze new incidents” in Telemetry settings.", { exact: true }).waitFor();
+    await detail.getByRole("link", { name: "Telemetry settings", exact: true }).click();
+    await page.getByRole("switch", { name: "Analyze new incidents", exact: true }).click();
+    await page.getByText("Running as you.", { exact: true }).waitFor();
+    await page.goBack();
+    await investigate.click({ trial: true });
+  } finally { await page.close(); }
+}
+
 async function errorMute(width, manager = true) {
   const entry = { issue_id: "db", reason: "Known issue", muted_by_name: "Viewer", muted_until: new Date(now + 7 * 24 * hour).toISOString() };
   let items = manager ? [] : [entry];
@@ -425,6 +452,7 @@ try {
         [`error continuation ${outcome}`, () => errorContinuation(width, outcome)]),
       ["keep paged error open", () => keepPagedErrorOpen(width)],
       ...(width === 1280 ? [["search with error open", () => searchWithErrorOpen(width)]] : []),
+      ...["traces", "metrics"].map(view => [`investigate off ${view}`, () => investigateOff(width, view)]),
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
       ["manager recovered incident", () => incidentClose(width, true, "recovered")],

@@ -7,6 +7,7 @@ import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
 import { SignalMore, SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalStatus, SignalTime } from "./SignalList";
+import { SignalInvestigate } from "./SignalInvestigate";
 import { signalDuration, signalLabel, signalQuery, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
 import { useSignalPages } from "./signals-requests";
 import { useVirtualWindow } from "./hooks/useVirtualWindow";
@@ -108,9 +109,9 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
       ]} />} />
     <div className="signal-trace-actions">
       <p className="signal-evidence"><code>{traceId}</code></p>
-      {first && onInvestigate && <Button size="sm" variant="outline" onClick={() => onInvestigate({
+      {first && onInvestigate && <SignalInvestigate base={base} onInvestigate={() => onInvestigate({
         kind: "trace", evidence: { ...window, traceId, scope: first.scope, environment: first.environment },
-      })}>Investigate</Button>}
+      })} />}
     </div>
     <SignalResults loading={spans.loading} error={spans.error} refresh={spans.refresh}
       empty={spans.data && !spans.items.length ? "No spans found in this time range." : undefined}>
