@@ -784,3 +784,166 @@ async fn postgres_s3_budget_and_lessons() -> anyhow::Result<()> {
     })
     .await
 }
+
+/// A run nobody could send, that ran out of time or that a restart ended says nothing about what
+/// it was to read. Its evidence keeps its text, waits longer each time, and is set aside after
+/// three such runs. Only judged proposals use evidence up.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_evidence_outlives_runs_that_gave_no_answer() -> anyhow::Result<()> {
+    isolated("memory_unanswered", |w| async move {
+        use crate::integrations::conversations::fake_harness::Environment;
+        let _environment = Environment::capture();
+        // SAFETY: isolated database smokes run serially; Environment restores these.
+        unsafe { std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", "{}") };
+        let pool = w.state.pool.clone();
+        let conversation = w.conversation(w.alice).await?;
+        w.say(w.alice, conversation, "I prefer concise project updates").await?;
+        let evidence = || async {
+            sqlx::query_as::<_, (String, i64, bool)>("SELECT state,attempts,excerpt IS NOT NULL FROM memory_evidence")
+                .fetch_one(&pool).await
+        };
+        let due = || async {
+            sqlx::query("UPDATE memory_dream_owners SET next_due_at=now()-interval '1 minute'").execute(&pool).await
+        };
+        let hours = || async {
+            sqlx::query_scalar::<_, f64>("SELECT extract(epoch FROM next_due_at-now())::float8/3600 FROM memory_dream_owners")
+                .fetch_one(&pool).await
+        };
+        let runs = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM memory_dream_runs").fetch_one(&pool).await
+        };
+        let kept = ("pending".to_owned(), 0, true);
+
+        // Two failed sends, then a run whose lease ran out before it was delivered.
+        due().await?;
+        dreaming::tick(&w.state).await?;
+        assert_eq!(evidence().await?, kept, "after one failed send");
+        let first = hours().await?;
+        dreaming::tick(&w.state).await?;
+        assert_eq!(runs().await?, 1, "a failing send does not repeat at once");
+        due().await?;
+        dreaming::tick(&w.state).await?;
+        assert_eq!(evidence().await?, kept, "after two failed sends");
+        assert!(hours().await? >= first * 1.9, "the second wait is longer: {first} then {}", hours().await?);
+        due().await?;
+        dreaming::claim(&w.state).await?.context("a due run")?;
+        let lapse = |error: Option<&'static str>| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("UPDATE memory_dream_runs SET lease_until=now()-interval '1 second',dispatch_operation='op',error=$1 WHERE state='proposing'")
+                    .bind(error).execute(&pool).await
+            }
+        };
+        lapse(Some("Dispatch pending: the agent is starting")).await?;
+        assert_eq!(dreaming::expire_leases(&w.state).await?, 1);
+        assert_eq!(evidence().await?, kept, "after a run that was never delivered");
+        let reason: String = sqlx::query_scalar("SELECT error FROM memory_dream_runs WHERE state='expired'").fetch_one(&pool).await?;
+        assert!(reason.contains("never delivered. Dispatch pending: the agent is starting"), "{reason}");
+
+        // As the release before counted them: three runs, two of them on the evidence as attempts.
+        sqlx::query("UPDATE memory_evidence SET attempts=2,unanswered=0").execute(&pool).await?;
+        assert_eq!(dreaming::separate_unanswered(&w.state).await?, 1);
+        assert_eq!(dreaming::separate_unanswered(&w.state).await?, 0, "once");
+        assert_eq!(evidence().await?, kept, "attempts from runs without an answer are given back");
+        sqlx::query("UPDATE memory_evidence SET unanswered=3").execute(&pool).await?;
+
+        // Set aside: no further run starts for it, and people can see how much waits.
+        due().await?;
+        assert!(dreaming::claim(&w.state).await?.is_none(), "set aside after three runs");
+        assert_eq!(runs().await?, 3);
+        let shown = w.browser(w.alice, "memory.dreaming", json!({"action":"status"})).await?;
+        assert_eq!(shown["setAside"], 1, "{shown}");
+        // However much is set aside, it takes no room from new evidence and loses no text to it.
+        sqlx::query("INSERT INTO memory_evidence(id,org_id,owner_id,conversation_id,source_operation_id,excerpt,digest,expires_at,unanswered) SELECT gen_random_uuid(),org_id,owner_id,conversation_id,'aside:'||n,excerpt,digest,expires_at,3 FROM memory_evidence,generate_series(1,$1) n")
+            .bind(evidence::PENDING_LIMIT as i32).execute(&pool).await?;
+        w.say(w.alice, conversation, "I prefer tabs").await?;
+        let kept_text: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_evidence WHERE state='pending' AND excerpt IS NOT NULL").fetch_one(&pool).await?;
+        assert_eq!(kept_text, evidence::PENDING_LIMIT + 2, "nothing dropped for the limit");
+        sqlx::query("DELETE FROM memory_evidence WHERE source_operation_id LIKE 'aside:%' OR excerpt='I prefer tabs'").execute(&pool).await?;
+        // Evidence kept this way still ends with its retention.
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE memory_evidence SET expires_at=now()").execute(&mut *tx).await?;
+        tx.commit().await?;
+        evidence::expire(&w.state).await?;
+        let gone = evidence().await?;
+        assert_eq!((gone.0.as_str(), gone.2), ("expired", false));
+
+        // A judged proposal still uses it up: the third refusal deletes the text.
+        sqlx::query("UPDATE memory_evidence SET state='pending',excerpt='I prefer concise project updates',expires_at=now()+interval '1 day',attempts=0,unanswered=0")
+            .execute(&pool).await?;
+        for refusal in 1..=3_i64 {
+            due().await?;
+            let run = dreaming::claim(&w.state).await?.context("a due run")?;
+            let cited: Uuid = sqlx::query_scalar("SELECT id FROM memory_evidence").fetch_one(&pool).await?;
+            let refused = w.direct(w.alice, "memory.dream_propose", json!({"runId":run.id,"changes":[{"action":"create","title":"DB","body":"Favourite database is Postgres","evidence":[cited]}]})).await?;
+            assert_eq!(refused["outcome"], "rejected", "{refused}");
+            let left = evidence().await?;
+            assert_eq!((left.1, left.2), (refusal, refusal < 3), "after refusal {refusal}: {left:?}");
+        }
+        // A run the agent had taken and never answered counts as ours too.
+        sqlx::query("UPDATE memory_evidence SET state='pending',excerpt='I prefer concise project updates',attempts=2,unanswered=0")
+            .execute(&pool).await?;
+        due().await?;
+        dreaming::claim(&w.state).await?.context("a due run")?;
+        lapse(None).await?;
+        dreaming::expire_leases(&w.state).await?;
+        assert_eq!(evidence().await?, ("pending".into(), 2, true));
+        Ok(())
+    })
+    .await
+}
+
+/// Memory set aside is still the member's: forgetting, leaving and a deleted conversation remove
+/// it as before.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_set_aside_is_still_removed_with_its_member() -> anyhow::Result<()> {
+    isolated("memory_set_aside", |w| async move {
+        let pool = w.state.pool.clone();
+        for (user, text) in [
+            (w.alice, "I prefer concise project updates"),
+            (w.bob, "I prefer YAML configs"),
+        ] {
+            let conversation = w.conversation(user).await?;
+            w.say(user, conversation, text).await?;
+        }
+        sqlx::query("UPDATE memory_evidence SET unanswered=3")
+            .execute(&pool)
+            .await?;
+        let states = || async {
+            sqlx::query_as::<_, (Uuid, String, bool)>(
+                "SELECT owner_id,state,excerpt IS NOT NULL FROM memory_evidence",
+            )
+            .fetch_all(&pool)
+            .await
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|(o, s, t)| (o, (s, t)))
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+        };
+        evidence::expire(&w.state).await?;
+        assert_eq!(states().await?[&w.alice], ("pending".into(), true));
+        w.browser(w.alice, "memory.dreaming", json!({"action":"disable"}))
+            .await?;
+        assert_eq!(
+            states().await?[&w.alice],
+            ("revoked".into(), false),
+            "turned off"
+        );
+        assert_eq!(states().await?[&w.bob], ("pending".into(), true));
+        sqlx::query("UPDATE memberships SET active=false WHERE user_id=$1")
+            .bind(w.bob)
+            .execute(&pool)
+            .await?;
+        evidence::expire(&w.state).await?;
+        assert_eq!(
+            states().await?[&w.bob],
+            ("revoked".into(), false),
+            "left the organization"
+        );
+        Ok(())
+    })
+    .await
+}

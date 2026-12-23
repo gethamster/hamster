@@ -59,7 +59,9 @@ async fn try_capture(
         .bind(Uuid::new_v4()).bind(org).bind(owner).bind(conversation).bind(operation)
         .bind(&excerpt).bind(super::document::digest(&excerpt)).bind(RETENTION_DAYS as i32)
         .execute(&mut *tx).await?;
-    let dropped = sqlx::query("UPDATE memory_evidence SET state='dropped',excerpt=NULL WHERE id IN (SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND state='pending' ORDER BY captured_at DESC,id OFFSET $3) ")
+    // What is set aside takes no room from what waits.
+    let ready = super::dreaming::ready();
+    let dropped = sqlx::query(&format!("UPDATE memory_evidence SET state='dropped',excerpt=NULL WHERE id IN (SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at DESC,id OFFSET $3)"))
         .bind(org).bind(owner).bind(PENDING_LIMIT).execute(&mut *tx).await?.rows_affected();
     if dropped > 0 {
         sqlx::query("UPDATE memory_dream_owners SET dropped=dropped+$3,updated_at=now() WHERE org_id=$1 AND owner_id=$2")
@@ -70,8 +72,13 @@ async fn try_capture(
 }
 
 /// Expires unprocessed evidence past retention, clearing its excerpt.
+///
+/// Evidence set aside is in no run that would check whose it is, so it is withdrawn here once
+/// its author left the organization or its conversation is gone.
 pub async fn expire(state: &AppState) -> AppResult<u64> {
     let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE memory_evidence e SET state='revoked',excerpt=NULL WHERE e.state='pending' AND e.attempts+e.unanswered>=$1 AND (NOT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=e.org_id AND m.user_id=e.owner_id AND m.active AND u.active AND authz_member_valid(e.org_id,e.owner_id)) OR NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=e.conversation_id AND c.creator_id=e.owner_id AND c.org_id=e.org_id))")
+        .bind(super::dreaming::MAX_ATTEMPTS).execute(&mut *tx).await?;
     let rows = sqlx::query("UPDATE memory_evidence SET state='expired',excerpt=NULL WHERE state='pending' AND expires_at<=now() RETURNING org_id,owner_id")
         .fetch_all(&mut *tx).await?;
     for row in &rows {

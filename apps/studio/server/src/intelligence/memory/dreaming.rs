@@ -99,6 +99,16 @@ const TICK: std::time::Duration = std::time::Duration::from_secs(10);
 /// The background loop every Studio entrypoint runs: one `tick` every `TICK`. A failed step is
 /// logged and retried; claims are leased, so concurrent replicas never run one owner twice.
 pub async fn run(state: AppState) {
+    for separated in [
+        separate_unanswered(&state).await,
+        crate::vocabulary::dreaming::separate_unanswered(&state).await,
+    ] {
+        match separated {
+            Ok(0) => {}
+            Ok(rows) => tracing::info!(rows, "Counted earlier runs without an answer apart"),
+            Err(error) => tracing::warn!(%error, "Counting earlier runs without an answer pending"),
+        }
+    }
     loop {
         if let Err(error) = tick(&state).await {
             tracing::warn!(%error, "Private memory dreaming step pending");
@@ -122,25 +132,56 @@ pub async fn tick(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-async fn release(
-    tx: &mut Transaction<'_, Postgres>,
-    run: Uuid,
-    count_attempt: bool,
-) -> AppResult<()> {
-    let increment = i64::from(count_attempt);
-    sqlx::query("UPDATE memory_evidence SET attempts=attempts+$2,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'failed' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed'")
-        .bind(run).bind(increment).bind(MAX_ATTEMPTS).execute(&mut **tx).await?;
+/// How a run ended for the evidence it leased and did not use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// The model answered and its proposal was judged: an attempt, and the last one deletes
+    /// the text.
+    Judged,
+    /// Nobody could send it, it ran out of time or a restart ended it. That says nothing about
+    /// the evidence, so its text is kept; after repeated runs like this it is set aside.
+    Unanswered,
+    /// Knowledge moved meanwhile, so the proposal was not judged.
+    Stale,
+}
+
+async fn release(tx: &mut Transaction<'_, Postgres>, run: Uuid, ended: Ended) -> AppResult<()> {
+    let judged = i64::from(ended == Ended::Judged);
+    let unanswered = i64::from(ended == Ended::Unanswered);
+    let tried: Vec<i64> = sqlx::query_scalar("UPDATE memory_evidence SET attempts=attempts+$2,unanswered=unanswered+$4,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'failed' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' RETURNING attempts+unanswered")
+        .bind(run).bind(judged).bind(MAX_ATTEMPTS).bind(unanswered).fetch_all(&mut **tx).await?;
+    let set_aside = tried.iter().filter(|&&n| n >= MAX_ATTEMPTS).count();
+    if ended == Ended::Unanswered && set_aside > 0 {
+        tracing::warn!(%run, set_aside, "Evidence is set aside after runs that gave no answer; its text is kept");
+    }
     Ok(())
+}
+
+/// Evidence a run may lease: waiting, and not set aside. Evidence is tried at most
+/// `MAX_ATTEMPTS` times in all. What only judged proposals used up is deleted; what other runs
+/// used up is set aside with its text until its retention ends.
+pub(super) fn ready() -> String {
+    format!("state='pending' AND attempts+unanswered<{MAX_ATTEMPTS}")
+}
+
+/// Evidence still waiting from before runs without an answer were counted apart carries them as
+/// attempts; the run records say which they were. Counts each row once.
+pub async fn separate_unanswered(state: &AppState) -> AppResult<u64> {
+    Ok(sqlx::query("UPDATE memory_evidence e SET unanswered=LEAST(e.attempts,runs.n),attempts=e.attempts-LEAST(e.attempts,runs.n) FROM (SELECT item AS id,count(*) AS n FROM memory_dream_runs r,unnest(r.evidence_ids) AS item WHERE r.state IN ('failed','expired') GROUP BY item) runs WHERE runs.id=e.id AND e.attempts>0 AND e.unanswered=0 AND e.state IN ('pending','claimed')")
+        .execute(&state.pool).await?.rows_affected())
 }
 
 /// A run whose lease lapsed yields: its evidence returns to the queue and its late
 /// proposal is refused.
 pub async fn expire_leases(state: &AppState) -> AppResult<u64> {
     let mut tx = state.pool.begin().await?;
-    let runs: Vec<Uuid> = sqlx::query_scalar("UPDATE memory_dream_runs SET state='expired',error='Lease expired before a verified proposal.',updated_at=now() WHERE id IN (SELECT id FROM memory_dream_runs WHERE state='proposing' AND lease_until<=now() FOR UPDATE SKIP LOCKED) RETURNING id")
+    // The run keeps why it ended: a run nobody could deliver is ours to repair.
+    let runs: Vec<(Uuid, String)> = sqlx::query_as("UPDATE memory_dream_runs SET state='expired',error='Lease expired before a verified proposal.'||CASE WHEN dispatch_operation IS NULL THEN ' It was never sent.' WHEN error LIKE 'Dispatch pending:%' THEN ' It was never delivered. '||error ELSE ' The agent had taken it.' END,updated_at=now() WHERE id IN (SELECT id FROM memory_dream_runs WHERE state='proposing' AND lease_until<=now() FOR UPDATE SKIP LOCKED) RETURNING id,error")
         .fetch_all(&mut *tx).await?;
-    for run in &runs {
-        release(&mut tx, *run, true).await?;
+    for (run, reason) in &runs {
+        tracing::warn!(%run, %reason, "Private memory run ran out of time");
+        release(&mut tx, *run, Ended::Unanswered).await?;
+        wait_longer(&mut tx, *run).await?;
     }
     tx.commit().await?;
     Ok(runs.len() as u64)
@@ -159,7 +200,8 @@ pub(crate) async fn claim(state: &AppState) -> AppResult<Option<Run>> {
     if active >= MAX_ACTIVE {
         return Ok(None);
     }
-    let owner = sqlx::query("SELECT d.org_id,d.owner_id FROM memory_dream_owners d WHERE d.enabled AND d.next_due_at<=now() AND EXISTS(SELECT 1 FROM memory_evidence e WHERE e.org_id=d.org_id AND e.owner_id=d.owner_id AND e.state='pending') AND NOT EXISTS(SELECT 1 FROM memory_dream_runs r WHERE r.org_id=d.org_id AND r.owner_id=d.owner_id AND r.state='proposing') ORDER BY d.next_due_at, d.owner_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED")
+    let ready = ready();
+    let owner = sqlx::query(&format!("SELECT d.org_id,d.owner_id FROM memory_dream_owners d WHERE d.enabled AND d.next_due_at<=now() AND EXISTS(SELECT 1 FROM memory_evidence e WHERE e.org_id=d.org_id AND e.owner_id=d.owner_id AND {ready}) AND NOT EXISTS(SELECT 1 FROM memory_dream_runs r WHERE r.org_id=d.org_id AND r.owner_id=d.owner_id AND r.state='proposing') ORDER BY d.next_due_at, d.owner_id LIMIT 1 FOR UPDATE OF d SKIP LOCKED"))
         .fetch_optional(&mut *tx).await?;
     let Some(owner) = owner else {
         return Ok(None);
@@ -184,7 +226,7 @@ pub(crate) async fn claim(state: &AppState) -> AppResult<Option<Run>> {
     sqlx::query("UPDATE memory_evidence e SET state='revoked',excerpt=NULL WHERE e.org_id=$1 AND e.owner_id=$2 AND e.state='pending' AND NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=e.conversation_id AND c.creator_id=e.owner_id AND c.org_id=e.org_id)")
         .bind(scope.org).bind(scope.owner).execute(&mut *tx).await?;
     let head = store::lock(&mut tx, scope).await?;
-    let evidence: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND state='pending' ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED")
+    let evidence: Vec<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
         .bind(scope.org).bind(scope.owner).bind(BATCH).fetch_all(&mut *tx).await?;
     if evidence.is_empty() {
         tx.commit().await?;
@@ -303,12 +345,21 @@ async fn send(
     }
 }
 
+/// After runs in a row that gave no answer, the owner's next one waits twice as long each time,
+/// from one cadence to a day.
+async fn wait_longer(tx: &mut Transaction<'_, Postgres>, run: Uuid) -> AppResult<()> {
+    sqlx::query("UPDATE memory_dream_owners d SET next_due_at=GREATEST(d.next_due_at,now()+make_interval(hours=>LEAST(24,$2*(1<<LEAST(5,GREATEST(0,f.n-1)::int))))) FROM memory_dream_runs l, LATERAL (SELECT count(*) AS n FROM memory_dream_runs r WHERE r.org_id=l.org_id AND r.owner_id=l.owner_id AND r.state IN ('failed','expired') AND r.created_at>COALESCE((SELECT max(a.created_at) FROM memory_dream_runs a WHERE a.org_id=l.org_id AND a.owner_id=l.owner_id AND a.state NOT IN ('failed','expired')),'-infinity'::timestamptz)) f WHERE l.id=$1 AND d.org_id=l.org_id AND d.owner_id=l.owner_id")
+        .bind(run).bind(CADENCE_HOURS).execute(&mut **tx).await?;
+    Ok(())
+}
+
 async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
     let changed = sqlx::query("UPDATE memory_dream_runs SET state='failed',error=$2,updated_at=now() WHERE id=$1 AND state='proposing'")
         .bind(run).bind(format!("Dispatch failed: {error}")).execute(&mut *tx).await?.rows_affected();
     if changed == 1 {
-        release(&mut tx, run, true).await?;
+        release(&mut tx, run, Ended::Unanswered).await?;
+        wait_longer(&mut tx, run).await?;
     }
     tx.commit().await?;
     tracing::warn!(%error, %run, "Dreaming dispatch failed");
@@ -375,6 +426,8 @@ async fn status(tx: &mut Transaction<'_, Postgres>, scope: Scope) -> AppResult<V
         .bind(scope.org).bind(scope.owner).fetch_optional(&mut **tx).await?;
     let counts: Vec<(String, i64)> = sqlx::query_as("SELECT state,count(*) FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 GROUP BY state ORDER BY state")
         .bind(scope.org).bind(scope.owner).fetch_all(&mut **tx).await?;
+    let set_aside: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND state='pending' AND attempts+unanswered>=$3")
+        .bind(scope.org).bind(scope.owner).bind(MAX_ATTEMPTS).fetch_one(&mut **tx).await?;
     let runs: Vec<Value> = sqlx::query("SELECT id,state,created_at,updated_at,error,outcome->'summary' AS summary FROM memory_dream_runs WHERE org_id=$1 AND owner_id=$2 ORDER BY created_at DESC LIMIT 10")
         .bind(scope.org).bind(scope.owner).fetch_all(&mut **tx).await?
         .iter().map(|r| json!({"runId":r.get::<Uuid,_>("id"),"state":r.get::<String,_>("state"),
@@ -392,6 +445,7 @@ async fn status(tx: &mut Transaction<'_, Postgres>, scope: Scope) -> AppResult<V
         "droppedOverflow": owner.as_ref().map_or(0, |r| r.get::<i64,_>("dropped")),
         "expired": owner.as_ref().map_or(0, |r| r.get::<i64,_>("expired")),
         "evidence": counts.into_iter().collect::<BTreeMap<_,_>>(),
+        "setAside": set_aside,
         "runs": runs,
         "lessonOffers": offers,
         "limits": {"leaseSeconds":LEASE_SECONDS,"batch":BATCH,"maxAttempts":MAX_ATTEMPTS,"cadenceHours":CADENCE_HOURS,"maxActiveRuns":MAX_ACTIVE,"retentionDays":super::evidence::RETENTION_DAYS,"pendingLimit":super::evidence::PENDING_LIMIT},
@@ -621,7 +675,7 @@ pub(crate) async fn propose(
     let head = store::lock(&mut tx, run.scope).await?;
     if head.revision != run.revision || head.suppression_sequence != run.suppression_sequence {
         // An explicit edit or forget happened since the snapshot: yield and re-snapshot.
-        release(&mut tx, proposal.run_id, false).await?;
+        release(&mut tx, proposal.run_id, Ended::Stale).await?;
         sqlx::query(
             "UPDATE memory_dream_owners SET next_due_at=now() WHERE org_id=$1 AND owner_id=$2",
         )
@@ -715,7 +769,7 @@ async fn settle(
         sqlx::query("UPDATE memory_evidence SET state='settled',outcome=$2,excerpt=NULL WHERE run_id=$1 AND state='claimed'")
             .bind(run).bind(state).execute(&mut *tx).await?;
     } else {
-        release(&mut tx, run, true).await?;
+        release(&mut tx, run, Ended::Judged).await?;
     }
     tx.commit().await?;
     Ok(outcome)
