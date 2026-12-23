@@ -11938,6 +11938,7 @@ pub(in crate::chat) mod tests {
     #[test]
     fn retryable_rejects_conflict_with_recovery_and_4xx() {
         use super::AppError;
+        use studio_core::error::ModelRefusal;
         assert!(!super::retryable(&AppError::Conflict(
             "already decided".into()
         )));
@@ -11948,6 +11949,36 @@ pub(in crate::chat) mod tests {
         assert!(!super::retryable(&AppError::Forbidden));
         assert!(!super::retryable(&AppError::NotFound));
         assert!(!super::retryable(&AppError::Invalid("bad input".into())));
+        for refused in [
+            AppError::AnswerSessionEnded,
+            AppError::AgentSessionEnded,
+            AppError::Unauthorized,
+            AppError::ForbiddenBecause("Ask an admin for access.".into()),
+            AppError::ThreadMessagePermission {
+                permission: None,
+                message_committed: false,
+            },
+            AppError::NotFoundWithRecovery {
+                message: "No such thread.".into(),
+                recovery: "List them.".into(),
+            },
+            AppError::InvalidCode {
+                code: "too_long",
+                message: "Too long.".into(),
+            },
+            AppError::SourceGitHubReach("Reconnect GitHub.".into()),
+            AppError::MustLinkGitHub,
+            AppError::NotConfigured("Not set up.".into()),
+            AppError::SpeakerUnsupported,
+            ModelRefusal::TeamModelKeyInvalid.into(),
+        ] {
+            assert!(!super::retryable(&refused), "{refused:?}");
+            let told = super::failed_message(&refused);
+            assert!(!told.contains("in a few minutes"), "{told}");
+        }
+        assert!(super::retryable(&ModelRefusal::TeamModelBusy.into()));
+        assert!(super::retryable(&AppError::AgentUnreachable));
+        assert!(super::retryable(&AppError::QuestionResponderUnavailable));
         assert!(super::retryable(&AppError::Unavailable(
             "temporarily down".into()
         )));
