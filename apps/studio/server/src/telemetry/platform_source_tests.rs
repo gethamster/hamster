@@ -169,7 +169,7 @@ async fn create_project(
     Ok(created["id"].as_str().expect("a project").parse()?)
 }
 
-fn item<'a>(list: &'a Value, id: Uuid) -> &'a Value {
+fn item(list: &Value, id: Uuid) -> &Value {
     list["items"]
         .as_array()
         .expect("applications")
