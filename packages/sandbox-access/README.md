@@ -654,7 +654,8 @@ workload templates beside `system-agent`: `thread-minion` (one per thread) and
 On the hosted normal runtime a placement can instead name
 `owner-4cpu-8gib-reserve-1cpu-4gib`. The sandbox keeps the same limits but reserves
 1 vCPU and 4 GiB, so that more sandboxes fit on one server. It applies to sandboxes
-created afterwards; existing ones keep the reservation they were created with.
+created afterwards; existing ones keep the reservation they were created with. Sizes
+declared beside it (Small, Large, Extra large) still reserve their whole limit.
 
 An owner CreateSandbox must name one of these templates and carry exactly its
 native policy; the owner never chooses an image or resources. Policy files use the

@@ -656,10 +656,11 @@ impl Config {
             sizes.dedup();
             ensure!(
                 placement.sizes.is_empty()
-                    || (placement.resources == SandboxResourceProfile::Owner4Cpu8Gib
+                    || ((placement.resources == SandboxResourceProfile::Owner4Cpu8Gib
+                        || placement.resources.reservation().is_some())
                         && sizes.len() == placement.sizes.len()
                         && !sizes.contains(&crate::sizes::SandboxSize::Standard)),
-                "owner sizes need the owner-4cpu-8gib base and distinct sizes other than standard"
+                "owner sizes need an owner-4cpu-8gib base and distinct sizes other than standard"
             );
         }
         for profile in [
@@ -1167,6 +1168,13 @@ mod tests {
         assert!(refusal(&config).contains("owner placements require"));
         config.selected_runtime = crate::runtime::Runtime::Standard;
         config.validate().expect("hosted normal runtime");
+        // Declared sizes stay valid on this base and reserve their whole limit.
+        config.owner_placements[0].sizes = vec![crate::sizes::SandboxSize::Large];
+        config.validate().expect("declared sizes");
+        let large = format!("{}-large", config.owner_placements[0].template);
+        let large = config.placement(&large).expect("declared size").resources;
+        assert_eq!(large, super::SandboxResourceProfile::Owner8Cpu16Gib);
+        assert_eq!(large.reservation(), None);
         config.sandbox_resource_profile = shared;
         assert!(refusal(&config).contains("only for owner placements"));
     }
