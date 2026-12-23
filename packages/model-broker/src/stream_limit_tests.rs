@@ -266,7 +266,8 @@ async fn a_last_event_that_crosses_the_limit_completes_the_reply() {
     assert_eq!(relayed.receipt["output_bytes"], 100);
 }
 
-/// A stream that breaks off is still interrupted: its outcome is unknown.
+/// A stream that breaks off is still interrupted: its outcome is unknown. All of its chunks
+/// are there before the client reads one, so the interruption finds a full queue.
 #[tokio::test]
 async fn a_stream_without_an_end_is_still_interrupted() {
     let relayed = relayed(OPENROUTER, (RESERVED, TOKENS), &answer("Hello"), 50).await;
