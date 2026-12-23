@@ -692,18 +692,28 @@ mod tests {
         replies: Vec<(&'static str, u16, Value, u64)>,
         operation: &str,
     ) -> Vec<MemoryRecallMessage> {
+        timed_recall(replies, operation).await.1
+    }
+
+    /// The lookup and how long it took, without the wait for the environment that tests share.
+    async fn timed_recall(
+        replies: Vec<(&'static str, u16, Value, u64)>,
+        operation: &str,
+    ) -> (std::time::Duration, Vec<MemoryRecallMessage>) {
         let studio = studio(replies).await;
         let base = format!("{}/", studio.uri());
         let _env = crate::budgets::smoke::StudioEnvironment::start(&base).await;
         let client = StudioClient::for_tests_at(&base);
-        look_up(
+        let started = std::time::Instant::now();
+        let messages = look_up(
             &client,
             "How do we show a pitch?",
             RecallPhase::TurnStarted,
             operation,
         )
         .await
-        .unwrap_or_default()
+        .unwrap_or_default();
+        (started.elapsed(), messages)
     }
 
     fn text(messages: &[MemoryRecallMessage]) -> String {
@@ -827,9 +837,8 @@ mod tests {
                     (*capability, status, found(capability), SLOW)
                 })
                 .collect();
-            let started = std::time::Instant::now();
-            let messages = recalled(replies, "turn-1").await;
-            (started.elapsed(), text(&messages))
+            let (took, messages) = timed_recall(replies, "turn-1").await;
+            (took, text(&messages))
         };
         for status in [200, 500] {
             let (took, context) = timed(status).await;
