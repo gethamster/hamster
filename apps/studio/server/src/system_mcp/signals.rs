@@ -486,6 +486,7 @@ mod tests {
             audience_can_read: true,
             incident_dms: vec![],
             incident_channel: None,
+            incident_routes: vec![],
         })
     }
 

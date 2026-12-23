@@ -65,20 +65,20 @@ fn the_guide_names_exactly_the_enabled_destinations() {
     let settings = "[Settings → Telemetry](https://h/#settings/projects/p/telemetry)";
     let signals = "[Signals](https://h/#signals)";
     let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let both = guide_line(&names(&["Ana", "Ben"]), Some("ops"), settings, signals);
+    let both = guide_line(&names(&["Ana", "Ben"]), Some("ops"), &[], settings, signals);
     assert!(
         both.contains("I will DM Ana and Ben and post in #ops."),
         "{both}"
     );
-    let dm = guide_line(&names(&["Ana", "Ben", "Cy"]), None, settings, signals);
+    let dm = guide_line(&names(&["Ana", "Ben", "Cy"]), None, &[], settings, signals);
     assert!(dm.contains("I will DM Ana, Ben and Cy."), "{dm}");
     assert!(!dm.contains("post in"), "{dm}");
-    let channel = guide_line(&[], Some("ops"), settings, signals);
+    let channel = guide_line(&[], Some("ops"), &[], settings, signals);
     assert!(
         channel.contains("I will post in #ops.") && !channel.contains("DM"),
         "{channel}"
     );
-    let nobody = guide_line(&[], None, settings, signals);
+    let nobody = guide_line(&[], None, &[], settings, signals);
     assert!(
         nobody.contains("nobody gets them now") && nobody.contains(signals),
         "{nobody}"
@@ -88,6 +88,50 @@ fn the_guide_names_exactly_the_enabled_destinations() {
         assert!(!line.contains("Today nobody is messaged"));
         assert!(!line.contains("Chief"));
     }
+}
+
+#[test]
+fn the_guide_names_whom_each_service_with_its_own_alerts_tells() {
+    let settings = "[Settings → Telemetry](https://h/#settings/projects/p/telemetry)";
+    let signals = "[Signals](https://h/#signals)";
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let own = |service: &str, people: &[&str], channel: bool| routes::Reached {
+        service: service.into(),
+        people: names(people),
+        channel,
+    };
+    let routes = [
+        own("jobs", &["Bo"], true),
+        own("billing", &["Bo", "Cy"], false),
+        own("setup`s", &[], false),
+    ];
+    let line = guide_line(&names(&["Ana"]), Some("ops"), &routes, settings, signals);
+    for part in [
+        "When one opens, I will DM Ana and post in #ops. Some services have their own alerts instead: ",
+        "for `jobs` I will DM Bo and post in #ops; for `billing` I will DM Bo and Cy; for `setupˋs` nobody gets an alert now.",
+        settings,
+    ] {
+        assert!(line.contains(part), "{line}");
+    }
+    // Only the services with their own alerts tell someone.
+    let only = guide_line(&[], None, &routes[1..2], settings, signals);
+    assert!(
+        only.contains("When one opens, nobody gets an alert, and you see it on [Signals]"),
+        "{only}"
+    );
+    assert!(
+        only.contains("for `billing` I will DM Bo and Cy."),
+        "{only}"
+    );
+    let many: Vec<_> = (0..7)
+        .map(|n| own(&format!("s{n}"), &["Bo"], false))
+        .collect();
+    let line = guide_line(&[], None, &many, settings, signals);
+    assert!(
+        line.contains("for `s4` I will DM Bo, and 2 more services have their own."),
+        "{line}"
+    );
+    assert!(!line.contains("s5"), "{line}");
 }
 
 #[test]
@@ -101,7 +145,13 @@ fn the_card_links_settings_and_opens_the_incident() {
         opened_at: None,
     };
     let one = [facts.incident.to_string()];
-    let detail = dm_detail("https://h", project, &facts, &one, &[facts.what.clone()]);
+    let detail = dm_detail(
+        "https://h",
+        project,
+        &facts,
+        &one,
+        std::slice::from_ref(&facts.what),
+    );
     let blocks = crate::chat::slack::prompt_card_blocks(
         &detail["card"],
         Uuid::nil(),
@@ -497,6 +547,30 @@ async fn postgres_a_route_replaces_the_usual_destinations_for_its_service() -> a
             .bind(project).bind(route(&[owner.actor_id])).execute(&pool).await?;
         assert!(!still_told(&pool, app, "UEDITOR", project, &sent).await?);
         assert!(still_told(&pool, app, "UOWNER", project, &sent).await?);
+
+        // The setup guide names whom each route reaches now, by that same rule.
+        let mixed = json!([
+            {"service": "checkout", "people": [editor.actor_id, owner.actor_id], "channel": true},
+            {"service": "search", "people": [owner.actor_id], "channel": false},
+        ]);
+        sqlx::query("UPDATE telemetry_incident_destinations SET routes=$2 WHERE project_id=$1")
+            .bind(project).bind(mixed).execute(&pool).await?;
+        let own = |service: &str, people: &[&str], channel: bool| routes::Reached {
+            service: service.into(),
+            people: people.iter().map(|name| name.to_string()).collect(),
+            channel,
+        };
+        assert_eq!(
+            routes::reached(&pool, org, project).await?,
+            [own("checkout", &["Editor", "Decider"], true), own("search", &["Decider"], false)]
+        );
+        // The admin turned direct messages off and the channel stopped: neither is named.
+        sqlx::query("UPDATE chat_links SET dm_prompts=false WHERE external_user_id='UOWNER'").execute(&pool).await?;
+        sqlx::query("UPDATE chat_project_channels SET stopped_at=now()").execute(&pool).await?;
+        assert_eq!(
+            routes::reached(&pool, org, project).await?,
+            [own("checkout", &["Editor"], false), own("search", &[], false)]
+        );
         Ok(())
     })
     .await

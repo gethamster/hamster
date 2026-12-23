@@ -21,6 +21,15 @@ export function incidentAlertSummary(state) {
   return parts.length ? parts.join(', ') : 'nobody';
 }
 
+/** Why these choices would silence a service, naming each one; '' when none. A service whose alerts go only to
+ * the incident channel tells nobody without one. The server checks the people too, when it saves. */
+export function silencedServices(state) {
+  const services = (state.routes ?? []).filter(route => !route.people.length && !(route.channel && state.channel)).map(route => route.service);
+  if (!services.length) return '';
+  const names = new Intl.ListFormat('en', { type: 'disjunction' }).format(services);
+  return `Nobody would hear when ${names} fails. Choose a channel, because its alerts go there.`;
+}
+
 /** Who hears about one service's incidents instead, e.g. "jobs: Ana and Bo by DM, #ops". `channel` is the project's incident channel. */
 export function routeSummary(route, channel) {
   const people = new Intl.ListFormat('en', { type: 'conjunction' }).format(route.people.map(person => person.name));

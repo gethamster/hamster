@@ -185,6 +185,29 @@ try {
   assert.deepEqual((await saved).postDataJSON(), { notifyAdmins: false, notifyAdders: false, channel: 'C1' }, 'A save without routes keeps them');
   assert.deepEqual(routed.errors, []);
   await routed.page.close();
+  // "No channel" would silence a service whose alerts go only there: the form names it and does not save.
+  const posting = [{ service: 'platform-lifecycle', people: [], channel: true }, routes[1]];
+  const silenced = await open(true, [production], undefined, { ...setting, channel: { id: 'C1', name: 'ops' }, routes: posting });
+  await silenced.telemetry.getByRole('button', { name: 'Edit alerts for web', exact: true }).click();
+  const quiet = silenced.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  const save = quiet.getByRole('button', { name: 'Save', exact: true });
+  assert.equal(await save.isDisabled(), false);
+  await quiet.getByLabel('Channel', { exact: true }).selectOption('');
+  await quiet.getByRole('alert').getByText('Nobody would hear when platform-lifecycle fails. Choose a channel, because its alerts go there.', { exact: true }).waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await quiet.getByRole('link', { name: 'Settings → Personal → Agents', exact: true }).getAttribute('href'), '#settings/agents');
+  assert.equal(await quiet.getByText('ask Chief', { exact: false }).count(), 0);
+  if (process.env.INCIDENT_SILENCED_SCREENSHOT) await silenced.page.screenshot({ path: process.env.INCIDENT_SILENCED_SCREENSHOT });
+  await quiet.getByLabel('Channel', { exact: true }).selectOption('C1');
+  assert.equal(await quiet.getByRole('alert').count(), 0);
+  assert.equal(await save.isDisabled(), false);
+  // The server also knows who gets no Slack messages: its refusal shows here, and the choices stay.
+  const refusal = 'Nobody would hear when platform-billing fails, because no one chosen for it gets Slack messages from Hamster.';
+  await silenced.page.route('**/telemetry/incident-destinations*', route => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: refusal }) }));
+  await save.click();
+  await quiet.getByRole('alert').getByText(refusal, { exact: false }).waitFor();
+  assert.deepEqual(silenced.errors.filter(error => !/400/.test(error)), []);
+  await silenced.page.close();
   // Another admin's newer channel survives a Refresh and a Save of one checkbox. The panel stays while that save
   // runs, and a revoke that finishes on one row leaves the form on another row open.
   const shared = await open(true, [production, { ...production, id: 'credential-3', name: 'api' }], undefined, setting);

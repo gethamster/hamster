@@ -205,7 +205,12 @@ fn someone_told(fields: &serde_json::Map<String, Value>) -> bool {
     fields["notifyAdmins"] == true
         || fields["notifyAdders"] == true
         || !fields["channel"].is_null()
-        || fields["routes"].as_array().is_some_and(|r| !r.is_empty())
+        || fields["routes"].as_array().is_some_and(|routes| {
+            // A route that only posts needs the channel, which is counted above.
+            routes
+                .iter()
+                .any(|route| route["people"].as_array().is_some_and(|p| !p.is_empty()))
+        })
 }
 
 /// Text an outsider wrote can reach an agent, so an agent can't silence every incident.
@@ -2560,7 +2565,7 @@ pub(super) const PAGES: &[Page] = &[
                 method: Method::PUT,
                 path: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
                 send: Send::Form {
-                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none","routes":"the whole list of routes, which replaces the saved one: send the saved ones to keep them, [] for none. Each is {\"service\": the service name, \"people\": [member ids], \"channel\": true to also post in the channel}. A route alone decides who hears about its service. Someone must stay told"}"#,
+                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none","routes":"the whole list of routes, which replaces the saved one: send the saved ones to keep them, [] for none. Each is {\"service\": the service name, \"people\": [member ids], \"channel\": true to also post in the channel}. A route alone decides who hears about its service. Someone must stay told, and each route must reach someone: a post needs a channel, and a person needs Slack connected with direct messages on"}"#,
                     fixed: None,
                     fits: incident_channel_fits,
                     whole: true,
@@ -3969,9 +3974,11 @@ mod tests {
             let fields = json!({"notifyAdmins": admins, "notifyAdders": false, "channel": null, "routes": routes});
             someone_told(fields.as_object().unwrap())
         };
-        let route = json!([{"service": "jobs", "people": [], "channel": true}]);
+        let route = |people: Value| json!([{"service": "jobs", "people": people, "channel": true}]);
         assert!(told(true, json!([])));
-        assert!(told(false, route));
+        assert!(told(false, route(json!(["a member"]))));
+        // It only posts, and there is no channel.
+        assert!(!told(false, route(json!([]))));
         assert!(!told(false, json!([])));
     }
 

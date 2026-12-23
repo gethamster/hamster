@@ -2,6 +2,7 @@
 //! Telemetry page. It never carries a token: env lines use the placeholder `<your token>`.
 use crate::{
     AppState,
+    chat::incident_notice::routes::{self, Reached},
     error::AppResult,
     integrations::clients::Clients,
     system_mcp::links::{self, ProjectSettingsPage},
@@ -55,6 +56,8 @@ pub(crate) struct GuideFacts {
     pub incident_dms: Vec<String>,
     /// The private channel a production incident is posted in, when one is chosen and live.
     pub incident_channel: Option<String>,
+    /// Services with their own alerts, and whom those reach now.
+    pub incident_routes: Vec<Reached>,
 }
 
 impl GuideFacts {
@@ -219,6 +222,7 @@ async fn gather(
         audience_can_read,
         incident_dms: vec![],
         incident_channel: None,
+        incident_routes: vec![],
     };
     if facts.actionable() {
         facts.can_add = can_manage;
@@ -229,6 +233,7 @@ async fn gather(
             .await?
             .live()
             .map(|(_, c)| c.name.unwrap_or_else(|| "a private channel".into()));
+        facts.incident_routes = routes::reached(&state.pool, org, project).await?;
     }
     Ok(facts)
 }
@@ -676,6 +681,7 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
     let incident_step = crate::chat::incident_notice::guide_line(
         &facts.incident_dms,
         facts.incident_channel.as_deref(),
+        &facts.incident_routes,
         telemetry,
         &signals,
     );
@@ -765,6 +771,7 @@ mod tests {
             audience_can_read: audience,
             incident_dms: vec![],
             incident_channel: None,
+            incident_routes: vec![],
         }
     }
 
@@ -1551,6 +1558,36 @@ mod postgres_tests {
         assert_eq!(sending_member["state"], "sending");
         for actor in [admin, member] {
             covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
+        }
+
+        // A service with its own alerts is named with its own people, not the project's.
+        let app = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
+            .bind(app).bind(org).bind(project).execute(&pool).await?;
+        for (user, actor) in [("UADMIN", admin), ("UMEMBER", member)] {
+            let grant = Uuid::new_v4();
+            sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Slack',$5,now()+interval '1 hour')")
+                .bind(grant).bind(actor).bind(org).bind(project).bind(grant.to_string()).execute(&pool).await?;
+            sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+                .bind(Uuid::new_v4()).bind(app).bind(user).bind(actor).bind(grant).execute(&pool).await?;
+        }
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,routes) VALUES($1,$2)")
+            .bind(project)
+            .bind(json!([{"service": "billing", "people": [member], "channel": false}]))
+            .execute(&pool)
+            .await?;
+        let member_name: String = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+            .bind(member)
+            .fetch_one(&pool)
+            .await?;
+        for actor in [admin, member] {
+            let routed = assert_parity(&state, org, project, actor).await?;
+            let answer = routed["answer"].as_str().unwrap();
+            assert!(answer.contains("When one opens, I will DM Maya Lee. Some services have their own alerts instead"), "{answer}");
+            assert!(
+                answer.contains(&format!("for `billing` I will DM {member_name}.")),
+                "{answer}"
+            );
         }
 
         fixture.down.store(true, Ordering::SeqCst);

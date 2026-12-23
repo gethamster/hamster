@@ -4,7 +4,7 @@ import { Button } from './components/ui/button';
 import { Checkbox } from './components/ui/checkbox';
 import { NativeSelect } from './components/ui/native-select';
 import { userMessage } from './api-errors.mjs';
-import { NOBODY_TOLD, nobodyIsTold, routeSummary } from './incident-destinations.mjs';
+import { NOBODY_TOLD, nobodyIsTold, routeSummary, silencedServices } from './incident-destinations.mjs';
 
 export type IncidentDestinations = {
   notifyAdmins: boolean; notifyAdders: boolean;
@@ -15,6 +15,7 @@ export type IncidentDestinations = {
   routes?: { service: string; people: { id: string; name: string }[]; channel: boolean }[];
 };
 const SLACK_SETTINGS_HASH = '#settings/organization-agents';
+const OWN_AGENTS_HASH = '#settings/agents';
 
 /** Loads the destinations; `null` until loaded or when the first load failed. `load` returns its error message, '' when it worked. */
 export function useIncidentDestinations(base: string, enabled: boolean) {
@@ -49,6 +50,7 @@ export function IncidentDestinationsForm({ state, path, busy, setBusy, onSaved, 
   // Only what the person changed, so a refresh shows and a save keeps what someone else set meanwhile.
   const [changes, setChanges] = useState<Partial<Pick<IncidentDestinations, 'notifyAdmins' | 'notifyAdders' | 'channel'>>>({});
   const choices = { ...state, ...changes };
+  const silenced = silencedServices(choices);
   const [failure, setFailure] = useState('');
   const selectId = useId();
   const listed = state.channels.some(channel => channel.id === choices.channel?.id);
@@ -83,14 +85,15 @@ export function IncidentDestinationsForm({ state, path, busy, setBusy, onSaved, 
           {state.channelsError && <p role="alert" className="text-xs text-destructive">{state.channelsError}</p>}
         </div>
         {!!state.routes?.length && <div className="grid gap-1 text-sm">
-          <p>These services have their own alerts instead. Saving here keeps them; to change them, ask Chief.</p>
+          <p>These services have their own alerts instead. Saving here keeps them. To change them, ask an agent you connected in <a href={OWN_AGENTS_HASH} className="underline underline-offset-4">Settings → Personal → Agents</a>.</p>
           <ul className="grid gap-1 text-muted-foreground">{state.routes.map(route => <li key={route.service} className="break-words">{routeSummary(route, choices.channel)}</li>)}</ul>
         </div>}
+        {silenced && <p role="alert" className="text-sm text-destructive">{silenced}</p>}
         {nobodyIsTold(choices) && <p className="text-sm text-muted-foreground">{NOBODY_TOLD}</p>}
       </div>}
     {failure && <p role="alert" className="text-sm text-destructive">{failure}</p>}
     <div className="flex flex-wrap gap-2">
-      {state.slackConnected && <Button size="sm" disabled={busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>}
+      {state.slackConnected && <Button size="sm" disabled={busy || !!silenced} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>}
       <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>{state.slackConnected ? 'Cancel' : 'Close'}</Button>
     </div>
   </section>;

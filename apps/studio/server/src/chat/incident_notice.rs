@@ -19,7 +19,7 @@ use crate::{
     system_mcp::links::{self, ProjectSettingsPage},
 };
 use serde_json::{Value, json};
-use sqlx::{PgPool, Row};
+use sqlx::{PgExecutor, PgPool, Row};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -36,6 +36,8 @@ pub(crate) const CHANNEL_PURPOSE: &str = "incidents";
 pub(crate) const KEEP_DAYS: i32 = 30;
 /// The failures a shared message names; it counts the others.
 const NAMES_MAX: usize = 10;
+/// The services with their own alerts that the setup guide names; it counts the others.
+const ROUTES_NAMED: usize = 5;
 /// How long a person's summary counts a notice the hourly limit held back.
 const UNSENT_HOURS: i32 = 24;
 /// Customer-written values (service, route, error type) are cleaned and cut to this length.
@@ -222,7 +224,7 @@ async fn reading_admins(
 }
 
 async fn people(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
     org: Uuid,
     project: Uuid,
     reason: &str,
@@ -234,7 +236,7 @@ async fn people(
         .bind(None::<Uuid>)
         .bind(None::<String>)
         .bind(services)
-        .fetch_all(pool)
+        .fetch_all(db)
         .await?)
 }
 
@@ -680,30 +682,68 @@ async fn dm(
     Ok(true)
 }
 
-/// One line for the setup guide naming exactly who is told. `settings` is a Markdown link.
+/// `Ana`, `Ana and Ben` or `Ana, Ben and Cy`; `None` for an empty list.
+fn joined(names: &[String], word: &str) -> Option<String> {
+    match names {
+        [] => None,
+        [one] => Some(one.clone()),
+        [rest @ .., last] => Some(format!("{} {word} {last}", rest.join(", "))),
+    }
+}
+
+/// `DM Ana and post in #ops`; `None` when that reaches nobody.
+fn told(names: &[String], channel: Option<&str>) -> Option<String> {
+    let dm = joined(names, "and").map(|names| format!("DM {names}"));
+    let post = channel.map(|channel| format!("post in #{channel}"));
+    let ways: Vec<String> = dm.into_iter().chain(post).collect();
+    joined(&ways, "and")
+}
+
+/// One line for the setup guide naming exactly who is told: the project's usual destinations, and
+/// those of each service with its own route. `settings` is a Markdown link.
 pub(crate) fn guide_line(
     names: &[String],
     channel: Option<&str>,
+    routes: &[routes::Reached],
     settings: &str,
     signals: &str,
 ) -> String {
-    let dm = match names {
-        [] => None,
-        [one] => Some(one.clone()),
-        [rest @ .., last] => Some(format!("{} and {last}", rest.join(", "))),
-    };
-    let told = match (dm, channel) {
-        (Some(dm), Some(channel)) => format!("I will DM {dm} and post in #{channel}"),
-        (Some(dm), None) => format!("I will DM {dm}"),
-        (None, Some(channel)) => format!("I will post in #{channel}"),
-        (None, None) => {
-            return format!(
-                "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts, and nobody gets them now. You see incidents on {signals}. Change this in {settings}."
-            );
-        }
+    let opens = "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts";
+    let usual = told(names, channel);
+    if routes.is_empty() {
+        return match usual {
+            Some(told) => {
+                format!("{opens}. When one opens, I will {told}. Change this in {settings}.")
+            }
+            None => format!(
+                "{opens}, and nobody gets them now. You see incidents on {signals}. Change this in {settings}."
+            ),
+        };
+    }
+    let usual = usual.map_or_else(
+        || format!("nobody gets an alert, and you see it on {signals}"),
+        |told| format!("I will {told}"),
+    );
+    let own: Vec<String> = routes
+        .iter()
+        .take(ROUTES_NAMED)
+        .map(|route| {
+            let service = cleaned(Some(&route.service)).unwrap_or_else(|| "a service".into());
+            // A post needs the channel, so `channel` holds its name whenever a route posts.
+            match told(&route.people, channel.filter(|_| route.channel)) {
+                Some(told) => format!("for {service} I will {told}"),
+                None => format!("for {service} nobody gets an alert now"),
+            }
+        })
+        .collect();
+    let more = match routes.len().saturating_sub(ROUTES_NAMED) {
+        0 => String::new(),
+        1 => ", and 1 more service has its own".into(),
+        more => format!(", and {more} more services have their own"),
     };
     format!(
-        "Hamster opens an incident when errors repeat, in any environment. Only production incidents send alerts. When one opens, {told}. Change this in {settings}."
+        "{opens}. When one opens, {usual}. Some services have their own alerts instead: {}{more}. Change the usual alerts in {settings}, which also lists the services with their own.",
+        own.join("; ")
     )
 }
 
