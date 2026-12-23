@@ -402,6 +402,8 @@ pub(crate) async fn sources(
 fn merge_guide(mut receipt: Value, guide: &Value) -> Value {
     for key in [
         "state",
+        "applications",
+        "productionState",
         "link",
         "endpoint",
         "grpcEndpoint",
@@ -473,6 +475,7 @@ mod tests {
     fn guide(state: crate::telemetry::SetupState, can_add: bool) -> serde_json::Value {
         crate::telemetry::guide_receipt(&crate::telemetry::GuideFacts {
             state,
+            applications: vec![],
             project_name: "Foundry".into(),
             link: "https://foundry.tryhamster.com/#settings/projects/00000000-0000-0000-0000-000000000000/telemetry".into(),
             signals_link: "https://foundry.tryhamster.com/#signals&view=incidents&project=00000000-0000-0000-0000-000000000000".into(),

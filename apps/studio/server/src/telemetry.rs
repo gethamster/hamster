@@ -34,6 +34,7 @@ mod incident_destinations;
 mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
+mod sending;
 mod setup_guide;
 pub(crate) mod setups;
 mod signal_releases;
