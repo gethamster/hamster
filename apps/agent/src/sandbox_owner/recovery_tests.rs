@@ -40,6 +40,9 @@ struct Scripted {
     unschedulable: Mutex<bool>,
     /// Sandboxes, by name, whose start waits for a node no cluster has yet.
     unschedulable_starts: Mutex<std::collections::HashSet<String>>,
+    /// Sandboxes, by name, whose start the gateway answers with this status, and the phase
+    /// they are in after it.
+    start_errors: Mutex<HashMap<String, (Phase, tonic::Status)>>,
     /// A provider start leaves the sandbox failed.
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
@@ -528,6 +531,14 @@ impl Placement for Scripted {
         self.log(format!("start {name}"));
         if self.unschedulable_starts.lock().unwrap().contains(name) {
             return Err(backoff::no_capacity("OpenShell readiness wait returned"));
+        }
+        let refused = self.start_errors.lock().unwrap().get(name).cloned();
+        if let Some((phase, status)) = refused {
+            self.set(name, id, phase)?;
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &status,
+            ));
         }
         let gate = self.start_gates.lock().unwrap().get(name).cloned();
         if let Some(gate) = gate {
@@ -1468,10 +1479,10 @@ async fn a_waking_thread_waits_for_its_own_sandbox_to_be_placed() {
     assert!(record.replaced.is_empty());
 }
 
-/// The wait is bounded: a launch past its capacity or startup window is replaced
-/// as before.
+/// A launch that waits for a node keeps its place however long that takes. One that never
+/// booted and stays starting on its node holds nobody's files: it is replaced.
 #[tokio::test]
-async fn a_launch_past_its_window_is_still_replaced() {
+async fn a_launch_past_its_startup_window_is_replaced_and_one_without_a_node_is_not() {
     for unschedulable in [true, false] {
         let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
         let mut first = desired("run", "requested");
@@ -1503,6 +1514,11 @@ async fn a_launch_past_its_window_is_still_replaced() {
             tonic::Code::FailedPrecondition,
         ));
         let _ = h.owner.converge(&first).await;
+        if unschedulable {
+            assert_eq!(h.placement.calls(), [format!("create {NAME}")]);
+            assert_eq!(h.owner.store.records[THREAD].name, NAME);
+            continue;
+        }
         assert_eq!(
             h.placement.calls(),
             [
@@ -1510,12 +1526,11 @@ async fn a_launch_past_its_window_is_still_replaced() {
                 format!("stop {NAME}"),
                 format!("delete {NAME}"),
                 "create tm-thread1-1".into()
-            ],
-            "unschedulable: {unschedulable}"
+            ]
         );
         let record = &h.owner.store.records[THREAD];
         assert_eq!(record.name, "tm-thread1-1");
-        assert_eq!(record.replaced.len(), 1, "unschedulable: {unschedulable}");
+        assert_eq!(record.replaced.len(), 1);
     }
 }
 
@@ -1967,7 +1982,11 @@ async fn a_sandbox_without_a_node_is_lost_after_the_capacity_window() {
         h.sent("lost").await[0]["reason"],
         "sandbox stayed unschedulable beyond the capacity window"
     );
-    assert_eq!(h.owner.losses(THREAD), 1, "recovery escalates on repeats");
+    assert_eq!(
+        h.owner.losses(THREAD),
+        0,
+        "no room is not the sandbox's fault"
+    );
 }
 
 #[tokio::test]
@@ -7461,6 +7480,9 @@ mod replaced_release_tests;
 
 #[path = "parked_report_tests.rs"]
 mod parked_report_tests;
+
+#[path = "delivery/start_wait_tests.rs"]
+mod start_wait_tests;
 
 #[tokio::test]
 async fn capability_preflight_rejection_preserves_source_without_fencing() {

@@ -170,6 +170,14 @@ and alerts (`workspace_replaced_empty`); the second takeover within a day also a
 `workspace_replaced_repeatedly`, once. The old disk stays. Only a sandbox this owner
 created and never began to boot (`neverStarted`) is deleted without a copy.
 
+A thread's sandbox that waits to start is kept in the same way
+(`apps/agent/src/sandbox_owner/delivery/start_wait.rs`): while no machine takes it, while
+the gateway refuses the start for a limit of its own, and when the start ends in a timeout.
+A move to Docker whose new sandbox waits is no failed copy, and the old sandbox stays. After
+10 minutes the owner alerts once (`thread_waits_to_start`). A thread's sandbox is replaced
+when the cluster no longer has it, when the volume behind its disk no longer exists for 3
+minutes, or when it fails for another cause.
+
 Then the owner uploads the generation's boot: `binding.json` first, the ready marker
 (the generation) last. The entry consumes a boot once the two agree. A boot already
 in `boot/` when the sandbox starts is an earlier generation's upload that no entry

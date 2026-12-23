@@ -1,0 +1,92 @@
+//! A thread's sandbox that waits to start keeps its disk, and so its files, as a team
+//! workspace does (`workspace/start_wait.rs`). No free machine, a limit of the gateway and
+//! a slow start say nothing about the sandbox, so it is tried again for as long as its
+//! thread wants to run. Until 24 December 2026 the owner deleted it after ten minutes: the
+//! gateway refuses to stop a sandbox that is starting, so the restart that was to save it
+//! could not succeed. Only a disk the cluster lost, a sandbox it no longer has, or one that
+//! fails for another cause is replaced.
+use crate::sandbox_owner::backoff::StartWait;
+use crate::sandbox_owner::*;
+
+/// Whether an agent began to boot in this sandbox, so that its disk can hold a person's
+/// files. The generation is recorded before the first boot file is uploaded.
+fn holds_files(record: &Record) -> bool {
+    record.generation.is_some() || record.agent_digest.is_some()
+}
+
+/// Whether the provider is still carrying out a start or a stop of the sandbox. The other
+/// phases `Presence::Starting` covers, such as an ended main process, last until a restart.
+fn on_its_way(phase: &str) -> bool {
+    matches!(phase, "Provisioning" | "Starting" | "Stopping")
+}
+
+impl Owner {
+    /// The wait to report for a thread's sandbox that only waits to start; `None` when
+    /// what the provider says of it is not a wait. A lost disk is one until it was seen
+    /// for STARTUP_WINDOW. A sandbox that never booted holds nobody's files, so one that
+    /// stays starting on its machine may be replaced.
+    pub(in crate::sandbox_owner) fn thread_start_wait(
+        &mut self,
+        thread: &str,
+        record: &Record,
+        presence: &Presence,
+    ) -> Option<anyhow::Error> {
+        let now = Instant::now();
+        match presence {
+            Presence::Unschedulable => {
+                self.unschedulable_since
+                    .entry(thread.to_owned())
+                    .or_insert(now);
+                Some(backoff::no_capacity("OpenShell placement returned"))
+            }
+            Presence::Failed(Failure::StartTimedOut) if self.start_waits.for_room(thread) => {
+                Some(StartWait::Room.into())
+            }
+            Presence::Failed(Failure::StartTimedOut) => Some(StartWait::Slow.into()),
+            Presence::Starting(phase) if on_its_way(phase) && holds_files(record) => {
+                Some(StartWait::Slow.into())
+            }
+            Presence::DiskLost if !self.start_keeps_failing(thread, now, STARTUP_WINDOW) => {
+                Some(StartWait::DiskLost.into())
+            }
+            _ => None,
+        }
+    }
+
+    /// Ends the wait of a thread that serves or is not wanted, and alerts once about one
+    /// that has lasted CAPACITY_WINDOW. Nothing else tells an operator about it, because
+    /// the wait itself never ends in a failure.
+    pub(in crate::sandbox_owner) fn watch_thread_wait(&mut self, thread: &str, work: &Value) {
+        if work["want"] != "run" || work["phase"] == "active" {
+            self.start_waits.over(thread);
+            return;
+        }
+        let Some((cause, waited)) =
+            self.start_waits
+                .alert_due(thread, Instant::now(), CAPACITY_WINDOW)
+        else {
+            return;
+        };
+        let minutes = waited.as_secs() / 60;
+        // A move waits for its target; the thread's files stay in the sandbox it leaves.
+        let name = self.store.records.get(thread).map_or("not created", |r| {
+            r.promotion
+                .as_ref()
+                .map_or(r.name.as_str(), |intent| intent.target_name.as_str())
+        });
+        let waits = match cause {
+            StartWait::Room => "for a free machine",
+            StartWait::Slow | StartWait::DiskLost => "to start",
+        };
+        let message = format!(
+            "thread {thread}: its sandbox ({name}) has waited {minutes} minutes {waits}. Its files are kept and it is tried again."
+        );
+        tracing::error!(subject = thread, minutes, "{message}");
+        self.store.record(
+            json!({"event": "thread_start_wait_alert", "subject": thread,
+            "phase": work["phase"], "generation": work["generation"],
+            "cause": format!("{cause:?}"), "waitedSeconds": waited.as_secs()}),
+        );
+        self.alerts.send("thread_waits_to_start", thread, &message);
+    }
+}

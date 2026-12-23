@@ -3,7 +3,7 @@
 //! cluster did not take it back within the provider's 30 minute deadline 25 times,
 //! across eight workspaces, and the owner created a new, empty sandbox each time. No
 //! room and a slow start say nothing about the sandbox, so they are waited out, however
-//! long that takes.
+//! long that takes. A thread's sandbox waits by the same record (`delivery/start_wait.rs`).
 use crate::sandbox_owner::backoff::{self, StartWait};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -19,9 +19,11 @@ struct Wait {
     cause: StartWait,
     /// Starts in a row that ended in a timeout or were refused after one.
     ended: u32,
+    /// Whether an alert told about this wait.
+    alerted: bool,
 }
 
-/// The team workspaces waiting to start, by project.
+/// The team workspaces and threads waiting to start, by project or thread.
 #[derive(Default)]
 pub(in crate::sandbox_owner) struct StartWaits(HashMap<String, Wait>);
 
@@ -43,6 +45,7 @@ impl StartWaits {
             since: now,
             cause,
             ended: 0,
+            alerted: false,
         });
         wait.cause = cause;
         wait.ended += u32::from(ended.is_some());
@@ -75,6 +78,22 @@ impl StartWaits {
         self.0.get(project).is_some_and(|wait| {
             wait.ended > 0 || now.saturating_duration_since(wait.since) >= ORDINARY
         })
+    }
+
+    /// What a wait of at least `after` is for and how long it has lasted, once per wait.
+    pub(in crate::sandbox_owner) fn alert_due(
+        &mut self,
+        subject: &str,
+        now: Instant,
+        after: Duration,
+    ) -> Option<(StartWait, Duration)> {
+        let wait = self.0.get_mut(subject)?;
+        let waited = now.saturating_duration_since(wait.since);
+        if wait.alerted || waited < after {
+            return None;
+        }
+        wait.alerted = true;
+        Some((wait.cause, waited))
     }
 
     /// The workspace's sandbox started, or nothing wants it to.
@@ -110,6 +129,12 @@ mod tests {
         waits.note("p", &ended, now);
         assert!(waits.shown("p", now) && waits.for_room("p"));
         assert_eq!(waits.ended("p"), 1);
+        assert_eq!(waits.alert_due("p", now + ORDINARY, 2 * ORDINARY), None);
+        assert_eq!(
+            waits.alert_due("p", now + 2 * ORDINARY, 2 * ORDINARY),
+            Some((StartWait::Room, 2 * ORDINARY))
+        );
+        assert_eq!(waits.alert_due("p", now + 9 * ORDINARY, ORDINARY), None);
         waits.over("p");
         assert!(!waits.shown("p", now + ORDINARY) && !waits.for_room("p"));
     }
