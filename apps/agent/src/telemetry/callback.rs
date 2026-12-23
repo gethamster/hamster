@@ -48,6 +48,8 @@ struct TraceClients {
 pub(super) struct CallbackProcessor {
     clients: Mutex<TraceClients>,
     batcher: TelemetryBatcher,
+    /// The release this process started as, the one `/version` names.
+    revision: Option<String>,
 }
 
 impl std::fmt::Debug for CallbackProcessor {
@@ -74,6 +76,7 @@ impl CallbackProcessor {
         Ok(Self {
             clients: Mutex::new(TraceClients::default()),
             batcher,
+            revision: crate::channels::version::version().source_commit.clone(),
         })
     }
 }
@@ -177,13 +180,7 @@ impl SpanProcessor for CallbackProcessor {
             let message = diagnostic(&messages.join("; caused by: "), 2048);
             attributes.push(json!({"key":"exception.message","value":{"stringValue":message}}));
         }
-        if let Some(revision) = option_env!("GIT_SHA")
-            && !attributes.iter().any(|a| a["key"] == "source.revision")
-        {
-            attributes.push(
-                json!({"key":"source.revision","value":{"stringValue":diagnostic(revision,128)}}),
-            );
-        }
+        name_release(&mut attributes, self.revision.as_deref());
         let sample = json!({"name":span.name,"traceId":span.span_context.trace_id().to_string(),
             "spanId":span.span_context.span_id().to_string(),"parentSpanId":span.parent_span_id.to_string(),
             "startTimeUnixNano":span.start_time.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos().to_string(),
@@ -210,6 +207,15 @@ impl SpanProcessor for CallbackProcessor {
                 "Agent telemetry is still draining".into(),
             ))
         }
+    }
+}
+
+/// Names the release that made the span, unless the span already names one.
+fn name_release(attributes: &mut Vec<Value>, revision: Option<&str>) {
+    if let Some(revision) = revision
+        && !attributes.iter().any(|a| a["key"] == "source.revision")
+    {
+        attributes.push(json!({"key":"source.revision","value":{"stringValue":revision}}));
     }
 }
 
@@ -430,6 +436,37 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_span_names_the_release_once_and_only_when_it_is_known() {
+        let releases = |own: Option<&str>, revision: Option<&str>| {
+            let mut attributes = own
+                .map(|own| json!({"key":"source.revision","value":{"stringValue":own}}))
+                .into_iter()
+                .collect::<Vec<_>>();
+            name_release(&mut attributes, revision);
+            attributes
+                .iter()
+                .map(|attribute| {
+                    attribute["value"]["stringValue"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(releases(None, Some("abc123")), ["abc123"]);
+        assert_eq!(releases(Some("own"), Some("abc123")), ["own"]);
+        assert!(releases(None, None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn spans_and_the_version_route_name_the_same_release() {
+        assert_eq!(
+            CallbackProcessor::new().unwrap().revision,
+            crate::channels::version::version().source_commit
+        );
     }
 
     #[test]
