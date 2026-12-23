@@ -1075,6 +1075,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             schema["required"] = json!(["traceId"]);
             schema
         }),
+        (signals::TRACE_ERRORS, {
+            let mut schema = filters(&[crate::telemetry::TRACE_ERRORS_QUERY]);
+            schema["properties"]["traceId"] =
+                json!({"type":"string","pattern":"^[0-9A-Fa-f]{32}$"});
+            schema["required"] = json!(["traceId"]);
+            schema
+        }),
         (signals::METRICS, filters(&[crate::telemetry::METRIC_QUERY])),
         (signals::SERIES, {
             let mut schema = filters(&[crate::telemetry::SERIES_QUERY]);

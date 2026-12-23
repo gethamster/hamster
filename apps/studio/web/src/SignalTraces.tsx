@@ -1,5 +1,7 @@
-import { useMemo, useRef, type CSSProperties } from "react";
+import { useMemo, useRef, useState, type CSSProperties } from "react";
 import { Copy, X } from "lucide-react";
+import { BusyLabel } from "./components/BusyLabel";
+import { LoadingPulse } from "./components/LoadingPulse";
 import { PanelActions } from "./components/PanelActions";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./components/ui/table";
@@ -7,10 +9,10 @@ import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
 import { SignalMore, SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalStatus, SignalTime } from "./SignalList";
-import { signalDuration, signalLabel, signalQuery, timestampNanos, traceRows, traceSpanKey } from "./signals.mjs";
-import { useSignalPages } from "./signals-requests";
+import { signalDuration, signalLabel, signalQuery, timestampNanos, traceErrorNote, traceRows, traceSpanKey } from "./signals.mjs";
+import { useSignalPages, useSignalRead } from "./signals-requests";
 import { useVirtualWindow } from "./hooks/useVirtualWindow";
-import type { SignalInvestigation, SignalWindow, TraceSpan, TraceSummary } from "./signals-types";
+import type { SignalInvestigation, SignalWindow, TraceErrors, TraceSpan, TraceSummary } from "./signals-types";
 
 const SPAN_VIRTUAL_THRESHOLD = 100;
 const SPAN_ROW_HEIGHT = 44;
@@ -57,6 +59,10 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
   onCreateAlert?: (span: TraceSpan) => void;
 }) {
   const spans = useSignalPages<TraceSpan>(signalQuery(`${base}/traces/${encodeURIComponent(traceId)}`, window), "spans");
+  const productSpans = spans.items.filter(span => span.scope === "product");
+  // Only application telemetry has error text. A trace with no spans can still have an error log.
+  const readsErrors = window.scope ? window.scope === "product"
+    : !!spans.data && (!spans.items.length || productSpans.length > 0);
   const waterfallRef = useRef<HTMLOListElement | null>(null);
   const { rows, end, duration, offsets } = useMemo(() => {
     const computedRows = traceRows(spans.items);
@@ -112,6 +118,8 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
         kind: "trace", evidence: { ...window, traceId, scope: first.scope, environment: first.environment },
       })}>Investigate</Button>}
     </div>
+    {readsErrors && <TraceErrorDetails failed={productSpans.some(span => span.status === "error")}
+      url={signalQuery(`${base}/traces/${encodeURIComponent(traceId)}/errors`, window)} />}
     <SignalResults loading={spans.loading} error={spans.error} refresh={spans.refresh}
       empty={spans.data && !spans.items.length ? "No spans found in this time range." : undefined}>
       {first && <>
@@ -142,6 +150,54 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
         {selectedSpan && <SpanDetails span={selectedSpan} onCreateAlert={onCreateAlert} />}
       </>}
     </SignalResults>
+  </section>;
+}
+
+/** What the application said about the errors in this trace, read once when the trace opens. */
+function TraceErrorDetails({ url, failed }: { url: string; failed: boolean }) {
+  const { data, error, loading, refresh } = useSignalRead<TraceErrors>(url, 0, undefined, () => false);
+  const [retried, setRetried] = useState(false);
+  const items = data?.items ?? [];
+  const text = items.map(item => [item.error_type, item.message, item.stacktrace].filter(Boolean).join("\n")).join("\n\n");
+  const hasText = items.some(item => item.message || item.stacktrace);
+  const loadFailed = !!error || (retried && loading);
+  if (!loadFailed && !items.length && !failed) return null;
+
+  async function copyError() {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success("Error copied.", { id: "signals:copy-error" });
+    } catch {
+      toast.error("The error could not be copied.", { id: "signals:copy-error" });
+    }
+  }
+
+  const title = items.length > 1 ? "Errors" : "Error";
+  return <section className="grid min-w-0 gap-3" aria-label={title}>
+    <div className="flex items-center justify-between gap-2">
+      <h3>{title}</h3>
+      {hasText && <Button size="sm" variant="outline" onClick={() => void copyError()}>Copy</Button>}
+    </div>
+    {loadFailed ? <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="m-0" role="alert">Error details could not be loaded.</p>
+      <Button size="sm" variant="outline" disabled={loading} focusableWhenDisabled onClick={() => { setRetried(true); refresh(); }}>
+        <BusyLabel busy={loading} busyLabel="Loading…">Retry</BusyLabel>
+      </Button>
+    </div>
+      : loading ? <LoadingPulse label="Loading…" />
+      : !items.length && <p className="m-0 text-meta text-muted-foreground">{data?.available === false
+        ? "Error details are not available on this installation yet." : "The app sent no message or stack for this error."}</p>}
+    {items.map((item, index) => {
+      const note = traceErrorNote(item);
+      return <div key={index} className="grid min-w-0 gap-2">
+        <p className="m-0 font-medium text-destructive">{item.error_type || "Error"}</p>
+        {item.message && <p className="m-0 whitespace-pre-wrap">{item.message}</p>}
+        {item.stacktrace && <pre tabIndex={0} role="region" aria-label={items.length > 1 ? `Stack ${index + 1}` : "Stack"}
+          className="m-0 max-h-52 overflow-auto rounded-md bg-muted p-3 font-mono text-xs">{item.stacktrace}</pre>}
+        {note && <p className="m-0 text-meta text-muted-foreground">{note}</p>}
+      </div>;
+    })}
+    {data?.truncated && <p className="m-0 text-meta text-muted-foreground">More errors were recorded in this trace.</p>}
   </section>;
 }
 

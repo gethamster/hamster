@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub const SOURCES: &str = "signals.sources";
 pub const TRACES: &str = "signals.traces";
 pub const TRACE: &str = "signals.trace";
+pub const TRACE_ERRORS: &str = "signals.trace_errors";
 pub const METRICS: &str = "signals.metrics";
 pub const SERIES: &str = "signals.series";
 pub const ERRORS: &str = "signals.errors";
@@ -39,13 +40,14 @@ const CREDENTIAL_FIELDS: [&str; 6] = [
     "last_received_at",
 ];
 
-pub const OPERATIONS: [&str; 17] = [
+pub const OPERATIONS: [&str; 18] = [
     ISSUES,
     CREDENTIALS,
     REVOKE,
     SOURCES,
     TRACES,
     TRACE,
+    TRACE_ERRORS,
     METRICS,
     SERIES,
     ERRORS,
@@ -89,6 +91,7 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/sources", Parity::Mcp(&[SOURCES])),
     ("/traces", Parity::Mcp(&[TRACES])),
     ("/traces/{trace}", Parity::Mcp(&[TRACE])),
+    ("/traces/{trace}/errors", Parity::Mcp(&[TRACE_ERRORS])),
     ("/metrics", Parity::Mcp(&[METRICS])),
     ("/metrics/series", Parity::Mcp(&[SERIES])),
     ("/errors", Parity::Mcp(&[ERRORS, ERROR])),
@@ -194,6 +197,10 @@ pub(super) async fn execute(
         TRACE => {
             let trace = args["traceId"].as_str().unwrap_or_default();
             browse(Browse::Trace(trace)).await
+        }
+        TRACE_ERRORS => {
+            let trace = args["traceId"].as_str().unwrap_or_default();
+            browse(Browse::TraceErrors(trace)).await
         }
         METRICS => browse(Browse::Metrics).await,
         SERIES => browse(Browse::MetricSeries).await,

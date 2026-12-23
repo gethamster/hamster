@@ -1,4 +1,7 @@
-use super::{AppError, AppResult, AppState, Clients, CurrentUser, private, scope, signal_releases};
+use super::{
+    AppError, AppResult, AppState, Clients, CurrentUser, private, scope, signal_releases,
+    trace_errors,
+};
 use crate::integrations::clients::signals_scope;
 use axum::{
     Json, Router,
@@ -18,6 +21,10 @@ pub(super) fn router() -> Router<AppState> {
         .route(&format!("{BASE}/sources"), get(sources))
         .route(&format!("{BASE}/traces"), get(traces))
         .route(&format!("{BASE}/traces/{{trace}}"), get(trace))
+        .route(
+            &format!("{BASE}/traces/{{trace}}/errors"),
+            get(errors_of_trace),
+        )
         .route(&format!("{BASE}/metrics"), get(metrics))
         .route(&format!("{BASE}/errors"), get(errors))
         .route(&format!("{BASE}/metrics/series"), get(metric_series))
@@ -32,6 +39,7 @@ pub(super) fn router() -> Router<AppState> {
 pub(crate) const WINDOW: &[&str] = &["start", "end", "scope", "environment"];
 pub(crate) const TRACE_QUERY: &[&str] = &["q", "cursor", "service", "status", "min_duration_ms"];
 pub(crate) const TRACE_DETAIL_QUERY: &[&str] = &["cursor"];
+pub(crate) const TRACE_ERRORS_QUERY: &[&str] = &[];
 pub(crate) const METRIC_QUERY: &[&str] = &["q", "cursor", "service"];
 pub(crate) const ERROR_QUERY: &[&str] = &[
     "cursor",
@@ -101,6 +109,8 @@ async fn read(
 pub(crate) enum Browse<'a> {
     Traces,
     Trace(&'a str),
+    /// The type, message and stack of the errors an application recorded in a trace.
+    TraceErrors(&'a str),
     Metrics,
     MetricSeries,
     Errors,
@@ -150,14 +160,31 @@ pub(crate) async fn browse(
             check_trace_id(trace)?;
             (vec!["v1", "telemetry", "traces", trace], TRACE_DETAIL_QUERY)
         }
+        Browse::TraceErrors(trace) => {
+            check_trace_id(trace)?;
+            (
+                vec!["v1", "telemetry", "traces", trace, "errors"],
+                TRACE_ERRORS_QUERY,
+            )
+        }
         Browse::Metrics => (vec!["v1", "telemetry", "metrics"], METRIC_QUERY),
         Browse::MetricSeries => (vec!["v1", "telemetry", "metrics", "series"], SERIES_QUERY),
         Browse::Errors => (vec!["v1", "telemetry", "errors"], ERROR_QUERY),
     };
     let pinned = matches!(what, Browse::Traces | Browse::Trace(_) | Browse::Errors);
-    let query = window(query, pinned, Utc::now());
+    let mut query = window(query, pinned, Utc::now());
+    let details = matches!(what, Browse::TraceErrors(_));
+    if details && query.entry("scope".into()).or_insert("product".into()) != "product" {
+        return Err(AppError::Invalid(
+            "Error details are available for Product telemetry only. Choose Product.".into(),
+        ));
+    }
     let query = pairs(&query, extra)?;
-    read(state, actor, org, project, &path, &query).await
+    let data = read(state, actor, org, project, &path, &query).await?;
+    if details {
+        return trace_errors::shown(&data);
+    }
+    Ok(data)
 }
 
 /// The window Signals accepts: an `end` after now reads up to now, since Signals refuses a
@@ -208,6 +235,17 @@ async fn trace(
     Query(query): Query<Search>,
 ) -> AppResult<Response> {
     let what = Browse::Trace(&trace);
+    let data = browse(&state, user.user_id, org, project, what, &query).await?;
+    Ok(private(data))
+}
+
+async fn errors_of_trace(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, trace)): Path<(Uuid, Uuid, String)>,
+    Query(query): Query<Search>,
+) -> AppResult<Response> {
+    let what = Browse::TraceErrors(&trace);
     let data = browse(&state, user.user_id, org, project, what, &query).await?;
     Ok(private(data))
 }

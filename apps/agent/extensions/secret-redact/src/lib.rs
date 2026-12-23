@@ -112,7 +112,7 @@ static LOG_EXTRA_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             format!("${{1}}{MASK}"),
         ),
         (
-            r#"(?i)(\b(?:[a-z0-9_-]*(?:[_-]key|api[_-]?key|token|secret|passw(?:or)?d|passphrase)|(?:[a-z0-9_-]*[_-])?(?:pwd|session(?:[_-]?id)?|sid|auth|credentials?|cookies?))(?:\\?["'])?\s*[=:]\s*)(?:(?:bearer|basic|token)\s+)?(?:\[redacted\]|\\"(?:[^"\\]|\\[^"])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'&]+)"#,
+            r#"(?i)(\b(?:[a-z0-9_-]*(?:[_-]key|api[_-]?key|token|secret|passw(?:or)?d|passphrase)|(?:[a-z0-9_-]*[_-])?(?:pwd|session(?:[_-]?id)?|sid|auth(?:orization)?|credentials?|cookies?))(?:\\?["'])?\s*[=:]\s*)(?:(?:bearer|basic|token)\s+)?(?:\[redacted\]|\\"(?:[^"\\]|\\[^"])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\?["'][^\r\n]*|[^\s"'&]+)"#,
             format!("${{1}}{MASK}"),
         ),
     ]
@@ -383,6 +383,19 @@ mod tests {
             let out = redact_log(log);
             assert!(
                 !out.contains(secret) && out.contains("[redacted]"),
+                "{log} -> {out}"
+            );
+        }
+        // A value with no closing quote, as in a text that was cut, is masked to the line's end.
+        for log in [
+            r#"password="two words-fixture"#,
+            "password='two words-fixture",
+            r#"{\"password\":\"two words-fixture"#,
+            r#"{"Authorization":"Basic words-fixture"#,
+        ] {
+            let out = redact_log(&format!("{log}\nbuild failed"));
+            assert!(
+                !out.contains("words") && out.ends_with("[redacted]\nbuild failed"),
                 "{log} -> {out}"
             );
         }
