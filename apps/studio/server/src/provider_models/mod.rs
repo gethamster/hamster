@@ -1,4 +1,5 @@
 //! Scoped model choices reuse the connected OpenShell provider registry.
+mod advertised_names;
 pub(crate) mod budgets;
 pub(crate) mod catalog;
 mod credential_source;

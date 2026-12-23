@@ -1,0 +1,27 @@
+{
+  "anthropic": [
+    "claude-sonnet-5"
+  ],
+  "bedrock": [
+    "us.anthropic.claude-sonnet-4-6",
+    "us.anthropic.claude-sonnet-5-5"
+  ],
+  "chatgpt": [
+    "gpt-6.1-sol"
+  ],
+  "openai": [
+    "gpt-6.1-sol"
+  ],
+  "openrouter": [
+    "openai/gpt-oss-120b",
+    "particle-ai/particle-1"
+  ],
+  "tuara": [
+    "google/gemini-4-argon"
+  ],
+  "vertex": [
+    "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen"
+  ]
+}
