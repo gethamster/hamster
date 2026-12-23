@@ -100,8 +100,10 @@ async fn postgres_closing_from_slack_asks_why() -> anyhow::Result<()> {
         let reader = Uuid::new_v4();
         sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Reader',ARRAY['read','comment'])")
             .bind(reader).bind(ana.org_id).execute(&pool).await?;
-        sqlx::query("UPDATE authz_grants SET role_id=$1 WHERE subject_id=$2")
-            .bind(reader).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("DELETE FROM authz_grants WHERE subject_id=$1")
+            .bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4()).bind(bob.org_id).bind(bob.project_id).bind(bob.actor_id).bind(reader).execute(&pool).await?;
         let install = installed(&pool, &ana).await?;
         let token = sealed::store(install.id, Uuid::new_v4(), "xoxb-test").await?;
         sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
