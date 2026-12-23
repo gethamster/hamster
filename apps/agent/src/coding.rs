@@ -53,7 +53,7 @@ pub enum Harness {
     Codex,
     Cursor,
     /// The built-in coding session (`native_coding`): the installation's own model (hosted,
-    /// or the thread's Delivery model), no subscription.
+    /// or a connected provider's), no subscription.
     Native,
 }
 
@@ -381,8 +381,8 @@ pub struct Supervisor {
     /// The broker scope of the turn that starts or steers a session, which a built-in
     /// coding session reserves its model calls in (`StudioClient::for_coding_session`).
     scope: Option<Value>,
-    /// The thread's Delivery model a built-in coding session runs on, on the Delivery route
-    /// (`native_coding::Route::Delivery`); `None` on the hosted routes.
+    /// For a built-in coding session, the model it runs on (`coding_model::read`). For a
+    /// subscription, the thread's model, of which only the web search setting is read.
     model: Option<Value>,
 }
 
@@ -726,10 +726,12 @@ impl Supervisor {
         command.envs(subscription_env(harness, snapshot)?);
         if harness == Harness::Native {
             command.envs(native_env(std::env::vars()));
-            command.envs(delivery_key(
-                self.model.as_ref(),
-                crate::provider_environment::var,
-            )?);
+            if native_route() != crate::native_coding::Route::Relay {
+                command.envs(session_key(
+                    self.model.as_ref(),
+                    crate::provider_environment::var,
+                )?);
+            }
         }
         command.envs(trace.iter().map(|(key, value)| (key, value)));
         Ok(command)
@@ -1490,10 +1492,10 @@ fn subscription_env(
     Ok(found)
 }
 
-/// The credential reference a built-in coding session on the Delivery route needs for the
-/// Delivery `model`, read with `snapshot` (the refreshed provider environment): an OpenShell
-/// placeholder, never the key itself. None on the hosted routes, where `model` is `None`.
-fn delivery_key(
+/// The credential reference a built-in coding session needs for its `model`, read with
+/// `snapshot` (the refreshed provider environment): an OpenShell placeholder, never the key
+/// itself. The relay route needs none: the broker holds the key.
+fn session_key(
     model: Option<&Value>,
     snapshot: impl Fn(&str) -> anyhow::Result<Option<String>>,
 ) -> anyhow::Result<Vec<(String, String)>> {
@@ -1510,25 +1512,27 @@ fn delivery_key(
         .collect())
 }
 
-/// The thread's Delivery model for a built-in coding session on the Delivery route: the
-/// Settings choice Studio's `model.selection` returns, else the packaged model this agent
-/// runs on, as the delivery agent's own model calls choose it.
+/// The thread's model and web search setting, for the subscriptions' sessions: the Settings
+/// choice Studio's `model.selection` returns, else the packaged model this agent runs on.
 async fn delivery_model(client: &StudioClient) -> anyhow::Result<Value> {
-    let packaged = crate::execution::ExecutionConfig::from_env()?;
-    let packaged = json!({"provider": packaged.provider.name(), "modelId": packaged.model_id});
+    let packaged = crate::coding_model::packaged()?;
     let answer = client
         .execute(
             "model.selection",
             json!({"role":"delivery","model":packaged.clone(),"webSearchCapable":true,"endpointCapable":true}),
         )
         .await
-        .context("The Delivery model could not be read")?;
+        .context("The thread's model could not be read")?;
     let mut selected = match &answer["selection"] {
         Value::Null => packaged,
         selection => selection.clone(),
     };
     selected["webSearch"] = json!(answer["webSearch"] == true);
     Ok(selected)
+}
+
+fn native_route() -> crate::native_coding::Route {
+    crate::native_coding::route(|key| std::env::var(key).ok())
 }
 
 fn native_env(vars: impl IntoIterator<Item = (String, String)>) -> Vec<(String, String)> {
@@ -1812,18 +1816,12 @@ async fn record_started_activity(
             Harness::Claude => "Claude Code".to_owned(),
             Harness::Codex => "Codex".to_owned(),
             Harness::Cursor => "Cursor".to_owned(),
-            Harness::Native => {
-                let model = match crate::native_coding::route(|key| std::env::var(key).ok()) {
-                    crate::native_coding::Route::Delivery => model
-                        .and_then(|model| model["modelId"].as_str())
-                        .map(str::to_owned),
-                    _ => std::env::var("SYSTEM_AGENT_MODEL_ID").ok(),
-                };
-                model.map_or_else(
+            Harness::Native => model
+                .and_then(|model| model["modelId"].as_str())
+                .map_or_else(
                     || "Built-in coding session".to_owned(),
                     |model| format!("Built-in coding session ({model})"),
-                )
-            }
+                ),
         };
         if let Err(error) = client
             .execute(
@@ -1846,11 +1844,18 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
         scope: Some(client.broker_scope()),
         ..Supervisor::in_sandbox()?
     };
-    // Read the existing model selection on start/steer so coding harnesses use the
-    // installation's search choice too. Inspect and cancel need no model setup.
-    if matches!(&input, Input::Start { .. } | Input::Steer { .. }) {
-        supervisor.model = Some(delivery_model(&client).await?);
-    }
+    // Read on start and steer: built-in coding's own model, or the installation's search
+    // choice for a subscription. Inspect and cancel need no model setup.
+    let harness = match &input {
+        Input::Start { harness, .. } => Some(*harness),
+        Input::Steer { attempt_id, .. } => Some(supervisor.attempt(attempt_id)?.harness),
+        Input::Cancel { .. } | Input::Inspect { .. } => None,
+    };
+    supervisor.model = match harness {
+        Some(Harness::Native) => Some(crate::coding_model::read(&client, native_route()).await?),
+        Some(_) => Some(delivery_model(&client).await?),
+        None => None,
+    };
     watch_captures(&client);
     let (operation, started, wait) = match &input {
         Input::Start {
@@ -2959,10 +2964,10 @@ mod tests {
         }
     }
 
-    /// On the Delivery route the session is told the Delivery model and gets only that
-    /// provider's credential reference; on the hosted routes it gets neither.
+    /// The session is told its model, and off the relay gets only that provider's credential
+    /// reference.
     #[test]
-    fn a_built_in_session_on_the_delivery_route_gets_its_model_and_only_its_key_reference() {
+    fn a_built_in_session_gets_its_model_and_only_its_key_reference() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("app");
         std::fs::create_dir_all(&app).unwrap();
@@ -2983,7 +2988,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&args[at + 1]).unwrap(), model);
         let snapshot = |key: &str| anyhow::Ok(Some(format!("openshell:resolve:env:{key}")));
         assert_eq!(
-            delivery_key(Some(&model), snapshot).unwrap(),
+            session_key(Some(&model), snapshot).unwrap(),
             pairs(&[(
                 "OPENROUTER_API_KEY",
                 "openshell:resolve:env:OPENROUTER_API_KEY"
@@ -2991,14 +2996,14 @@ mod tests {
         );
         let compatible = json!({"provider":"openai-compatible","modelId":"llama3"});
         assert_eq!(
-            delivery_key(Some(&compatible), snapshot).unwrap()[0].0,
+            session_key(Some(&compatible), snapshot).unwrap()[0].0,
             "OPENAI_API_KEY"
         );
-        assert!(delivery_key(None, snapshot).unwrap().is_empty());
+        assert!(session_key(None, snapshot).unwrap().is_empty());
         let vertex = json!({"provider":"vertex","modelId":"gemini"});
-        assert!(delivery_key(Some(&vertex), snapshot).unwrap().is_empty());
+        assert!(session_key(Some(&vertex), snapshot).unwrap().is_empty());
         assert!(
-            delivery_key(Some(&model), |_| anyhow::Ok(None))
+            session_key(Some(&model), |_| anyhow::Ok(None))
                 .unwrap()
                 .is_empty()
         );
