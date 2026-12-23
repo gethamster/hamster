@@ -63,7 +63,7 @@ const OPTIONAL: &[(&str, &[&str], &str)] = &[
     ("team_question", &["context", "links", "waitForAnswer"], "the question alone, and the delivery waits"),
     ("vocabulary_correct", &["termId", "aliases", "avoid", "avoid[].reason", "instruction", "relations", "relations[].project"], "a new term, or what the term already has"),
     ("vocabulary_dream_propose", &["operations[](createTerm).term.aliases", "operations[](createTerm).term.avoid", "operations[](createTerm).term.avoid[].reason", "operations[](createTerm).term.identity", "operations[](createTerm).term.states", "operations[](createTerm).term.represents", "operations[](reviseTerm).patch.preferred", "operations[](reviseTerm).patch.addAliases", "operations[](reviseTerm).patch.removeAliases", "operations[](reviseTerm).patch.addAvoid", "operations[](reviseTerm).patch.addAvoid[].reason", "operations[](reviseTerm).patch.definition", "operations[](reviseTerm).patch.identity", "operations[](reviseTerm).patch.states", "operations[](reviseTerm).patch.addRepresents", "operations[](relateTerms).project"], "that part of the term stays as it is"),
-    ("workspace_setup_help", &["topic"], "an overview"),
+    ("workspace_setup_help", &["topic", "repository"], "an overview, for no named repository"),
 ];
 
 /// Fields only some calls need, with words the model must find in the field's own text, or in
