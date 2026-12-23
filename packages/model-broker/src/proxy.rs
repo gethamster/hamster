@@ -1,6 +1,6 @@
 use crate::{
     config::{self, Tenant},
-    contract::{ClaimRequest, Lease, Outcome},
+    contract::{ClaimRequest, Lease, Outcome, Route},
     policy, stream,
 };
 use axum::{
@@ -70,19 +70,19 @@ async fn capabilities(
     ))
 }
 async fn openai_chat(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "openai.chat", headers, bytes, None).await
+    execute(broker, Route::OpenAiChat, headers, bytes, None).await
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "openai.responses", headers, bytes, None).await
+    execute(broker, Route::OpenAiResponses, headers, bytes, None).await
 }
 async fn openrouter(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "openrouter.chat", headers, bytes, None).await
+    execute(broker, Route::OpenRouter, headers, bytes, None).await
 }
 async fn tuara(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "tuara.chat", headers, bytes, None).await
+    execute(broker, Route::Tuara, headers, bytes, None).await
 }
 async fn anthropic(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "anthropic.messages", headers, bytes, None).await
+    execute(broker, Route::Anthropic, headers, bytes, None).await
 }
 async fn google(
     State(broker): State<Broker>,
@@ -97,11 +97,11 @@ async fn google(
     if query.len() != 1 || query.get("alt").map(String::as_str) != Some("sse") {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    execute(broker, crate::google::ROUTE, headers, bytes, Some(model)).await
+    execute(broker, Route::Google, headers, bytes, Some(model)).await
 }
 async fn execute(
     broker: Broker,
-    route: &'static str,
+    route: Route,
     headers: HeaderMap,
     bytes: Bytes,
     model: Option<&str>,
@@ -230,11 +230,12 @@ pub(crate) async fn throttle(
 }
 async fn admit(
     broker: Broker,
-    route: &'static str,
+    wire: Route,
     headers: HeaderMap,
     bytes: Bytes,
     model: Option<&str>,
 ) -> Result<Response, Denied> {
+    let route = wire.as_str();
     let mut timing = broker.telemetry.request();
     timing.inherit(headers.get("traceparent").and_then(|v| v.to_str().ok()));
     let traceparent = timing.context_header();
@@ -363,7 +364,7 @@ async fn admit(
             let mut connection = tenant.connection(
                 lease.connection_id,
                 lease.connection_revision,
-                route,
+                wire,
                 &lease.model_id,
             );
             // Studio may create the connection while reserving the first call. The
@@ -385,7 +386,7 @@ async fn admit(
                 connection = tenant.connection(
                     lease.connection_id,
                     lease.connection_revision,
-                    route,
+                    wire,
                     &lease.model_id,
                 );
             }
@@ -395,7 +396,7 @@ async fn admit(
         // settles as failed below and the caller may reserve a fresh call. A refusal or a
         // late reply denies payment.
         if connection.platform_funded
-            && tenant.billing_enabled(route)
+            && tenant.billing_enabled(wire)
             && let Some(billing) = &tenant.billing
         {
             billing.reserve(&lease).await.map_err(|error| {
@@ -666,7 +667,9 @@ async fn admit(
         )));
     }
     cancel_guard.disarm();
-    let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity, timing);
+    let body = stream::relay(
+        response, tenant, lease, wire, cancel, watchdog, capacity, timing,
+    );
     Ok((
         [
             ("content-type", "text/event-stream"),
