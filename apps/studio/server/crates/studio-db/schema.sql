@@ -1832,6 +1832,15 @@ CREATE TABLE public.email_confirmations (
 );
 
 --
+-- Name: evidence_recounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.evidence_recounts (
+    kind text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: external_decision_challenges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3191,6 +3200,7 @@ CREATE TABLE public.memory_evidence (
     run_id uuid,
     attempts bigint DEFAULT 0 NOT NULL,
     outcome text,
+    unanswered bigint DEFAULT 0 NOT NULL,
     CONSTRAINT memory_evidence_excerpt_check CHECK (((excerpt IS NULL) OR (length(excerpt) <= 2000))),
     CONSTRAINT memory_evidence_source_kind_check CHECK ((source_kind = 'human_message'::text)),
     CONSTRAINT memory_evidence_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'settled'::text, 'expired'::text, 'dropped'::text, 'revoked'::text, 'failed'::text])))
@@ -5075,6 +5085,7 @@ CREATE TABLE public.vocabulary_evidence (
     attempts bigint DEFAULT 0 NOT NULL,
     captured_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
+    unanswered bigint DEFAULT 0 NOT NULL,
     CONSTRAINT vocabulary_evidence_excerpt_check CHECK (((excerpt IS NULL) OR (length(excerpt) <= 4000))),
     CONSTRAINT vocabulary_evidence_reference_check CHECK (((length(reference) >= 1) AND (length(reference) <= 512))),
     CONSTRAINT vocabulary_evidence_source_check CHECK ((source = ANY (ARRAY['thread'::text, 'personal'::text, 'inventory'::text, 'knowledge'::text, 'question'::text, 'delivery'::text, 'correction'::text]))),
@@ -6137,6 +6148,13 @@ ALTER TABLE ONLY public.email_confirmations
 
 ALTER TABLE ONLY public.email_confirmations
     ADD CONSTRAINT email_confirmations_pkey PRIMARY KEY (id);
+
+--
+-- Name: evidence_recounts evidence_recounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.evidence_recounts
+    ADD CONSTRAINT evidence_recounts_pkey PRIMARY KEY (kind);
 
 --
 -- Name: external_decision_challenges external_decision_challenges_org_id_project_id_requester_ac_key; Type: CONSTRAINT; Schema: public; Owner: -
