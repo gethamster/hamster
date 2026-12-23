@@ -475,6 +475,7 @@ async fn timed(
     sqlx::query("SET LOCAL track_functions='all'")
         .execute(&mut *tx)
         .await?;
+    let earlier = policy_checks(&mut tx).await?;
     let started = Instant::now();
     if before {
         for _ in 0..2 {
@@ -488,9 +489,15 @@ async fn timed(
         );
     }
     let time = started.elapsed();
-    let checks: i64 = sqlx::query_scalar("SELECT COALESCE(sum(calls),0)::bigint FROM pg_stat_xact_user_functions WHERE funcname IN ('authz_permission_valid','authz_permitted_resources')")
-        .fetch_one(&mut *tx)
-        .await?;
+    let checks = policy_checks(&mut tx).await? - earlier;
     tx.rollback().await?;
     Ok((time, checks))
+}
+
+/// The policy checks this connection has counted. It may still show those of an earlier
+/// transaction, until it hands them to the server's statistics, so only a difference counts.
+async fn policy_checks(conn: &mut sqlx::PgConnection) -> anyhow::Result<i64> {
+    Ok(sqlx::query_scalar("SELECT COALESCE(sum(calls),0)::bigint FROM pg_stat_xact_user_functions WHERE funcname IN ('authz_permission_valid','authz_permitted_resources')")
+        .fetch_one(conn)
+        .await?)
 }
