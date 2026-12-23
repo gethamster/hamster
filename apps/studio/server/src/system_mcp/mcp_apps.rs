@@ -1688,7 +1688,13 @@ impl Translated {
                 let threads: Vec<Value> = threads
                     .into_iter()
                     .map(|thread| {
-                        json!({"id": thread["id"], "title": thread["title"], "state": thread["state"], "stage": thread["stage"], "creator": thread["creator"], "studioUrl": thread["studioUrl"]})
+                        let (state, stage) = match crate::team_work::status::closed_label(
+                            &thread["teamWork"]["attention"],
+                        ) {
+                            Some(label) => (json!(label), Value::Null),
+                            None => (thread["state"].clone(), thread["stage"].clone()),
+                        };
+                        json!({"id": thread["id"], "title": thread["title"], "state": state, "stage": stage, "creator": thread["creator"], "studioUrl": thread["studioUrl"]})
                     })
                     .collect();
                 json!({"total": total, "threads": threads, "studioUrl": page, "untrusted": ["threads"]})

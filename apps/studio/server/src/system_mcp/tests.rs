@@ -1,6 +1,7 @@
 use super::*;
 use axum::body::Body;
 use serde_json::Value;
+use studio_db::test_util::access_rules;
 use tower::ServiceExt;
 
 pub(in crate::system_mcp) const ORIGIN: &str = "http://localhost:18420";
@@ -2622,18 +2623,6 @@ async fn postgres_suspension_rules() -> anyhow::Result<()> {
     .await
 }
 
-/// The organization's authorization revision and its invalidation rows.
-async fn invalidations(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64)> {
-    let revision = "SELECT auth_revision FROM organizations WHERE id=$1";
-    let revision: i64 = sqlx::query_scalar(revision)
-        .bind(org)
-        .fetch_one(pool)
-        .await?;
-    let rows = "SELECT count(*) FROM authz_invalidation_outbox WHERE org_id=$1";
-    let rows: i64 = sqlx::query_scalar(rows).bind(org).fetch_one(pool).await?;
-    Ok((revision, rows))
-}
-
 /// A suspension or restoration repeated changes nothing: the first call bumps the
 /// organization's authorization once, the same call again returns the same result and
 /// bumps nothing.
@@ -2648,15 +2637,15 @@ async fn postgres_repeated_membership_change() -> anyhow::Result<()> {
         let target = teammate.actor_id;
         for (change, active) in [("suspension", false), ("restoration", true)] {
             let path = format!("members/{target}/{change}");
-            let (revision, rows) = invalidations(&pool, owner.org_id).await?;
+            let (revision, rows) = access_rules(&pool, owner.org_id).await?;
             let first = update_as(&state, &owner, path.clone()).await?;
-            let after_first = invalidations(&pool, owner.org_id).await?;
+            let after_first = access_rules(&pool, owner.org_id).await?;
             assert_eq!(after_first, (revision + 1, rows + 1), "{change}: {first}");
 
             let again = update_as(&state, &owner, path).await?;
             assert_eq!(again["structuredContent"], first["structuredContent"]);
             assert_eq!(again["structuredContent"]["active"], active, "{again}");
-            let after_again = invalidations(&pool, owner.org_id).await?;
+            let after_again = access_rules(&pool, owner.org_id).await?;
             assert_eq!(after_again, after_first, "{change} again: {again}");
             assert_eq!(membership_active(&pool, &teammate).await?, active);
         }
@@ -2787,7 +2776,7 @@ async fn in_group(
 
 /// The organization's revision and invalidation rows, and its `group.membership` audit events.
 async fn group_effects(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64, i64)> {
-    let (revision, rows) = invalidations(pool, org).await?;
+    let (revision, rows) = access_rules(pool, org).await?;
     let audit = "SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='group.membership'";
     let audited: i64 = sqlx::query_scalar(audit).bind(org).fetch_one(pool).await?;
     Ok((revision, rows, audited))
@@ -6790,6 +6779,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(status.as_u16(), 503, "Signals is not configured here, so the page shows the rest: {credentials}");
         signals["credentials"] = json!(null);
         signals["handoff"] = page(format!("{telemetry}/handoff")).await?;
+        signals["incidentDestinations"] = page(format!("{telemetry}/incident-destinations")).await?;
+        assert!(signals["incidentDestinations"]["routes"].is_array(), "{signals}");
         let mut access = page(format!("{admin}/access-options")).await?;
         access["access"] = page(format!("/api/v1/admin/organizations/{org}/resources/{project}/access")).await?;
         for (name, read) in [("delivery", &delivery), ("build", &build), ("source", &source), ("telemetry", &signals), ("access", &access)] {

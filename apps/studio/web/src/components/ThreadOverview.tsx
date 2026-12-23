@@ -45,6 +45,7 @@ const RECENT_COMMENTS = 5;
 
 function statusToneDotClass(tone: WhereWereAtTone): string {
   if (tone === "done") return "bg-success";
+  if (tone === "ended") return "bg-muted-foreground/60";
   if (tone === "wait") return "bg-warning";
   return "bg-info";
 }
@@ -191,6 +192,37 @@ function scenarioTypeBadge(kind: AsBuiltScenario["kind"]): string {
   return "New";
 }
 
+/** A gallery pane whose picture is an HTML page, sized as on the timeline: it loads only on screen, a long page has
+ * Show more, and it has its own expand button. */
+function PagePane({
+  tile,
+  side,
+  label,
+  onInspect,
+}: {
+  tile: MediaTileImage;
+  side?: "before" | "after";
+  label?: string;
+  onInspect: (tile: MediaTileImage, group: MediaTileImage[]) => void;
+}) {
+  return (
+    <div data-ba-pane={side} className="relative min-w-0 bg-surface-subtle [&_.html-frame-toggle]:p-2">
+      <HtmlFrame
+        key={tile.key}
+        src={tile.src}
+        title={tile.name}
+        className="rounded-none border-0"
+        onExpand={() => onInspect(tile, [tile])}
+      />
+      {label && (
+        <span className="pointer-events-none absolute top-2 left-2 z-10 rounded-control border border-border bg-surface-panel/95 px-1.5 py-0.5 text-label font-medium text-muted-foreground shadow-xs backdrop-blur-xs">
+          {label}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function AsBuiltGalleryCard({
   aid,
   studioTheme,
@@ -311,7 +343,7 @@ function AsBuiltGalleryCard({
   }
 
   const primaryInspectTile = isBeforeAfter
-    ? afterTile ?? null
+    ? afterTile?.kind === "image" ? afterTile : null
     : activeScenario.kind === "single" && singleTile?.kind === "image"
       ? singleTile
       : null;
@@ -493,7 +525,9 @@ function AsBuiltGalleryCard({
                 { side: "before", label: beforePaneLabel, tile: beforeTile },
                 { side: "after", label: afterPaneLabel, tile: afterTile },
               ] as const
-            ).map(pane => (
+            ).map(pane => pane.tile.kind === "html" ? (
+              <PagePane key={pane.side} {...pane} onInspect={onInspect} />
+            ) : (
               <button
                 key={pane.side}
                 type="button"
@@ -530,7 +564,9 @@ function AsBuiltGalleryCard({
                 { side: "before", label: beforePaneLabel, tile: beforeTile },
                 { side: "after", label: afterPaneLabel, tile: afterTile },
               ] as const
-            ).map(pane => (
+            ).map(pane => pane.tile.kind === "html" ? (
+              <PagePane key={pane.side} {...pane} onInspect={onInspect} />
+            ) : (
               <button
                 key={pane.side}
                 type="button"
@@ -635,6 +671,8 @@ function AsBuiltGalleryCard({
             Walkthrough
           </span>
         </div>
+      ) : singleTile?.kind === "html" ? (
+        <PagePane tile={singleTile} label={isActiveBranch ? "This branch" : undefined} onInspect={onInspect} />
       ) : singleTile ? (
         <div
           data-gallery-stage="single"

@@ -368,3 +368,185 @@ async fn postgres_s3_vocabulary_seeds_bootstraps_by_area_and_learning_overrides_
     })
     .await
 }
+
+/// A run nobody could send, that ran out of time or that a restart ended says nothing about what
+/// it was to read. Its evidence keeps its text, waits longer each time, and is set aside after
+/// three such runs. Only judged proposals use evidence up.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_evidence_outlives_runs_that_gave_no_answer() -> anyhow::Result<()> {
+    isolated("vocabulary_unanswered", |w| async move {
+        use crate::integrations::conversations::fake_harness::Environment;
+        let _environment = Environment::capture();
+        // SAFETY: isolated database smokes run serially; Environment restores these.
+        unsafe { std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", "{}") };
+        let pool = w.state.pool.clone();
+        let thread = w.conversation(w.alice, true).await?;
+        w.say(w.alice, thread, "A pitch is the agreed thing we build.").await?;
+        sqlx::query("UPDATE vocabulary_settings SET review_due_at=now()+interval '1 day'").execute(&pool).await?;
+        let evidence = || async {
+            sqlx::query_as::<_, (String, i64, bool)>("SELECT state,attempts,excerpt IS NOT NULL FROM vocabulary_evidence")
+                .fetch_one(&pool).await
+        };
+        let due = || async {
+            sqlx::query("UPDATE vocabulary_settings SET next_due_at=now()-interval '1 minute'").execute(&pool).await
+        };
+        let hours = || async {
+            sqlx::query_scalar::<_, f64>("SELECT extract(epoch FROM next_due_at-now())::float8/3600 FROM vocabulary_settings")
+                .fetch_one(&pool).await
+        };
+        let runs = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM vocabulary_runs").fetch_one(&pool).await
+        };
+        let kept = ("pending".to_owned(), 0, true);
+
+        // Two failed sends, then a run whose lease ran out before it was delivered.
+        due().await?;
+        dreaming::tick(&w.state).await?;
+        assert_eq!(evidence().await?, kept, "after one failed send");
+        let first = hours().await?;
+        dreaming::tick(&w.state).await?;
+        assert_eq!(runs().await?, 1, "a failing send does not repeat at once");
+        due().await?;
+        dreaming::tick(&w.state).await?;
+        assert_eq!(evidence().await?, kept, "after two failed sends");
+        assert!(hours().await? >= first * 1.9, "the second wait is longer: {first} then {}", hours().await?);
+        due().await?;
+        dreaming::claim(&w.state).await?.context("a due run")?;
+        let lapse = |error: Option<&'static str>| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("UPDATE vocabulary_runs SET lease_until=now()-interval '1 second',dispatch_operation='op',error=$1 WHERE state='proposing'")
+                    .bind(error).execute(&pool).await
+            }
+        };
+        lapse(Some("Dispatch pending: the agent is starting")).await?;
+        assert_eq!(dreaming::expire_leases(&w.state).await?, 1);
+        assert_eq!(evidence().await?, kept, "after a run that was never delivered");
+        let reason: String = sqlx::query_scalar("SELECT error FROM vocabulary_runs WHERE state='expired'").fetch_one(&pool).await?;
+        assert!(reason.contains("never delivered. Dispatch pending: the agent is starting"), "{reason}");
+
+        // As the release before counted them: three runs, two of them on the evidence as attempts.
+        sqlx::query("UPDATE vocabulary_evidence SET attempts=2,unanswered=0").execute(&pool).await?;
+        let order = |when: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(&format!("INSERT INTO evidence_recounts(kind,requested_at) VALUES('vocabulary',{when}) ON CONFLICT(kind) DO UPDATE SET requested_at=EXCLUDED.requested_at"))
+                    .execute(&pool).await
+            }
+        };
+        order("now()-interval '1 day'").await?;
+        assert_eq!(dreaming::separate_unanswered(&w.state).await?, 0, "runs that ended after the migration were counted right");
+        // Two Studios that start together carry out one order once.
+        order("now()").await?;
+        let (one, two) = tokio::join!(dreaming::separate_unanswered(&w.state), dreaming::separate_unanswered(&w.state));
+        assert_eq!(one? + two?, 1);
+        let tried: i64 = sqlx::query_scalar("SELECT attempts+unanswered FROM vocabulary_evidence").fetch_one(&pool).await?;
+        assert_eq!(tried, 2, "the correction gives no try back, so it starts no run");
+        assert_eq!(evidence().await?, kept, "attempts from runs without an answer are given back");
+        sqlx::query("UPDATE vocabulary_evidence SET attempts=2,unanswered=0").execute(&pool).await?;
+        assert_eq!(dreaming::separate_unanswered(&w.state).await?, 0, "a later start changes nothing");
+        assert_eq!(evidence().await?.1, 2);
+        sqlx::query("UPDATE vocabulary_evidence SET unanswered=3").execute(&pool).await?;
+
+        // Set aside: no further run starts for it, and people can see how much waits.
+        due().await?;
+        assert!(dreaming::claim(&w.state).await?.is_none(), "set aside after three runs");
+        assert_eq!(runs().await?, 3);
+        assert_eq!(dreaming::status(&w.state, w.project).await?["setAside"], 1);
+        // However much is set aside, it takes no room from new evidence and loses no text to it.
+        sqlx::query("INSERT INTO vocabulary_evidence(id,org_id,project_id,source,reference,private,author_id,excerpt,digest,expires_at,unanswered) SELECT gen_random_uuid(),org_id,project_id,source,'aside:'||n,private,author_id,excerpt,digest,expires_at,3 FROM vocabulary_evidence,generate_series(1,$1) n")
+            .bind(evidence::PENDING_LIMIT as i32).execute(&pool).await?;
+        w.say(w.alice, thread, "A slice is one step of a pitch.").await?;
+        let kept_text: i64 = sqlx::query_scalar("SELECT count(*) FROM vocabulary_evidence WHERE state='pending' AND excerpt IS NOT NULL").fetch_one(&pool).await?;
+        assert_eq!(kept_text, evidence::PENDING_LIMIT + 2, "nothing dropped for the limit");
+        sqlx::query("DELETE FROM vocabulary_evidence WHERE reference LIKE 'aside:%' OR excerpt LIKE 'A slice%'").execute(&pool).await?;
+        // Evidence kept this way still ends with its retention.
+        let mut tx = pool.begin().await?;
+        sqlx::query("UPDATE vocabulary_evidence SET expires_at=now()").execute(&mut *tx).await?;
+        tx.commit().await?;
+        evidence::expire(&w.state).await?;
+        let gone = evidence().await?;
+        assert_eq!((gone.0.as_str(), gone.2), ("expired", false));
+
+        // A judged proposal still uses it up: the third refusal deletes the text.
+        sqlx::query("UPDATE vocabulary_evidence SET state='pending',excerpt='A pitch is the agreed thing we build.',expires_at=now()+interval '1 day',attempts=0,unanswered=0")
+            .execute(&pool).await?;
+        for refusal in 1..=3_i64 {
+            due().await?;
+            let run = dreaming::claim(&w.state).await?.context("a due run")?;
+            let snapshot = w.snapshot(run.id).await?;
+            let cited = World::evidence_id(&snapshot, "pitch");
+            let refused = w.propose(json!({"runId":run.id,"operations":[{"op":"createTerm","term":{"preferred":"Nightjar","definition":"A name nobody used."},"evidence":[cited]}]})).await?;
+            assert_eq!(refused["outcome"], "rejected", "{refused}");
+            let left = evidence().await?;
+            assert_eq!((left.1, left.2), (refusal, refusal < 3), "after refusal {refusal}: {left:?}");
+        }
+        // A run the agent had taken and never answered counts as ours too.
+        sqlx::query("UPDATE vocabulary_evidence SET state='pending',excerpt='A pitch is the agreed thing we build.',attempts=2,unanswered=0")
+            .execute(&pool).await?;
+        due().await?;
+        dreaming::claim(&w.state).await?.context("a due run")?;
+        lapse(None).await?;
+        dreaming::expire_leases(&w.state).await?;
+        assert_eq!(evidence().await?, ("pending".into(), 2, true));
+        Ok(())
+    })
+    .await
+}
+
+/// Text set aside is kept and starts no run, also not after another run was answered. Only so
+/// much of it is kept, and what goes over the limit is counted.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_set_aside_starts_no_run_and_is_bounded() -> anyhow::Result<()> {
+    isolated("vocabulary_set_aside", |w| async move {
+        let pool = w.state.pool.clone();
+        let thread = w.conversation(w.alice, true).await?;
+        w.say(w.alice, thread, "A pitch is the agreed thing we build.").await?;
+        sqlx::query("UPDATE vocabulary_settings SET review_due_at=now()+interval '1 day'").execute(&pool).await?;
+        sqlx::query("UPDATE vocabulary_evidence SET unanswered=3").execute(&pool).await?;
+        let copies = |name: &'static str, author: Option<Uuid>, count: i64| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO vocabulary_evidence(id,org_id,project_id,source,reference,private,author_id,excerpt,digest,expires_at,unanswered) SELECT gen_random_uuid(),org_id,project_id,source,$1||n,private,$2,excerpt,digest,expires_at,3 FROM vocabulary_evidence,generate_series(1,$3) n WHERE excerpt LIKE 'A pitch%' AND reference LIKE 'message:%'")
+                    .bind(name).bind(author).bind(count).execute(&pool).await
+            }
+        };
+        // Texts kept: waiting for a run, and set aside.
+        let texts = || async {
+            sqlx::query_as::<_, (i64, i64)>("SELECT count(*) FILTER (WHERE attempts+unanswered<3),count(*) FILTER (WHERE attempts+unanswered>=3) FROM vocabulary_evidence WHERE state='pending' AND excerpt IS NOT NULL")
+                .fetch_one(&pool).await
+        };
+
+        // An answered run reads only what waits and brings nothing back.
+        w.say(w.alice, thread, "A crew ships a slice.").await?;
+        let run = w.claim().await?;
+        let snapshot = w.snapshot(run.id).await?;
+        assert_eq!(snapshot["evidence"].as_array().map(Vec::len), Some(1), "only what is not set aside");
+        let answered = w.propose(json!({"runId":run.id,"noChange":{"reason":"Nothing to learn."}})).await?;
+        assert_eq!(answered["outcome"], "no_change", "{answered}");
+        assert_eq!(texts().await?, (0, 1));
+        sqlx::query("UPDATE vocabulary_settings SET next_due_at=now()-interval '1 minute'").execute(&pool).await?;
+        assert!(dreaming::claim(&w.state).await?.is_none(), "text set aside starts no run");
+
+        // A run that sets one more aside keeps the limit: agent-written text goes first, then the
+        // oldest, and the status counts all of it.
+        copies("aside:", Some(w.alice), evidence::PENDING_LIMIT).await?;
+        copies("agent:", None, 1).await?;
+        w.say(w.alice, thread, "A cooldown follows each cycle.").await?;
+        assert_eq!(texts().await?, (1, evidence::PENDING_LIMIT + 2));
+        sqlx::query("UPDATE vocabulary_evidence SET unanswered=2 WHERE excerpt LIKE 'A cooldown%'").execute(&pool).await?;
+        w.claim().await?;
+        sqlx::query("UPDATE vocabulary_runs SET lease_until=now()-interval '1 second' WHERE state='proposing'").execute(&pool).await?;
+        assert_eq!(dreaming::expire_leases(&w.state).await?, 1);
+        assert_eq!(texts().await?, (0, evidence::PENDING_LIMIT));
+        let status = dreaming::status(&w.state, w.project).await?;
+        assert_eq!((status["setAside"].as_i64(), status["dropped"].as_i64()), (Some(evidence::PENDING_LIMIT), Some(3)), "{status}");
+        let kept: (bool, bool) = sqlx::query_as("SELECT bool_or(excerpt LIKE 'A cooldown%'),bool_or(author_id IS NULL) FROM vocabulary_evidence WHERE state='pending' AND excerpt IS NOT NULL")
+            .fetch_one(&pool).await?;
+        assert_eq!(kept, (true, false), "the newest words of a person stay, agent-written text goes");
+        Ok(())
+    })
+    .await
+}

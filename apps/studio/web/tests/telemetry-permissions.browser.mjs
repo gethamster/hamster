@@ -16,7 +16,7 @@ const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https
 ] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, source = {}) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = []) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -26,8 +26,8 @@ async function open(canManageAccess, items, binding = { backendProjectId: 'backe
     projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }],
   }));
   await page.route('**/api/**', route => reply(route, []));
-  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints, ...source }));
-  await page.route('**/telemetry/keys', route => reply(route, { items: [] }));
+  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints, ...list }));
+  await page.route('**/telemetry/keys', route => keys ? reply(route, { items: keys }) : reply(route, { error: 'Fixture keys failure' }, 409));
   await page.route('**/telemetry/handoff', route => reply(route, { on: false, canManage: canManageAccess }));
   await page.route('**/telemetry/incident-destinations*', route => reply(route, { notifyAdmins: true, notifyAdders: true, channel: null, channelStopped: false, canManage: canManageAccess, slackConnected: false, channels: [], channelsError: null, ...incidents }));
   await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
@@ -117,7 +117,8 @@ try {
     await page.close();
   }
   const onlyRevoked = await open(true, [revokedRow]);
-  await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
+  await onlyRevoked.telemetry.getByText('No active applications', { exact: true }).waitFor();
+  assert.equal(await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).count(), 0, 'A revoked application can have sent telemetry');
   assert.equal(await onlyRevoked.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).getAttribute('aria-expanded'), 'false');
   assert.deepEqual(onlyRevoked.errors, []);
   await onlyRevoked.page.close();
@@ -154,6 +155,66 @@ try {
     await refused.page.close();
   }
   console.log('PASS Telemetry marks applications the platform uses, revokes only the added ones, and says why none can be added.');
+  // The app still uses the token that was replaced: the server's own rule says it stopped, so it is not "waiting for the first" batch.
+  const shop = { ...credential, id: 'credential-5', name: 'shop', environment: 'production' };
+  const replaced = await open(true, [shop, { ...shop, id: 'credential-6', name: 'new-shop' }, { ...shop, id: 'credential-7', revoked_at: '2026-12-23T14:30:00Z', last_received_at: '2026-12-23T14:00:00Z' }], undefined, {}, {
+    applications: [{ name: 'shop', environment: 'production', state: 'stopped', lastReceivedAt: '2026-12-23T14:00:00Z' }, { name: 'new-shop', environment: 'production', state: 'never_sent', lastReceivedAt: null }],
+  });
+  await replaced.telemetry.getByText(/^production · Last received .*2026.* with another token\. Check that your app uses this one\./).waitFor();
+  assert.equal(await replaced.telemetry.getByText('production · Waiting for the first telemetry batch', { exact: false }).count(), 1, 'Only the application that never sent waits for its first batch');
+  assert.deepEqual(replaced.errors, []);
+  await replaced.page.close();
+  console.log('PASS Telemetry says when only a replaced token received data.');
+
+  // A stored token that does not open is named, apart from one that is ready to copy, and a new one replaces it.
+  const lost = { ...credential, id: 'credential-8', name: 'checkout', environment: 'production' };
+  const waiting = { environment: 'production', expiresAt: '2026-12-25T00:00:00Z' };
+  const unread = await open(true, [lost], undefined, {}, {}, [
+    { ...waiting, id: 'setup-1', credentialId: lost.id, name: 'checkout', unreadable: true },
+    { ...waiting, id: 'setup-2', credentialId: 'credential-9', name: 'api', unreadable: false, key: 'fixture-kept', headerLine: 'fixture-header' },
+  ]);
+  const tokens = unread.telemetry.getByLabel('Tokens to store', { exact: true });
+  await tokens.getByText('Hamster cannot open this token. If you have not stored it yet, create a new one.', { exact: true }).waitFor();
+  assert.equal(await tokens.getByRole('button', { name: 'I have stored it', exact: true }).count(), 2);
+  assert.equal(await tokens.getByText('Copy header line', { exact: true }).count(), 1, 'Only a token that opens can be copied');
+  const calls = [];
+  await unread.page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => {
+    const request = route.request();
+    if (request.method() === 'GET') return reply(route, { items: [{ ...lost, id: 'credential-10' }, { ...lost, revoked_at: '2026-12-24T00:00:00Z' }], ...endpoints });
+    calls.push([new URL(request.url()).pathname.split('/telemetry')[1], request.postDataJSON()]);
+    if (!request.url().endsWith('/revoke')) return reply(route, { id: 'credential-10', token: 'fixture-new' });
+    return reply(route, {});
+  });
+  await tokens.getByRole('button', { name: 'Create a new token', exact: true }).click();
+  const confirm = tokens.getByRole('region', { name: 'Create a new token for checkout', exact: true });
+  await confirm.getByText('Create a new token for checkout? The old token stops working.', { exact: true }).waitFor();
+  assert.deepEqual(calls, [], 'Nothing changes before the person confirms');
+  await confirm.getByRole('button', { name: 'Create and end the old one', exact: true }).click();
+  await unread.telemetry.getByText(/Bearer%20fixture-new/).waitFor();
+  await tokens.getByText('Token for checkout (production)', { exact: true }).waitFor({ state: 'detached' });
+  await tokens.getByText('Token for api (production)', { exact: true }).waitFor();
+  assert.deepEqual(calls.map(([path]) => path), ['', `/${lost.id}/revoke`], 'The new token exists before the old one ends');
+  assert.equal(calls[0][1].name, 'checkout');
+  assert.equal(calls[0][1].environment, 'production');
+  assert.equal(await unread.page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Telemetry', 'The focus stays in Telemetry');
+  assert.deepEqual(unread.errors, []);
+  await unread.page.close();
+  // When the old token cannot be ended, the new one still shows, and the notice stays.
+  const half = await open(true, [lost], undefined, {}, {}, [{ ...waiting, id: 'setup-1', credentialId: lost.id, name: 'checkout', unreadable: true }]);
+  await half.page.route('**/telemetry', route => reply(route, { id: 'credential-10', token: 'fixture-new' }));
+  await half.page.route('**/telemetry/*/revoke', route => reply(route, { error: 'Fixture revoke failure' }, 409));
+  await half.telemetry.getByRole('button', { name: 'Create a new token', exact: true }).click();
+  await half.telemetry.getByRole('region', { name: 'Create a new token for checkout', exact: true }).getByRole('button', { name: 'Create and end the old one', exact: true }).click();
+  await half.telemetry.getByText(/Bearer%20fixture-new/).waitFor();
+  await half.page.getByText('Fixture revoke failure', { exact: true }).waitFor();
+  await half.telemetry.getByText('Token for checkout (production)', { exact: true }).waitFor();
+  assert.deepEqual(half.errors, []);
+  await half.page.close();
+  // A list of tokens that does not load says so.
+  const unloaded = await open(true, [lost], undefined, {}, {}, null);
+  await unloaded.telemetry.getByRole('alert').filter({ hasText: 'Fixture keys failure' }).waitFor();
+  await unloaded.page.close();
+  console.log('PASS Telemetry names a stored token that does not open and replaces it.');
 
   const unconfigured = await open(true, [], { backendProjectId: null, telemetryConfigured: false });
   await unconfigured.telemetry.getByText('Signals finds problems in application telemetry.', { exact: false }).waitFor();
@@ -201,6 +262,46 @@ try {
   assert.equal(await focused(), 'Edit alerts', 'Save returns the focus');
   assert.deepEqual(alerts.errors, []);
   await alerts.page.close();
+  // A service with its own alert route: the row and the panel say who hears about it, and a save leaves it alone.
+  const routes = [{ service: 'platform-lifecycle', people: [{ id: 'user-1', name: 'Ana' }, { id: 'user-2', name: 'Bo' }], channel: true }, { service: 'platform-billing', people: [{ id: 'user-1', name: 'Ana' }], channel: false }];
+  const routed = await open(true, [production], undefined, { ...setting, notifyAdmins: false, notifyAdders: false, routes });
+  await routed.telemetry.getByText('Incident alerts: 2 services have their own', { exact: true }).waitFor();
+  await routed.telemetry.getByRole('button', { name: 'Edit alerts for web', exact: true }).click();
+  const own = routed.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  await own.getByText('platform-lifecycle: Ana and Bo by DM, no channel chosen', { exact: true }).waitFor();
+  assert.equal(await own.getByText('Nobody is told.', { exact: false }).count(), 0, 'A route tells someone');
+  await own.getByLabel('Channel', { exact: true }).selectOption('C1');
+  await own.getByText('platform-lifecycle: Ana and Bo by DM, #ops', { exact: true }).waitFor();
+  await own.getByText('platform-billing: Ana by DM', { exact: true }).waitFor();
+  if (process.env.INCIDENT_ROUTES_SCREENSHOT) await routed.page.screenshot({ path: process.env.INCIDENT_ROUTES_SCREENSHOT });
+  const saved = routed.page.waitForRequest(request => request.method() === 'PUT' && request.url().includes('/telemetry/incident-destinations'));
+  await own.getByRole('button', { name: 'Save', exact: true }).click();
+  assert.deepEqual((await saved).postDataJSON(), { notifyAdmins: false, notifyAdders: false, channel: 'C1' }, 'A save without routes keeps them');
+  assert.deepEqual(routed.errors, []);
+  await routed.page.close();
+  // "No channel" would silence a service whose alerts go only there: the form names it and does not save.
+  const posting = [{ service: 'platform-lifecycle', people: [], channel: true }, routes[1]];
+  const silenced = await open(true, [production], undefined, { ...setting, channel: { id: 'C1', name: 'ops' }, routes: posting });
+  await silenced.telemetry.getByRole('button', { name: 'Edit alerts for web', exact: true }).click();
+  const quiet = silenced.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  const save = quiet.getByRole('button', { name: 'Save', exact: true });
+  assert.equal(await save.isDisabled(), false);
+  await quiet.getByLabel('Channel', { exact: true }).selectOption('');
+  await quiet.getByRole('alert').getByText('Nobody would hear when platform-lifecycle fails. Choose a channel, because its alerts go there.', { exact: true }).waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await quiet.getByRole('link', { name: 'Settings → Personal → Agents', exact: true }).getAttribute('href'), '#settings/agents');
+  assert.equal(await quiet.getByText('ask Chief', { exact: false }).count(), 0);
+  if (process.env.INCIDENT_SILENCED_SCREENSHOT) await silenced.page.screenshot({ path: process.env.INCIDENT_SILENCED_SCREENSHOT });
+  await quiet.getByLabel('Channel', { exact: true }).selectOption('C1');
+  assert.equal(await quiet.getByRole('alert').count(), 0);
+  assert.equal(await save.isDisabled(), false);
+  // The server also knows who gets no Slack messages: its refusal shows here, and the choices stay.
+  const refusal = 'Nobody would hear when platform-billing fails, because no one chosen for it gets Slack messages from Hamster.';
+  await silenced.page.route('**/telemetry/incident-destinations*', route => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: refusal }) }));
+  await save.click();
+  await quiet.getByRole('alert').getByText(refusal, { exact: false }).waitFor();
+  assert.deepEqual(silenced.errors.filter(error => !/400/.test(error)), []);
+  await silenced.page.close();
   // Another admin's newer channel survives a Refresh and a Save of one checkbox. The panel stays while that save
   // runs, and a revoke that finishes on one row leaves the form on another row open.
   const shared = await open(true, [production, { ...production, id: 'credential-3', name: 'api' }], undefined, setting);

@@ -28,7 +28,7 @@ static ASSET_SUFFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\d+x\.(?:png|jpe?g|gif|webp|avif|svg)$").expect("asset suffix pattern")
 });
 
-fn redact_userinfo(text: &str) -> String {
+pub(super) fn redact_userinfo(text: &str) -> String {
     URL_USERINFO
         .replace_all(text, |caps: &regex::Captures| {
             // With a port, the path starts at the first `/`: no password crosses it. Keep the
@@ -64,7 +64,7 @@ fn redact_userinfo(text: &str) -> String {
         .into_owned()
 }
 
-fn redact_email(text: &str) -> String {
+pub(super) fn redact_email(text: &str) -> String {
     EMAIL
         .replace_all(text, |caps: &regex::Captures| {
             if ASSET_SUFFIX.is_match(&caps[1]) {

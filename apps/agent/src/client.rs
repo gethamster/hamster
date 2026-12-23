@@ -113,6 +113,9 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     "personal_model_out_of_credit",
     "personal_model_key_invalid",
     "personal_model_not_offered",
+    // `external_native::NotAdmitted`; both travel as their sentence, not as a code.
+    "outside_agent_not_allowed",
+    "outside_agent_check_failed",
 ];
 
 /// The only call the built-in coding session makes to Studio: a model call's reservation.
@@ -902,6 +905,22 @@ impl StudioClient {
     /// errors are never cached.
     pub async fn context_for_turn(&self) -> anyhow::Result<ExecutionContext> {
         self.context_for_turn_with_ttl(TURN_CONTEXT_CACHE_TTL).await
+    }
+
+    /// The turn's context for a caller that met newer access rules than `policy`, which the
+    /// turn read. Drops what the turn keeps from then, so every later call of the turn sees
+    /// the new one too; one that another call already read again is used as it is.
+    pub(crate) async fn context_after(&self, policy: i64) -> anyhow::Result<ExecutionContext> {
+        if let Some(key) = self.turn_context_key()
+            && let Ok(mut cache) = turn_context_cache().lock()
+            && cache.get(&key).is_some_and(|entry| {
+                let kept = entry.cell.get();
+                kept.is_some_and(|context| context.policy_revision <= policy)
+            })
+        {
+            cache.remove(&key);
+        }
+        self.context_for_turn().await
     }
 
     async fn context_for_turn_with_ttl(

@@ -10,7 +10,7 @@ mod canvas;
 mod charts;
 mod data;
 #[cfg(test)]
-mod home_only_tests;
+pub(in crate::chat::slack::views) mod home_only_tests;
 mod images;
 pub(super) mod inbox;
 mod model;
@@ -891,30 +891,21 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         .ok_or(AppError::Forbidden)?;
     let grant = grant(state, install.id, user, project.id, person.connection).await?;
 
-    // Close or reopen a thread from its menu.
-    if clicked == ROW || clicked == THREAD_ACTION {
+    // Reopen a thread from its menu. Close thread opens a form instead (`close.rs`).
+    if (clicked == ROW || clicked == THREAD_ACTION)
+        && let Some(thread) = selected
+            .strip_prefix("reopen:")
+            .map(|rest| rest.trim_start_matches("t:"))
+            .and_then(|t| t.parse::<Uuid>().ok())
+    {
         let action_ts = word(&action["action_ts"]).unwrap_or("0");
-        for (verb, capability) in [("close", "threads.close"), ("reopen", "threads.reopen")] {
-            let Some(thread) = selected
-                .strip_prefix(&format!("{verb}:"))
-                .map(|rest| rest.trim_start_matches("t:"))
-                .and_then(|t| t.parse::<Uuid>().ok())
-            else {
-                continue;
-            };
-            let mut args = json!({"threadId":thread,"operationId":format!("slack-home-{verb}-{thread}-{action_ts}")});
-            if verb == "close" {
-                args["reason"] = json!("finished");
-                args["note"] = json!("Closed from Slack Home.");
-            } else {
-                args["reason"] = json!("Reopened from Slack Home.");
+        let args = json!({"threadId":thread,"reason":"Reopened from Slack Home.",
+            "operationId":format!("slack-home-reopen-{thread}-{action_ts}")});
+        match worker::run(state, &grant, "threads.reopen", args).await {
+            Ok(_) | Err(AppError::Conflict(_)) => {
+                cache::evict_project(install.id, project.id);
             }
-            match worker::run(state, &grant, capability, args).await {
-                Ok(_) | Err(AppError::Conflict(_)) => {
-                    cache::evict_project(install.id, project.id);
-                }
-                Err(error) => return Err(error),
-            }
+            Err(error) => return Err(error),
         }
     }
     // Needs you: acknowledge one message, or mark all that Home lists seen.

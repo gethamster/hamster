@@ -140,6 +140,13 @@ pub async fn execute(
             project,
         )
         .await?;
+        let only_asker = crate::integrations::conversations::readers::only_asker(
+            &state.pool,
+            context.actor_id,
+            context.organization_id,
+            context.conversation_id,
+        )
+        .await?;
         return telemetry_help(
             state,
             context.actor_id,
@@ -149,6 +156,7 @@ pub async fn execute(
             guess,
             asker,
             input.repository.as_deref(),
+            only_asker,
         )
         .await;
     }
@@ -191,6 +199,7 @@ pub async fn execute(
 /// The project's setup guide. Without a project, [`build_help`] answers (no new picker).
 /// `asker` is set only when Studio can post a card under this turn's answer. `repository` is the
 /// one the person named; the guide uses it only when it matches one connected repository.
+/// `only_asker`: see [`crate::telemetry::setup_guide_with`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn telemetry_help(
     state: &AppState,
@@ -201,6 +210,7 @@ pub(crate) async fn telemetry_help(
     guess: bool,
     asker: Option<Asker>,
     repository: Option<&str>,
+    only_asker: bool,
 ) -> AppResult<Value> {
     let mut guide = crate::telemetry::setup_guide_with(
         state,
@@ -210,6 +220,7 @@ pub(crate) async fn telemetry_help(
         project,
         crate::telemetry::KnownCredentials::Fetch,
         repository,
+        only_asker,
     )
     .await?;
     guide["topic"] = json!("telemetry");

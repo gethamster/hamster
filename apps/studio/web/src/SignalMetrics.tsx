@@ -2,11 +2,11 @@ import { useState, type CSSProperties } from "react";
 import { X } from "lucide-react";
 import { PanelActions } from "./components/PanelActions";
 import { PanelContentHeader } from "./components/PanelContentHeader";
-import { Button } from "./components/ui/button";
 import { PillPicker } from "./components/PillPicker";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./components/ui/table";
 import { SignalResults, SignalRowTitle } from "./SignalResults";
 import { SignalTime } from "./SignalList";
+import { SignalInvestigate } from "./SignalInvestigate";
 import { metricKey, metricSegments, signalQuery } from "./signals.mjs";
 import { useWindowedSignalRead } from "./signals-requests";
 import type { MetricDescriptor, MetricResponse, SignalInvestigation, SignalWindow } from "./signals-types";
@@ -92,7 +92,7 @@ export function SignalMetricDetail({ base, metric, window, hours, service, initi
       empty={result && !hasPoints ? "No samples for this selection." : undefined}>
       {result && hasPoints && <MetricChart result={result} window={shownWindow} unit={metric.unit} perSecond={aggregation === "rate"} />}
     </SignalResults>
-    {hasPoints && <Button className="self-start" size="sm" variant="outline" onClick={() => onInvestigate({ kind: "metric", evidence: { ...filters, ...shownWindow } })}>Investigate</Button>}
+    {hasPoints && <SignalInvestigate base={base} onInvestigate={() => onInvestigate({ kind: "metric", evidence: { ...filters, ...shownWindow } })} />}
   </section>;
 }
 

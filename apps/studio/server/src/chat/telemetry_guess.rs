@@ -251,6 +251,13 @@ pub(crate) async fn settle(
         project,
     )
     .await?;
+    let only_asker = crate::integrations::conversations::readers::only_asker(
+        &state.pool,
+        grant.actor_id,
+        org,
+        Some(conversation),
+    )
+    .await?;
     let guide = crate::intelligence::workspace::setup_help::telemetry_help(
         state,
         grant.actor_id,
@@ -260,6 +267,7 @@ pub(crate) async fn settle(
         false,
         asker,
         result["telemetrySetup"]["repository"].as_str(),
+        only_asker,
     )
     .await?;
     result["result"]["text"] = guide["answer"].clone();

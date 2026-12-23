@@ -402,6 +402,27 @@ pub fn sandbox() -> Export {
 mod tests {
     use super::*;
 
+    /// Studio checks that every model in this file has a context limit.
+    #[test]
+    fn every_default_model_is_in_the_list_of_offered_models() {
+        let offered: std::collections::BTreeMap<String, Vec<String>> =
+            serde_json::from_str(include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../contracts/offered-models.json"
+            )))
+            .unwrap();
+        let defaults = ModelProvider::ALL
+            .iter()
+            .map(|provider| (provider.name(), provider.default_model()));
+        let vertex = VERTEX_MODELS.map(|model| (ModelProvider::Vertex.name(), model));
+        for (provider, model) in defaults.chain(vertex) {
+            assert!(
+                offered[provider].iter().any(|offered| offered == model),
+                "add {provider}/{model} to contracts/offered-models.json"
+            );
+        }
+    }
+
     #[test]
     fn bedrock_definitions_compile_without_runtime_credentials() {
         const CHILD: &str = "SYSTEM_TEST_BEDROCK_COMPILE";

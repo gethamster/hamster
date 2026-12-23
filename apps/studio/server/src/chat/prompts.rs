@@ -3066,8 +3066,10 @@ pub(crate) fn card_tag(card: &Value) -> Option<&'static str> {
 }
 
 /// What a card says where blocks do not show (a notification): its context (with thread title
-/// when present) and its title.
+/// when present) and its title. Both titles are escaped, as the card's blocks do it: this is sent
+/// as Slack text, where a raw `<!channel>` or `<@U1>` notifies.
 pub(crate) fn card_text(card: &Value) -> String {
+    let escape = |title: &str| super::Provider::Slack.escape(title);
     let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
     let tagged = [card_tag(card), words("context")]
         .into_iter()
@@ -3081,12 +3083,13 @@ pub(crate) fn card_text(card: &Value) -> String {
             .map(str::trim)
             .filter(|t| !t.is_empty()),
     ) {
-        (Some(ctx), Some(thread)) => Some(format!("{ctx} · on “{}”", cut_to(thread, 60))),
+        (Some(ctx), Some(thread)) => Some(format!("{ctx} · on “{}”", escape(&cut_to(thread, 60)))),
         (Some(ctx), None) => Some(ctx.to_owned()),
-        (None, Some(thread)) => Some(format!("on “{}”", cut_to(thread, 60))),
+        (None, Some(thread)) => Some(format!("on “{}”", escape(&cut_to(thread, 60)))),
         (None, None) => None,
     };
-    let text = [context.as_deref(), words("title").or(words("quote"))]
+    let title = words("title").map(escape);
+    let text = [context.as_deref(), title.as_deref().or(words("quote"))]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -4038,6 +4041,13 @@ async fn prepare_waiting(
          AND (p.kind<>'review' OR ($4 AND {REVIEW_RECIPIENT})) ORDER BY created_at DESC"
     ))
     .bind(install).bind(user).bind(grant.actor_id).bind(reviews).fetch_all(&state.pool).await?;
+    // Incidents the hourly limit held back come first: this is all the member hears of them.
+    let unsent = super::incident_notice::unsent(&state.pool, install, user).await?;
+    let rows: Vec<_> = unsent
+        .into_iter()
+        .map(|(project, detail)| ("notice".to_owned(), project, detail))
+        .chain(rows)
+        .collect();
     let targets: Vec<_> = rows
         .iter()
         .filter(|(kind, _, _)| kind == "review")
@@ -4127,7 +4137,8 @@ impl PreparedWaiting {
                 .filter(|(kind, _)| kinds.contains(&kind.as_str()))
                 .count()
         };
-        let (questions, decisions, reviews, approvals, mentions) = (
+        let (incidents, questions, decisions, reviews, approvals, mentions) = (
+            of(&["notice"]),
             of(&["thread_question", "discovery_input"]),
             of(&["proposal"]),
             of(&["review"]),
@@ -4152,6 +4163,12 @@ impl PreparedWaiting {
             );
         }
         let counts: Vec<String> = [
+            counted(
+                incidents,
+                false,
+                "production incident",
+                "production incidents",
+            ),
             counted(messages.len(), more, "message", "messages"),
             counted(questions, false, "question", "questions"),
             counted(decisions, false, "decision", "decisions"),
@@ -4171,13 +4188,18 @@ impl PreparedWaiting {
         let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
         for (kind, detail) in rows.iter().take(SUMMARY_LINES - sender_slots) {
             let what = match kind.as_str() {
+                "notice" => "Production incident",
                 "proposal" => "Decision",
                 "review" => "Review",
                 "approval" => "Code change to merge",
                 "comment_mention" => "Mention",
                 _ => "Question",
             };
-            let quote = summary_quote(&lead(detail));
+            // An incident's names are already code spans that Slack links to nothing.
+            let quote = match kind.as_str() {
+                "notice" => lead(detail),
+                _ => summary_quote(&lead(detail)),
+            };
             previews.push(
                 match detail["link"].as_str().filter(|link| !link.is_empty()) {
                     Some(link) => format!("• [{what}]({link}): {quote}"),

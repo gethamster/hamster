@@ -17,7 +17,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const SMOKE_TOKEN: &str = "instance-telemetry-smoke-token-of-32-chars";
-const WORKSPACE: &str = "workspace-tenant";
+pub(super) const WORKSPACE: &str = "workspace-tenant";
 const INSTANCE_TOKEN: &str = "instance-operator-token";
 const REPOSITORY: &str = "repository-key";
 const REPOSITORY_TENANT: &str = "repository-tenant";
@@ -94,7 +94,11 @@ async fn answer(State(fixture): State<Fixture>, request: Request) -> (StatusCode
     (StatusCode::OK, Json(json!({"items":records})))
 }
 
-pub(super) fn state(pool: sqlx::PgPool, url: String, authz: crate::authz::Authorization) -> AppState {
+pub(super) fn state(
+    pool: sqlx::PgPool,
+    url: String,
+    authz: crate::authz::Authorization,
+) -> AppState {
     AppState {
         pool,
         config: Arc::new(crate::config::Config {
@@ -119,7 +123,7 @@ pub(super) fn state(pool: sqlx::PgPool, url: String, authz: crate::authz::Author
 
 /// `STUDIO_BACKEND_CREDENTIALS_JSON` with the instance entry for `organization` (none when
 /// `None`) and one repository connection of `repository_org`.
-fn configure(organization: Option<Uuid>, repository_org: Uuid) {
+pub(super) fn configure(organization: Option<Uuid>, repository_org: Uuid) {
     let repository = json!({"organizationId":repository_org,"tenantId":REPOSITORY_TENANT,
         "repo":"/repositories/app.git","signalsToken":"repository-operator"});
     let mut entries = json!({ REPOSITORY: repository });

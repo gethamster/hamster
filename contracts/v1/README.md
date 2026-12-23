@@ -100,13 +100,15 @@ A member places a hold from the thread it affects, so the people on that thread 
 who holds what and why. These shapes are the interfaces between Studio, Releases and
 the release controllers (`studio-release-holds`, `releases-release-holds` and
 `releases-check-results` in [`../interfaces.json`](../interfaces.json)). Each is at
-level 1.
+level 1. Today only Foundry's release controller and its followers act on holds; see
+[Limits today](#limits-today).
 
 - **The hold record** (`release-hold.schema.json`). Studio owns it. A hold names one
-  target that the thread's project owns: a `track` (promotion into it waits), a
-  `release` (that build goes no further) or a `rollout` (installs that follow a track
-  on one deployment target, or one `install`, keep what they run). It carries the
-  holder, the reason, the thread, its `cause` and `expires_at`.
+  target that the thread's project owns: a `track` (promotion into it waits; for
+  `developer-preview`, no new build is published to it), a `release` (that build goes
+  no further) or a `rollout` (installs that follow a track on one deployment target, or
+  one `install`, keep what they run). It carries the holder, the reason, the thread,
+  its `cause` and `expires_at`.
 - **The controller read** (`release-holds-read.schema.json`). Studio serves the
   project's holds in force at `GET /internal/managed-releases/{tenant}/{project}/holds`.
   It authenticates the caller with the managed Releases credential of that project,
@@ -114,15 +116,38 @@ level 1.
   hold its tracks. Releases relays the same body unchanged to controllers and
   followers at `GET /v1/managed/{tenant}/{project}/holds`. A controller takes holds
   only from this read, never from a request body or a file on a host. A lifted,
-  resolved or expired hold is absent from the read.
-- **A failed read.** A controller keeps the holds of its last successful read in
-  force until each one's own `expires_at`. With no earlier read it acts as it does
-  today. A failed read never stops builds that no hold names.
-- **The install control document.** For installs that read the hosted control
-  document, its writer copies the owning Studio's `rollout` holds for that install
-  into an optional `holds` array of these records. The updater pauses while one is in
-  force. Standing release policy, such as general-release-only hosts, is not a hold
-  and keeps its own settings.
+  resolved or expired hold is absent from the read. Only Releases' own service token
+  reads the relay, for any project the source broker routes to its Studio. When that
+  Studio cannot be read, Releases answers 502. While the relay is switched off it
+  answers 404, which a controller also counts as a failed read.
+- **When a hold counts.** The controller reads the holds of each repository it is set
+  up for at the start of every promotion pass, so a hold counts from the next pass and
+  ends at its own `expires_at` at the latest. It stops the next step only: what is
+  already published or running stays, and builds go on.
+- **A failed read.** The controller reads each repository's holds separately and keeps
+  the last good read of each. The holds it knows stay in force until each one's own
+  `expires_at`, and other promotion goes on while that read is less than 4 hours old.
+  Once it is older, or when there never was one, a release that changes a component of
+  that repository waits. Other releases go on, and so does an earlier checked release
+  without such a change. If the controller cannot tell which components the repository
+  has, all promotion waits.
+- **A held build that cannot be looked up.** While Releases cannot say what a held
+  build is, all promotion waits, and so do the controller's updates of itself and of
+  Releases.
+- **Who is told.** One email says that promotion waits: as soon as it waits for a failed
+  read, or after 5 minutes for a held build that cannot be looked up. Another goes out
+  when more comes to wait than the last one said, and one when the read or the lookup
+  works again. A person on the host can let promotion go on without the holds that
+  cannot be read or looked up, for at most 24 hours.
+- **The install control document.** Two updaters read an install's hosted control
+  document. The Python Standalone updater (`standalone/control.py` in oss-sre) accepts an
+  optional `holds` array of these records in it and pauses while a `rollout` hold for
+  that install is in force. The Rust host updater
+  (`packages/system/src/host_update/engine.rs`) refuses the whole document when it carries
+  `holds`, even an empty array, so that install follows no update, pause or maintenance
+  until the field is gone. The document's writer does not fill `holds` today and must not
+  until the Rust updater accepts it. Standing release policy, such as
+  general-release-only hosts, is not a hold and keeps its own settings.
 - **The release check result** (`release-check-result.schema.json`). One record per
   build and deployment target, kept on the Releases build and returned with the build
   read as its `check_results` array. A second run on the same build and target updates the record and raises
@@ -162,6 +187,22 @@ A member places, renews and lifts holds on the thread over the System MCP
 (`threads/<threadId>/holds`). Placing one needs `execute` on the thread, so a guest or
 someone outside the project cannot, and the Releases scope comes from the thread's
 project, never from the request.
+
+### Limits today
+
+- Holds work on Foundry only. Installs outside Foundry do not receive them yet, so a
+  `rollout` hold does not stop their updates. Sending them has to wait until the Rust
+  host updater accepts `holds` in the control document.
+- A hold placed through a repository that the controller is not set up for stops
+  nothing.
+- A hold placed while its repository cannot be read is not seen until the read works
+  again. Neither is a lift or a renewal: the hold counts as last read, until the
+  `expires_at` it had then.
+- A signed release holds every component, so a later release that also contains the
+  waiting change waits too.
+- A component that no release project's settings name, such as `postgres` or
+  `sandbox-images`, belongs to no repository here, so it does not wait for a failed
+  read. It does wait when all promotion waits.
 
 ### Cutover from file-made holds
 

@@ -595,6 +595,15 @@ async fn signals_read_response(
         Transport::TooLarge => failure.into(),
         _ => unavailable(),
     })?;
+    if matches!(segments, ["v1", "telemetry", "traces", _, "errors"])
+        && status == reqwest::StatusCode::BAD_REQUEST
+        && serde_json::from_slice::<Value>(&bytes).unwrap_or_default()["error"]
+            == "invalid_trace_id"
+    {
+        // Studio checked the ID, so this is a Signals from before this read: it took
+        // `<id>/errors` for a trace ID.
+        return Ok(serde_json::json!({"available": false, "items": []}));
+    }
     interpret(status, &bytes).map_err(|error| match error {
         AppError::Unavailable(_) | AppError::AgentSessionStarting => unavailable(),
         other => other,

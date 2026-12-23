@@ -29,8 +29,10 @@ import { incidentAlertSummary, isProductionEnvironment } from './incident-destin
 export { isProductionEnvironment };
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
+/** Each live application as the server judges it (`telemetry/sending.rs`), over all its tokens. */
+type Application = { name: string; environment: string; state: string; lastReceivedAt?: string | null };
 /** `addRefusal`: why an application added here could not work. */
-type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string; envLines?: string[]; addRefusal?: string | null };
+type Data = { items: RecordRow[]; applications?: Application[]; endpoint: string; grpc_endpoint: string; envLines?: string[]; addRefusal?: string | null };
 const fallbackEnvLines = (endpoint: string) => [
   `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}`,
   'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
@@ -117,6 +119,37 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     try { await runAction(work, { toastId, onFormError: message => { if (current === generation.current) setFormError(message); }, onUncertain: message => { if (current === generation.current) setUncertain(message); } }); }
     finally { if (current === generation.current) setBusy(false); }
   }
+  /** Creates an application and shows its token once. False when the page moved to another project meanwhile. */
+  async function create(operationId: string, name: string, environment: string) {
+    const current = generation.current;
+    const result = await post<{ id: string; token?: string }>(base, { operationId, environment, name });
+    if (current !== generation.current) return false;
+    const row = { id: result.id, name, environment, scope: 'product' };
+    setData(previous => {
+      // A repeated create answers without a token, and the application may be revoked by now: the reload shows it as it is.
+      if (!previous || previous.selection !== selection || !row.id || !result.token) return previous;
+      if (previous.items.some(item => item.id === row.id) || previous.confirmed.some(item => item.id === row.id)) return previous;
+      return { ...previous, confirmed: [...previous.confirmed, row] };
+    });
+    issued.current = data; setToken(result.token ?? ''); setAdding(false);
+    setFilterEnvironment([]);
+    if (!result.token) setError('This credential was already created. Create a new credential if you did not save its token.');
+    return true;
+  }
+  /** A new token for the same application, then the end of the old one, so a failure never leaves it without a token. */
+  async function replace(old: { credentialId: string; name: string; environment: string }) {
+    let done = false;
+    await act(async () => {
+      if (!await create(crypto.randomUUID(), old.name, old.environment)) return;
+      setName(old.name); setEnvironment(old.environment); // The configuration names the application.
+      try { await post(`${base}/${encodeURIComponent(old.credentialId)}/revoke`, { operationId: crypto.randomUUID() }); done = true; }
+      finally { await reload(); }
+      // The focused button leaves with its token. Focus the person moved elsewhere stays there.
+      const focused = document.activeElement;
+      if (focused === document.body || focused?.closest('[aria-label="Tokens to store"]')) section.current?.focus({ preventScroll: true });
+    }, 'telemetry:replace');
+    return done;
+  }
   const envSource = data ?? issued.current;
   const envLines = envSource ? guideLinesForProtocol(envSource.envLines ?? fallbackEnvLines(envSource.endpoint), protocol, envSource.endpoint, envSource.grpc_endpoint) : [];
   const snippet = issued.current && token ? configurationFromGuide(issued.current.envLines ?? fallbackEnvLines(issued.current.endpoint), token, protocol, issued.current.endpoint, issued.current.grpc_endpoint, name || 'my-application') : '';
@@ -135,6 +168,12 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const hasProduction = active.some(notifies);
   const incidents = useIncidentDestinations(base, configured && hasProduction);
   const alerts = incidents.state;
+  function received(item: RecordRow) {
+    if (item.last_received_at) return `Last received ${new Date(item.last_received_at).toLocaleString()}`;
+    const application = item.scope === 'product' && data?.applications?.find(app => app.name === item.name?.trim() && app.environment === item.environment);
+    if (!application || application.state !== 'stopped' || !application.lastReceivedAt) return 'Waiting for the first telemetry batch';
+    return `Last received ${new Date(application.lastReceivedAt).toLocaleString()} with another token. Check that your app uses this one.`;
+  }
   const isOpen = (item: RecordRow, task: 'alerts' | 'revoke') => panel?.id === item.id && panel.task === task;
   const toggle = (item: RecordRow, task: 'alerts' | 'revoke') => { setRevokedNotice(''); setPanel(isOpen(item, task) ? null : { id: item.id, task }); };
   function closeAlerts() {
@@ -153,7 +192,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
     {loading && <LoadingPulse label="Loading telemetry credentials…" />}
     <StatusRegion className="sr-only">{revokedNotice}</StatusRegion>
-    {configured && canManageAccess && <TelemetryKeys base={base} />}
+    {configured && canManageAccess && <TelemetryKeys base={base} replaceDisabled={busy || !data || !!token} onReplace={replace} />}
     {setupEndpoints &&
       <EvidenceDisclosure key={`${selection}:${data ? setupState : 'issued'}`} label="Endpoint and protocol" defaultOpen={setupState !== 'listed'}>
         <div className={formClass}>
@@ -162,21 +201,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
           {envLines.length > 0 && <pre className="overflow-x-auto rounded-lg border p-3 text-xs">{envLines.join('\n')}</pre>}
         </div>
       </EvidenceDisclosure>}
-    {data && adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); const current = generation.current; void act(async () => {
-        const result = await post<{ id: string; token?: string }>(base, { operationId: operation.current, environment, name });
-        if (current !== generation.current) return;
-        const row = { id: result.id, name, environment, scope: 'product' };
-        setData(previous => {
-          // A repeated create answers without a token, and the application may be revoked by now: the reload shows it as it is.
-          if (!previous || previous.selection !== selection || !row.id || !result.token) return previous;
-          if (previous.items.some(item => item.id === row.id) || previous.confirmed.some(item => item.id === row.id)) return previous;
-          return { ...previous, confirmed: [...previous.confirmed, row] };
-        });
-        issued.current = data; setToken(result.token ?? ''); setAdding(false);
-        setFilterEnvironment([]);
-        if (!result.token) setError('This credential was already created. Create a new credential if you did not save its token.');
-        await reload();
-      }); }}>
+    {data && adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(async () => { if (await create(operation.current, name, environment)) await reload(); }); }}>
         <Field label="Application name"><Input required autoFocus disabled={busy} maxLength={128} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
         <Field label="Environment"><Input required disabled={busy} maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /><p className="text-xs text-muted-foreground">Use <code>production</code> for live apps. Their incidents notify people.</p></Field>
         {formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>}
@@ -192,9 +217,9 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         <Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button>
       </div>
     </div>}
-    {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !active.length ? <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry.{!data.addRefusal && ' Add an application and send telemetry; “Last received” confirms it arrived.'} Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching active applications" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
+    {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !active.length ? items.length ? <SettingsStatus label="No active applications" description={`Every application here is revoked, so its token no longer works.${data.addRefusal ? '' : ' Add an application to send telemetry.'}`} /> : <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry.{!data.addRefusal && ' Add an application and send telemetry; “Last received” confirms it arrived.'} Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching active applications" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
     {!alerts && incidents.error && <p role="alert" className="text-sm text-destructive">{incidents.error}</p>}
-    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{notifies(item) && alerts && <>
+    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${received(item)}`}{notifies(item) && alerts && <>
         <span className="block text-muted-foreground">Incident alerts: {incidentAlertSummary(alerts)}</span>
         {alerts.slackConnected && alerts.channelStopped && alerts.channel && <span className="block text-destructive">Hamster is no longer in #{alerts.channel.name}. Add it back or choose another channel.</span>}
       </>}</>}
