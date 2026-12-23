@@ -84,7 +84,7 @@ pub fn classify_error(error: &crate::error::AppError) -> (&'static str, &'static
         | AppError::ForbiddenBecause(_)
         | AppError::ThreadMessagePermission { .. } => ("rejected", "forbidden"),
         AppError::NotFound | AppError::NotFoundWithRecovery { .. } => ("rejected", "not_found"),
-        AppError::Invalid(_) => ("rejected", "invalid_input"),
+        AppError::Invalid(_) | AppError::InvalidCode { .. } => ("rejected", "invalid_input"),
         AppError::PasswordPolicy(_) => ("rejected", "password_policy"),
         AppError::AuthenticatorCode => ("rejected", "invalid_credentials"),
         AppError::SourceGitHubReach(_) | AppError::MustLinkGitHub => {
@@ -105,7 +105,8 @@ pub fn classify_error(error: &crate::error::AppError) -> (&'static str, &'static
         AppError::AgentSessionStarting => ("error", "agent_session_starting"),
         AppError::AgentUnreachable => ("error", "agent_unreachable"),
         AppError::IdentityUnanswered => ("error", "identity_unavailable"),
-        AppError::Unavailable(_)
+        AppError::QuestionResponderUnavailable
+        | AppError::Unavailable(_)
         | AppError::SlackRateLimited { .. }
         | AppError::WorkspaceStartFailed(_) => ("error", "unavailable"),
         AppError::Database(_) | AppError::Internal(_) => ("error", "internal_error"),

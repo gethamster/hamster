@@ -55,7 +55,7 @@ export function KnowledgeList({ items, selectedId, groupByType = false, showExce
             </span>
             <span className="flex shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">
               <KnowledgeStanding item={item} />
-              {updated && <span className="knowledge-updated" title={item.updatedAt ?? undefined}>{updated}</span>}
+              {updated && <span className="knowledge-updated" title={new Date(item.updatedAt!).toLocaleString()}>{updated}</span>}
             </span>
           </button>
         </li>;

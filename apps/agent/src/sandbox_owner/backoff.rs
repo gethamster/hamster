@@ -76,6 +76,13 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
 
 /// Only a safe classification crosses the owner lifecycle API.
 pub(super) fn failure_class(error: &anyhow::Error) -> &'static str {
+    if let Some(wait) = error.downcast_ref::<StartWait>() {
+        return match wait {
+            StartWait::Room => "capacity",
+            StartWait::Slow => "provisioning_timeout",
+            StartWait::DiskLost => "startup_failed",
+        };
+    }
     match error
         .downcast_ref::<tonic::Status>()
         .map(tonic::Status::code)
@@ -148,6 +155,47 @@ pub(super) fn no_capacity(context: &str) -> anyhow::Error {
         .context(CapacityWait)
 }
 
+/// A team workspace's start ended without the workspace starting. Its sandbox and disk
+/// are kept and started again after a delay that doubles from 5 s to 5 minutes and never
+/// parks (`workspace/start_wait.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartWait {
+    /// The cluster had no room for it.
+    Room,
+    /// It did not start in time.
+    Slow,
+    /// The volume behind its disk no longer exists. That is looked at again before a
+    /// fresh workspace takes over.
+    DiskLost,
+}
+
+impl std::fmt::Display for StartWait {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Room => {
+                "no room for the workspace before its start deadline; the same sandbox is started again"
+            }
+            Self::Slow => "the workspace did not start in time; the same sandbox is started again",
+            Self::DiskLost => "the volume behind the workspace's disk no longer exists",
+        })
+    }
+}
+
+impl std::error::Error for StartWait {}
+
+/// The delay before start `ended + 1` of a workspace whose last `ended` starts ended
+/// without it starting.
+pub(super) fn start_again_in(ended: u32) -> Duration {
+    doubled(ended, LOSS_CAP).mul_f64(0.5 + 0.5 * jitter())
+}
+
+/// 5 s for the first failure, doubling to `cap`.
+fn doubled(failures: u32, cap: Duration) -> Duration {
+    FIRST
+        .saturating_mul(1u32 << failures.saturating_sub(1).min(16))
+        .min(cap)
+}
+
 /// How soon a sandbox that waits for a node is looked at again. The provider is
 /// adding a node, which takes about a minute, so the wait is steady, not doubled:
 /// a doubled wait slept through the node's arrival (a hosted team, 2026-11-13: ready
@@ -163,6 +211,9 @@ const CAPACITY_POLL: Duration = Duration::from_secs(5);
 pub(super) fn journal_outcome(error: &anyhow::Error) -> (&'static str, String) {
     if awaiting_capacity(error) {
         return ("waiting_for_capacity", NO_CAPACITY.to_owned());
+    }
+    if let Some(wait) = error.downcast_ref::<StartWait>() {
+        return ("waiting_to_start", wait.to_string());
     }
     ("failed", format!("{error:#}"))
 }
@@ -328,9 +379,7 @@ impl Backoff {
     fn lost_with(&mut self, subject: &str, now: Instant, unit: f64) -> (u32, Duration) {
         let streak = self.losses.get(subject).copied().unwrap_or(0) + 1;
         self.losses.insert(subject.to_owned(), streak);
-        let full = FIRST
-            .saturating_mul(1u32 << (streak - 1).min(16))
-            .min(LOSS_CAP);
+        let full = doubled(streak, LOSS_CAP);
         let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
         (streak, self.wait(subject, now, delay))
     }
@@ -348,9 +397,7 @@ impl Backoff {
 
     fn failed_with(&mut self, subject: &str, now: Instant, unit: f64) -> Duration {
         let failures = self.subjects.get(subject).map_or(0, |(n, _)| *n) + 1;
-        let full = FIRST
-            .saturating_mul(1u32 << (failures - 1).min(16))
-            .min(self.cap);
+        let full = doubled(failures, self.cap);
         let delay = full.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0));
         // A failed readiness wait also reports a counted loss. Its attempt
         // failure must not shorten the longer recovery delay recorded by lose.
@@ -676,6 +723,25 @@ mod tests {
         assert!(!backoff.exhausted("t"));
         backoff.failed_with("t", now, 1.0);
         assert!(backoff.exhausted("t"));
+    }
+
+    #[test]
+    fn a_workspace_that_did_not_start_is_started_again_after_a_growing_delay() {
+        let room = anyhow::Error::from(StartWait::Room);
+        let slow = anyhow::Error::from(StartWait::Slow);
+        assert_eq!(failure_class(&StartWait::DiskLost.into()), "startup_failed");
+        assert_eq!(failure_class(&room), "capacity");
+        assert_eq!(failure_class(&slow), "provisioning_timeout");
+        assert_eq!(journal_outcome(&slow).0, "waiting_to_start");
+        assert!(!permanent(&room) && !refused_by_caller(&room));
+        let within = |ended, seconds| {
+            let delay = start_again_in(ended);
+            let full = Duration::from_secs(seconds);
+            assert!(delay >= full / 2 && delay <= full, "{ended}: {delay:?}");
+        };
+        for (ended, seconds) in [(1, 5), (2, 10), (3, 20), (6, 160), (7, 300), (500, 300)] {
+            within(ended, seconds);
+        }
     }
 
     #[test]

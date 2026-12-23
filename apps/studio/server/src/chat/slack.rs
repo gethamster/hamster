@@ -416,6 +416,7 @@ fn token_cache_key(token: &str) -> TokenKey {
 /// Invalidates cached channel info and membership lists for `conversation` (e.g. when Slack
 /// delivers a membership or channel-sharing change event).
 pub(crate) fn invalidate_channel_caches(conversation: &str) {
+    crate::integrations::conversations::readers::invalidate_channel(conversation);
     CHANNEL_INFO_CACHE.invalidate_where(|(_, ch)| ch == conversation);
     CONVERSATION_MEMBERS_CACHE.invalidate_where(|(_, ch, _)| ch == conversation);
     super::thread_list::invalidate_channel_notice_for_channel(conversation);
@@ -448,7 +449,7 @@ pub(crate) fn invalidate_install_caches(install_id: Uuid) {
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 17;
+pub(crate) const MANIFEST_VERSION: i64 = 18;
 /// The first manifest without Slack's agent split pane: direct messages use the classic Messages
 /// tab again. It drops `features.assistant_view`, `assistant:write`, `assistant_thread_started`,
 /// and `assistant_thread_context_changed`, which Slack accepts only together.
@@ -589,8 +590,8 @@ fn manifest(app: &AppAddress) -> Value {
         "slash_commands": [{
             "command": "/hamster",
             "url": command_url,
-            "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
-            "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on · pending",
+            "description": "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates",
+            "usage_hint": "[pending | mute | dm off | help]",
             "should_escape": false
         }]
     });
@@ -2804,6 +2805,8 @@ pub(crate) struct SetQuestion<'a> {
 pub(crate) struct SetQuestionOutcome<'a> {
     pub question: &'a str,
     pub answer: Option<&'a str>,
+    /// Who answered it, as the card names them.
+    pub by: Option<String>,
 }
 
 /// Whether `options` can be rendered as a Slack `radio_buttons` element for `prompt`.
@@ -2983,7 +2986,6 @@ pub(crate) fn prompt_set_progress_blocks(
 /// answered-elsewhere summary).
 pub(crate) fn prompt_set_outcome_blocks(
     questions: &[SetQuestionOutcome<'_>],
-    by_user: Option<&str>,
     at: Option<i64>,
     link: &str,
 ) -> (String, Vec<Value>) {
@@ -3005,9 +3007,19 @@ pub(crate) fn prompt_set_outcome_blocks(
     } else {
         format!("<{link}|{PRODUCT_NAME}>")
     };
-    let footer = match by_user {
-        Some(user) => format!(":white_check_mark: Answered by <@{user}>{when}{open}"),
-        None => format!(":white_check_mark: Answered in {supabuild}{when}"),
+    let mut people: Vec<&str> = Vec::new();
+    for by in questions.iter().filter_map(|q| q.by.as_deref()) {
+        if !people.contains(&by) {
+            people.push(by);
+        }
+    }
+    let footer = if people.is_empty() {
+        format!(":white_check_mark: Answered in {supabuild}{when}")
+    } else {
+        format!(
+            ":white_check_mark: Answered by {}{when}{open}",
+            people.join(", ")
+        )
     };
     let mut blocks = vec![
         json!({"type": "divider"}),
@@ -3025,8 +3037,13 @@ pub(crate) fn prompt_set_outcome_blocks(
             .answer
             .map(|a| cut(a.trim(), 200))
             .unwrap_or_else(|| "Answered".to_owned());
+        // Questions of one card can be answered by different people.
+        let by = match &q.by {
+            Some(by) if people.len() > 1 => format!(" · {by}"),
+            _ => String::new(),
+        };
         summary_lines.push(format!(
-            "*{}. {}*\n→ *{}*",
+            "*{}. {}*\n→ *{}*{by}",
             idx + 1,
             escaped(&q_cut),
             escaped(&ans_display)
@@ -4409,7 +4426,7 @@ mod tests {
         );
         // Version 17 drops Slack's agent split pane (`assistant_view` + `assistant:write` +
         // `assistant_thread_*`): direct messages use the classic Messages tab.
-        assert_eq!(MANIFEST_VERSION, 17);
+        assert_eq!(MANIFEST_VERSION, 18);
         assert_eq!(m["features"]["app_home"]["home_tab_enabled"], true);
         assert_eq!(m["features"]["app_home"]["messages_tab_enabled"], true);
         assert_eq!(m["features"]["app_home"]["messages_tab_read_only_enabled"], false);
@@ -4515,17 +4532,25 @@ mod tests {
         assert!(from_v11[1].contains("Stop"));
         assert!(from_v11[2].contains("Slack Home"));
         // An app on v15 never had the split pane: nothing to tell beyond the sync line.
-        let v15_to_v17 = super::update_notes(15, MANIFEST_VERSION);
-        assert_eq!(v15_to_v17.len(), 1);
-        assert!(v15_to_v17[0].contains("stay in sync"));
-        let v16_to_v17 = super::update_notes(16, MANIFEST_VERSION);
-        assert!(v16_to_v17[0].contains("Messages tab"));
+        let v15_to_v18 = super::update_notes(15, MANIFEST_VERSION);
+        assert_eq!(v15_to_v18.len(), 1);
+        assert!(v15_to_v18[0].contains("stay in sync"));
+        let v16_to_v18 = super::update_notes(16, MANIFEST_VERSION);
+        assert!(v16_to_v18[0].contains("Messages tab"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(
             m["features"]["slash_commands"][0]["url"],
             "https://team.example.dev/api/v1/chat/slack/commands/x"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["usage_hint"],
+            "[pending | mute | dm off | help]"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["description"],
+            "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates"
         );
         assert!(
             m["oauth_config"]["scopes"]["bot"]
@@ -5694,13 +5719,14 @@ mod tests {
                 SetQuestionOutcome {
                     question: "Which queue?",
                     answer: Some("Option A"),
+                    by: Some("<@U123>".into()),
                 },
                 SetQuestionOutcome {
                     question: "Which region?",
                     answer: Some("Option X"),
+                    by: Some("<@U123>".into()),
                 },
             ],
-            Some("U123"),
             Some(1_795_653_908),
             "",
         );

@@ -690,15 +690,12 @@ impl Owner {
         }
         let keep = self.environment_providers(work, work["kind"] == "workspace", authority);
         let installation = self.config.model_provider.as_deref();
-        let released = async {
-            self.placement
-                .release_absent_providers(authority, &source.name, source_id, &keep, installation)
-                .await?;
-            // The sandboxes it replaced and still retains hold theirs too.
-            super::providers::release_replaced(self.placement.as_ref(), source, &keep, installation)
-                .await
-        }
-        .await;
+        let released = self
+            .placement
+            .release_absent_providers(authority, &source.name, source_id, &keep, installation)
+            .await;
+        // The sandboxes it replaced and still retains hold theirs too.
+        self.release_replaced(key, keep);
         match released {
             Ok(()) => {
                 self.released_stopped_providers.insert(memo, revision);
@@ -976,6 +973,8 @@ impl Owner {
                 .or_else(|| source.workspace_image_revision.clone()),
             image_behind_since: None,
             image_update_held: None,
+            // It holds the source's files.
+            never_started: false,
             replaced,
             // Recorded with the target's creation, after `source` was read.
             start_image: self.store.get(key)?.start_image.clone(),

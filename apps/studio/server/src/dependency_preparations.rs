@@ -178,13 +178,14 @@ async fn project_overview(
 ) -> AppResult<ProjectOverview> {
     state.authz.check(actor, org, project, "read").await?;
     project_source_read(state, actor, org, project).await?;
-    let records: Vec<(Value, Option<String>)> = sqlx::query_as("SELECT jsonb_build_object('repositoryId',repository_id,'workspace',workspace,'ecosystem',ecosystem,'platform',platform,'fingerprint',fingerprint,'buildId',build_id,'status',status,'updatedAt',updated_at),request->'source'->>'remote' FROM project_dependency_preparations WHERE project_id=$1 ORDER BY repository_id,workspace,ecosystem,platform")
+    let records: Vec<(Value, Option<String>, Option<String>)> = sqlx::query_as("SELECT jsonb_build_object('repositoryId',repository_id,'workspace',workspace,'ecosystem',ecosystem,'platform',platform,'fingerprint',fingerprint,'buildId',build_id,'status',status,'updatedAt',updated_at),request->'source'->>'remote',COALESCE((SELECT g.full_name FROM our_git_repositories g WHERE g.id::text=d.repository_id AND g.project_id=d.project_id),(SELECT r.full_name FROM project_repositories r WHERE r.repository_id::text=d.repository_id AND r.project_id=d.project_id)) FROM project_dependency_preparations d WHERE project_id=$1 ORDER BY repository_id,workspace,ecosystem,platform")
         .bind(project).fetch_all(&state.pool).await?;
-    // The page groups caches by repository, so each record names its repository as `owner/name`.
+    // The page groups caches by repository, so each record names its repository as `owner/name`,
+    // from the project's own repository when an unsupported cache has no build request.
     let records: Vec<Value> = records
         .into_iter()
-        .map(|(mut record, remote)| {
-            if let Some(name) = remote.as_deref().and_then(repository_name) {
+        .map(|(mut record, remote, saved)| {
+            if let Some(name) = remote.as_deref().and_then(repository_name).or(saved) {
                 record["repository"] = json!(name);
             }
             record

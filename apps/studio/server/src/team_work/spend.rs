@@ -110,7 +110,7 @@ fn instance_settings_from(
 /// The account site page with this instance's balance, auto top-up and monthly limit: its
 /// organization's Billing page, else the account
 /// site's organization list without a tenant id, or nothing without an account site.
-pub(super) fn billing_page(state: &AppState) -> Option<String> {
+pub(crate) fn billing_page(state: &AppState) -> Option<String> {
     billing_page_from(&state.config.federation, env)
 }
 

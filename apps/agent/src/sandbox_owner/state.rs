@@ -92,6 +92,21 @@ pub struct Record {
     /// installed one, in Unix seconds (`Owner::upgrade_quiet_workspace`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_behind_since: Option<u64>,
+    /// This workspace is moving to another agent: the owner ended its generation for one,
+    /// or delivered one that has not served yet. An agent that does not start must not
+    /// cost the workspace its files, so only a sandbox or disk the cluster lost is
+    /// replaced meanwhile (`Owner::replaceable`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_update: bool,
+    /// This owner created the sandbox empty and has not begun to boot an agent in it, so
+    /// it holds nobody's files. Cleared before the first boot file is uploaded; a record
+    /// of an earlier owner never says so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub never_started: bool,
+    /// The empty workspaces that took over here within a day of each other
+    /// (`workspace/takeover.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub takeovers: Option<super::workspace::takeover::Takeovers>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
     /// The sandbox's work asked for Docker and the sandbox could not copy itself to a

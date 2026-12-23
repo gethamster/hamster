@@ -42,6 +42,11 @@ pub(super) fn workspace_starting_summary(waited: Span) -> String {
         WORKSPACE_STARTING.to_owned()
     }
 }
+/// The summary of a queued ask whose workspace waits to start for the reason `why`
+/// (`admission::WAITING`). How long that takes is not known, so it names no time of its own.
+pub(super) fn workspace_waiting_summary(why: &str) -> String {
+    format!("{why} {PRODUCT_NAME} sends the ask when it is up.")
+}
 /// Why an ask was refused or failed; each queued one is recorded once and never sent later.
 pub(crate) const NOT_DELIVERED: &str = "Studio could not deliver this ask to Chief.";
 pub(crate) const NOT_SENT: &str =
@@ -67,6 +72,8 @@ pub(super) struct Facts {
     /// Studio's dispatcher still owns the ask (`Delivery::queued`) and the agent has not
     /// recorded receiving it.
     pub queued: bool,
+    /// Why the workspace a queued ask waits for does not start yet, when that is known.
+    pub waiting: Option<String>,
     pub asked_at: DateTime<Utc>,
     /// A model or tool call of the ask's turn that has not finished.
     pub open_call: Option<Call>,
@@ -122,6 +129,7 @@ pub(super) fn open_call(turn: &[Value]) -> Option<Call> {
 /// One message Studio delivered (or is delivering) into the conversation.
 #[derive(Debug, Clone)]
 pub(super) struct Delivery {
+    pub actor: Uuid,
     pub operation: String,
     pub state: String,
     pub at: DateTime<Utc>,
@@ -131,6 +139,8 @@ pub(super) struct Delivery {
     /// settled, so the dispatcher sends it, or sends it again, until it is delivered or
     /// refused.
     pub queued: bool,
+    /// Why its workspace waits to start, when a send found that (`admission::WAITING`).
+    pub waiting: Option<String>,
     /// Cancelled while queued: never sent, so the agent never received it.
     pub withdrawn: bool,
 }
@@ -201,8 +211,9 @@ impl Deliveries {
 }
 
 pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResult<Deliveries> {
-    let rows = sqlx::query("SELECT c.org_id,o.actor_id,CASE WHEN c.thread_id IS NULL OR c.thread_id=c.org_id THEN c.creator_id ELSE o.actor_id END AS session_actor,o.operation_id,o.state,o.result->>'reason' IS NOT DISTINCT FROM 'cancelled' AS withdrawn,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
+    let rows = sqlx::query("SELECT c.org_id,o.actor_id,CASE WHEN c.thread_id IS NULL OR c.thread_id=c.org_id THEN c.creator_id ELSE o.actor_id END AS session_actor,o.operation_id,o.state,o.result->>'reason' IS NOT DISTINCT FROM 'cancelled' AS withdrawn,COALESCE(o.request->>'browserAdmission'='true',false) AND o.state IN ('pending','dispatching','unknown') AS queued,CASE WHEN o.result->>'code'=$2 THEN o.result->>'error' END AS waiting,o.updated_at FROM agent_conversations c JOIN backend_operations o ON o.org_id=c.org_id AND o.resource_id=c.id WHERE c.id=$1 AND o.action='agent_message' ORDER BY o.updated_at DESC LIMIT 500")
         .bind(conversation)
+        .bind(crate::integrations::conversations::admission::WAITING)
         .fetch_all(&state.pool)
         .await?;
     // Without a configured service identity the order of received IDs still binds deliveries.
@@ -218,23 +229,26 @@ pub(super) async fn deliveries(state: &AppState, conversation: Uuid) -> AppResul
         }
         let operation: String = row.get("operation_id");
         found.accepted.push(Delivery {
+            actor: row.get("actor_id"),
             eve: principal
                 .as_ref()
                 .map(|principal| {
                     // Namespaced by the session's actor, keyed by the sender's message.
                     let actor: Uuid = row.get("actor_id");
-                    crate::intelligence::presentation::eve_delivery(
+                    crate::integrations::conversations::turns::message_delivery(
                         principal,
                         row.get("org_id"),
                         conversation,
                         row.get("session_actor"),
-                        &format!("{actor}:{operation}"),
+                        actor,
+                        &operation,
                     )
                 })
                 .unwrap_or_default(),
             operation,
             state,
             queued: row.get("queued"),
+            waiting: row.get("waiting"),
             withdrawn,
             at: row.get("updated_at"),
         });
@@ -285,7 +299,10 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
         return Verdict::Working {
             last_activity: (*at).max(facts.asked_at),
             stalled: Some(json!({
-                "reason": WORKSPACE_STARTING,
+                "reason": facts.waiting.as_deref().map_or_else(
+                    || WORKSPACE_STARTING.to_owned(),
+                    workspace_waiting_summary,
+                ),
                 "recovery": "Keep reading discovery/<invocationId>; do not ask again.",
             })),
         };
@@ -437,6 +454,7 @@ pub(super) async fn facts(
         last_answer: row.get("last_answer"),
         received,
         queued: !received && ask.is_some_and(|d| d.queued),
+        waiting: ask.and_then(|d| d.waiting.clone()),
         asked_at: asked_at(ask, created),
         open_call,
         replaced,
@@ -574,6 +592,22 @@ mod tests {
             assert_eq!(stalled["reason"], WORKSPACE_STARTING, "{state}");
             assert_ne!(stalled["recovery"], REDELIVER, "{state}");
         }
+    }
+
+    #[test]
+    fn a_queued_ask_says_why_its_workspace_waits() {
+        let facts = Facts {
+            delivery: Some(("pending".into(), at(90))),
+            queued: true,
+            waiting: Some("Chief's workspace is waiting for space to start.".into()),
+            asked_at: at(90),
+            ..Facts::default()
+        };
+        let stalled = working(&facts).expect("a queued ask says why it waits");
+        assert_eq!(
+            stalled["reason"],
+            "Chief's workspace is waiting for space to start. Hamster sends the ask when it is up."
+        );
     }
 
     #[test]

@@ -4,7 +4,6 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use chrono::DateTime;
 #[cfg(test)]
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -73,7 +72,7 @@ async fn selected(
     connections::ensure_platform(
         conn,
         &cfg.admission.tenant,
-        PROVIDER,
+        super::Wire::Vertex,
         Some(cfg.binding.value()?),
         org,
     )

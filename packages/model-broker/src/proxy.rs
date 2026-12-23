@@ -1,6 +1,7 @@
 use crate::{
+    authority::BillingDenied,
     config::{self, Tenant},
-    contract::{ClaimRequest, Lease, Outcome},
+    contract::{ClaimRequest, Lease, Outcome, Route},
     policy, stream,
 };
 use axum::{
@@ -70,19 +71,19 @@ async fn capabilities(
     ))
 }
 async fn openai_chat(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "openai.chat", headers, bytes, None).await
+    execute(broker, Route::OpenAiChat, headers, bytes, None).await
 }
 async fn openai(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "openai.responses", headers, bytes, None).await
+    execute(broker, Route::OpenAiResponses, headers, bytes, None).await
 }
 async fn openrouter(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "openrouter.chat", headers, bytes, None).await
+    execute(broker, Route::OpenRouter, headers, bytes, None).await
 }
 async fn tuara(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "tuara.chat", headers, bytes, None).await
+    execute(broker, Route::Tuara, headers, bytes, None).await
 }
 async fn anthropic(State(broker): State<Broker>, headers: HeaderMap, bytes: Bytes) -> Response {
-    execute(broker, "anthropic.messages", headers, bytes, None).await
+    execute(broker, Route::Anthropic, headers, bytes, None).await
 }
 async fn google(
     State(broker): State<Broker>,
@@ -97,11 +98,11 @@ async fn google(
     if query.len() != 1 || query.get("alt").map(String::as_str) != Some("sse") {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    execute(broker, crate::google::ROUTE, headers, bytes, Some(model)).await
+    execute(broker, Route::Google, headers, bytes, Some(model)).await
 }
 async fn execute(
     broker: Broker,
-    route: &'static str,
+    route: Route,
     headers: HeaderMap,
     bytes: Bytes,
     model: Option<&str>,
@@ -109,11 +110,25 @@ async fn execute(
     match admit(broker, route, headers, bytes, model).await {
         Ok(response) => response,
         Err(Denied::Status(status)) => {
-            let mut error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
-            if status == StatusCode::PAYMENT_REQUIRED {
-                error["class"] = crate::contract::CLASS_BILLING.into();
-            }
+            let error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
             (status, axum::Json(serde_json::json!({"error": error}))).into_response()
+        }
+        Err(Denied::Billing(denied)) => {
+            let mut error = serde_json::json!({"message":"Model request denied or unavailable.","type":"model_broker_error"});
+            match denied {
+                BillingDenied::NoCredit => error["class"] = crate::contract::CLASS_BILLING.into(),
+                BillingDenied::Ended => {
+                    error["class"] = crate::contract::CLASS_BILLING_ENDED.into();
+                }
+                BillingDenied::CreditHeld
+                | BillingDenied::Refused
+                | BillingDenied::Unavailable => {}
+            }
+            (
+                denied.status(),
+                axum::Json(serde_json::json!({"error": error})),
+            )
+                .into_response()
         }
         Err(Denied::Provider(class)) => (
             StatusCode::BAD_GATEWAY,
@@ -163,6 +178,8 @@ enum Denied {
     /// Refused, unavailable, or answered by the provider with an error: the status says
     /// which, and the caller may retry what its status allows.
     Status(StatusCode),
+    /// Billing does not allow the call; `class` names a reason with its own next step.
+    Billing(BillingDenied),
     /// The request may have reached the provider without a response this broker can relay:
     /// a send that failed or was cancelled after the connection was made, or a success
     /// without an event stream. A 502 marked [`crate::contract::OUTCOME_UNKNOWN`] so no
@@ -191,50 +208,28 @@ pub(crate) fn bearer<'a>(headers: &'a HeaderMap, key: &str) -> Result<&'a str, S
         .filter(|s| !s.is_empty() && s.len() <= 256 && s.bytes().all(|c| c.is_ascii_graphic()))
         .ok_or(StatusCode::UNAUTHORIZED)
 }
-/// A tenant's share of the broker: at most 4 calls at once and 60 a minute, across routes.
-pub(crate) async fn throttle(
-    tenant: &Tenant,
-) -> Result<tokio::sync::OwnedSemaphorePermit, StatusCode> {
+/// Takes one call from a tenant's [`config::Share`] of the broker. One tenant's full share
+/// holds up no other.
+pub(crate) fn throttle(tenant: &Tenant) -> Result<config::Place, StatusCode> {
     // Each refusal is logged, so a 429 from this share is told apart from the provider's
     // (`provider_error status=429`) in an incident.
-    let capacity = tenant
-        .limits
-        .capacity
-        .clone()
-        .try_acquire_owned()
-        .map_err(|_| {
-            tracing::info!(
-                tenant = %tenant.binding.id,
-                limit = "concurrent",
-                "team model share is full; call refused"
-            );
-            StatusCode::TOO_MANY_REQUESTS
-        })?;
-    let now = tokio::time::Instant::now();
-    let mut rate = tenant.limits.rate.lock().await;
-    let recent: Vec<_> = rate
-        .iter()
-        .copied()
-        .filter(|at| now.duration_since(*at) < std::time::Duration::from_secs(60))
-        .collect();
-    if recent.len() >= 60 {
+    tenant.limits.enter(tenant.binding.share).map_err(|limit| {
         tracing::info!(
             tenant = %tenant.binding.id,
-            limit = "per_minute",
+            limit,
             "team model share is full; call refused"
         );
-        return Err(StatusCode::TOO_MANY_REQUESTS);
-    }
-    *rate = recent.into_iter().chain(std::iter::once(now)).collect();
-    Ok(capacity)
+        StatusCode::TOO_MANY_REQUESTS
+    })
 }
 async fn admit(
     broker: Broker,
-    route: &'static str,
+    wire: Route,
     headers: HeaderMap,
     bytes: Bytes,
     model: Option<&str>,
 ) -> Result<Response, Denied> {
+    let route = wire.as_str();
     let mut timing = broker.telemetry.request();
     timing.inherit(headers.get("traceparent").and_then(|v| v.to_str().ok()));
     let traceparent = timing.context_header();
@@ -251,7 +246,7 @@ async fn admit(
         .find(|t| bool::from(t.binding.ingress_hash.as_bytes().ct_eq(hash.as_bytes())))
         .cloned()
         .ok_or(StatusCode::UNAUTHORIZED)?;
-    let capacity = throttle(&tenant).await?;
+    let mut capacity = throttle(&tenant)?;
     let permit = bearer(&headers, "authorization")?;
     let (request, web_search) = match model {
         Some(model) => crate::google::inspect(model, &bytes).map(|request| (request, false)),
@@ -331,10 +326,10 @@ async fn admit(
         if lease.provider_endpoint.is_some()
             && (!endpoint_capable || lease.provider_credential.is_none())
         {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         if web_search && !lease.web_search {
-            return Err(StatusCode::FORBIDDEN);
+            return Err(StatusCode::FORBIDDEN.into());
         }
         validate_lease(&lease, &tenant, route, &request, bytes.len())
             .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -344,7 +339,7 @@ async fn admit(
                     || credential.0.len() > 8192
                     || !credential.0.bytes().all(|b| b.is_ascii_graphic())
                 {
-                    return Err(StatusCode::FORBIDDEN);
+                    return Err(StatusCode::FORBIDDEN.into());
                 }
                 let allow_loopback = tenant.binding.allow_loopback_endpoints;
                 config::Connection {
@@ -363,7 +358,7 @@ async fn admit(
             let mut connection = tenant.connection(
                 lease.connection_id,
                 lease.connection_revision,
-                route,
+                wire,
                 &lease.model_id,
             );
             // Studio may create the connection while reserving the first call. The
@@ -377,7 +372,7 @@ async fn admit(
                 // Revocation can happen during the wait. The lease is claimed only
                 // once, but its authority must still authorize it before any spend.
                 if !authorized(&tenant, &lease).await {
-                    return Err(StatusCode::FORBIDDEN);
+                    return Err(StatusCode::FORBIDDEN.into());
                 }
                 validate_lease(&lease, &tenant, route, &request, bytes.len())
                     .map_err(|_| StatusCode::FORBIDDEN)?;
@@ -385,37 +380,42 @@ async fn admit(
                 connection = tenant.connection(
                     lease.connection_id,
                     lease.connection_revision,
-                    route,
+                    wire,
                     &lease.model_id,
                 );
             }
             connection.ok_or(StatusCode::FORBIDDEN)?
         };
-        // An unreachable billing authority is a 503, like an unreachable claim: the lease
-        // settles as failed below and the caller may reserve a fresh call. A refusal or a
-        // late reply denies payment.
+        // A failure of the billing authority is a 503, like an unreachable claim: the lease
+        // settles as failed below and the caller may reserve a fresh call. No refusal and no
+        // failure reaches a provider.
+        let mut hold = None;
         if connection.platform_funded
-            && tenant.billing_enabled(route)
+            && tenant.billing_enabled(wire)
             && let Some(billing) = &tenant.billing
         {
-            billing.reserve(&lease).await.map_err(|error| {
-                if error.is::<crate::authority::Unavailable>() {
-                    StatusCode::SERVICE_UNAVAILABLE
-                } else {
-                    StatusCode::PAYMENT_REQUIRED
-                }
+            let reserved = billing.reserve(&lease).await.map_err(|error| {
+                Denied::Billing(BillingDenied::of(&error, tenant.limits.holding()))
             })?;
+            hold = Some(reserved);
+            capacity.hold();
         }
-        Ok::<_, StatusCode>(connection)
+        Ok::<_, Denied>((connection, hold))
     }
     .await;
     // Nothing reached upstream, so every rejection after the claim settles as failed.
-    let connection = match admitted {
-        Ok(connection) => connection,
-        Err(status) => {
-            let (outcome, code) = match status {
-                StatusCode::SERVICE_UNAVAILABLE => ("failed", "billing_unavailable"),
-                StatusCode::PAYMENT_REQUIRED => ("rejected", "billing_rejected"),
+    // Every return below drops the hold, which gives the credit back.
+    let (connection, hold) = match admitted {
+        Ok(admitted) => admitted,
+        Err(denied) => {
+            let (outcome, code) = match denied {
+                Denied::Billing(BillingDenied::Unavailable)
+                | Denied::Status(StatusCode::SERVICE_UNAVAILABLE) => {
+                    ("failed", "billing_unavailable")
+                }
+                Denied::Billing(
+                    BillingDenied::NoCredit | BillingDenied::CreditHeld | BillingDenied::Ended,
+                ) => ("rejected", "billing_rejected"),
                 _ => ("rejected", "authorization"),
             };
             timing.failure(outcome, code);
@@ -428,7 +428,7 @@ async fn admit(
                 timing.error_code(),
             )
             .await;
-            return Err(status.into());
+            return Err(denied);
         }
     };
     lease.provider_credential = None;
@@ -666,7 +666,9 @@ async fn admit(
         )));
     }
     cancel_guard.disarm();
-    let body = stream::relay(response, tenant, lease, cancel, watchdog, capacity, timing);
+    let body = stream::relay(
+        response, tenant, lease, wire, cancel, watchdog, capacity, timing, hold,
+    );
     Ok((
         [
             ("content-type", "text/event-stream"),

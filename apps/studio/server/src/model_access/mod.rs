@@ -5,11 +5,11 @@ pub(crate) mod coding;
 mod connections;
 mod permits;
 pub mod platform;
-#[cfg(test)]
-pub(crate) use permits::reserve_selected;
 pub(crate) use permits::{
-    aggregate, budget_usage, interactive_window, reserve_output, reserve_selected_scoped,
+    MAX_CALL_OUTPUT_BYTES, aggregate, interactive_window, reserve_output, reserve_selected_scoped,
 };
+#[cfg(test)]
+pub(crate) use permits::{budget_usage, reserve_selected};
 pub(crate) mod router_providers;
 mod routes;
 pub(crate) mod sessions;
@@ -41,6 +41,31 @@ fn number(value: &Value, key: &str) -> AppResult<i64> {
         .filter(|n| *n >= 0)
         .ok_or(AppError::Forbidden)
 }
+/// The API a hosted model call uses. It decides what a call reserves, so every match on it
+/// names each one: a new provider does not build until those decisions are made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Wire {
+    OpenRouter,
+    Tuara,
+    OpenAiChat,
+    OpenAiResponses,
+    Codex,
+    Anthropic,
+    Vertex,
+}
+impl Wire {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenRouter => platform::ROUTER,
+            Self::Tuara => "tuara.chat",
+            Self::OpenAiChat => "openai.chat",
+            Self::OpenAiResponses => "openai.responses",
+            Self::Codex => "codex.responses",
+            Self::Anthropic => platform::PROVIDER,
+            Self::Vertex => vertex::PROVIDER,
+        }
+    }
+}
 /// A refused model admission. The 403 body stays generic, so the log names the check.
 pub(crate) fn denied(check: &'static str) -> AppError {
     tracing::warn!(check, "hosted model admission denied");
@@ -66,14 +91,13 @@ fn random() -> AppResult<String> {
     })?;
     Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
 }
-fn route(provider: &str) -> AppResult<()> {
-    if matches!(
-        provider,
-        "openai.responses" | "anthropic.messages" | vertex::PROVIDER
-    ) {
-        Ok(())
-    } else {
-        Err(AppError::Forbidden)
+/// The wire a request names when no saved selection does; any other name is refused.
+fn route(provider: &str) -> AppResult<Wire> {
+    match provider {
+        "openai.responses" => Ok(Wire::OpenAiResponses),
+        platform::PROVIDER => Ok(Wire::Anthropic),
+        vertex::PROVIDER => Ok(Wire::Vertex),
+        _ => Err(AppError::Forbidden),
     }
 }
 pub async fn reserve(state: &AppState, args: &Value) -> AppResult<Value> {

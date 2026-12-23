@@ -1247,10 +1247,22 @@ fn a_workspace_the_owner_stopped_starting_says_so() {
     );
     // A retry still pending is a wait, not a failure.
     let later = chrono::Utc::now() + chrono::Duration::minutes(2);
-    assert!(matches!(
-        super::workspace::start_failed(Some("capacity"), Some(later), None, true),
-        AppError::Unavailable(_)
-    ));
+    for (class, says, told) in [
+        (Some("capacity"), "waiting for space to start", true),
+        (
+            Some("provisioning_timeout"),
+            "took too long to start. The next attempt starts by itself",
+            true,
+        ),
+        (Some("startup_failed"), "is recovering", false),
+        (None, "is recovering", false),
+    ] {
+        let wait = super::workspace::start_failed(class, Some(later), None, true);
+        assert!(matches!(wait, AppError::Unavailable(_)), "{class:?}");
+        assert!(wait.to_string().contains(says), "{class:?}: {wait}");
+        assert!(super::workspace::is_starting(&wait), "{class:?}: {wait}");
+        assert_eq!(super::workspace::waits_to_start(&wait), told, "{class:?}");
+    }
 }
 
 #[test]

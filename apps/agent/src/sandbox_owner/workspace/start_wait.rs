@@ -1,0 +1,116 @@
+//! A team workspace that waits to start keeps its sandbox, and so its files. An agent
+//! update stops the sandbox and starts it again; between 17 and 20 December 2026 a full
+//! cluster did not take it back within the provider's 30 minute deadline 25 times,
+//! across eight workspaces, and the owner created a new, empty sandbox each time. No
+//! room and a slow start say nothing about the sandbox, so they are waited out, however
+//! long that takes.
+use crate::sandbox_owner::backoff::{self, StartWait};
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// A wait for room shorter than this is an ordinary start: a new node takes about a
+/// minute. Past it, Studio says that the workspace waits for room.
+const ORDINARY: Duration = Duration::from_secs(90);
+
+struct Wait {
+    since: Instant,
+    /// What it last waited for. A start deadline that passes while the cluster has no
+    /// room for it keeps that reason.
+    cause: StartWait,
+    /// Starts in a row that ended in a timeout or were refused after one.
+    ended: u32,
+}
+
+/// The team workspaces waiting to start, by project.
+#[derive(Default)]
+pub(in crate::sandbox_owner) struct StartWaits(HashMap<String, Wait>);
+
+impl StartWaits {
+    /// Notes a failed convergence that is a wait to start. Any other failure is not one.
+    pub(in crate::sandbox_owner) fn note(
+        &mut self,
+        project: &str,
+        error: &anyhow::Error,
+        now: Instant,
+    ) {
+        let ended = error.downcast_ref::<StartWait>();
+        let cause = match ended {
+            Some(cause) => *cause,
+            None if backoff::awaiting_capacity(error) => StartWait::Room,
+            None => return,
+        };
+        let wait = self.0.entry(project.to_owned()).or_insert(Wait {
+            since: now,
+            cause,
+            ended: 0,
+        });
+        wait.cause = cause;
+        wait.ended += u32::from(ended.is_some());
+    }
+
+    /// Whether the workspace waits for room rather than for a slow start.
+    pub(in crate::sandbox_owner) fn for_room(&self, project: &str) -> bool {
+        self.0
+            .get(project)
+            .is_some_and(|wait| wait.cause == StartWait::Room)
+    }
+
+    /// Why the workspace waits, for an operator's alert; empty when it does not.
+    pub(in crate::sandbox_owner) fn reason(&self, project: &str) -> &'static str {
+        match self.0.get(project).map(|wait| wait.cause) {
+            Some(StartWait::Room) => ", its own sandbox waits for room",
+            Some(StartWait::Slow) => ", its own sandbox does not start in time",
+            Some(StartWait::DiskLost) => ", the volume behind its disk no longer exists",
+            None => "",
+        }
+    }
+
+    /// Starts in a row that ended without the workspace starting.
+    pub(in crate::sandbox_owner) fn ended(&self, project: &str) -> u32 {
+        self.0.get(project).map_or(0, |wait| wait.ended)
+    }
+
+    /// Whether people should be told that the workspace waits, and why.
+    pub(in crate::sandbox_owner) fn shown(&self, project: &str, now: Instant) -> bool {
+        self.0.get(project).is_some_and(|wait| {
+            wait.ended > 0 || now.saturating_duration_since(wait.since) >= ORDINARY
+        })
+    }
+
+    /// The workspace's sandbox started, or nothing wants it to.
+    pub(in crate::sandbox_owner) fn over(&mut self, project: &str) {
+        self.0.remove(project);
+    }
+
+    /// Backdates a wait, as if it had begun `by` earlier.
+    #[cfg(test)]
+    pub(in crate::sandbox_owner) fn age(&mut self, project: &str, by: Duration) {
+        if let Some(wait) = self.0.get_mut(project) {
+            wait.since -= by;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_for_room_is_shown_after_an_ordinary_start_and_keeps_its_reason() {
+        let mut waits = StartWaits::default();
+        let now = Instant::now();
+        waits.note("p", &anyhow::anyhow!("sandbox command exited 74"), now);
+        assert!(!waits.shown("p", now + ORDINARY), "not a wait to start");
+        waits.note("p", &backoff::no_capacity("lookup returned"), now);
+        assert!(waits.for_room("p"));
+        assert!(!waits.shown("p", now + ORDINARY / 2));
+        assert!(waits.shown("p", now + ORDINARY));
+        // Its start deadline passed while it waited: the reason stays, at once shown.
+        let ended = StartWait::Room.into();
+        waits.note("p", &ended, now);
+        assert!(waits.shown("p", now) && waits.for_room("p"));
+        assert_eq!(waits.ended("p"), 1);
+        waits.over("p");
+        assert!(!waits.shown("p", now + ORDINARY) && !waits.for_room("p"));
+    }
+}

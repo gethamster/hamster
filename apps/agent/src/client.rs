@@ -18,16 +18,34 @@ pub struct CapabilityError {
 
 impl std::fmt::Display for CapabilityError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Studio {} {}: {}. Preserve the original operation ID when reconciling.",
-            self.capability, self.status, self.message
-        )
+        let message = self.message.trim_end_matches('.');
+        write!(f, "Studio {} {}: {message}.", self.capability, self.status)?;
+        // Only a write has an operation to reconcile. On a refused read the advice sent the
+        // model back to the same call.
+        if self.writes() {
+            f.write_str(" Preserve the original operation ID when reconciling.")?;
+        }
+        Ok(())
     }
 }
 impl std::error::Error for CapabilityError {}
 
+/// Studio's codes for a tool call it refused, kept for telemetry
+/// (`telemetry::failures::code`). Any other code of a non-admission call is dropped.
+const TOOL_REASONS: [&str; 3] = [
+    "project_unclear",
+    "search_query_missing",
+    "search_query_too_long",
+];
+
 impl CapabilityError {
+    /// `workspace.command` runs reads and writes under one name, so it counts as a write here.
+    fn writes(&self) -> bool {
+        self.capability == "workspace.command"
+            || crate::capabilities::capability_effect(&self.capability)
+                != crate::capabilities::Effect::Read
+    }
+
     /// The sandbox relay or the lifecycle owner did not hand this call to Studio.
     fn unreached(&self) -> bool {
         self.status == reqwest::StatusCode::SERVICE_UNAVAILABLE
@@ -91,6 +109,7 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     "team_model_not_offered",
     "team_model_unreachable",
     "installation_model_billing",
+    "installation_billing_ended",
     "personal_model_out_of_credit",
     "personal_model_key_invalid",
     "personal_model_not_offered",
@@ -114,6 +133,9 @@ pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
     "This organization has no AI model selected. Ask the people who run this Studio installation.",
     "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
     "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+    "This conversation has used its model allowance for now. Try again later.",
+    "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Hamster installation to raise it.",
+    "This message and the conversation before it are too large for one model call.",
 ];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
@@ -1141,9 +1163,9 @@ fn capability_error(
     let code = if wait::unreached_reply(status.as_u16(), body) {
         Some(wait::UNREACHED_CODE.to_owned())
     } else {
-        admission
-            .then(|| body?.get("code")?.as_str().map(str::to_owned))
-            .flatten()
+        body.and_then(|body| body.get("code")?.as_str())
+            .filter(|code| admission || TOOL_REASONS.contains(code))
+            .map(str::to_owned)
     };
     let retryable = admission
         .then(|| body?.get("retryable")?.as_bool())
@@ -1347,6 +1369,23 @@ mod capability_result_tests {
         assert_eq!(
             web["earlierSentences"],
             serde_json::json!(super::EARLIER_STUDIO_SENTENCES)
+        );
+    }
+
+    #[test]
+    fn a_refused_search_keeps_its_code_and_is_not_told_to_keep_an_operation_id() {
+        let error = capability_result(
+            "projects.search",
+            StatusCode::BAD_REQUEST,
+            br#"{"error":"Nothing was searched: this call has no `query`.","code":"search_query_missing"}"#,
+        )
+        .unwrap_err()
+        .downcast::<CapabilityError>()
+        .unwrap();
+        assert_eq!(error.code.as_deref(), Some("search_query_missing"));
+        assert_eq!(
+            error.to_string(),
+            "Studio projects.search 400 Bad Request: Nothing was searched: this call has no `query`."
         );
     }
 

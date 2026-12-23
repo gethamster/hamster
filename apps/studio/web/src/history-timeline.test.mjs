@@ -34,18 +34,11 @@ test('source records are unchanged and empty history is empty', () => {
   assert.deepEqual(historyTimeline([], []), []);
 });
 
-test('history date puts the month before an ordinal day and omits the year', () => {
-  for (const [day, suffix] of [[1,'st'],[2,'nd'],[3,'rd'],[4,'th'],[11,'th'],[12,'th'],[13,'th'],[21,'st'],[22,'nd'],[23,'rd'],[24,'th'],[31,'st']]) {
-    assert.equal(formatHistoryDate(new Date(2026,9,day,16,28,59)), `Oct ${day}${suffix}, 4:28PM`);
-  }
-  assert.equal(formatHistoryDate(new Date(2027,10,24,15,37)), 'Nov 24th, 3:37PM');
-});
-
-test('history date keeps local time with minute precision and compact AM/PM', () => {
-  for (const [hour, time] of [[0,'12:07AM'],[11,'11:07AM'],[12,'12:07PM'],[23,'11:07PM']]) {
-    const local = new Date(2026,10,24,hour,7,59);
-    assert.equal(formatHistoryDate(local.toISOString()), `Nov 24th, ${time}`);
-  }
+test('history date keeps the reader\'s order and clock, with the year only when it is another one', () => {
+  const now = new Date(2026, 11, 22), at = new Date(2026, 10, 24, 15, 37, 59);
+  assert.equal(formatHistoryDate(at, 'en-US', now), 'Nov 24, 3:37 PM');
+  assert.equal(formatHistoryDate(at.toISOString(), 'en-GB', now), '24 Nov, 15:37');
+  assert.equal(formatHistoryDate(new Date(2025, 10, 24, 0, 7), 'en-US', now), 'Nov 24, 2025, 12:07 AM');
   assert.equal(formatHistoryDate('invalid'), '');
 });
 

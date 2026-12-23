@@ -4,6 +4,9 @@ use serde_json::Value;
 pub(crate) const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_TOKENS: u64 = 64_000;
+/// The longest a call may run. Its credit is held after the lease is checked against this,
+/// and billing frees a hold it heard nothing about after 35 minutes (`OVER_AFTER_MINUTES`
+/// in oss-dashboard's `billing/model_holds.rs`). Raise that first.
 pub(crate) const MAX_LEASE_MS: u64 = 30 * 60 * 1000;
 
 const SAFE_IMAGE_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -520,6 +523,7 @@ fn inspect_value(route: &str, input: &mut Value) -> anyhow::Result<Request> {
     }
     let model = model.to_owned();
     clean_inline_images(input, route)?;
+    exempt_tool_inputs(input, route)?;
     reject_content(input, 0)?;
     Ok(Request { model, max_output })
 }
@@ -581,8 +585,61 @@ pub(crate) fn inspect_web(route: &str, bytes: &[u8]) -> anyhow::Result<(Request,
             }
         }
     }
+    // Tool arguments are data here too: a `type` or `url` inside them is not web evidence.
+    exempt_tool_inputs(&mut input, route)?;
     clean_web_history(&mut input, route, 0)?;
     Ok((inspect_value(route, &mut input)?, web))
+}
+
+/// The arguments a model wrote for a client tool are data, not provider instructions, so the
+/// remote-content guard does not read their key names. Only the `input` of a `tool_use` block in
+/// an assistant message qualifies; every other position keeps the guard. The depth limit still
+/// applies, counting from the request root.
+fn exempt_tool_inputs(input: &mut Value, route: &str) -> anyhow::Result<()> {
+    if route != "anthropic.messages" {
+        return Ok(());
+    }
+    let Some(messages) = input.get_mut("messages").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+            continue;
+        }
+        let Some(blocks) = message.get_mut("content").and_then(Value::as_array_mut) else {
+            continue;
+        };
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) != Some("tool_use") {
+                continue;
+            }
+            // Anthropic requires an arguments object; any other shape keeps the guard.
+            if let Some(arguments) = block.get_mut("input").filter(|input| input.is_object()) {
+                // messages, message, content, block, input.
+                check_depth(arguments, 5)?;
+                *arguments = Value::Null;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_depth(value: &Value, depth: usize) -> anyhow::Result<()> {
+    ensure!(depth <= 32);
+    match value {
+        Value::Object(object) => {
+            for child in object.values() {
+                check_depth(child, depth + 1)?;
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                check_depth(child, depth + 1)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn clean_web_history(value: &mut Value, route: &str, depth: usize) -> anyhow::Result<()> {

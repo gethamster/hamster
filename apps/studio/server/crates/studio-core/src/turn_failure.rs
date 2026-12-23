@@ -406,7 +406,7 @@ mod tests {
             ),
             (
                 "team_model_calls_full",
-                "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+                "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.",
             ),
         ] {
             let failure = TurnFailure::from_event(&turn_failed(json!({

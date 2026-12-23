@@ -105,12 +105,6 @@ async fn fixture(pool: &PgPool) -> anyhow::Result<(AppState, Value, Value)> {
     let thread = delivery(pool, actor, org).await?;
     Ok((state, chief, thread))
 }
-async fn lapse(pool: &PgPool) -> anyhow::Result<()> {
-    sqlx::query("UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL")
-        .execute(pool)
-        .await?;
-    Ok(())
-}
 
 /// Only brokered Vertex admits the coding class, and only for a delivery conversation. The
 /// same delivery conversation is refused on the non-Vertex hosted broker and on a selected
@@ -143,7 +137,7 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
         // which this process does not have (that would answer 503, not 403).
         let selection = crate::provider_models::Selection {
             transport: None,
-            provider: "openrouter".into(),
+            provider: crate::provider_models::ModelProvider::OpenRouter,
             model_id: "fixture/model".into(),
             base_url: None,
             context_window_tokens: None,
@@ -177,8 +171,8 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
     outcome
 }
 
-/// The deployed policy, end to end: a used conversation window leaves coding calls, and a
-/// used coding window (300 calls) leaves conversation calls.
+/// The deployed policy, end to end: a conversation past its hourly amounts goes on and leaves
+/// coding calls, and a used coding window (300 calls) stops coding only.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_deployed_policy_counts_coding_apart() -> anyhow::Result<()> {
@@ -188,14 +182,8 @@ async fn postgres_deployed_policy_counts_coding_apart() -> anyhow::Result<()> {
         let (state, _, thread) = fixture(&pool).await?;
         let cfg = brokered(deployed());
         for _ in 0..12 {
-            lapse(&pool).await?;
             reserve(&state, &cfg, &request(&thread, None)).await?;
         }
-        lapse(&pool).await?;
-        assert_eq!(
-            refusal(reserve(&state, &cfg, &request(&thread, None)).await),
-            Some(ModelRefusal::ConversationModelBudgetUsed)
-        );
         for _ in 0..300 {
             reserve(&state, &cfg, &request(&thread, Some("coding"))).await?;
         }
@@ -203,11 +191,7 @@ async fn postgres_deployed_policy_counts_coding_apart() -> anyhow::Result<()> {
             refusal(reserve(&state, &cfg, &request(&thread, Some("coding"))).await),
             Some(ModelRefusal::ConversationModelBudgetUsed)
         );
-        // A fresh conversation window (the old one ended) is admitted while coding is used.
-        sqlx::query("ALTER TABLE model_interactive_budgets DISABLE TRIGGER preserve_hosted_interactive_budget").execute(&pool).await?;
-        sqlx::query("UPDATE model_interactive_budgets SET deadline=now()-interval '1 second' WHERE class='conversation'").execute(&pool).await?;
-        sqlx::query("ALTER TABLE model_interactive_budgets ENABLE TRIGGER preserve_hosted_interactive_budget").execute(&pool).await?;
-        lapse(&pool).await?;
+        // The conversation is admitted past its 12 calls while coding is used.
         reserve(&state, &cfg, &request(&thread, None)).await?;
         assert_eq!(
             refusal(reserve(&state, &cfg, &request(&thread, Some("coding"))).await),

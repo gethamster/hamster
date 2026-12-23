@@ -394,7 +394,7 @@ try {
       const rails = await activity.locator('.timeline-event-icon').evaluateAll(icons => icons.map(icon => icon.getBoundingClientRect().x));
       assert.ok(rails.every(x => Math.abs(x - rails[0]) < 1), 'Workspace events share one date rail');
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-      assert.match(await activity.locator('time').first().innerText(), /^Nov 24th, \d{1,2}:\d{2}(AM|PM)$/);
+      assert.equal(await activity.locator('time').first().getAttribute('datetime'), '2026-11-24T15:37:00Z');
       if (process.env.ACTIVITY_SCREENSHOTS) {
         await mkdir(process.env.ACTIVITY_SCREENSHOTS, { recursive: true });
         await page.screenshot({ path: `${process.env.ACTIVITY_SCREENSHOTS}/admin-activity-${viewport.width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });

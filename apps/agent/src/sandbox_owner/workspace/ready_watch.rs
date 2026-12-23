@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 pub(in crate::sandbox_owner) const NOT_READY_ALERT: Duration = Duration::from_secs(10 * 60);
 /// How long a parked team workspace waits before the owner tries it again by itself.
 pub(in crate::sandbox_owner) const PARK_LAPSE: Duration = Duration::from_secs(15 * 60);
+/// What a person must do when the agent a workspace moved to does not serve. Nothing
+/// replaces it by itself then (`Owner::replaceable`): that would cost it its files.
+const AGENT_DOWN: &str = ". It has not served since it moved to a new agent. Its files are kept, but it stays down until you install an agent release that starts. Do not go back to a release from before 23 December 2026: it deletes kept disks";
 
 /// What the watch says about one observation.
 #[derive(Debug, PartialEq)]
@@ -74,9 +77,19 @@ impl crate::sandbox_owner::Owner {
             Watch::Quiet => {}
             Watch::Alert(down) => {
                 let minutes = down.as_secs() / 60;
+                let project = key.strip_prefix("workspace:").unwrap_or(key);
+                let waits = self.start_waits.reason(project);
+                let record = self.store.records.get(key);
+                let moving = record.is_some_and(|record| record.agent_update);
+                let sandbox = record.map_or_else(String::new, |r| format!(" ({})", r.name));
                 let message = format!(
-                    "the team workspace has had no ready sandbox for {minutes} minutes (phase {phase}, generation {})",
-                    env["generation"]
+                    "project {project}: the team workspace{sandbox} has had no ready sandbox for {minutes} minutes (phase {phase}, generation {}{waits}){}",
+                    env["generation"],
+                    if moving && waits.is_empty() {
+                        AGENT_DOWN
+                    } else {
+                        ""
+                    }
                 );
                 tracing::error!(subject = key, minutes, phase, "{message}");
                 self.store
