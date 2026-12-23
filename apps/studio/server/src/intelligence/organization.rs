@@ -76,16 +76,14 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
         None
     };
     let mut tx = state.pool.begin().await?;
-    let scope = ctx
-        .resource_id
-        .or(ctx.project_id)
-        .unwrap_or(ctx.organization_id);
-    store::guard(state, &mut tx, ctx, scope, "read", true).await?;
+    // Everything is read before the organization's row is taken; the check at the end decides
+    // whether any of it leaves.
     let ids: Vec<Uuid> = sqlx::query_scalar("SELECT r.id FROM resources r LEFT JOIN projects p ON p.id=r.id LEFT JOIN business_units b ON b.id=r.id WHERE r.org_id=$1 AND r.kind IN ('project','business_unit') AND position(lower($2) in lower(coalesce(p.name,b.name)))>0 ORDER BY coalesce(p.name,b.name),r.id LIMIT 500")
         .bind(ctx.organization_id).bind(query).fetch_all(&mut *tx).await?;
+    let accessible = store::accessible_among(state, &mut tx, ctx, &ids).await?;
     let mut items = Vec::new();
     for id in ids {
-        let visible = if store::accessible(state, &mut tx, ctx, id).await? {
+        let visible = if accessible.contains(&id) {
             true
         } else if let Some(ref allowed) = allowed
             && allowed.contains(id)
@@ -102,6 +100,11 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
             }
         }
     }
+    let scope = ctx
+        .resource_id
+        .or(ctx.project_id)
+        .unwrap_or(ctx.organization_id);
+    store::guard_read(state, &mut tx, ctx, scope, true).await?;
     tx.commit().await?;
     Ok(json!({"items":items}))
 }
