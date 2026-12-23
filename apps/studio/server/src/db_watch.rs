@@ -1076,7 +1076,8 @@ mod tests {
                 .execute("SET application_name='studio-watch-test'")
                 .await?;
             let mut held = holder.begin().await?;
-            sqlx::query("SELECT id FROM organizations FOR UPDATE /* holder */")
+            // A comment can hold a value, so the report leaves it out.
+            sqlx::query("SELECT id FROM organizations FOR UPDATE /* for person@example.com */")
                 .execute(&mut *held)
                 .await?;
             // A connection of the same name outside a transaction is not reported.
@@ -1093,12 +1094,9 @@ mod tests {
                 1,
                 "only the open transaction is held: {found:?}"
             );
-            assert!(
-                found[0]
-                    .statement
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("/* holder */")
+            assert_eq!(
+                found[0].statement.as_deref(),
+                Some("SELECT id FROM organizations FOR UPDATE")
             );
             assert_eq!(found[0].state.as_deref(), Some("idle in transaction"));
             assert!(found[0].open_secs >= 1.0);
@@ -1129,9 +1127,11 @@ mod tests {
                 .fetch_one(&mut *holder)
                 .await?;
             let mut held = holder.begin().await?;
-            sqlx::query("LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE /* holder */")
-                .execute(&mut *held)
-                .await?;
+            sqlx::query(
+                "LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE /* for person@example.com */",
+            )
+            .execute(&mut *held)
+            .await?;
             let mut waiter = pool.acquire().await?;
             waiter
                 .execute("SET application_name='studio-watch-test'")
@@ -1151,12 +1151,12 @@ mod tests {
                     .await?;
             assert_eq!(found.len(), 1, "only Studio's waiter is listed: {found:?}");
             assert_eq!(found[0].wait.as_deref(), Some("Lock:relation"));
-            let blocked_by = found[0].blocked_by.as_deref().unwrap_or("");
-            assert!(
-                blocked_by.contains(&format!("pid {holder_pid} (outside-holder"))
-                    && blocked_by.contains("/* holder */"),
-                "{blocked_by}"
+            // The whole line: who holds it, and what they ran, without the comment.
+            let holder = format!(
+                "pid {holder_pid} (outside-holder, idle in transaction): \
+                 LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE"
             );
+            assert_eq!(found[0].blocked_by.as_deref(), Some(holder.as_str()));
             held.rollback().await?;
             waiting.await??;
             Ok(())
