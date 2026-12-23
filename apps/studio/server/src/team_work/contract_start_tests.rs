@@ -143,7 +143,7 @@ async fn starts(pool: PgPool, url: String) -> anyhow::Result<()> {
         let refusal = refused(&state, &who, ask(title, title)).await?;
         assert!(refusal.contains("there is none"), "{refusal}");
         // What Chief does next: it takes the block out of the refusal and fills it in.
-        let start = refusal.find("```toml").expect("the block opens");
+        let start = refusal.find("\n```toml").expect("the block opens") + 1;
         let end = refusal.rfind("\n```").expect("the block closes") + 4;
         let block = &refusal[start..end];
         let copied = refused(&state, &who, ask(title, &format!("{title}\n\n{block}"))).await?;
