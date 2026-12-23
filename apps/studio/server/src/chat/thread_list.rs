@@ -1380,6 +1380,8 @@ pub(crate) struct ParentMeta {
     pub state: Option<String>,
     pub waiting_on: Option<String>,
     pub closed: bool,
+    /// Why a person closed it; none on an open thread.
+    pub closed_as: Option<crate::team_work::status::CloseReason>,
     pub done: bool,
     pub change: Option<String>,
 }
@@ -2738,7 +2740,8 @@ pub(crate) async fn load_thread_snapshot(
                 (SELECT count(*) FROM projects op WHERE op.org_id=r.org_id AND op.archived_at IS NULL) > 1 AS multi_project, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
-                COALESCE(k.state = 'closed', false) AS is_closed \
+                COALESCE(k.state = 'closed', false) AS is_closed, \
+                k.reason AS closed_as \
          FROM resources r \
          JOIN workspace_threads t ON t.id=r.id \
          LEFT JOIN projects p ON p.id=r.project_id \
@@ -2763,6 +2766,9 @@ pub(crate) async fn load_thread_snapshot(
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
+    let closed_as = record
+        .get::<Option<&str>, _>("closed_as")
+        .map(crate::team_work::status::CloseReason::parse);
     let done = crate::team_work::status::is_thread_done(
         pool,
         thread_id,
@@ -2785,6 +2791,7 @@ pub(crate) async fn load_thread_snapshot(
         state: work_state,
         waiting_on,
         closed,
+        closed_as,
         done,
         change: None,
     };
@@ -2883,6 +2890,7 @@ pub(crate) async fn project_with_cache(
                 cu.name AS creator_name, \
                 w.state AS work_state, \
                 COALESCE(k.state = 'closed', false) AS is_closed, \
+                k.reason AS closed_as, \
                 EXISTS( \
                     SELECT 1 FROM thread_activity j \
                     WHERE j.thread_id=r.id \
@@ -2915,6 +2923,9 @@ pub(crate) async fn project_with_cache(
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
+    let closed_as = record
+        .get::<Option<&str>, _>("closed_as")
+        .map(crate::team_work::status::CloseReason::parse);
     let rejoined: bool = record.get("rejoined");
     let done = crate::team_work::status::is_thread_done(
         &state.pool,
@@ -2955,6 +2966,7 @@ pub(crate) async fn project_with_cache(
         state: event_state,
         waiting_on,
         closed: is_closed || phase == "closed",
+        closed_as,
         done,
         change: event_change,
     };

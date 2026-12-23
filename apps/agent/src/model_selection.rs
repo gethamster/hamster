@@ -1,5 +1,8 @@
 //! Studio selects an authorized provider at each native model boundary.
-use crate::execution::{ExecutionConfig, ModelProvider};
+use crate::{
+    execution::{ExecutionConfig, ModelProvider},
+    model_window::{self, valid as valid_window},
+};
 mod codex;
 use adam::model::{
     ModelError, ModelResult, SharedModel,
@@ -25,6 +28,9 @@ struct Selection {
     transport: Option<String>,
     /// What the selected model advertises; absent when nothing advertises one.
     context_window_tokens: Option<u64>,
+    /// Studio could not read the list that advertises it.
+    #[serde(default)]
+    context_window_unavailable: bool,
     /// The reasoning level Settings asks of this model; absent keeps the model's own default.
     reasoning_effort: Option<String>,
     /// The output one call asks for, sized by Studio for the reasoning level in effect.
@@ -39,6 +45,9 @@ struct Response {
     /// What the packaged model advertises when no Settings choice applies.
     #[serde(default)]
     context_window_tokens: Option<u64>,
+    /// Studio could not read the list that advertises it.
+    #[serde(default)]
+    context_window_unavailable: bool,
     /// The reasoning level Studio resolved for the packaged model when no Settings choice applies.
     #[serde(default)]
     reasoning_effort: Option<String>,
@@ -141,6 +150,7 @@ async fn fetch_model_selection_with_ttl(
             "model": packaged,
             "webSearchCapable": true,
             "packagedReasoningCapable": true,
+            "contextWindowStateCapable": true,
             "endpointCapable": true,
         })
     } else {
@@ -148,6 +158,7 @@ async fn fetch_model_selection_with_ttl(
             "role": role,
             "model": packaged,
             "webSearchCapable": true,
+            "contextWindowStateCapable": true,
             "endpointCapable": true,
         })
     };
@@ -311,7 +322,7 @@ async fn resolve(
     let response: Response =
         serde_json::from_value(fetch_model_selection(&client, role, &packaged, true).await?)?;
     let Some(selection) = response.selection else {
-        let mut chosen = with_packaged_selection(fallback, &response);
+        let mut chosen = with_packaged_selection(fallback, &packaged, &response);
         crate::model_broker::select_web_search(
             &mut chosen,
             packaged["provider"].as_str().unwrap_or(""),
@@ -331,11 +342,7 @@ async fn resolve(
     }
     let mut config =
         ExecutionConfig::parse("studio", &selection.provider, Some(&selection.model_id))?;
-    if let Some(tokens) = selection.context_window_tokens {
-        anyhow::ensure!(
-            valid_window(tokens),
-            "Invalid selected model context window"
-        );
+    if let Some(tokens) = selected_window(&selection)? {
         config.context_window_tokens = tokens;
     }
     let AgentModel::Static(mut model) = config.definition("Selected model").model else {
@@ -360,6 +367,20 @@ async fn resolve(
     }
     crate::model_broker::select_web_search(&mut chosen, &selection.provider, response.web_search);
     Ok(chosen)
+}
+
+/// The window of a model chosen in Settings, or `None` when its provider lists none for it.
+fn selected_window(selection: &Selection) -> anyhow::Result<Option<u64>> {
+    anyhow::ensure!(
+        selection.context_window_tokens.is_none_or(valid_window),
+        "Invalid selected model context window"
+    );
+    Ok(model_window::assumed(model_window::Advertised {
+        provider: &selection.provider,
+        model_id: &selection.model_id,
+        tokens: selection.context_window_tokens,
+        unavailable: selection.context_window_unavailable,
+    }))
 }
 
 /// Studio's name for a connection to any server that speaks OpenAI's Chat Completions API,
@@ -566,25 +587,24 @@ fn selected(model: StaticModel, window: u64, fallback: &ModelSelection) -> Model
     }
 }
 
-fn valid_window(tokens: u64) -> bool {
-    (4096..=2_000_000).contains(&tokens)
-}
-
-/// Compaction follows the window the model advertises, not the packaged default.
-fn with_advertised_window(fallback: ModelSelection, advertised: Option<u64>) -> ModelSelection {
-    match advertised.filter(|tokens| valid_window(*tokens)) {
-        Some(tokens) => ModelSelection {
-            model_context_window_tokens: Some(tokens),
-            ..fallback
-        },
-        None => fallback,
-    }
-}
-
 /// Applies Studio's advertised window, reasoning level, and output allowance for a packaged
 /// model when no Settings model choice applies.
-fn with_packaged_selection(fallback: ModelSelection, response: &Response) -> ModelSelection {
-    let mut chosen = with_advertised_window(fallback, response.context_window_tokens);
+fn with_packaged_selection(
+    fallback: ModelSelection,
+    packaged: &serde_json::Value,
+    response: &Response,
+) -> ModelSelection {
+    // Compaction follows the window the model advertises, not the packaged default.
+    let window = model_window::assumed(model_window::Advertised {
+        provider: packaged["provider"].as_str().unwrap_or_default(),
+        model_id: packaged["modelId"].as_str().unwrap_or_default(),
+        tokens: response.context_window_tokens,
+        unavailable: response.context_window_unavailable,
+    });
+    let mut chosen = ModelSelection {
+        model_context_window_tokens: window.or(fallback.model_context_window_tokens),
+        ..fallback
+    };
     if let Some(reasoning) = selection_reasoning(response.reasoning_effort.as_deref()) {
         chosen.reasoning = Some(reasoning);
     }
@@ -854,22 +874,55 @@ mod advertised_window_tests {
         assert!(compatible_selection(&selection, &packaged()).is_err());
     }
 
+    /// The packaged model's window after Studio's reply `studio`, for a model of this name.
+    fn packaged_window(model_id: &str, studio: serde_json::Value) -> Option<u64> {
+        let response = serde_json::from_value(studio).unwrap();
+        let named = json!({"provider": "vertex", "modelId": model_id});
+        with_packaged_selection(packaged(), &named, &response).model_context_window_tokens
+    }
+
     #[test]
     fn packaged_model_uses_its_advertised_window() {
-        let selection = with_advertised_window(packaged(), Some(1_048_576));
-        assert_eq!(selection.model_context_window_tokens, Some(1_048_576));
+        let studio = json!({"selection":null,"contextWindowTokens":1_048_576});
+        assert_eq!(packaged_window("advertised", studio), Some(1_048_576));
     }
 
     #[test]
     fn packaged_window_stays_when_nothing_valid_is_advertised() {
-        assert_eq!(
-            with_advertised_window(packaged(), None).model_context_window_tokens,
-            Some(32_768)
-        );
-        assert_eq!(
-            with_advertised_window(packaged(), Some(10)).model_context_window_tokens,
-            Some(32_768)
-        );
+        for studio in [
+            json!({"selection":null}),
+            json!({"selection":null,"contextWindowTokens":null}),
+            json!({"selection":null,"contextWindowTokens":10}),
+        ] {
+            assert_eq!(packaged_window("unlisted", studio), Some(32_768));
+        }
+    }
+
+    #[test]
+    fn an_unreadable_model_list_never_shrinks_the_packaged_window() {
+        let unreadable =
+            || json!({"selection":null,"contextWindowTokens":null,"contextWindowUnavailable":true});
+        assert_eq!(packaged_window("outage", unreadable()), Some(2_000_000));
+        let studio = json!({"selection":null,"contextWindowTokens":1_048_576});
+        assert_eq!(packaged_window("outage", studio), Some(1_048_576));
+        assert_eq!(packaged_window("outage", unreadable()), Some(1_048_576));
+    }
+
+    #[test]
+    fn an_unreadable_model_list_never_shrinks_a_chosen_models_window() {
+        let window = |tokens: Option<u64>, unavailable: bool| {
+            let selection: Selection = serde_json::from_value(json!({
+                "provider":"anthropic","modelId":"chosen-in-an-outage",
+                "contextWindowTokens":tokens,"contextWindowUnavailable":unavailable
+            }))
+            .unwrap();
+            selected_window(&selection)
+        };
+        assert_eq!(window(None, false).unwrap(), None);
+        assert_eq!(window(None, true).unwrap(), Some(2_000_000));
+        assert_eq!(window(Some(200_000), false).unwrap(), Some(200_000));
+        assert_eq!(window(None, true).unwrap(), Some(200_000));
+        assert!(window(Some(10), false).is_err());
     }
 
     #[test]
@@ -915,7 +968,7 @@ mod advertised_window_tests {
             "maxOutputTokens": 12_288
         }))
         .unwrap();
-        let chosen = with_packaged_selection(packaged(), &with_reasoning);
+        let chosen = with_packaged_selection(packaged(), &json!({}), &with_reasoning);
         assert_eq!(chosen.model_context_window_tokens, Some(1_048_576));
         assert_eq!(chosen.reasoning, Some(adam::Reasoning::Low));
         assert!(chosen.model_options.is_some());
@@ -926,7 +979,7 @@ mod advertised_window_tests {
             "contextWindowTokens": 1_048_576
         }))
         .unwrap();
-        let fallback_chosen = with_packaged_selection(packaged(), &legacy);
+        let fallback_chosen = with_packaged_selection(packaged(), &json!({}), &legacy);
         assert_eq!(fallback_chosen.model_context_window_tokens, Some(1_048_576));
         assert_eq!(fallback_chosen.reasoning, None);
         assert!(fallback_chosen.model_options.is_none());

@@ -13,7 +13,7 @@ const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(10000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,value)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(value)}).catch(()=>{});
-const closedStatus={key:'closed',label:'Closed',detail:'Finished',waitingOn:null,action:null};
+const closedStatus={key:'closed',label:'Finished',detail:'Finished',waitingOn:null,action:null,closed:{reason:'finished',note:null}};
 const summary=(index,projectId)=>{
  const closed=projectId==='project-1'&&index%3===0;
  return {id:`${projectId}-t${index}`,orgId:'org-1',projectId,project:projectId==='project-1'?'System':'Operations',version:1,runId:null,
@@ -48,7 +48,7 @@ try {
  await page.keyboard.press('Escape');
  await thread('System',49).waitFor();
  assert.equal(await page.getByRole('button',{name:/^Ops thread/}).count(),0,'another project\'s threads are not listed');
- assert.ok(await page.locator('.thread-list').getByText('Closed',{exact:true}).count()>0,'All statuses lists Closed threads');
+ assert.ok(await page.locator('.thread-list').getByText('Finished',{exact:true}).count()>0,'All statuses lists Closed threads');
  console.log(`First page: ${await rows.count()} System threads with Closed ones, none from the other project.`);
 
  // The rest of the project loads by cursor, to the last thread.

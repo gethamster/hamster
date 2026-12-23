@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceRows, traceSpanKey, thresholdComparison, productFailure, evidenceTitle, errorRowKey, sourceChoices } from "./signals.mjs";
+import { feedbackAbout, signalsRoute, signalsHash, isSignalsHash, signalKey, inferenceReference, signalDuration, signalLabel, metricSegments, timestampNanos, traceErrorNote, traceRows, traceSpanKey, thresholdComparison, productFailure, evidenceTitle, errorRowKey, sourceChoices } from "./signals.mjs";
 
 test("Signals detail routes preserve the selected view and trace across navigation", () => {
   const key = "abc123:def456";
@@ -29,6 +29,16 @@ test("Absent timing is distinct from a measured zero", () => {
   assert.equal(signalLabel("inference.failed"), "Inference failed");
 });
 
+
+test("Error text that was cut never looks like an error without text", () => {
+  const note = (message, stacktrace, cut) => traceErrorNote({ message, stacktrace, cut });
+  assert.equal(note("Failed", "", false), "");
+  assert.equal(note("", "", false), "The app sent no message or stack for this error.");
+  assert.equal(note("", "", true), "The error text was too long to show.");
+  for (const [message, stack] of [["Failed", "at a"], ["", "at a"], ["Failed", ""]]) {
+    assert.equal(note(message, stack, true), "The error text was too long. Only part of it is shown.");
+  }
+});
 
 test("A trace link pins its project, time window, and selected scoped span", () => {
   const span = traceSpanKey({ scope: "product", environment: "qa", span_id: "span" });

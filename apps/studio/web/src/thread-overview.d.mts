@@ -11,7 +11,7 @@ export interface ThreadContextSummary {
   updatedAt: string | null;
 }
 
-export type WhereWereAtTone = 'done' | 'wait' | 'open' | 'working';
+export type WhereWereAtTone = 'done' | 'ended' | 'wait' | 'open' | 'working';
 
 export interface WhereWereAtSummary {
   tone: WhereWereAtTone;

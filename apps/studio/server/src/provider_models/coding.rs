@@ -151,7 +151,7 @@ async fn unsuitable(provider: ModelProvider, model: &str) -> Option<String> {
             "The model {model} cannot call tools, so it cannot write code. {CHOOSE}"
         ));
     }
-    let window = catalog::advertised_window(provider, model).await?;
+    let window = catalog::advertised_window(provider, model).await.tokens()?;
     (window < MIN_CONTEXT_TOKENS).then(|| {
         format!(
             "The model {model} reads {window} tokens at once, and built-in coding needs {MIN_CONTEXT_TOKENS}. {CHOOSE}"
@@ -190,9 +190,12 @@ async fn chosen(selection: Selection) -> AppResult<Value> {
     if let Some(why) = unsuitable(selection.provider, &selection.model_id).await {
         return Ok(json!({ "refusal": why }));
     }
-    let context_window_tokens =
-        catalog::advertised_window(selection.provider.as_str(), &selection.model_id).await;
-    Ok(json!({"selection": Selection { context_window_tokens, ..selection }}))
+    let window = catalog::advertised_window(selection.provider.as_str(), &selection.model_id).await;
+    Ok(json!({"selection": Selection {
+        context_window_tokens: window.tokens(),
+        context_window_unavailable: window.unreadable(),
+        ..selection
+    }}))
 }
 
 /// Nothing is chosen. The installation's OpenRouter model is named, because an agent can have
@@ -204,7 +207,8 @@ async fn installation() -> AppResult<Value> {
         let (provider, model) = (config.name(), config.binding.model_id);
         let window = catalog::advertised_window(provider, &model).await;
         return Ok(json!({"selection": {
-            "provider": provider, "modelId": model, "contextWindowTokens": window
+            "provider": provider, "modelId": model, "contextWindowTokens": window.tokens(),
+            "contextWindowUnavailable": window.unreadable()
         }}));
     }
     if !hosted_transport()? && selection::installation_default()?.is_none() {

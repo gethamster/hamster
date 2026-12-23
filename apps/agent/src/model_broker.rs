@@ -1667,6 +1667,8 @@ mod tests {
             ModelCallRejected,
             ModelConfigurationInvalid,
             ModelAccessRefused,
+            ModelChoiceFailed,
+            SandboxFilesNotWritten,
         ] {
             match code {
                 SessionEffectOutcomeUnknown
@@ -1680,7 +1682,9 @@ mod tests {
                 | ModelRequestRefused
                 | ModelCallRejected
                 | ModelConfigurationInvalid
-                | ModelAccessRefused => {}
+                | ModelAccessRefused
+                | ModelChoiceFailed
+                | SandboxFilesNotWritten => {}
             }
             let row = &table["failures"][code.as_str()];
             assert!(

@@ -34,9 +34,11 @@ mod incident_destinations;
 mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
+mod sending;
 mod setup_guide;
 pub(crate) mod setups;
 mod signal_releases;
+mod trace_errors;
 pub(crate) mod trace_snapshot;
 
 #[cfg(test)]
@@ -44,13 +46,14 @@ pub(crate) use setup_guide::{GuideFacts, Repository, SetupState, receipt as guid
 pub(crate) use setup_guide::{
     CHECK_FIRST, KnownCredentials, RepositoryChoice, admin_names, answer_above_card,
     connected_repositories, contains_token_key, drop_thread_offer, env_block, env_lines,
-    full_answer_if_short, merge_order_ask, not_configured_message, setup_guide_with,
+    full_answer_if_short, merge_order_ask, names_with, not_configured_message, setup_guide_with,
     telemetry_link,
 };
 
 pub(crate) use browse::{
-    Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY, TRACE_QUERY,
-    WINDOW, browse, fix_not_deployed, read_incident, shipping_for, sources_for, work_for,
+    Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY,
+    TRACE_ERRORS_QUERY, TRACE_QUERY, WINDOW, browse, fix_not_deployed, read_incident, shipping_for,
+    sources_for, work_for,
 };
 pub use installation::retire as retire_installation_projects;
 pub(crate) use signal_releases::is_source_revision;
