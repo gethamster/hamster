@@ -159,6 +159,40 @@ impl Asked {
         Ok(())
     }
 
+    /// The person answers `question`, the agent is not available, and the answer stays saved.
+    /// The person is told that, not that the question ended.
+    async fn refused(&self, question: &str) -> anyhow::Result<()> {
+        self.harness.refuse_next.store(true, Ordering::SeqCst);
+        let given = self.answer(0, question).await;
+        assert!(matches!(given, Err(AppError::Unavailable(_))), "{given:?}");
+        assert_eq!(self.operation(question).await?.as_deref(), Some("unknown"));
+        assert_eq!(self.states().await?, ["pending"]);
+        Ok(())
+    }
+
+    /// Waits until the send of the answer to `question` ended as `outcome`: a read starts it
+    /// and does not wait for it.
+    async fn outcome(&self, question: &str, outcome: &str) -> anyhow::Result<()> {
+        let started = std::time::Instant::now();
+        loop {
+            let now = self.operation(question).await?;
+            if now.as_deref() == Some(outcome) {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                started.elapsed() < Duration::from_secs(20),
+                "{question} is {now:?}, not {outcome}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// A read that sends nothing: a wrong send has time to arrive.
+    async fn nothing_sent(&self) {
+        tokio::time::sleep(QUIET).await;
+        assert!(self.sent().is_empty(), "{:?}", self.sent());
+    }
+
     /// What the agent got after the first message, one entry for each send.
     fn sent(&self) -> Vec<Value> {
         self.harness.messages.lock().unwrap()[1..].to_vec()
@@ -439,10 +473,12 @@ async fn closed(pool: sqlx::PgPool) -> anyhow::Result<()> {
         asked.operation("date").await?.as_deref(),
         Some("dispatching")
     );
+    // The send may still be under way.
     asked.open().await?;
-    assert!(asked.sent().is_empty(), "the send may still be under way");
+    asked.nothing_sent().await;
     asked.age("date").await?;
     asked.open().await?;
+    asked.outcome("date", "complete").await?;
     asked.open().await?;
     assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
     assert_eq!(asked.operation("date").await?.as_deref(), Some("complete"));
@@ -471,13 +507,168 @@ async fn failed(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(asked.operation("time").await?.as_deref(), Some("unknown"));
     // The teammate may be trying again now, so a read leaves it alone for a while.
     asked.open().await?;
-    assert!(asked.sent().is_empty());
+    asked.nothing_sent().await;
     asked.age("time").await?;
     asked.open().await?;
+    asked.outcome("time", "complete").await?;
     asked.open().await?;
     both_answers(&asked.sent());
-    assert_eq!(asked.operation("time").await?.as_deref(), Some("complete"));
     assert!(!asked.states().await?.contains(&"pending".to_owned()));
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_an_only_answer_the_agent_could_not_take_is_sent_later() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_only", only).await
+}
+
+async fn only(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date"]).await?;
+    asked.refused("date").await?;
+    // The person may be trying again now, so a read leaves the answer alone for a while.
+    asked.open().await?;
+    asked.nothing_sent().await;
+    asked.age("date").await?;
+
+    // The agent is slow to take it, and the page opens all the same.
+    asked.harness.hold_next.store(true, Ordering::SeqCst);
+    let opened = std::time::Instant::now();
+    asked.open().await?;
+    assert!(
+        opened.elapsed() < Duration::from_secs(3),
+        "the page waited for the send"
+    );
+    asked.on_its_way().await?;
+    asked.open().await?;
+    asked.harness.release.notify_one();
+    asked.outcome("date", "complete").await?;
+    asked.open().await?;
+    let sent = asked.sent();
+    assert_eq!(sent.len(), 1, "the answer is sent once: {sent:?}");
+    assert_eq!(sent[0]["inputResponses"][0]["text"], "For the date");
+    assert!(!asked.states().await?.contains(&"pending".to_owned()));
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_an_answer_the_agent_took_is_not_taken_twice() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_taken", taken).await
+}
+
+async fn taken(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date"]).await?;
+    // The agent takes the answer, and Studio never hears of it.
+    asked
+        .harness
+        .lose_next_response
+        .store(true, Ordering::SeqCst);
+    let given = asked.answer(0, "date").await;
+    assert!(matches!(given, Err(AppError::Unavailable(_))), "{given:?}");
+    assert_eq!(asked.operation("date").await?.as_deref(), Some("unknown"));
+    let first = asked.sent();
+    assert_eq!(first.len(), 1, "{first:?}");
+    let id: Uuid = sqlx::query_scalar(
+        "SELECT id FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='date'",
+    )
+    .bind(asked.conversation)
+    .fetch_one(&asked.fixture.state.pool)
+    .await?;
+    assert_eq!(first[0]["deliveryId"], format!("studio-input:{id}"));
+
+    asked.age("date").await?;
+    // The second send reaches the agent too. The mock keeps every delivery with a new id, as
+    // the agent does, so one entry means that it came with the same id.
+    asked.harness.hold_next.store(true, Ordering::SeqCst);
+    asked.open().await?;
+    asked.on_its_way().await?;
+    asked.harness.release.notify_one();
+    asked.outcome("date", "complete").await?;
+    assert_eq!(asked.sent(), first, "the agent took the answer twice");
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_saved_answer_to_an_ended_session_ends_its_question() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_ended", ended).await
+}
+
+async fn ended(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date"]).await?;
+    let state = &asked.fixture.state;
+    asked.refused("date").await?;
+    // The agent's session ends before anybody opens the conversation again.
+    asked.harness.end_sessions();
+    asked.age("date").await?;
+    asked.open().await?;
+    asked.outcome("date", "rejected").await?;
+    assert!(asked.sent().is_empty());
+    let reason: Option<String> = sqlx::query_scalar(
+        "SELECT ended_reason FROM conversation_sessions WHERE conversation_id=$1 AND harness_session_id='session-1'",
+    )
+    .bind(asked.conversation)
+    .fetch_one(&state.pool)
+    .await?;
+    assert_eq!(reason.as_deref(), Some(transcripts::SESSION_ENDED));
+    // The same words, sent as a message, carry the conversation on in a new session.
+    conversations::send(
+        state,
+        asked.actor,
+        asked.conversation,
+        "again",
+        "For the date",
+    )
+    .await?;
+    assert_eq!(asked.harness.created.lock().unwrap().len(), 2);
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_saved_answer_never_goes_over_the_readers_connection() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_connection", connection).await
+}
+
+async fn connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date"]).await?;
+    let (state, org) = (&asked.fixture.state, asked.fixture.org);
+    // The person answers on the web page.
+    asked.refused("date").await?;
+    asked.age("date").await?;
+    // A teammate opens the thread from their coding tool.
+    let (teammate, grant) = (asked.fixture.members[1], Uuid::new_v4());
+    let project: Uuid = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(asked.fixture.thread)
+        .fetch_one(&state.pool)
+        .await?;
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'tool','Coding tool',$5,now()+interval '1 hour')")
+        .bind(grant)
+        .bind(teammate)
+        .bind(org)
+        .bind(project)
+        .bind(hex::encode(Sha256::digest(b"synthetic")))
+        .execute(&state.pool)
+        .await?;
+    let tool = AppState {
+        authz: std::sync::Arc::new(state.authz.within_project(org, project, grant)),
+        ..state.clone()
+    };
+    channel_requests(&tool, teammate, asked.conversation).await?;
+    asked.outcome("date", "complete").await?;
+    let signed = asked.harness.signed.lock().unwrap().last().cloned();
+    let signed = signed.expect("the answer was sent");
+    assert_eq!(signed["actor_id"], json!(asked.actor), "{signed}");
+    assert!(signed["external_grant_id"].is_null(), "{signed}");
     asked.server.abort();
     Ok(())
 }
