@@ -1,7 +1,7 @@
 //! An answer is delivered while its organization's row is held, so the question's sources are
 //! checked together. These prove on PostgreSQL that this decides as the check of each source
 //! alone does, that whoever or whatever is lost after the first check is still refused, and
-//! what the check costs with a question's 250 sources. The harness is a mock; no model calls.
+//! what the check costs with up to 1,000 sources. The harness is a mock; no model calls.
 use super::super::snapshots::SourceScope;
 use super::*;
 use crate::integrations::conversations::fake_harness::{Environment, Harness};
@@ -432,7 +432,7 @@ async fn cost(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let fixture = Fixture::seed(pool).await?;
     let mut sources = Vec::new();
-    for _ in 0..250 {
+    for _ in 0..1000 {
         sources.push(fixture.plain().await?);
     }
     sqlx::query("ANALYZE").execute(&fixture.state.pool).await?;
@@ -443,23 +443,55 @@ async fn cost(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let mut checks = Vec::new();
     // 195 sources and five readers is the question whose answer held Foundry's organization for
-    // over ten seconds (2026-12-23); 250 sources is the most a question keeps.
-    for (count, context) in [(10, &five), (195, &five), (250, &five), (250, &everyone)] {
+    // over ten seconds (2026-12-23). A long conversation's question keeps more than 500, the
+    // most one policy query takes.
+    for (count, context) in [
+        (10, &five),
+        (195, &five),
+        (250, &five),
+        (500, &five),
+        (1000, &five),
+        (250, &everyone),
+        (1000, &everyone),
+    ] {
         let sources = &sources[..count];
-        let (before, before_checks) = timed(&fixture, context, sources, true).await?;
+        // One by one, the larger lists take minutes.
+        let before = if count <= 250 {
+            let (time, checks) = timed(&fixture, context, sources, true).await?;
+            format!("before {} ms, {checks} policy checks | ", time.as_millis())
+        } else {
+            String::new()
+        };
         let (after, after_checks) = timed(&fixture, context, sources, false).await?;
         println!(
-            "COSTS {count} sources, {} readers | before {} ms, {before_checks} policy checks | after {} ms, {after_checks} policy checks",
+            "COSTS {count} sources, {} readers | {before}after {} ms, {after_checks} policy checks",
             context.audience.len(),
-            before.as_millis(),
             after.as_millis(),
         );
         checks.push(after_checks);
     }
     assert!(
-        checks[..3].iter().all(|&count| count == checks[0]),
-        "one check per reader, for any number of sources: {checks:?}"
+        checks[..4].iter().all(|&count| count == checks[0]) && checks[4] == 2 * checks[0],
+        "one check per reader for every 500 sources: {checks:?}"
     );
+
+    // One source lost in either half of a long list still refuses the whole list.
+    for lost in [sources[3], sources[999]] {
+        fixture.set(HIDE, lost).await?;
+        let mut tx = fixture.state.pool.begin().await?;
+        assert!(
+            !SourceScope::new()
+                .valid_sources(&fixture.state, &mut tx, &everyone, &sources)
+                .await?
+        );
+        let frozen = snapshot(&sources);
+        assert!(!super::super::snapshot_valid(&fixture.state, &mut tx, &everyone, &frozen).await?);
+        assert!(
+            !super::super::snapshot_readable(&fixture.state, &mut tx, &everyone, &frozen).await?
+        );
+        tx.rollback().await?;
+        fixture.set(SHOW, lost).await?;
+    }
     Ok(())
 }
 
