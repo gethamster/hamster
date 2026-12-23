@@ -4,13 +4,15 @@ import { Button } from './components/ui/button';
 import { Checkbox } from './components/ui/checkbox';
 import { NativeSelect } from './components/ui/native-select';
 import { userMessage } from './api-errors.mjs';
-import { NOBODY_TOLD, nobodyIsTold } from './incident-destinations.mjs';
+import { NOBODY_TOLD, nobodyIsTold, routeSummary } from './incident-destinations.mjs';
 
 export type IncidentDestinations = {
   notifyAdmins: boolean; notifyAdders: boolean;
   channel: { id: string; name: string } | null;
   channelStopped: boolean; canManage: boolean; slackConnected: boolean;
   channels: { id: string; name: string }[]; channelsError: string | null;
+  /** Services whose incidents go to these people instead. A server before routes sends none. */
+  routes?: { service: string; people: { id: string; name: string }[]; channel: boolean }[];
 };
 const SLACK_SETTINGS_HASH = '#settings/organization-agents';
 
@@ -80,6 +82,10 @@ export function IncidentDestinationsForm({ state, path, busy, setBusy, onSaved, 
           <p className="text-xs text-muted-foreground">Only private channels Hamster is in. Not listed? Invite @Hamster to the private channel, then refresh.</p>
           {state.channelsError && <p role="alert" className="text-xs text-destructive">{state.channelsError}</p>}
         </div>
+        {!!state.routes?.length && <div className="grid gap-1 text-sm">
+          <p>These services have their own alerts instead. Saving here keeps them; to change them, ask Chief.</p>
+          <ul className="grid gap-1 text-muted-foreground">{state.routes.map(route => <li key={route.service} className="break-words">{routeSummary(route, choices.channel)}</li>)}</ul>
+        </div>}
         {nobodyIsTold(choices) && <p className="text-sm text-muted-foreground">{NOBODY_TOLD}</p>}
       </div>}
     {failure && <p role="alert" className="text-sm text-destructive">{failure}</p>}

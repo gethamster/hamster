@@ -146,6 +146,23 @@ try {
   assert.equal(await focused(), 'Edit alerts', 'Save returns the focus');
   assert.deepEqual(alerts.errors, []);
   await alerts.page.close();
+  // A service with its own alert route: the row and the panel say who hears about it, and a save leaves it alone.
+  const routes = [{ service: 'platform-lifecycle', people: [{ id: 'user-1', name: 'Ana' }, { id: 'user-2', name: 'Bo' }], channel: true }, { service: 'platform-billing', people: [{ id: 'user-1', name: 'Ana' }], channel: false }];
+  const routed = await open(true, [production], undefined, { ...setting, notifyAdmins: false, notifyAdders: false, routes });
+  await routed.telemetry.getByText('Incident alerts: 2 services have their own', { exact: true }).waitFor();
+  await routed.telemetry.getByRole('button', { name: 'Edit alerts for web', exact: true }).click();
+  const own = routed.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  await own.getByText('platform-lifecycle: Ana and Bo by DM, no channel chosen', { exact: true }).waitFor();
+  assert.equal(await own.getByText('Nobody is told.', { exact: false }).count(), 0, 'A route tells someone');
+  await own.getByLabel('Channel', { exact: true }).selectOption('C1');
+  await own.getByText('platform-lifecycle: Ana and Bo by DM, #ops', { exact: true }).waitFor();
+  await own.getByText('platform-billing: Ana by DM', { exact: true }).waitFor();
+  if (process.env.INCIDENT_ROUTES_SCREENSHOT) await routed.page.screenshot({ path: process.env.INCIDENT_ROUTES_SCREENSHOT });
+  const saved = routed.page.waitForRequest(request => request.method() === 'PUT' && request.url().includes('/telemetry/incident-destinations'));
+  await own.getByRole('button', { name: 'Save', exact: true }).click();
+  assert.deepEqual((await saved).postDataJSON(), { notifyAdmins: false, notifyAdders: false, channel: 'C1' }, 'A save without routes keeps them');
+  assert.deepEqual(routed.errors, []);
+  await routed.page.close();
   // Another admin's newer channel survives a Refresh and a Save of one checkbox. The panel stays while that save
   // runs, and a revoke that finishes on one row leaves the form on another row open.
   const shared = await open(true, [production, { ...production, id: 'credential-3', name: 'api' }], undefined, setting);
