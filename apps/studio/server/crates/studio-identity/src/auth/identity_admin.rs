@@ -3,7 +3,7 @@ use super::identity::{IdentityConfig, ZitadelClient, member_profile, segment};
 use super::*;
 use crate::settings::{
     Authority, Caller, Definition, Entries, InputValue, Resolution, SafeValue, Scope, Target,
-    ValueKind, Visibility,
+    ValueKind,
 };
 use axum::extract::Path;
 use axum::routing::patch;
@@ -1074,7 +1074,6 @@ pub const SETTINGS: &[Definition] = &[
         label: "Display name",
         search_words: &["my name", "profile name"],
         entries: Entries::One {
-            visibility: Visibility::Hidden,
             kind: ValueKind::Text {
                 max_chars: Some(MAX_DISPLAY_NAME_CHARS),
             },
@@ -1112,7 +1111,6 @@ pub const SETTINGS: &[Definition] = &[
         label: "Email",
         search_words: &["email address"],
         entries: Entries::One {
-            visibility: Visibility::Hidden,
             kind: ValueKind::Text { max_chars: None },
             resolve: |state, caller| {
                 Box::pin(async move {
