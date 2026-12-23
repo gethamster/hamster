@@ -133,6 +133,8 @@ where
                     anyhow::ensure!(groups.allows_effect(required, effect), outside_role(name));
                     let input = if name == "context" {
                         crate::workflows::sanitize_context_input(input)?
+                    } else if name == "knowledge_files" {
+                        crate::knowledge_input::repair(input)?
                     } else {
                         input
                     };
@@ -1462,6 +1464,65 @@ mod chief_catalog_tests {
         for thread_only in ["team_progress", "team_question", "team_complete"] {
             assert!(!tools.contains_key(thread_only), "{thread_only}");
         }
+    }
+
+    #[tokio::test]
+    async fn knowledge_files_forgives_a_near_miss_and_answers_a_wrong_call_once() {
+        use adam::context::{BuildBaseToolContextInput, ContextContainer, SESSION_KEY, Session};
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            principal_id: "studio".into(),
+            subject: None,
+            issuer: None,
+            attributes: Default::default(),
+        };
+        let groups = Capabilities::new([ToolGroup::Artifacts]);
+        let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
+        else {
+            panic!("Chief's catalog is a map of tools");
+        };
+        let adam::ToolExecution::Inline(execute) = &tools["knowledge_files"].execution else {
+            panic!("knowledge_files runs inline");
+        };
+        let mut container = ContextContainer::new();
+        // Nobody is signed in, so a call whose fields are right stops there.
+        let session = Session {
+            auth: Default::default(),
+            parent: None,
+            session_id: "sess-near-miss".into(),
+            turn: adam_protocol::SessionTurn {
+                id: "turn-1".into(),
+                sequence: 1,
+            },
+        };
+        container.set_virtual_context(&SESSION_KEY, session);
+        adam::context::scoped(adam::context::share(container), async {
+            let call = async |input: JsonValue| {
+                let input_of = BuildBaseToolContextInput {
+                    abort: None,
+                    tool_call_id: "call".into(),
+                    tool_name: "knowledge_files".into(),
+                };
+                let ctx = adam::context::build_base_tool_context(input_of).unwrap();
+                let Err(error) = execute(input, Arc::new(ctx)).await else {
+                    panic!("nobody is signed in");
+                };
+                error.to_string()
+            };
+            let right = call(serde_json::json!({"action":"read","paths":["notes/a.md"]})).await;
+            let near = call(serde_json::json!({"action":"read","path":"notes/a.md"})).await;
+            assert_eq!(near, right);
+            let wrong = call(serde_json::json!({"action":"search","paths":["notes/"]})).await;
+            assert!(
+                wrong.contains("`query` is missing; `paths` is not"),
+                "{wrong}"
+            );
+            let write = call(serde_json::json!({"action":"delete","path":"notes/a.md"})).await;
+            assert!(write.contains("`id` is missing; `path` is not"), "{write}");
+            assert_ne!(right, wrong);
+        })
+        .await;
     }
 
     #[tokio::test]
