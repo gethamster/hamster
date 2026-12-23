@@ -557,7 +557,10 @@ read the thread, do not post.
    request already exists for the branch, Studio adopts it (`action: "adopted"`); when none
    exists, no `number` was passed, and `title` is given, Studio verifies the pushed branch
    and evidence first, opens the pull request as the developer with a `Thread:` link, and
-   adopts it in the same call (`action: "opened"`). The result gives `changeId`, `action`,
+   adopts it in the same call (`action: "opened"`). A pull request that already merged on
+   the host is linked by its `number`, with its own branch and last head commit
+   (`action: "linked"`); link the thread's open ones first, and check the thread, because a
+   link cannot be moved or removed. An older instance refuses a merged one. The result gives `changeId`, `action`,
    `prUrl`, `studioUrl` and `evidenceCheck`. Raise again after a new push or after leaving
    draft. Review comments go on the pull request; a person with Merge Git and write access
    on the host approves and merges it in Hamster.

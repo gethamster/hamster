@@ -147,7 +147,11 @@ test('deriveWhereWereAt synthesizes crisp 1-sentence state across active, settle
     [{ key: 'c1', kind: 'change', status: 'done' }],
   );
   assert.equal(closed.tone, 'done');
-  assert.equal(closed.sentence, 'Thread closed — 1 change merged.');
+  assert.equal(closed.sentence, 'Thread finished — 1 change merged.');
+  for (const reason of ['replaced', 'dropped']) {
+    const other = deriveWhereWereAt({ teamWork: { attention: { status: { closed: { reason } } }, sourceChanges: [] } }, []);
+    assert.deepEqual([other.tone, other.sentence], ['ended', `Thread ${reason}.`]);
+  }
 });
 
 test('deriveVisualAids excludes evidence.html / verification HTML and prefers paired before/after', () => {

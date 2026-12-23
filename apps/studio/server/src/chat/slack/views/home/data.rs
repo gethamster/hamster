@@ -669,8 +669,9 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
                 Kind::Thread
             };
             let mut row = thread_row(origin, t, kind)?;
-            if closed(t) {
-                row.facts.insert(0, "Closed".to_owned());
+            if let Some(label) = crate::team_work::status::closed_label(&t["teamWork"]["attention"])
+            {
+                row.facts.insert(0, label.to_owned());
             }
             row.closable = (t["closure"]["canClose"] == true).then(|| closed(t));
             Some(row)

@@ -40,7 +40,7 @@ const durationOptions = [
   { value: "1000", label: "1 s or more" }, { value: "10000", label: "10 s or more" },
 ];
 const statusOptions = {
-  traces: [{ value: "", label: "Any status" }, { value: "error", label: "Error" }, { value: "ok", label: "OK" }, { value: "unset", label: "Unset" }],
+  traces: [{ value: "", label: "Any status" }, { value: "error", label: "Error" }, { value: "ok", label: "OK" }, { value: "unset", label: "No status" }],
   incidents: [{ value: "", label: "Any status" }, { value: "open", label: "Open" }, { value: "recovered", label: "Recovered" }, { value: "closed", label: "Closed" }],
 };
 const tabOf = (view: string): SignalTab => view === "issues" ? "incidents" : view === "inference" ? "traces" : view as SignalTab;

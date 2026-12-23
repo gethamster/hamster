@@ -1668,7 +1668,6 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             | FLEXPANE_DECISION_REJECT_ACTION_ID
             | FLEXPANE_CHANGE_APPROVE_ACTION_ID
             | FLEXPANE_CHANGE_REJECT_ACTION_ID
-            | FLEXPANE_THREAD_CLOSE_ACTION_ID
             | FLEXPANE_THREAD_REOPEN_ACTION_ID
     ) {
         // Fail closed on workspace identity: `ingress::click` checks `envelope["team"]`.
@@ -1774,16 +1773,11 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         if id.len() > 128 {
             return None;
         }
-        let lifecycle_action = if action_id == FLEXPANE_THREAD_CLOSE_ACTION_ID {
-            "close"
-        } else {
-            "reopen"
-        };
         return Some((
             id,
             json!({
                 "kind": super::unfurl::FlexpaneThreadLifecycleClick::KIND,
-                "action": lifecycle_action,
+                "action": "reopen",
                 "user": click.user_id,
                 "triggerId": trigger_id,
                 "threadId": thread_id,
@@ -5298,12 +5292,9 @@ mod tests {
             );
         }
 
-        // Thread close and reopen clicks.
-        for (aid, expected) in [
-            (FLEXPANE_THREAD_CLOSE_ACTION_ID, "close"),
-            (FLEXPANE_THREAD_REOPEN_ACTION_ID, "reopen"),
-        ] {
-            let click = json!({
+        // Reopen is saved from the click; Close opens a form that asks for the reason.
+        let click = |aid: &str| {
+            json!({
                 "type": "block_actions",
                 "user": {"id": "U1", "team_id": "T1"},
                 "trigger_id": "TRIG_TH",
@@ -5313,14 +5304,16 @@ mod tests {
                     "value": thread_id.to_string(),
                     "action_ts": "1700.30"
                 }]
-            });
-            let (id, env) = action(&form(click)).expect("thread lifecycle click parsed");
-            assert_eq!(id, format!("wo_thread:{thread_id}:1700.30:U1"));
-            let parsed = crate::chat::unfurl::FlexpaneThreadLifecycleClick::of(&env)
-                .expect("FlexpaneThreadLifecycleClick");
-            assert_eq!(parsed.action, expected);
-            assert_eq!(parsed.thread_id, thread_id);
-        }
+            })
+        };
+        let (id, env) = action(&form(click(FLEXPANE_THREAD_REOPEN_ACTION_ID))).unwrap();
+        assert_eq!(id, format!("wo_thread:{thread_id}:1700.30:U1"));
+        let parsed = crate::chat::unfurl::FlexpaneThreadLifecycleClick::of(&env)
+            .expect("FlexpaneThreadLifecycleClick");
+        assert_eq!(parsed.thread_id, thread_id);
+        let (id, env) = action(&form(click(FLEXPANE_THREAD_CLOSE_ACTION_ID))).unwrap();
+        assert_eq!(id, views::INTERACTION);
+        assert_eq!(env["action"], FLEXPANE_THREAD_CLOSE_ACTION_ID);
     }
 
     #[tokio::test]

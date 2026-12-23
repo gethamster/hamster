@@ -723,6 +723,18 @@ pub(crate) async fn views_update_with_hash(
     hash: Option<&str>,
     view: Value,
 ) -> AppResult<bool> {
+    Ok(views_update_response(token, view_id, hash, view)
+        .await?
+        .is_some())
+}
+
+/// [`views_update_with_hash`] with Slack's answer, whose `view.hash` names the updated view.
+pub(crate) async fn views_update_response(
+    token: &str,
+    view_id: &str,
+    hash: Option<&str>,
+    view: Value,
+) -> AppResult<Option<Value>> {
     let mut body = json!({
         "view_id": view_id,
         "view": view,
@@ -730,7 +742,7 @@ pub(crate) async fn views_update_with_hash(
     if let Some(hash) = hash.filter(|s| !s.is_empty()) {
         body["hash"] = json!(hash);
     }
-    Ok(post_view_json(token, "views.update", body).await?.is_some())
+    post_view_json(token, "views.update", body).await
 }
 
 async fn post_view_json(token: &str, method: &str, mut body: Value) -> AppResult<Option<Value>> {
