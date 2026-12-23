@@ -259,17 +259,24 @@ impl Owner {
                 since
             }
         };
-        if !due(quiet_seconds, now().saturating_sub(since)) || self.replacing_another(key) {
-            return false;
-        }
-        if self.prepare_image_copy(key, &record, generation).await != ImageCopy::Ready {
+        if !due(quiet_seconds, now().saturating_sub(since))
+            || self.replacing_another(key)
+            || self
+                .waits_for_command(key, &record, generation, quiet_seconds)
+                .await
+            || self.prepare_image_copy(key, &record, generation).await != ImageCopy::Ready
+            // Asked again as the last step before the end: the copy took time.
+            || self
+                .waits_for_command(key, &record, generation, quiet_seconds)
+                .await
+        {
             return false;
         }
         self.image_replacement = Some((key.to_owned(), Instant::now()));
         let reason = "workspace image revision changed";
         // A refused loss may leave this generation serving and writing more turns.
         let ended = self
-            .lose(key, &record, generation, reason, Loss::Uncounted)
+            .lose(key, &record, generation, reason, Loss::Planned)
             .await;
         if let Err(error) = self.store.update(key, |record| Record {
             image_transcripts_generation: ended.then_some(generation),

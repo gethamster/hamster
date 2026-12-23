@@ -135,14 +135,6 @@ where
         call
     };
     let coding = || call(Some(json!("coding")));
-    // An unclaimed permit holds the window's output until it lapses.
-    let lapse = || async {
-        sqlx::query(
-            "UPDATE model_call_permits SET permit_expires_at=now() WHERE claimed_at IS NULL",
-        )
-        .execute(pool)
-        .await
-    };
     let used = (
         StatusCode::CONFLICT,
         json!("conversation_model_budget_used"),
@@ -154,13 +146,11 @@ where
             StatusCode::FORBIDDEN
         );
     }
-    // Without `class`, the conversation's window allows its 4 calls (one is already made).
-    for _ in 0..3 {
-        lapse().await?;
+    // Without `class`, the conversation is counted and goes past its 4 calls an hour (one is
+    // already made).
+    for _ in 0..4 {
         assert_eq!(reserve(call(None)).await?.status(), StatusCode::OK);
     }
-    lapse().await?;
-    assert_eq!(outcome(reserve(call(None)).await?).await?, used);
     // A coding call keeps the policy's per-call input limit (8192 here).
     let mut large = coding();
     large["inputBytes"] = json!(8193);
@@ -168,7 +158,7 @@ where
         outcome(reserve(large).await?).await?,
         (StatusCode::CONFLICT, json!("model_request_too_large"))
     );
-    // A used conversation window leaves the coding window open: 3 calls, then refused.
+    // The coding window allows 3 calls, then refuses.
     // These reservations come from no live turn: Studio ties a reservation to the
     // conversation's harness session and the thread's active binding, never to a turn.
     for _ in 0..3 {
@@ -181,16 +171,16 @@ where
         windows,
         vec![
             ("coding".into(), 3, 3, 1024),
-            ("conversation".into(), 4, 4, 512)
+            ("conversation".into(), 5, 4, 512)
         ]
     );
     let classes: Vec<(String, i64)> = sqlx::query_as("SELECT p.class,count(*) FROM model_call_permits p JOIN model_interactive_budgets b ON b.id=p.interactive_budget_id WHERE p.conversation_id=$1 AND p.class=b.class GROUP BY p.class ORDER BY p.class")
         .bind(conversation).fetch_all(pool).await?;
     assert_eq!(
         classes,
-        vec![("coding".into(), 3), ("conversation".into(), 4)]
+        vec![("coding".into(), 3), ("conversation".into(), 5)]
     );
-    // An ended coding window reopens on the next coding call; the conversation's stays used.
+    // An ended coding window reopens on the next coding call.
     sqlx::query(
         "ALTER TABLE model_interactive_budgets DISABLE TRIGGER preserve_hosted_interactive_budget",
     )
@@ -204,10 +194,8 @@ where
     .execute(pool)
     .await?;
     assert_eq!(reserve(coding()).await?.status(), StatusCode::OK);
-    lapse().await?;
-    assert_eq!(outcome(reserve(call(None)).await?).await?, used);
     // The instance allows 5 coding calls per aggregate window, whatever the conversation
-    // count (4 of 8) has left.
+    // count is.
     assert_eq!(reserve(coding()).await?.status(), StatusCode::OK);
     assert_eq!(
         outcome(reserve(coding()).await?).await?,
@@ -219,7 +207,7 @@ where
             .await?;
     let mut conn = pool.acquire().await?;
     let conversations = crate::model_access::budget_usage(&mut conn, aggregate, true).await?;
-    assert_eq!(sqlx::Row::get::<i64, _>(&conversations, "calls"), 4);
+    assert_eq!(sqlx::Row::get::<i64, _>(&conversations, "calls"), 5);
     let coding_calls: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM model_call_permits WHERE aggregate_budget_id=$1 AND class='coding'",
     )

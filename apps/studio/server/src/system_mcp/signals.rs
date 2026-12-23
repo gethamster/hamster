@@ -189,7 +189,7 @@ pub(super) async fn execute(
         Ok::<_, AppError>(json!({ "items": items }))
     };
     match operation {
-        SOURCES => sources(state, grant).await,
+        SOURCES => sources(state, grant, args["repository"].as_str()).await,
         TRACES => browse(Browse::Traces).await,
         TRACE => {
             let trace = args["traceId"].as_str().unwrap_or_default();
@@ -339,8 +339,13 @@ fn not_set_up(state: &AppState, project: Uuid) -> AppError {
 }
 
 /// The setup receipt, with the shared setup guide merged in. Signals down still answers,
-/// with state `unreachable`, instead of failing before the guide is built.
-pub(crate) async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value> {
+/// with state `unreachable`, instead of failing before the guide is built. `repository` is the
+/// one the person said their app runs from.
+pub(crate) async fn sources(
+    state: &AppState,
+    grant: &Grant,
+    repository: Option<&str>,
+) -> AppResult<Value> {
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     let origin = state.config.origin();
     let fetched = match require_signals(state, grant).await {
@@ -380,7 +385,9 @@ pub(crate) async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value>
             (receipt, KnownCredentials::Unreachable)
         }
     };
-    let guide = telemetry::setup_guide_with(state, actor, &[actor], org, project, known).await?;
+    let guide =
+        telemetry::setup_guide_with(state, actor, &[actor], org, project, known, repository)
+            .await?;
     Ok(merge_guide(receipt, &guide))
 }
 
@@ -396,6 +403,7 @@ fn merge_guide(mut receipt: Value, guide: &Value) -> Value {
         "whoCanAdd",
         "offerThread",
         "threadBrief",
+        "chooseRepository",
         "summary",
         "answer",
         "steps",
@@ -465,8 +473,9 @@ mod tests {
             grpc_endpoint: "https://foundry.tryhamster.com".into(),
             can_add,
             who_can_add: vec!["Maya Lee".into()],
-            offer_thread: true,
-            repository: Some("gethamster/foundry".into()),
+            repository: crate::telemetry::RepositoryChoice::One(
+                crate::telemetry::Repository::new("gethamster/foundry".into(), false),
+            ),
             audience_can_read: true,
             incident_dms: vec![],
             incident_channel: None,
@@ -852,6 +861,7 @@ mod tests {
                             "{label}: {operation} returned {result:?}; before={before}; after={after}");
                     } else {
                         match operation {
+                            super::SOURCES => assert_eq!(result?["state"], "unreachable", "{label}"),
                             super::SUGGESTIONS => {
                                 let result = result?;
                                 let items = result["items"].as_array().expect("suggestions list");

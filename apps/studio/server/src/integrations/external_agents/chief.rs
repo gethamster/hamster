@@ -1072,6 +1072,9 @@ fn telemetry_setup(turn: &[Value]) -> Option<Value> {
 pub(crate) fn offered_setup(guide: &Value) -> Option<Value> {
     let project = Uuid::parse_str(guide["setUp"]["projectId"].as_str()?).ok()?;
     let mut setup = json!({ "projectId": project });
+    if let Some(repository) = guide["setUp"]["repository"].as_str() {
+        setup["repository"] = json!(repository);
+    }
     if let Some(full) = crate::telemetry::full_answer_if_short(guide) {
         setup["guide"] = json!(full);
     }
