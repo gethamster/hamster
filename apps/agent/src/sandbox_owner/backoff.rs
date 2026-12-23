@@ -77,10 +77,10 @@ pub(super) fn permanent(error: &anyhow::Error) -> bool {
 /// Only a safe classification crosses the owner lifecycle API.
 pub(super) fn failure_class(error: &anyhow::Error) -> &'static str {
     if let Some(wait) = error.downcast_ref::<StartWait>() {
-        return if wait.room {
-            "capacity"
-        } else {
-            "provisioning_timeout"
+        return match wait {
+            StartWait::Room => "capacity",
+            StartWait::Slow => "provisioning_timeout",
+            StartWait::DiskLost => "startup_failed",
         };
     }
     match error
@@ -155,21 +155,28 @@ pub(super) fn no_capacity(context: &str) -> anyhow::Error {
         .context(CapacityWait)
 }
 
-/// A team workspace's start ended without the workspace starting, for want of room or
-/// time. Its sandbox and disk are kept and started again after a delay that doubles
-/// from 5 s to 5 minutes and never parks (`workspace/start_wait.rs`).
-#[derive(Debug)]
-pub(super) struct StartWait {
-    /// The cluster had no room for it; otherwise the start was slow.
-    pub room: bool,
+/// A team workspace's start ended without the workspace starting. Its sandbox and disk
+/// are kept and started again after a delay that doubles from 5 s to 5 minutes and never
+/// parks (`workspace/start_wait.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StartWait {
+    /// The cluster had no room for it.
+    Room,
+    /// It did not start in time.
+    Slow,
+    /// The volume behind its disk no longer exists. That is looked at again before a
+    /// fresh workspace takes over.
+    DiskLost,
 }
 
 impl std::fmt::Display for StartWait {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(if self.room {
-            "no room for the workspace before its start deadline; the same sandbox is started again"
-        } else {
-            "the workspace did not start in time; the same sandbox is started again"
+        formatter.write_str(match self {
+            Self::Room => {
+                "no room for the workspace before its start deadline; the same sandbox is started again"
+            }
+            Self::Slow => "the workspace did not start in time; the same sandbox is started again",
+            Self::DiskLost => "the volume behind the workspace's disk no longer exists",
         })
     }
 }
@@ -720,8 +727,9 @@ mod tests {
 
     #[test]
     fn a_workspace_that_did_not_start_is_started_again_after_a_growing_delay() {
-        let room = anyhow::Error::from(StartWait { room: true });
-        let slow = anyhow::Error::from(StartWait { room: false });
+        let room = anyhow::Error::from(StartWait::Room);
+        let slow = anyhow::Error::from(StartWait::Slow);
+        assert_eq!(failure_class(&StartWait::DiskLost.into()), "startup_failed");
         assert_eq!(failure_class(&room), "capacity");
         assert_eq!(failure_class(&slow), "provisioning_timeout");
         assert_eq!(journal_outcome(&slow).0, "waiting_to_start");
