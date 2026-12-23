@@ -823,6 +823,9 @@ impl Authorization {
         let ids=sqlx::query_scalar("SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.kind=$3 AND ($5::uuid IS NULL OR r.project_id=$5) AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project')) AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version) OR EXISTS(WITH RECURSIVE a AS (SELECT r.id,r.parent_id,ARRAY[r.id] seen UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT 1 FROM a WHERE a.id=$7)) AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT $4").bind(org).bind(actor).bind(kind).bind(limit).bind(project).bind(project_scope).bind(scope).bind(sources).bind(versions).fetch_all(&self.pool).await?;
         Ok(ids)
     }
+    /// Records an access change: moves the organization's access-rule revision, which every
+    /// agent read, stored approval and Chief file index compares, and audits the action. Only
+    /// for an action that changes who may do what; anything else is [`Self::audit_in_tx`].
     pub async fn bump_in_tx(
         conn: &mut PgConnection,
         org: Uuid,
@@ -838,6 +841,19 @@ impl Authorization {
             .bind(revision)
             .execute(&mut *conn)
             .await?;
+        Self::audit_in_tx(conn, org, actor, resource, action, data).await
+    }
+    /// Audits an action that changes nobody's access, such as raising or deciding a source
+    /// change, and leaves the access-rule revision where it is. Moving it would refuse agent
+    /// reads in flight and make Chief load every document of the project again.
+    pub async fn audit_in_tx(
+        conn: &mut PgConnection,
+        org: Uuid,
+        actor: Uuid,
+        resource: Uuid,
+        action: &str,
+        data: Value,
+    ) -> AppResult<()> {
         sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)").bind(org).bind(actor).bind(resource).bind(action).bind(data).execute(&mut *conn).await?;
         Ok(())
     }
@@ -854,8 +870,7 @@ impl Authorization {
         .await?
         .unwrap_or(false))
     }
-    /// [`Self::bump_in_tx`] when `bump`; otherwise only the audit event, leaving the
-    /// access-rule revision where it is.
+    /// [`Self::bump_in_tx`] when `bump`; otherwise [`Self::audit_in_tx`].
     async fn record_in_tx(
         conn: &mut PgConnection,
         bump: bool,
@@ -869,8 +884,7 @@ impl Authorization {
         if bump {
             return Self::bump_in_tx(conn, org, actor, resource, action, data).await;
         }
-        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,$4,$5)").bind(org).bind(actor).bind(resource).bind(action).bind(data).execute(&mut *conn).await?;
-        Ok(())
+        Self::audit_in_tx(conn, org, actor, resource, action, data).await
     }
     /// Working access for a member who accepted an invitation: without it an invited
     /// person signs in to an organization in which they can do nothing until an

@@ -9,6 +9,7 @@ use std::{
     path::Path as FsPath,
     process::{Command, Stdio},
 };
+use studio_db::test_util::access_rules;
 
 /// A fixture `git` in `root` with its own identity, so it never depends on the
 /// machine's Git configuration.
@@ -1208,6 +1209,33 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (accepted.id.as_str(), "pending")
     );
 
+    let reject = |id: String, operation: Uuid, head: &str| {
+        changes::reject(
+            State(state.clone()),
+            user,
+            Path((org, project, id)),
+            Json(super::super::rejection::RejectInput {
+                operation_id: operation,
+                head_sha: head.to_owned(),
+            }),
+        )
+    };
+    // Rejecting a thread's change is audited and changes nobody's access.
+    let dropped = thread_on("Drop the notes").await?;
+    let dropped_branch = format!("threads/{dropped}");
+    git(&repo, &["checkout", "-q", "-b", &dropped_branch, "main"])?;
+    let dropped_head = write(&repo, "DROPPED.md", "dropped")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    let rules = access_rules(&pool, org).await?;
+    let rejected = reject(format!("thread:{dropped}"), Uuid::new_v4(), &dropped_head).await?;
+    assert_eq!(rejected.0.state, "rejected");
+    assert_eq!(access_rules(&pool, org).await?, rules);
+    let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='source.reject' AND data->>'threadId'=$2")
+        .bind(org).bind(dropped.to_string()).fetch_one(&pool).await?;
+    assert_eq!(audited, 1);
+    // The passes below follow the other threads only.
+    git(&repo, &["branch", "-q", "-D", &dropped_branch])?;
+
     finished_thread_resolves_its_conflict(
         &Fixture {
             state: &state,
@@ -1308,17 +1336,6 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
 
     // Rejecting records who rejected which head, keeps the branch in Our Git, and is idempotent.
-    let reject = |id: String, operation: Uuid, head: &str| {
-        changes::reject(
-            State(state.clone()),
-            user,
-            Path((org, project, id)),
-            Json(super::super::rejection::RejectInput {
-                operation_id: operation,
-                head_sha: head.to_owned(),
-            }),
-        )
-    };
     assert!(
         matches!(
             reject(refrozen.id.clone(), Uuid::new_v4(), &change).await,

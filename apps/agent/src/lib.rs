@@ -9,6 +9,7 @@ mod client_transport;
 pub mod conversation_auth;
 mod integration_config;
 mod session_proof;
+mod setup_help;
 
 pub mod capabilities;
 pub mod clock;
@@ -51,6 +52,7 @@ mod knowledge_dream;
 mod knowledge_elsewhere;
 pub mod knowledge_fetch;
 pub mod knowledge_files;
+mod knowledge_input;
 mod knowledge_io;
 mod knowledge_scan;
 mod knowledge_use;
