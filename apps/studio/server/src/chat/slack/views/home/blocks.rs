@@ -25,7 +25,7 @@ pub(super) const MOST: usize = 24;
 pub(super) const TEAM: usize = 5;
 
 /// Space left on Home. Slack allows 100 blocks, and its docs count those inside a layout
-/// block; it also refuses a view of more than 100,000 characters.
+/// block. `chars` stays under the 100,000 its block checker takes; a Home itself may be 250 KB.
 #[derive(Clone, Copy)]
 pub(super) struct Room {
     pub(super) blocks: usize,
