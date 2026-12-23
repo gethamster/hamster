@@ -914,7 +914,8 @@ async fn postgres_bot_ask_without_a_model_is_refused_before_it_is_queued() -> an
         let mut tx = pool.begin().await?;
         operations::reserve_in_tx(&mut tx, org, chief, user.user_id, "bot-ask", "agent_message", &json!({"text":"What can you do?","sourceKind":"agent"})).await?;
         tx.commit().await?;
-        match admission::queue_ask(&state, org, chief, user.user_id, "bot-ask", Uuid::new_v4()).await {
+        let refused = AppError::Unavailable(crate::team_work::workspace::STARTING.into());
+        match admission::queue_ask(&state, org, chief, user.user_id, "bot-ask", Uuid::new_v4(), &refused).await {
             Err(AppError::Invalid(message)) => assert_eq!(message, admission::NO_MODEL),
             other => panic!("expected the no-model refusal, got {other:?}"),
         }

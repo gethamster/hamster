@@ -343,7 +343,7 @@ impl Owner {
                 "workspace_disk_unchecked",
                 owner_key,
                 &format!(
-                    "a replaced workspace's {SANDBOX_MISSING}; its files were never copied (sandbox {})",
+                    "replaced workspace {}: {SANDBOX_MISSING}; its files were never copied",
                     deleted["name"].as_str().unwrap_or("unknown")
                 ),
             );
