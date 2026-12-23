@@ -162,6 +162,10 @@ async fn read(
         .collect())
 }
 
+/// A session as PostgreSQL shows it: its state, what it waits for, its statement and the
+/// sessions it waits behind.
+type Now = (Option<String>, String, Option<String>, Vec<i32>);
+
 /// One line for `finding`: the route or job, the trace and how long, never a value.
 async fn log(conn: &mut sqlx::PgConnection, finding: &Finding) -> Result<(), sqlx::Error> {
     let session = &finding.session;
@@ -181,7 +185,7 @@ async fn log(conn: &mut sqlx::PgConnection, finding: &Finding) -> Result<(), sql
         return Ok(());
     }
     // What it does now, and who it waits behind. It may have ended since the look.
-    let now: Option<(Option<String>, String, Option<String>, Vec<i32>)> = sqlx::query_as(
+    let now: Option<Now> = sqlx::query_as(
         "SELECT state,concat_ws(':',wait_event_type,wait_event),left(query,4000),\
          CASE WHEN wait_event_type='Lock' THEN pg_blocking_pids(pid) ELSE '{}' END \
          FROM pg_stat_activity WHERE pid=$1 AND xact_start=$2",
