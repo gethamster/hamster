@@ -37,7 +37,7 @@ impl Alerts {
         Self::with_target(target)
     }
 
-    fn with_target(target: Option<(String, String)>) -> Self {
+    pub(super) fn with_target(target: Option<(String, String)>) -> Self {
         // The shared OTLP client: 5 s timeout, no redirects, and the private Signals CA when
         // OTEL_EXPORTER_OTLP_CERTIFICATE names one.
         let http = system_otlp_export::client_from_env().unwrap_or_else(|error| {

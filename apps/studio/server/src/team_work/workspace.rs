@@ -23,9 +23,15 @@ pub(crate) const REQUESTED: &str = "Starting Chief…";
 
 /// The sandbox budget has no free slot (`capacity::hold_workspaces`).
 pub(crate) const NO_ROOM: &str = "All sandboxes are in use. Chief's workspace starts when one is free. This can take some minutes.";
-/// Whether a message waits because the sandbox budget has no free slot.
-pub(crate) fn waits_for_room(error: &AppError) -> bool {
-    matches!(error, AppError::Unavailable(message) if message == NO_ROOM)
+/// The owner keeps retrying a start that finds no free machine capacity. The workspace
+/// keeps its sandbox and disk meanwhile (`sandbox_owner/workspace/start_wait.rs`).
+pub(crate) const NO_SPACE: &str = "Chief's workspace is waiting for space to start. It starts by itself when space is free. This can take some minutes.";
+/// The owner starts the same workspace again after a start that did not finish in time.
+pub(crate) const START_SLOW: &str = "Chief's workspace took too long to start. The next attempt starts by itself. This can take some minutes.";
+/// Whether a message waits for the workspace to start for a reason people are told.
+pub(crate) fn waits_to_start(error: &AppError) -> bool {
+    matches!(error, AppError::Unavailable(message)
+        if matches!(message.as_str(), NO_ROOM | NO_SPACE | START_SLOW))
 }
 /// A background copy or an event stream found the workspace asleep and left it asleep.
 const SLEEPING: &str = "Chief's workspace is asleep. Send Chief a message to wake it.";
@@ -38,7 +44,14 @@ pub fn is_starting(error: &AppError) -> bool {
         AppError::Unavailable(message) => {
             matches!(
                 message.as_str(),
-                WAKING | STARTING | RECOVERING | REQUESTED | SLEEPING | NO_ROOM
+                WAKING
+                    | STARTING
+                    | RECOVERING
+                    | REQUESTED
+                    | SLEEPING
+                    | NO_ROOM
+                    | NO_SPACE
+                    | START_SLOW
             )
         }
         _ => false,
@@ -298,9 +311,14 @@ pub(super) fn start_failed(
     lost_reason: Option<&str>,
     hosted: bool,
 ) -> AppError {
-    // A scheduled replacement keeps accepted messages queued while the owner retries.
+    // A scheduled attempt keeps accepted messages queued while the owner retries.
     if retry_at.is_some() || class.is_none() {
-        return AppError::Unavailable(RECOVERING.into());
+        let waiting = match class {
+            Some("capacity") => NO_SPACE,
+            Some("provisioning_timeout") => START_SLOW,
+            _ => RECOVERING,
+        };
+        return AppError::Unavailable(waiting.into());
     }
     // The owner stopped trying: say how often, why, and the one step that can help.
     if let Some((tries, cause)) = super::minion::stopped_restarting(lost_reason.unwrap_or_default())

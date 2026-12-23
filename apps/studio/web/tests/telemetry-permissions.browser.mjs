@@ -38,7 +38,7 @@ try {
     const listed = await open(canManageAccess, [credential]);
     await listed.telemetry.getByText('web', { exact: true }).waitFor();
     assert.equal(await listed.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application`);
-    assert.equal(await listed.telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Revoke`);
+    assert.equal(await listed.telemetry.getByRole('button', { name: 'Revoke web', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Revoke`);
     const filter = listed.telemetry.locator('header').getByRole('combobox', { name: 'Environment', exact: true });
     await filter.waitFor();
     const protocol = listed.telemetry.getByRole('combobox', { name: 'Protocol', exact: true });
@@ -74,9 +74,25 @@ try {
   await split.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).click();
   await split.telemetry.getByText('old-web', { exact: true }).waitFor();
   await split.telemetry.getByText('development · Revoked', { exact: true }).waitFor();
-  assert.equal(await split.telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), 1, 'Only the active application can be revoked');
+  assert.equal(await split.telemetry.getByRole('button', { name: /^Revoke / }).count(), 1, 'Only the active application can be revoked');
   assert.deepEqual(split.errors, []);
   await split.page.close();
+  // Signals can keep a revoked application or drop it at once; the focus stays in Telemetry either way.
+  for (const kept of [true, false]) {
+    const revoking = await open(true, [credential]);
+    const { page, telemetry } = revoking;
+    await telemetry.getByRole('button', { name: 'Revoke web', exact: true }).press('Enter');
+    await page.route('**/telemetry/credential-1/revoke', route => reply(route, {}));
+    await page.route('**/telemetry?view=credentials', route => reply(route, { items: kept ? [{ ...credential, revoked_at: '2026-12-01T00:00:00Z' }] : [], ...endpoints }));
+    const settled = page.waitForResponse('**/telemetry?view=credentials');
+    await telemetry.getByRole('region', { name: 'Revoke web', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).press('Enter');
+    await settled;
+    await telemetry.getByText('web revoked.', { exact: true }).waitFor();
+    await telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).waitFor({ state: kept ? 'visible' : 'detached' });
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Telemetry', `Focus after revoke, row ${kept ? 'kept' : 'dropped'}`);
+    assert.deepEqual(revoking.errors, []);
+    await page.close();
+  }
   const onlyRevoked = await open(true, [revokedRow]);
   await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
   assert.equal(await onlyRevoked.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).getAttribute('aria-expanded'), 'false');
@@ -92,19 +108,84 @@ try {
 
   const production = { ...credential, environment: 'production' };
   // Refresh asks Slack again, so a channel Hamster was just invited to is listed.
-  const alerts = await open(true, [production], undefined, { slackConnected: true, channels: [{ id: 'C1', name: 'ops' }] });
+  const setting = { slackConnected: true, channels: [{ id: 'C1', name: 'ops' }] };
+  const alerts = await open(true, [production, { ...production, id: 'credential-3', name: 'api' }, { ...credential, id: 'credential-4', name: 'dev' }], undefined, setting);
+  const edit = alerts.telemetry.getByRole('button', { name: /^Edit alerts for / });
+  await edit.first().waitFor();
+  assert.equal(await edit.count(), 2, 'Only production applications offer Edit alerts');
+  await edit.first().click();
   const section = alerts.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
   const asked = alerts.page.waitForRequest('**/telemetry/incident-destinations?refresh=true');
   await section.getByRole('button', { name: 'Refresh', exact: true }).click();
   await asked;
   if (process.env.INCIDENT_ALERTS_SCREENSHOT) await alerts.page.screenshot({ path: process.env.INCIDENT_ALERTS_SCREENSHOT });
+  const admins = section.getByRole('checkbox', { name: 'DM the instance admins', exact: true });
+  const focused = () => alerts.page.evaluate(() => document.activeElement?.textContent);
+  // One panel at a time, and Cancel drops the unsaved choice.
+  await admins.click();
+  await alerts.telemetry.getByRole('button', { name: 'Revoke web', exact: true }).click();
+  assert.equal(await section.count(), 0, 'Revoke closes Edit alerts');
+  await edit.first().click();
+  assert.equal(await alerts.telemetry.getByRole('region', { name: 'Revoke web', exact: true }).count(), 0, 'Edit alerts closes Revoke');
+  await admins.click();
+  await section.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.equal(await focused(), 'Edit alerts', 'Cancel returns the focus');
+  await edit.first().click();
+  assert.equal(await admins.isChecked(), true, 'Cancel drops unsaved changes');
+  // Refresh lists new channels and keeps unsaved choices; Save updates every production row.
+  await alerts.page.route('**/telemetry/incident-destinations*', route => {
+    const body = route.request().method() === 'PUT' ? route.request().postDataJSON() : { notifyAdmins: true, notifyAdders: true };
+    return reply(route, { channelStopped: false, canManage: true, channelsError: null, ...setting, ...body, channel: body.channel ? { id: 'C1', name: 'ops' } : null });
+  });
+  await admins.click();
+  await section.getByLabel('Channel', { exact: true }).selectOption('C1');
+  await section.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await section.getByRole('button', { name: 'Save', exact: true }).click();
+  await section.waitFor({ state: 'detached' });
+  assert.equal(await alerts.telemetry.getByText('Incident alerts: adder by DM, #ops', { exact: true }).count(), 2);
+  assert.equal(await focused(), 'Edit alerts', 'Save returns the focus');
   assert.deepEqual(alerts.errors, []);
   await alerts.page.close();
-  const reader = await open(false, [production], undefined, { slackConnected: true, channel: { id: 'C1', name: 'ops' } });
-  const locked = reader.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
-  await locked.getByText('Only a project admin can change this.', { exact: true }).waitFor();
-  assert.equal(await locked.getByLabel('Channel', { exact: true }).isDisabled(), true);
-  assert.equal(await locked.getByRole('button', { name: 'Save', exact: true }).count(), 0);
+  // Another admin's newer channel survives a Refresh and a Save of one checkbox. The panel stays while that save
+  // runs, and a revoke that finishes on one row leaves the form on another row open.
+  const shared = await open(true, [production, { ...production, id: 'credential-3', name: 'api' }], undefined, setting);
+  const row = name => shared.telemetry.getByRole('button', { name, exact: true });
+  const form = shared.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  const saves = [];
+  const saveHold = Promise.withResolvers();
+  await row('Edit alerts for web').click();
+  await shared.page.route('**/telemetry/incident-destinations*', async route => {
+    if (route.request().method() === 'PUT') {
+      saves.push(route.request().postDataJSON());
+      await saveHold.promise;
+      return reply(route, { error: 'Fixture save failure' }, 409);
+    }
+    return reply(route, { notifyAdmins: true, notifyAdders: true, channel: { id: 'C1', name: 'ops' }, channelStopped: false, canManage: true, channelsError: null, ...setting });
+  });
+  await form.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await shared.telemetry.getByText('Incident alerts: admins and adder by DM, #ops', { exact: true }).first().waitFor();
+  assert.equal(await form.getByLabel('Channel', { exact: true }).inputValue(), 'C1', 'Refresh shows the channel someone else set');
+  await form.getByRole('checkbox', { name: 'DM the instance admins', exact: true }).click();
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await form.getByRole('button', { name: 'Saving…', exact: true }).waitFor();
+  for (const name of ['Edit alerts for web', 'Edit alerts for api', 'Revoke web', 'Revoke api']) assert.equal(await row(name).isDisabled(), true, `${name} waits for the save`);
+  saveHold.resolve();
+  await form.getByRole('alert').filter({ hasText: 'Fixture save failure' }).waitFor();
+  assert.deepEqual(saves, [{ notifyAdmins: false, notifyAdders: true, channel: 'C1' }]);
+  const revokeHold = Promise.withResolvers();
+  await shared.page.route('**/telemetry/credential-1/revoke', async route => { await revokeHold.promise; return reply(route, {}); });
+  await row('Revoke web').click();
+  await shared.telemetry.getByRole('region', { name: 'Revoke web', exact: true }).getByRole('button', { name: 'Revoke', exact: true }).click();
+  await row('Edit alerts for api').click();
+  revokeHold.resolve();
+  await shared.telemetry.getByText('web revoked.', { exact: true }).waitFor();
+  assert.equal(await form.count(), 1, 'Revoking web leaves the form of api open');
+  assert.deepEqual(shared.errors, []);
+  await shared.page.close();
+  const reader = await open(false, [production], undefined, { slackConnected: true, channel: { id: 'C1', name: 'ops' }, channelStopped: true });
+  await reader.telemetry.getByText('Incident alerts: admins and adder by DM, #ops', { exact: true }).waitFor();
+  await reader.telemetry.getByText('Hamster is no longer in #ops. Add it back or choose another channel.', { exact: true }).waitFor();
+  assert.equal(await reader.telemetry.getByRole('button', { name: /^Edit alerts/ }).count(), 0, 'Only a project admin edits alerts');
   await reader.page.close();
   const { page, telemetry, errors } = await open(true, [production]);
   await telemetry.getByText('web', { exact: true }).waitFor();
@@ -181,7 +262,7 @@ try {
   await telemetry.getByRole('alert').filter({ hasText: 'You no longer have access to this project.' }).waitFor();
   assert.ok(await telemetry.getByText(endpoints.grpc_endpoint, { exact: true }).isVisible(),
     'The issued endpoint is visible in the open setup details after the list is refused.');
-  assert.equal(await telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), 0);
+  assert.equal(await telemetry.getByRole('button', { name: /^Revoke / }).count(), 0);
   if (await receiptInstruction.isVisible()) {
     regressions.push('Receipt instructions are hidden when the credential list is refused.');
   }

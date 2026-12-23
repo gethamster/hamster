@@ -185,9 +185,12 @@ async fn reserve_steps(
         return Err(AppError::Forbidden);
     }
     let provider = text(args, "provider", 128)?;
-    if selection.is_none() && provider != platform::ROUTER {
-        route(provider)?;
-    }
+    // A selection's caller has already matched the request's provider to it.
+    let wire = match selection {
+        Some(selection) => selection.wire(),
+        None if provider == platform::ROUTER => Wire::OpenRouter,
+        None => route(provider)?,
+    };
     let model = text(args, "modelId", 256)?;
     let call = id(args, "callId")?;
     // A call reserves its own input bytes. The claim may top the reservation up to the
@@ -255,14 +258,8 @@ async fn reserve_steps(
         // Only the operator's packaged hosted model starts selected; other platform
         // providers stay an administrator's choice.
         if provider == vertex::PROVIDER {
-            connections::ensure_platform(
-                &mut tx,
-                &cfg.tenant,
-                provider,
-                None,
-                context.organization_id,
-            )
-            .await?;
+            connections::ensure_platform(&mut tx, &cfg.tenant, wire, None, context.organization_id)
+                .await?;
         }
         let connection=sqlx::query("SELECT * FROM model_connections WHERE org_id=$1 AND tenant_id=$2 AND provider=$3 AND state='active' AND is_default FOR SHARE").bind(context.organization_id).bind(&cfg.tenant).bind(provider).fetch_optional(&mut *tx).await?.ok_or_else(|| no_hosted_connection(provider))?;
         if provider == platform::ROUTER
@@ -425,16 +422,7 @@ async fn reserve_steps(
     };
     let max_tokens = max_tokens.min(64_000);
     // Both personal and installation OpenRouter calls use this framing.
-    let output = if provider == "openrouter.chat" {
-        // OpenRouter can include reasoning metadata in each SSE event, and the broker
-        // meters that framing too, so this call may reserve 1024 bytes per token up to a
-        // third of the window. Where the Vertex rule is larger than that third, the call
-        // gets exactly the Vertex allowance, which can cut off a reasoning stream before
-        // the model sends an answer or usage receipt.
-        reserve_framed_output(output, window, max_tokens, OPENROUTER_BYTES_PER_TOKEN)
-    } else {
-        reserve_output(output, max_tokens)
-    };
+    let output = reserve_provider_output(wire, output, window, max_tokens);
     let permit = random()?;
     // A native permit is claimed at once and never replaced, so it keeps the 60 s it had.
     let lifetime = if native_deadline.is_some() {
@@ -516,6 +504,22 @@ fn reserve_framed_output(
 ) -> i64 {
     let share = (window / CONCURRENT_CALLS).max(framed(max_tokens, VERTEX_BYTES_PER_TOKEN));
     remaining.min(framed(max_tokens, bytes_per_token).min(share))
+}
+
+/// The output reservation of each wire's calls. OpenRouter pays for per-event reasoning
+/// metadata; every other wire uses the Vertex figure.
+fn reserve_provider_output(wire: Wire, remaining: i64, window: i64, max_tokens: i64) -> i64 {
+    match wire {
+        Wire::OpenRouter => {
+            reserve_framed_output(remaining, window, max_tokens, OPENROUTER_BYTES_PER_TOKEN)
+        }
+        Wire::Tuara
+        | Wire::OpenAiChat
+        | Wire::OpenAiResponses
+        | Wire::Codex
+        | Wire::Anthropic
+        | Wire::Vertex => reserve_output(remaining, max_tokens),
+    }
 }
 
 /// How long an admitted model call may run.
@@ -1314,7 +1318,35 @@ fn validate_claim(row: &PgRow, args: &Value) -> Result<(), &'static str> {
 
 #[cfg(test)]
 mod call_deadline_tests {
-    use super::{call_deadline, reserve_framed_output, reserve_output};
+    use super::{
+        Wire, call_deadline, reserve_framed_output, reserve_output, reserve_provider_output,
+    };
+
+    /// Today's hosted reservation for each wire.
+    #[test]
+    fn todays_output_reservation_charges_stay_on_their_provider() {
+        const MIB: i64 = 1_048_576;
+        let vertex = 16 * 1024 + 1024 * 64;
+        let table = [
+            // OpenRouter's framed need is above a third of this window, so the share binds.
+            (Wire::OpenRouter, MIB, 1024, MIB / 3),
+            // A third of this window is above the framed need, so the bytes per token bind.
+            (Wire::OpenRouter, 16 * MIB, 4096, 4_210_688),
+            (Wire::Tuara, MIB, 1024, vertex),
+            (Wire::OpenAiChat, MIB, 1024, vertex),
+            (Wire::OpenAiResponses, MIB, 1024, vertex),
+            (Wire::Codex, MIB, 1024, vertex),
+            (Wire::Anthropic, MIB, 1024, vertex),
+            (Wire::Vertex, MIB, 1024, vertex),
+        ];
+        for (wire, window, tokens, reserved) in table {
+            assert_eq!(
+                reserve_provider_output(wire, window, window, tokens),
+                reserved,
+                "{wire:?} {window}"
+            );
+        }
+    }
 
     #[test]
     fn a_call_reserves_what_its_token_limit_can_produce() {
