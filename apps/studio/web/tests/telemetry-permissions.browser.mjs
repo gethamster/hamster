@@ -16,7 +16,7 @@ const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https
 ] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = []) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
@@ -26,7 +26,8 @@ async function open(canManageAccess, items, binding = { backendProjectId: 'backe
     projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }],
   }));
   await page.route('**/api/**', route => reply(route, []));
-  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints }));
+  await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints, ...list }));
+  await page.route('**/telemetry/keys', route => keys ? reply(route, { items: keys }) : reply(route, { error: 'Fixture keys failure' }, 409));
   await page.route('**/telemetry/handoff', route => reply(route, { on: false, canManage: canManageAccess }));
   await page.route('**/telemetry/incident-destinations*', route => reply(route, { notifyAdmins: true, notifyAdders: true, channel: null, channelStopped: false, canManage: canManageAccess, slackConnected: false, channels: [], channelsError: null, ...incidents }));
   await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
@@ -121,6 +122,56 @@ try {
   assert.deepEqual(onlyRevoked.errors, []);
   await onlyRevoked.page.close();
   console.log('PASS Telemetry keeps revoked applications in a closed group under the active ones.');
+
+  // A stored token that does not open is named, apart from one that is ready to copy, and a new one replaces it.
+  const lost = { ...credential, id: 'credential-8', name: 'checkout', environment: 'production' };
+  const waiting = { environment: 'production', expiresAt: '2026-12-25T00:00:00Z' };
+  const unread = await open(true, [lost], undefined, {}, {}, [
+    { ...waiting, id: 'setup-1', credentialId: lost.id, name: 'checkout', unreadable: true },
+    { ...waiting, id: 'setup-2', credentialId: 'credential-9', name: 'api', unreadable: false, key: 'fixture-kept', headerLine: 'fixture-header' },
+  ]);
+  const tokens = unread.telemetry.getByLabel('Tokens to store', { exact: true });
+  await tokens.getByText('Hamster cannot open this token. If you have not stored it yet, create a new one.', { exact: true }).waitFor();
+  assert.equal(await tokens.getByRole('button', { name: 'I have stored it', exact: true }).count(), 2);
+  assert.equal(await tokens.getByText('Copy header line', { exact: true }).count(), 1, 'Only a token that opens can be copied');
+  const calls = [];
+  await unread.page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => {
+    const request = route.request();
+    if (request.method() === 'GET') return reply(route, { items: [{ ...lost, id: 'credential-10' }, { ...lost, revoked_at: '2026-12-24T00:00:00Z' }], ...endpoints });
+    calls.push([new URL(request.url()).pathname.split('/telemetry')[1], request.postDataJSON()]);
+    if (!request.url().endsWith('/revoke')) return reply(route, { id: 'credential-10', token: 'fixture-new' });
+    return reply(route, {});
+  });
+  await tokens.getByRole('button', { name: 'Create a new token', exact: true }).click();
+  const confirm = tokens.getByRole('region', { name: 'Create a new token for checkout', exact: true });
+  await confirm.getByText('Create a new token for checkout? The old token stops working.', { exact: true }).waitFor();
+  assert.deepEqual(calls, [], 'Nothing changes before the person confirms');
+  await confirm.getByRole('button', { name: 'Create and end the old one', exact: true }).click();
+  await unread.telemetry.getByText(/Bearer%20fixture-new/).waitFor();
+  await tokens.getByText('Token for checkout (production)', { exact: true }).waitFor({ state: 'detached' });
+  await tokens.getByText('Token for api (production)', { exact: true }).waitFor();
+  assert.deepEqual(calls.map(([path]) => path), ['', `/${lost.id}/revoke`], 'The new token exists before the old one ends');
+  assert.equal(calls[0][1].name, 'checkout');
+  assert.equal(calls[0][1].environment, 'production');
+  assert.equal(await unread.page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Telemetry', 'The focus stays in Telemetry');
+  assert.deepEqual(unread.errors, []);
+  await unread.page.close();
+  // When the old token cannot be ended, the new one still shows, and the notice stays.
+  const half = await open(true, [lost], undefined, {}, {}, [{ ...waiting, id: 'setup-1', credentialId: lost.id, name: 'checkout', unreadable: true }]);
+  await half.page.route('**/telemetry', route => reply(route, { id: 'credential-10', token: 'fixture-new' }));
+  await half.page.route('**/telemetry/*/revoke', route => reply(route, { error: 'Fixture revoke failure' }, 409));
+  await half.telemetry.getByRole('button', { name: 'Create a new token', exact: true }).click();
+  await half.telemetry.getByRole('region', { name: 'Create a new token for checkout', exact: true }).getByRole('button', { name: 'Create and end the old one', exact: true }).click();
+  await half.telemetry.getByText(/Bearer%20fixture-new/).waitFor();
+  await half.page.getByText('Fixture revoke failure', { exact: true }).waitFor();
+  await half.telemetry.getByText('Token for checkout (production)', { exact: true }).waitFor();
+  assert.deepEqual(half.errors, []);
+  await half.page.close();
+  // A list of tokens that does not load says so.
+  const unloaded = await open(true, [lost], undefined, {}, {}, null);
+  await unloaded.telemetry.getByRole('alert').filter({ hasText: 'Fixture keys failure' }).waitFor();
+  await unloaded.page.close();
+  console.log('PASS Telemetry names a stored token that does not open and replaces it.');
 
   const unconfigured = await open(true, [], { backendProjectId: null, telemetryConfigured: false });
   await unconfigured.telemetry.getByText('Signals finds problems in application telemetry.', { exact: false }).waitFor();

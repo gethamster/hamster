@@ -35,6 +35,8 @@ mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
 mod sending;
+#[cfg(test)]
+mod settings_page_tests;
 mod setup_guide;
 pub(crate) mod setups;
 mod signal_releases;
