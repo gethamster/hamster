@@ -30,6 +30,7 @@ pub(crate) mod application;
 mod browse;
 pub(crate) mod exporter;
 pub(crate) mod host;
+mod incident_answer;
 mod incident_destinations;
 mod installation;
 #[cfg(test)]
@@ -57,6 +58,7 @@ pub(crate) use browse::{
     TRACE_ERRORS_QUERY, TRACE_QUERY, WINDOW, browse, fix_not_deployed, read_incident, shipping_for,
     sources_for, work_for,
 };
+pub(crate) use incident_answer::execute as answer_incidents;
 pub use installation::retire as retire_installation_projects;
 pub(crate) use signal_releases::is_source_revision;
 pub use signal_releases::watch::run as watch_releases;

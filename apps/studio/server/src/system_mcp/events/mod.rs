@@ -864,6 +864,8 @@ mod direct_tests;
 #[cfg(test)]
 mod liveness_tests;
 #[cfg(test)]
+mod restored_tests;
+#[cfg(test)]
 pub(crate) mod roleplay_eval;
 #[cfg(test)]
 pub(crate) mod tests;

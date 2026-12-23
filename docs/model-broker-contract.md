@@ -28,6 +28,11 @@ only that broker receives `provider_endpoint` with the existing `provider_creden
 claiming an endpoint is refused before its permit is consumed. Fixed-provider
 claims and selections retain their existing shape.
 
+The agent gives OpenAI a digest of the signed-in person as `safety_identifier`, and
+leaves it out for a compatible endpoint, which may refuse a field it does not know. An
+older agent sends it as `safetyIdentifier` on every `openai` call; the broker renames it
+for OpenAI and removes it for an endpoint, so the field never refuses a call.
+
 Compatible endpoints reuse the same credential relay as selected OpenRouter and
 Anthropic providers: Studio resolves `OPENAI_API_KEY` through the installation's
 credential source and passes it to the broker as `provider_credential`.

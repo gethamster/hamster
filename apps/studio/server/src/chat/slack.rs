@@ -1060,6 +1060,26 @@ pub(crate) async fn classify_unfurl_channel(
     Ok(unfurl_channel_kind(&info["channel"], slack_user))
 }
 
+/// [`classify_unfurl_channel`] for an answer Hamster gives in the channel. An archived channel
+/// takes none.
+pub(crate) async fn classify_answer_channel(
+    token: &str,
+    conversation: &str,
+) -> AppResult<UnfurlChannel> {
+    let info = api::call(
+        token,
+        "conversations.info",
+        json!({ "channel": conversation }),
+    )
+    .await?;
+    let channel = &info["channel"];
+    Ok(if channel["is_archived"] == json!(true) {
+        UnfurlChannel::Ineligible
+    } else {
+        unfurl_channel_kind(channel, "")
+    })
+}
+
 /// Which preview channel a `conversations.info` channel is, for a link `slack_user` shared.
 pub(crate) fn unfurl_channel_kind(channel: &Value, slack_user: &str) -> UnfurlChannel {
     let flag = |name: &str| channel[name] == json!(true);
