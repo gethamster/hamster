@@ -1,6 +1,6 @@
 //! The Review modal opened from a Home row: a summary, evidence images and the thread's last
-//! events, ending in a link to Hamster. It holds no Approve or Reject: deciding from Slack is
-//! not settled, so the decision itself stays in Hamster.
+//! events, ending in a link to Hamster. It holds no Approve or Reject: a change is decided from
+//! its row's menu.
 use super::super::{AppState, Install, Member, cut, grant, id, plain, word};
 use super::blocks::{escape, strip};
 use super::images;
@@ -30,8 +30,6 @@ fn mrkdwn(text: &str) -> Value {
 
 fn modal(title: &str, mut blocks: Vec<Value>, url: &str) -> Value {
     blocks.push(json!({"type":"divider"}));
-    blocks.push(json!({"type":"context","elements":[mrkdwn(
-        "Approving or rejecting from Slack isn't available yet. Decide in Hamster.")]}));
     blocks.push(
         json!({"type":"actions","elements":[{"type":"button","action_id":super::blocks::OPEN,
         "style":"primary","text":plain("Open in Hamster"),"url":url,"value":"review"}]}),
@@ -607,6 +605,9 @@ mod tests {
         assert_eq!(last["elements"][0]["text"]["text"], "Open in Hamster");
         assert_eq!(last["elements"][0]["url"], "https://h.test/t/1");
         assert!(view.get("submit").is_none());
+        // Only a divider comes between the item and its link.
+        assert_eq!(view["blocks"][1]["type"], "divider");
+        assert_eq!(&view["blocks"][2], last);
         for word in ["Approve", "Reject", "Accept"] {
             assert!(!text.contains(&format!("\"{word}")), "{word}");
         }
