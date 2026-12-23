@@ -90,6 +90,9 @@ pub enum Input {
 /// context, so a session of twenty minutes costs four calls at this limit and ten at 120 s.
 const INSPECT_WAIT_MAX_SECS: u64 = 300;
 
+/// The largest task or message one turn of a session takes.
+const TASK_MAX_BYTES: usize = 32_000;
+
 /// An inspect's wait: none by default, at most `INSPECT_WAIT_MAX_SECS`.
 fn inspect_wait(seconds: Option<u64>) -> std::time::Duration {
     std::time::Duration::from_secs(seconds.unwrap_or(0).min(INSPECT_WAIT_MAX_SECS))
@@ -105,9 +108,9 @@ fn inspect_wait(seconds: Option<u64>) -> std::time::Duration {
 pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action","attempt_id"],"properties":{
         "action":{"type":"string","enum":["inspect","cancel"]},
-        "operation_id":{"type":"string","description":"Required for cancel: a stable ID; retry an uncertain result with the same ID."},
+        "operation_id":{"type":"string","description":"Required for cancel, and only for it: a stable ID; retry an uncertain result with the same ID."},
         "attempt_id":{"type":"string","description":"The attemptId a delivery_run result named."},
-        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"For inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."}
+        "wait_seconds":{"type":"integer","minimum":0,"maximum":INSPECT_WAIT_MAX_SECS,"description":"Only for inspect: wait up to this many seconds while the session runs, returning as soon as it stops. Omit to return at once."}
     }})
 }
 
@@ -834,9 +837,13 @@ impl Supervisor {
         harness: Harness,
         prompt: &str,
     ) -> anyhow::Result<Value> {
+        ensure!(!prompt.trim().is_empty(), "The coding task is empty.");
         ensure!(
-            !prompt.trim().is_empty() && prompt.len() <= 32_000,
-            "Provide a bounded coding task"
+            prompt.len() <= TASK_MAX_BYTES,
+            "Nothing started: the coding task is {} bytes and at most {TASK_MAX_BYTES} fit. \
+             Call again with a shorter message that names documents and files instead of \
+             copying them.",
+            prompt.len()
         );
         ensure!(
             self.app.is_dir(),
@@ -888,7 +895,7 @@ impl Supervisor {
         message: &str,
     ) -> anyhow::Result<Value> {
         ensure!(
-            !message.trim().is_empty() && message.len() <= 32_000,
+            !message.trim().is_empty() && message.len() <= TASK_MAX_BYTES,
             "Provide a bounded steer"
         );
         let guard = self.lock()?;

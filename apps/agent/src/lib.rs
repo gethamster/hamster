@@ -76,6 +76,8 @@ pub mod vocabulary;
 pub mod web_research;
 
 pub mod telemetry;
+#[cfg(test)]
+mod tool_schemas;
 
 pub mod command_journal;
 pub mod redaction;
