@@ -417,6 +417,8 @@ fn safe(name: &str) -> bool {
 
 fn extract(path: &Path, root: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(File::open(path)?);
+    // Two names can be one file on a Mac. The second must fail, not replace the first.
+    archive.set_overwrite(false);
     let mut remaining = MAX;
     for (i, item) in archive.entries()?.enumerate() {
         let mut entry = item?;
@@ -426,7 +428,12 @@ fn extract(path: &Path, root: &Path) -> Result<()> {
             |part| matches!(part,Component::Normal(value) if !value.eq_ignore_ascii_case(".git"))
         ));
         remaining -= entry.size();
-        ensure!(entry.unpack_in(root)?);
+        if kind.is_dir() {
+            // Its mode is ignored: a read-only folder could not be removed after the job.
+            fs::create_dir_all(root.join(entry.path()?))?;
+        } else {
+            ensure!(entry.unpack_in(root)?);
+        }
     }
     Ok(())
 }

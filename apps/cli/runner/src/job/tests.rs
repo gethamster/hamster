@@ -329,3 +329,60 @@ fn archives_cannot_write_outside_their_folder() -> Result<()> {
     assert!(!absolute.exists());
     Ok(())
 }
+
+#[test]
+fn archives_cannot_replace_a_file_or_hold_special_entries() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let try_open = |data: Vec<u8>| -> Result<PathBuf> {
+        let path = root.path().join("input.tar");
+        fs::write(&path, data)?;
+        let folder = tempfile::tempdir_in(root.path())?.keep();
+        extract(&path, &folder)?;
+        Ok(folder)
+    };
+    let probe = root.path().join("Probe");
+    fs::write(&probe, "")?;
+    // The usual Mac file system also treats these pairs as one name.
+    let mut pairs = vec![("folder/a", "folder/a")];
+    if root.path().join("probe").exists() {
+        pairs.extend([("folder/a", "folder/A"), ("caf\u{e9}", "cafe\u{301}")]);
+    }
+    for (first, second) in pairs {
+        let data = archive(&[(first, "1"), (second, "2")])?;
+        assert!(try_open(data).is_err(), "{first} {second}");
+    }
+    for name in [".git/config", "folder/.GIT/config"] {
+        assert!(try_open(archive(&[(name, "x")])?).is_err(), "{name}");
+    }
+    let entry = |kind, mode| -> Result<Vec<u8>> {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_size(0);
+        header.set_mode(mode);
+        // The same folder twice, with a file inside, replaces nothing.
+        tar.append_data(&mut header, "entry", &b""[..])?;
+        if kind.is_dir() {
+            tar.append_data(&mut header.clone(), "entry", &b""[..])?;
+            let mut file = tar::Header::new_gnu();
+            file.set_size(1);
+            file.set_mode(0o644);
+            tar.append_data(&mut file, "entry/file", &b"x"[..])?;
+        }
+        Ok(tar.into_inner()?)
+    };
+    for kind in [
+        tar::EntryType::Fifo,
+        tar::EntryType::Char,
+        tar::EntryType::Block,
+    ] {
+        assert!(try_open(entry(kind, 0o644)?).is_err(), "{kind:?}");
+    }
+    // A folder that forbids writing would keep the job's files on the Mac.
+    for mode in [0o555, 0o000] {
+        let folder = try_open(entry(tar::EntryType::Directory, mode)?)?;
+        assert_eq!(fs::read_to_string(folder.join("entry/file"))?, "x");
+        fs::remove_dir_all(folder)?;
+    }
+    Ok(())
+}

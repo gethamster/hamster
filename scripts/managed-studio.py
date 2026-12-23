@@ -39,13 +39,33 @@ def studio_cache_turn(target):
             fcntl.flock(lease, fcntl.LOCK_UN)
 
 
+def controller_source(inputs):
+    """The frozen commit and tree of the SRE source input.
+
+    A registered Mac receives only the bundles, each checked against its signed job, so there
+    the identity comes from the bundle. It must be the installation's pinned commit. Writing it
+    beside the bundle gives the producer the same two files on every kind of worker.
+    """
+    record = inputs / 'sre.json'
+    if not record.exists():
+        with tempfile.TemporaryDirectory() as temporary:
+            git = ['git', '-C', temporary]
+            subprocess.run([*git, 'init', '--quiet', '--bare'], check=True)
+            subprocess.run([*git, 'fetch', '--quiet', str(inputs / 'sre.bundle'), 'HEAD'], check=True)
+            commit, tree = subprocess.check_output([*git, 'rev-parse', 'FETCH_HEAD', 'FETCH_HEAD^{tree}'], text=True).split()
+        pins = json.loads((Path(__file__).resolve().parents[1] / 'distribution/dependency-preparation/sources.json').read_text())
+        producer.require(commit == pins['sre']['commit'], 'Controller revision differs from the installation source manifest')
+        record.write_text(json.dumps({'commit_sha': commit, 'tree_sha': tree}))
+    return json.loads(record.read_bytes())
+
+
 def main():
     producer.require(platform.system() == 'Darwin' and platform.machine() == 'arm64', 'Use the native macOS ARM64 worker')
     identity = json.loads(os.environ['RELEASE_SOURCE_IDENTITY'])
     inputs = Path(os.environ['RELEASE_SOURCE_INPUTS']).resolve()
     artifacts = Path(os.environ['RELEASE_ARTIFACT_INPUTS']).resolve()
     preparation_receipt = json.loads((artifacts / 'preparation-worker/receipt.json').read_bytes())
-    controller_identity = json.loads((inputs / 'sre.json').read_bytes())
+    controller_identity = controller_source(inputs)
     cache = Path(os.environ['CARGO_TARGET_DIR']).resolve()
     tools = {name: subprocess.check_output(command, text=True).strip() for name, command in {
         'rustc': ['rustc', '-vV'], 'node': ['node', '--version'], 'npm': ['npm', '--version']}.items()}
