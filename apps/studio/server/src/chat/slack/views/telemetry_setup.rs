@@ -3,6 +3,7 @@
 //! application as that admin, opens a thread that adds OpenTelemetry unless the code already
 //! exports it, and says where the key goes. The key itself stays sealed in Hamster
 //! (`telemetry::setups`), never in Slack.
+mod incidents;
 mod watch;
 
 use super::*;
@@ -367,6 +368,7 @@ pub(super) async fn form(
             )}]}));
         }
     }
+    blocks.extend(incidents::blocks(state, &grant, &project_name).await);
     blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":format!(
         "{PRODUCT_NAME} creates a token for this application. You see it in {PRODUCT_NAME}, never in Slack.")}]}));
     modal(
@@ -433,6 +435,7 @@ pub(super) fn fields(values: &Value) -> Fields {
         "name": name,
         "environment": environment,
         "repository": repository,
+        "incidents": incidents::chosen(values)?,
     }))
 }
 
@@ -652,10 +655,14 @@ fn option_value(full_name: &str) -> String {
     }
 }
 
+fn source_link(state: &AppState, project: Uuid) -> String {
+    links::project_settings(state.config.origin(), project, ProjectSettingsPage::Source)
+}
+
 fn disconnected(state: &AppState, project: Uuid) -> String {
     format!(
         "That repository is no longer connected to this project. Connect it in [Settings → Project → Source]({}).",
-        links::project_settings(state.config.origin(), project, ProjectSettingsPage::Source)
+        source_link(state, project)
     )
 }
 
@@ -808,7 +815,7 @@ pub(super) async fn submit(
             " I could not check `{readable}` for OpenTelemetry code."
         ));
     }
-    let message = setup_reply(&ReplyFacts {
+    let mut message = setup_reply(&ReplyFacts {
         project: &project_name,
         name: &setup.name,
         environment: &setup.environment,
@@ -819,6 +826,17 @@ pub(super) async fn submit(
         key_link: &telemetry::telemetry_link(state, project),
         endpoint: &telemetry_endpoint(state),
     });
+    // The application is in place, so the hand-off comes last and cannot undo it.
+    let chosen = serde_json::from_value(fields["incidents"].clone()).unwrap_or_default();
+    if let Some(line) =
+        incidents::apply(state, install, event_id, grant, chosen, &project_name).await
+    {
+        if install.provider.private_conversation(&channel) {
+            message = format!("{message}\n\n{line}");
+        } else {
+            incidents::keep(state, install, event_id, &line).await?;
+        }
+    }
     reply(message).await
 }
 
@@ -1174,6 +1192,7 @@ pub(crate) async fn post_reply(
     thread_ts: &str,
     message: &str,
 ) -> AppResult<()> {
+    incidents::tell(state, install, event_id).await;
     let setup = setups::by_operation(state, &operation(install.id, event_id)).await?;
     let Some(setup) = setup.filter(Setup::offers_thread) else {
         return api::post(&install.token, channel, Some(thread_ts), message).await;

@@ -136,6 +136,14 @@ existing jobs, then resumes from the current event. If the check fails, Studio
 keeps its saved place and tries again on a later pass. This also applies to
 operator-run hand-offs, which Settings cannot change.
 
+The Slack dialog that adds an application offers the same two choices, both off:
+**Analyze new incidents** and **Start work on a fix**. They apply to the whole project
+and pass the same checks as Settings. The dialog never takes over a hand-off that is
+already on, and says who runs it instead. A member who may not turn it on sees who can.
+The application is added first and stays if the hand-off fails. A retried form does not
+turn the hand-off on again. Only the person who submitted reads the result, in a direct
+message; the channel gets the usual setup reply.
+
 An incident joins its issue's thread (with Start work on, until that thread's
 change merges; see below). If the issue has no thread, Studio opens its first
 thread only when **Start work** is on and Chief's analysis recommends work.

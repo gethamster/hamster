@@ -1355,6 +1355,72 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         assert_eq!((added(), reads()), (1, 0));
         let sent = replies();
         assert!(sent[0].contains("I could not check `a-library` for OpenTelemetry code."), "{sent:?}");
+
+        // Both incident choices: on as the person who submitted, who alone reads it. The
+        // application's reply is the usual one.
+        let edit_form = async |view: &str, change: Value| -> anyhow::Result<()> {
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(envelope,'{fields,incidents}',$2),'{form,request,TelemetrySetUp,source}',$3) WHERE event_id=$1")
+                .bind(format!("view:{view}"))
+                .bind(&change["incidents"])
+                .bind(&change["source"])
+                .execute(&pool)
+                .await?;
+            Ok(())
+        };
+        let handoff = async || -> anyhow::Result<Option<(Uuid, bool)>> {
+            Ok(sqlx::query_as("SELECT updated_by,start_work FROM signals_discovery_settings WHERE project_id=$1")
+                .bind(project)
+                .fetch_optional(&pool)
+                .await?)
+        };
+        edits();
+        replies();
+        assert_eq!(handoff().await?, None, "the forms before chose nothing");
+        let both = json!({"analyze":true,"fix":true});
+        submit("V30", Some("9.6"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{fields,repository}','\"o/a-library\"') WHERE event_id='view:V30'")
+            .execute(&pool)
+            .await?;
+        edit_form("V30", json!({"incidents":both,"source":["C1","1.1"]})).await?;
+        run().await?;
+        assert_eq!(handoff().await?, Some((owner.actor_id, true)));
+        let sent = replies();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[0].contains("channelU1") && sent[0].contains("starts work on fixes"),
+            "{sent:?}"
+        );
+        assert!(
+            sent[1].contains("channelC1") && !sent[1].contains("incidents in"),
+            "{sent:?}"
+        );
+        assert_eq!(added(), 1);
+
+        // Turned off since: the same form, tried again, does not turn it on.
+        sqlx::query("DELETE FROM signals_discovery_settings WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE chat_events SET state='queued',envelope=envelope-'receipt'-'receiptTarget' WHERE event_id='view:V30'")
+            .execute(&pool)
+            .await?;
+        again("V30").await?;
+        assert_eq!((handoff().await?, added()), (None, 0));
+        assert!(replies()[0].contains("did not turn on"));
+
+        // In a direct message there is one reply, with the line in it.
+        submit("V31", Some("9.7"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{fields,repository}','\"o/a-library\"') WHERE event_id='view:V31'")
+            .execute(&pool)
+            .await?;
+        edit_form("V31", json!({"incidents":{"analyze":true,"fix":false},"source":["D1","1.1"]})).await?;
+        run().await?;
+        assert_eq!(handoff().await?, Some((owner.actor_id, false)));
+        let sent = replies();
+        assert!(
+            sent.len() == 1 && sent[0].contains("now analyzes new incidents"),
+            "{sent:?}"
+        );
         Ok(())
     })
     .await;

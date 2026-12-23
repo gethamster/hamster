@@ -1,6 +1,6 @@
 //! Studio-owned Signals analysis jobs and the links from their evidence to Threads.
 pub(crate) mod github;
-mod handoff;
+pub(crate) mod handoff;
 pub mod incident_reader;
 #[cfg(test)]
 mod handoff_tests;

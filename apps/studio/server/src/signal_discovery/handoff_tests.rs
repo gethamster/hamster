@@ -192,6 +192,17 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(owner).fetch_one(&state.pool).await?;
         assert_eq!(left, 0, "no unused hand-off connection is left behind");
         sqlx::query("DROP TRIGGER handoff_save_fails ON signals_discovery_settings").execute(&state.pool).await?;
+        // Two members turn it on from Slack at once: one runs it, the other changes nothing and
+        // keeps no connection. A later try from Slack changes nothing either.
+        let slack = |actor| handoff::enable(&state, actor, org, project, false);
+        let (one, two) = tokio::join!(slack(owner), slack(manager));
+        assert!(one.is_ok() != two.is_ok(), "{one:?} {two:?}");
+        assert!(matches!(slack(owner).await, Err(AppError::Conflict(_))));
+        assert!(matches!(slack(manager).await, Err(AppError::Conflict(_))));
+        let live_connections: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE client_id=$1 AND revoked_at IS NULL")
+            .bind(handoff::CLIENT).fetch_one(&state.pool).await?;
+        assert_eq!(live_connections, 1);
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
         let on = body(turn_on(owner).await?).await?;
         assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
         assert_eq!(on["turnedOnBy"]["id"], json!(owner));
