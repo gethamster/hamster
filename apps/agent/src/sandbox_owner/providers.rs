@@ -148,10 +148,15 @@ impl Owner {
             .authority
             .as_ref()
             .context("missing provider placement authority")?;
+        let desired = self.environment_providers(work, work["kind"] == "workspace", authority);
+        // A replaced sandbox still lists a credential until it is detached, and OpenShell
+        // will not delete the credential while it does. This one's refresh does not wait
+        // for that: Studio retries the deletion until the last sandbox let go of it.
+        self.release_replaced(key, desired.clone());
         let refresh = Refresh {
             work: work.clone(),
             record: record.clone(),
-            desired: self.environment_providers(work, work["kind"] == "workspace", authority),
+            desired,
             installation: self.config.model_provider.clone(),
             placement: self.placement.clone(),
             http: self.http.clone(),
@@ -254,13 +259,7 @@ impl Owner {
                 )
                 .await?;
         }
-        release_replaced(
-            self.placement.as_ref(),
-            &record,
-            &keep,
-            self.config.model_provider.as_deref(),
-        )
-        .await?;
+        self.release_replaced(key, keep);
         self.released_stopped_providers
             .insert(key.to_owned(), revision);
         Ok(())
@@ -318,16 +317,6 @@ impl Refresh {
                 self.installation.as_deref(),
             )
             .await?;
-        // A promoted thread keeps its previous sandbox. That sandbox still
-        // lists the member credential until it is detached, and OpenShell
-        // will not delete the credential while it does.
-        release_replaced(
-            self.placement.as_ref(),
-            record,
-            desired,
-            self.installation.as_deref(),
-        )
-        .await?;
         // OpenShell injects updated references into new processes, not the
         // already-running agent. Publish its current references before acking.
         publish_references(
@@ -395,33 +384,6 @@ pub(super) async fn publish_references(
         command.extend(codex_account.map(str::to_owned));
         placement
             .exec(authority, name, sandbox, command, Vec::new())
-            .await?;
-    }
-    Ok(())
-}
-
-pub(super) async fn release_replaced(
-    placement: &dyn Placement,
-    record: &Record,
-    keep: &[String],
-    installation: Option<&str>,
-) -> Result<()> {
-    for retained in &record.replaced {
-        let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
-            continue;
-        };
-        let (Some(id), Some(authority)) = (previous.sandbox_id.clone(), previous.authority) else {
-            continue;
-        };
-        // Retained records may outlive their allocation. Do not let a
-        // deleted sandbox block provider publication to its replacement,
-        // or detach credentials from a different sandbox reusing its name.
-        match placement.sandbox(&authority, &previous.name).await? {
-            Some(current) if current.id == id => {}
-            _ => continue,
-        }
-        placement
-            .release_absent_providers(&authority, &previous.name, &id, keep, installation)
             .await?;
     }
     Ok(())
