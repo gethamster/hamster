@@ -230,6 +230,9 @@ try {
   await waitFor(() => streams.length === 6);
   assert.equal(reads.snapshot, beforeRenewal.snapshot + 1, 'An interrupted active turn reconciles its snapshot once.');
   const recovered = streams.at(-1);
+  // The question is answered first: while one waits, Stop takes the place of Send.
+  inputs = [];
+  recovered.write(JSON.stringify({ type: 'input.resolved', meta: { id: 'input-resolved' }, data: {} }) + '\n');
   recovered.write(JSON.stringify({ type: 'message.completed', meta: { id: 'recovered-reply' }, data: { turnId: 'recover', message: 'Recovered reply' } }) + '\n');
   recovered.write(JSON.stringify({ type: 'turn.completed', meta: { id: 'recovered-turn' }, data: { turnId: 'recover' } }) + '\n');
   await page.getByText('Recovered reply', { exact: true }).waitFor();
@@ -282,7 +285,7 @@ try {
     await consumed(fixture, event('message.appended', 'own-turn', { messageDelta: 'The reply has begun.' }));
     await page.getByText('The reply has begun.', { exact: true }).waitFor();
     await assertOwnMark(false, 'Streaming assistant text hides the working indicator.');
-    assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).isDisabled(), true, 'First assistant text does not finish the confirmed turn.');
+    assert.equal(await page.getByRole('button', { name: 'Stop work', exact: true }).isEnabled({ timeout: 5000 }), true, 'First assistant text does not finish the confirmed turn: it can still be stopped.');
     await consumed(fixture, event('action.started', 'own-turn'));
     await assertOwnMark(true, 'A subsequent tool call resumes the working indicator.');
     const genericLabels = await page.locator(ownActivity).getByText('Working on it…', { exact: true }).evaluateAll(elements => elements.map(element => {
@@ -362,7 +365,8 @@ try {
     assert.ok(fixture.contacts[source] > 0, `The actual conversation observation hits ${source} ${status}.`);
     await assertOwnMark(false, 'Access refusal clears confirmed activity.');
     assert.equal(await page.getByRole('log', { name: 'Conversation', exact: true }).getAttribute('aria-busy'), 'false', 'Access refusal clears responding as well as its mark.');
-    await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Start new conversation', exact: true }).waitFor();
+    assert.equal(await page.locator('form.chat-composer').count(), 0, 'A refused conversation takes no message and offers no Stop.');
   }
 
   const outage = await freshOwnScenario();

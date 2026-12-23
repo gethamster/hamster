@@ -84,8 +84,8 @@ pub(super) async fn moved(state: &AppState, ids: &[Uuid]) -> AppResult<HashSet<U
 }
 
 /// The thread's live, ready walkthrough media items.
-pub(super) async fn placed_media(
-    db: impl sqlx::PgExecutor<'_>,
+pub(super) async fn placed_media<'e>(
+    db: impl sqlx::PgExecutor<'e>,
     thread: Uuid,
 ) -> AppResult<Vec<Placed>> {
     let rows = sqlx::query(
