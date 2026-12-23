@@ -239,6 +239,10 @@ model_refusals! {
     /// away after the agent waited it out.
     TeamModelCallsFull: "team_model_calls_full", true,
         "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.";
+    /// The agent's own reason: calls that still run held the rest of the credit until the
+    /// agent's wait was over. It comes back when they end.
+    InstallationCreditHeld: "installation_credit_held", true,
+        "I can't run this right now: the questions already running in your team are using the rest of your credit. Try again in a few minutes.";
     TeamModelOutOfCredit: "team_model_out_of_credit", false,
         "I can't run this right now: the team's model account is out of credit.";
     TeamModelKeyInvalid: "team_model_key_invalid", false,

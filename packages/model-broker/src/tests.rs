@@ -1055,6 +1055,9 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
         let class = match &billing {
             Billing::Answers(402, _) => Some("billing"),
             Billing::Answers(409, _) if expected == gone => Some("billing"),
+            Billing::Answers(409, _) if expected == StatusCode::TOO_MANY_REQUESTS => {
+                Some("credit_held")
+            }
             Billing::Answers(403, body) if *body == ended => Some("billing_ended"),
             _ => None,
         };

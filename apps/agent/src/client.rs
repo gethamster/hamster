@@ -102,6 +102,7 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     // Only an earlier agent sends this one.
     "model_provider_rate_limited",
     crate::model_rate_limit::TEAM_MODEL_CALLS_FULL_REASON,
+    crate::model_rate_limit::INSTALLATION_CREDIT_HELD_REASON,
     "team_model_out_of_credit",
     "team_model_key_invalid",
     "team_model_busy",

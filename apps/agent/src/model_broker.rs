@@ -766,10 +766,11 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
     })
 }
 
-/// A 429 from the broker: its own (typed `model_broker_error`, the team's share is full) or
-/// the provider's (typed [`PROVIDER_RATE_LIMITED`], with `retryAfterMs` when the provider
-/// gave a wait). A broker from before the typed 429 answers a provider's 429 with a plain
-/// 502, which stays a provider error the harness retries.
+/// A 429 from the broker: its own (typed `model_broker_error`: running calls hold the credit
+/// when its class says so, otherwise the team's share is full) or the provider's (typed
+/// [`PROVIDER_RATE_LIMITED`], with `retryAfterMs` when the provider gave a wait). A broker
+/// from before the typed 429 answers a provider's 429 with a plain 502, which stays a provider
+/// error the harness retries.
 fn rate_limited(
     error: &ModelError,
 ) -> Option<(crate::model_rate_limit::Limiter, Option<Duration>)> {
@@ -781,8 +782,10 @@ fn rate_limited(
         return None;
     };
     let error = data.as_ref().map(|data| &data["error"]);
-    let limiter = match error.and_then(|error| error["type"].as_str()) {
-        Some(PROVIDER_RATE_LIMITED) => Limiter::Provider,
+    let text = |key| error.and_then(|error| error[key].as_str());
+    let limiter = match (text("type"), text("class")) {
+        (Some(PROVIDER_RATE_LIMITED), _) => Limiter::Provider,
+        (_, Some(system_model_federation::CLASS_CREDIT_HELD)) => Limiter::Credit,
         _ => Limiter::Broker,
     };
     let asked = error
@@ -1343,6 +1346,37 @@ mod tests {
                 refused(status, class),
                 Attempt::Failed(ModelError::ApiCall { .. })
             ));
+        }
+    }
+
+    /// The broker's own 429 says when running calls hold the credit. From a broker that names
+    /// no class it reads as a full share, as before; the provider's own limit stays its own.
+    #[test]
+    fn a_429_tells_held_credit_from_a_full_share_and_from_the_provider() {
+        use crate::model_rate_limit::Limiter;
+        for (error, expected) in [
+            (
+                json!({"type":"model_broker_error","class":"credit_held"}),
+                Limiter::Credit,
+            ),
+            (json!({"type":"model_broker_error"}), Limiter::Broker),
+            (
+                json!({"type":PROVIDER_RATE_LIMITED,"class":"busy"}),
+                Limiter::Provider,
+            ),
+        ] {
+            let refused = ModelError::ApiCall {
+                provider: "openrouter.chat".into(),
+                status: 429,
+                message: "denied".into(),
+                body: String::new(),
+                data: Some(json!({ "error": error })),
+                retryable: None,
+            };
+            let Attempt::RateLimited { limiter, .. } = broker_error(refused, true) else {
+                panic!("a 429 is waited out: {error}");
+            };
+            assert_eq!(limiter, expected, "{error}");
         }
     }
 
