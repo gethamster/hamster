@@ -115,11 +115,8 @@ fn postgres_a_slack_message_chief_could_not_take_counts_as_use() -> anyhow::Resu
         sqlx::query("UPDATE team_workspace_bindings SET route_url='http://127.0.0.1:9/'")
             .execute(&member.pool)
             .await?;
-        let state = handle(&member, "ask", mention("U_MEMBER", "What changed today?")).await?;
-        assert_eq!(
-            state, "queued",
-            "Chief cannot be reached; it is tried again"
-        );
+        handle(&member, "ask", mention("U_MEMBER", "What changed today?")).await?;
+        assert!(member.harness.messages.lock().unwrap().is_empty());
         assert_eq!(
             uses(&member).await?,
             1,

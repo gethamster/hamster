@@ -1219,15 +1219,18 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     } else {
         MAX_ATTEMPTS
     };
-    let outcome = if attempts > hard_limit {
-        Err(AppError::Unavailable(
-            "The event stopped processing too many times.".into(),
-        ))
+    let (outcome, acted) = if attempts > hard_limit {
+        let stopped = AppError::Unavailable("The event stopped processing too many times.".into());
+        (Err(stopped), false)
     } else {
         let deferred =
             row.get::<Option<String>, _>("failure_code").as_deref() == Some(DEFERRED_BUSY_CODE);
-        act(state, install_id, &event_id, &envelope, deferred).await
+        crate::tenant_activity::scope_chat(Box::pin(act(
+            state, install_id, &event_id, &envelope, deferred,
+        )))
+        .await
     };
+    count_use(state, install_id, &event_id, &envelope, &outcome, acted).await;
     let starting = outcome
         .as_ref()
         .is_err_and(crate::team_work::workspace::is_starting);
@@ -1337,6 +1340,55 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
         tracing::warn!(%install_id, %event_id, %error, "chat message failure reply not sent");
     }
     Ok(true)
+}
+
+/// Counts the event as use of a hosted workspace when a linked member did something with it: a
+/// message that Chief or a delivery took (`acted`), or a button or form of theirs. An event that
+/// was ignored, waits its turn or was refused is not counted.
+async fn count_use(
+    state: &AppState,
+    install: Uuid,
+    event_id: &str,
+    envelope: &Value,
+    outcome: &AppResult<EventOutcome>,
+    acted: bool,
+) {
+    let handled = match outcome {
+        Ok(outcome) => matches!(outcome, EventOutcome::Done),
+        Err(_) => crate::tenant_activity::admitted(outcome),
+    };
+    if !handled || !crate::tenant_activity::enabled() {
+        return;
+    }
+    if acted || pressed_by_member(state, install, envelope).await {
+        crate::tenant_activity::chat_event(&state.pool, install, event_id).await;
+    }
+}
+
+/// Whether `envelope` is a click or a submitted form (`kind`) of a person linked to Hamster.
+async fn pressed_by_member(state: &AppState, install: Uuid, envelope: &Value) -> bool {
+    if !envelope["kind"].is_string() {
+        return false;
+    }
+    let Some(user) = [
+        "/user",
+        "/form/user",
+        "/interaction/user",
+        "/lifecycle/user",
+    ]
+    .into_iter()
+    .find_map(|at| envelope.pointer(at)?.as_str()) else {
+        return false;
+    };
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL)")
+        .bind(install)
+        .bind(user)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%install, %error, "chat click not checked for use");
+            false
+        })
 }
 
 /// Whether trying an event again can help: not when its input or state was refused (4xx).
@@ -4455,7 +4507,7 @@ pub(super) async fn run(
     let guard = agent_access::operation_guard(state, grant.id).await?;
     // The dispatcher contains every operation. Keep it off the nested Slack
     // reply and decision futures, which otherwise overflow a Tokio worker stack.
-    Box::pin(external_agents::call(
+    let result = Box::pin(external_agents::call(
         state,
         guard,
         grant,
@@ -4464,7 +4516,9 @@ pub(super) async fn run(
         ASK_HOLD,
         |_, _| async {},
     ))
-    .await
+    .await;
+    crate::tenant_activity::note_chat(operation, &result);
+    result
 }
 
 /// A failed ask as the Slack thread reads it: what failed and what to do, from the ask's typed
