@@ -48,6 +48,14 @@
       "reason": "Hamster did not permit the model call.",
       "next": "Check the model access and its allowance, then send a message to continue."
     },
+    "model_choice_failed": {
+      "reason": "Hamster could not choose the model for this conversation.",
+      "next": "The work before it stands. Send a message to continue."
+    },
+    "sandbox_files_not_written": {
+      "reason": "Hamster could not write its working files to its sandbox.",
+      "next": "The work before it stands. Send a message to continue."
+    },
     "credential_unavailable": {
       "reason": "This installation’s model access was unavailable, so the work stopped.",
       "next": "Send a message to try again. If it fails again, ask the people who run this Hamster installation."

@@ -137,9 +137,10 @@ async fn record_once(
 pub async fn sweep(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Swept> {
     let mut swept = Swept::default();
     let mut people: Vec<String> = Vec::new();
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND state='pending'",
-    )
+    let pending: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {}",
+        super::dreaming::ready()
+    ))
     .bind(project)
     .fetch_one(&state.pool)
     .await?;

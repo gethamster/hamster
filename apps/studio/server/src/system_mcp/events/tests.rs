@@ -4726,7 +4726,7 @@ async fn postgres_chief_handoff_reaches_the_members_own_local_agent_once() -> an
         assert!(data["data"]["buildReceiver"].is_null());
         assert_eq!(
             data["respondWith"]["join"]["arguments"]["path"],
-            format!("threads/{thread}/participants?key=<key>&repository=<repository>&branch=<branch>")
+            format!("threads/{thread}/participants?key=<key>&repository=<fullName>&branch=<branch>")
         );
         Ok(())
     })

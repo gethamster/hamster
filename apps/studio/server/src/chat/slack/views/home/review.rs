@@ -290,6 +290,9 @@ async fn thread_review(
         json!({"type":"context","elements":[mrkdwn(&strip(stage, stalled))]}),
     ];
     let mut facts = vec![format!("*{}*", escape(stage_words))];
+    if let Some(label) = crate::team_work::status::closed_label(&summary["teamWork"]["attention"]) {
+        facts.insert(0, format!("*{label}*"));
+    }
     if let Some(owner) = word(&summary["creator"]) {
         facts.push(format!("owner {}", escape(owner)));
     }

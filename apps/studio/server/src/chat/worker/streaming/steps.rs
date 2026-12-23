@@ -113,6 +113,10 @@ fn past(activity: &str) -> String {
 
 /// "Found 6 threads" from the first list a result holds, or nothing.
 pub(super) fn outcome(output: &Value) -> Option<String> {
+    // One document that was opened also lists its linked threads: that is not a search.
+    if output["document"].is_object() {
+        return None;
+    }
     const LISTS: &[(&str, &str, &str)] = &[
         ("results", "result", "results"),
         ("hits", "result", "results"),
@@ -190,6 +194,10 @@ mod tests {
             Some("No documents found")
         );
         assert_eq!(outcome(&json!({"answer":"private text"})), None);
+        assert_eq!(
+            outcome(&json!({"document":{"title":"a"},"threads":[]})),
+            None
+        );
         assert_eq!(task_id("call_1/../x", 3), "call_1..x");
         assert_eq!(task_id("", 3), "step-3");
     }

@@ -568,13 +568,14 @@ struct Step {
 
 impl Step {
     fn chunk(&self, status: &str) -> Value {
+        let done = status == "complete" && self.status != "error";
         let mut card = json!({
             "type": "task_update",
             "id": self.id,
-            "title": steps::title(&self.tool, self.input.as_ref(), status == "complete"),
+            "title": steps::title(&self.tool, self.input.as_ref(), done),
             "status": status,
         });
-        let output = if status == "error" {
+        let output = if status == "error" || self.status == "error" {
             Some(steps::UNFINISHED)
         } else {
             self.output.as_deref()
@@ -1180,7 +1181,11 @@ impl Draft {
         }
         for step in self.steps.iter_mut().filter(|step| step.dirty) {
             step.dirty = false;
-            chunks.push(step.chunk(step.status));
+            let shown = match (step.status, self.mode) {
+                ("error", Some(Mode::Plan)) => "complete",
+                (status, _) => status,
+            };
+            chunks.push(step.chunk(shown));
         }
         // Redact the whole prefix, never individual tokens. Hold the unfinished word so a
         // credential spanning multiple model deltas cannot leak before it matches.
@@ -1970,6 +1975,208 @@ mod tests {
         assert_eq!(text.trim_end(), answer.trim_end());
         assert!(!json!(answered).to_string().contains("private file text"));
         assert!(!json!(answered).to_string().contains("minion.rs"));
+    }
+
+    fn asked(call: &str, words: &str) -> Value {
+        json!({"type":"actions.requested","data":{"actions":[
+            {"callId":call,"toolName":"search","input":{"query":words}}]}})
+    }
+
+    fn found(call: &str) -> Value {
+        json!({"type":"action.result","data":{"result":
+            {"callId":call,"toolName":"search","output":{"results":[{}]}}}})
+    }
+
+    fn refused(call: &str) -> Value {
+        json!({"type":"action.result","data":{"status":"failed","result":{
+            "callId":call,"toolName":"search","isError":true,
+            "output":{"error":"HTTP 400","results":[{"title":"Hidden","url":"https://hidden.example"}]}}}})
+    }
+
+    /// One failed search, asked again with success, left a warning on Slack's progress line from
+    /// that step to "Answer ready" (Foundry, 22 Dec). Slack draws it when any step in a plan is
+    /// an `error`; a step on its own keeps its own warning.
+    #[test]
+    fn a_failed_step_is_no_error_in_a_plan_and_still_says_it_did_not_finish() {
+        let run = |mode: Mode| {
+            let mut draft = Draft {
+                mode: Some(mode),
+                ..Draft::default()
+            };
+            draft.observe(&asked("c1", "recent"));
+            draft.observe(&refused("c1"));
+            let failed = draft.chunks();
+            draft.observe(&asked("c2", "recent"));
+            draft.observe(&found("c2"));
+            let retried = draft.chunks();
+            draft.observe(
+                &json!({"type":"message.appended","data":{"turnId":"t","stepIndex":1,"messageDelta":"Two changes shipped. ".repeat(30)}}),
+            );
+            (failed, retried, draft.chunks())
+        };
+        let step = |status: &str| {
+            json!({"type":"task_update","id":"c1","status":status,
+                "title":"Searching your team's records: recent","output":"Didn't finish this step"})
+        };
+        let retry = json!({"type":"task_update","id":"c2","status":"complete",
+            "title":"Searched your team's records: recent","output":"Found 1 result"});
+        let (failed, retried, writing) = run(Mode::Plan);
+        assert_eq!(failed[0]["type"], "plan_update");
+        assert_eq!(failed[1..], [step("complete")]);
+        assert_eq!(retried[0]["title"], "Chief is working · 2 steps done");
+        assert_eq!(&retried[1..], std::slice::from_ref(&retry));
+        assert_eq!(writing[0]["title"], "Writing the answer · 2 steps");
+        assert!(writing.iter().all(|c| c["type"] != "task_update"));
+        let (failed, retried, _) = run(Mode::Timeline);
+        assert_eq!(failed, [step("error")]);
+        assert_eq!(retried, [retry]);
+    }
+
+    /// The closing call changes only what is still running. A finished step is never sent again:
+    /// Slack would add its line to the one it has.
+    #[tokio::test]
+    async fn closing_a_plan_leaves_its_finished_steps_alone() {
+        use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
+        let closings: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let log = closings.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            if uri.path() == "/chat.stopStream" {
+                let sent: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                let chunks = serde_json::from_str(&sent["chunks"]).unwrap();
+                log.lock().unwrap().push(chunks);
+            }
+            async { Json(json!({"ok":true})) }
+        });
+        let running = json!({"type":"task_update","id":"c3","status":"error",
+            "title":"Searching your team's records: shipped","output":"Didn't finish this step"});
+        let title = |title: &str| json!({"type":"plan_update","title":title});
+        with_mock_slack_api(router, || async {
+            // (the closing title and status, what happens after Slack has both results)
+            for (at, status, late, expected) in [
+                ("Answer ready", "complete", None, vec![]),
+                ("Waiting for your reply", "complete", None, vec![]),
+                ("Hamster stopped", "error", None, vec![]),
+                (
+                    "Hamster stopped",
+                    "error",
+                    Some(asked("c3", "shipped")),
+                    vec![running],
+                ),
+                // The same results again, not yet sent when the turn ends.
+                ("Answer ready", "complete", Some(found("c2")), vec![]),
+                ("Hamster stopped", "error", Some(refused("c1")), vec![]),
+            ] {
+                let mut draft = Draft {
+                    mode: Some(Mode::Plan),
+                    ..Draft::default()
+                };
+                for event in [
+                    asked("c1", "recent"),
+                    refused("c1"),
+                    asked("c2", "recent"),
+                    found("c2"),
+                ] {
+                    draft.observe(&event);
+                }
+                assert!(!json!(draft.chunks()).to_string().contains(r#""error""#));
+                if let Some(event) = late {
+                    draft.observe(&event);
+                }
+                remember_stream("1800.1", draft.closing().unwrap());
+                stop(
+                    &test_slack_install(),
+                    "D_TEST",
+                    "1800.0",
+                    "1800.1",
+                    at,
+                    status,
+                )
+                .await;
+                let mut expected: Vec<Value> = expected;
+                expected.push(title(at));
+                assert_eq!(closings.lock().unwrap().pop().unwrap(), json!(expected));
+            }
+        })
+        .await;
+    }
+
+    /// Slack closes the stream itself when a person presses Stop, then refuses the closing call.
+    /// The last edit keeps the steps as Slack returns them, and the reply still says what happened.
+    #[tokio::test]
+    async fn a_refused_close_keeps_the_steps_and_posts_the_reply() {
+        use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
+        let plan = json!({"type":"plan","title":"Chief is working · 1 step done","tasks":[
+            {"task_id":"c1","title":"Searching","status":"complete","output":{"type":"rich_text",
+                "elements":[{"type":"rich_text_section","elements":[
+                    {"type":"text","text":"Didn't finish this step"}]}]}}]});
+        let calls: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let log = calls.clone();
+        let returned = plan.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            log.lock().unwrap().push((uri.path().to_owned(), body));
+            let answer = match uri.path() {
+                "/chat.stopStream" => json!({"ok":false,"error":"message_not_in_streaming_state"}),
+                "/conversations.replies" => {
+                    json!({"ok":true,"messages":[{"ts":"1820.1","blocks":[returned.clone()]}]})
+                }
+                _ => json!({"ok":true}),
+            };
+            async move { Json(answer) }
+        });
+        with_mock_slack_api(router, || async {
+            let mut draft = Draft {
+                mode: Some(Mode::Plan),
+                ..Draft::default()
+            };
+            draft.observe(&asked("c1", "recent"));
+            draft.observe(&refused("c1"));
+            draft.chunks();
+            remember_stream("1820.1", draft.closing().unwrap());
+            let install = test_slack_install();
+            stop(
+                &install,
+                "D_TEST",
+                "1820.0",
+                "1820.1",
+                "Hamster stopped",
+                "error",
+            )
+            .await;
+            let edit = Edit {
+                ts: "1820.1",
+                conversation_url: None,
+            };
+            let text = "**Answer cancelled**";
+            post_ask(
+                &install,
+                Some(edit),
+                "D_TEST",
+                "1820.0",
+                text,
+                &[],
+                None,
+                None,
+                None,
+                &[],
+            )
+            .await
+            .unwrap();
+        })
+        .await;
+        let calls = calls.lock().unwrap();
+        assert!(calls.iter().any(|(path, _)| path == "/chat.stopStream"));
+        let (_, body) = calls
+            .iter()
+            .find(|(path, _)| path == "/chat.update")
+            .unwrap();
+        let sent: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+            .into_owned()
+            .collect();
+        let blocks: Value = serde_json::from_str(&sent["blocks"]).unwrap();
+        assert_eq!(blocks[0], plan);
+        assert!(blocks[1].to_string().contains("Answer cancelled"));
     }
 
     #[test]

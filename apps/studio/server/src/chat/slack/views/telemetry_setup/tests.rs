@@ -183,7 +183,10 @@ fn the_button_names_the_project_and_fits_slack() {
     assert_eq!(label("Payments").1, "Set up in Payments");
     let long = label(&"é".repeat(90)).1;
     assert_eq!(long.chars().count(), 75);
-    assert!(long.starts_with("Set up in é") && long.ends_with('…'), "{long}");
+    assert!(
+        long.starts_with("Set up in é") && long.ends_with('…'),
+        "{long}"
+    );
     // The sentence is mrkdwn, so a name there cannot mention anyone.
     let (offer, _) = label("<!channel>");
     assert!(offer.contains("&lt;!channel&gt;"), "{offer}");
@@ -203,7 +206,90 @@ fn reply(host: Option<&Host>, github: bool) -> String {
         ),
         key_link: "https://h.example/#settings/projects/p/telemetry",
         endpoint: "https://h.example/otlp",
+        told: None,
     })
+}
+
+/// Who hears about an incident, after Set it up: people by name only in a direct message.
+#[test]
+fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
+    let said = |environment: &str, direct: bool, names: &[&str], channel: Option<&str>| {
+        told::line(
+            "card-check",
+            environment,
+            direct,
+            Some(&crate::chat::incident_notice::Told {
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+                channel: channel.map(str::to_owned),
+            }),
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+        .expect("a line")
+    };
+    let opens = "When errors repeat in *card-check*, I open an incident";
+    let change = "Change this in [Settings → Telemetry](https://h.example/t).";
+    let two = ["Maya Lee", "Sam Ortiz"];
+    for (direct, names, channel, told) in [
+        (true, &two[..], None, "DM Maya Lee and Sam Ortiz"),
+        (
+            true,
+            &two[..],
+            Some("ops"),
+            "DM Maya Lee and Sam Ortiz and post in #ops",
+        ),
+        (true, &two[..1], None, "DM Maya Lee"),
+        (true, &[], Some("ops"), "post in #ops"),
+        (false, &two[..], None, "send a direct message to 2 people"),
+        (
+            false,
+            &two[..1],
+            Some("ops"),
+            "send a direct message to 1 person and post in the project's incident channel",
+        ),
+        (
+            false,
+            &[],
+            Some("ops"),
+            "post in the project's incident channel",
+        ),
+    ] {
+        assert_eq!(
+            said("production", direct, names, channel),
+            format!("{opens} and {told}. {change}")
+        );
+    }
+    for direct in [true, false] {
+        assert_eq!(
+            said("prod", direct, &[], None),
+            format!(
+                "{opens}, but nobody gets a message about it now. Choose who is told in [Settings → Telemetry](https://h.example/t)."
+            )
+        );
+        assert_eq!(
+            said("staging", direct, &two, Some("ops")),
+            "I send messages only about production incidents. Incidents in staging show on [Signals](https://h.example/s)."
+        );
+    }
+    // A name is words, never a link or a mention.
+    let odd = said("production", true, &["<!channel> [x](https://e)"], None);
+    assert!(
+        odd.contains(r"DM \<!channel\> \[x\]\(https://e\). Change"),
+        "{odd}"
+    );
+    // Not readable: no line, and never "nobody".
+    let unread = |environment| {
+        told::line(
+            "card-check",
+            environment,
+            true,
+            None,
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+    };
+    assert_eq!(unread("production"), None);
+    assert!(unread("staging").is_some());
 }
 
 #[test]
@@ -993,7 +1079,9 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         assert!(shown[0].contains("Setting up noodler (production)..."));
         assert!(shown[1].contains("Set up by <@U1>: noodler (production)."));
         assert!(shown[1].contains("|Settings → Telemetry>"), "{shown:?}");
-        assert!(replies()[0].contains("Two steps left"));
+        let sent = replies();
+        assert!(sent[0].contains("Two steps left"));
+        assert!(sent[0].contains("send a direct message to 1 person. Change this in"), "{sent:?}");
         assert_eq!(added(), 1);
 
         // Not now from a client that still shows the buttons leaves that card, and works on
@@ -1010,6 +1098,26 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         let metadata: Value =
             serde_json::from_str(view["private_metadata"].as_str().expect("metadata"))?;
         assert_eq!(metadata["request"]["TelemetrySetUp"]["card"], "2.0");
+
+        // Another environment replaces the incident choices with one line, and production
+        // brings them back. The rest of the dialog stays.
+        replies();
+        let blocks = |view: &Value| view["blocks"].as_array().expect("blocks").clone();
+        let change = |view: &Value, environment: &str| {
+            let mut open = view.clone();
+            open["id"] = json!("V0");
+            json!({"view":open,"actions":[{"action_id":ENVIRONMENT,
+                "selected_option":{"value":environment}}]})
+        };
+        assert!(json!(blocks(&view)).to_string().contains("Analyze new incidents"));
+        environment_changed(&state, &loaded, "U1", &change(&view, "staging")).await?;
+        let shown = replies();
+        assert!(shown.len() == 1 && shown[0].contains("Only incidents of production applications are analyzed.")
+            && !shown[0].contains("Analyze new incidents") && shown[0].contains("never in Slack"), "{shown:?}");
+        environment_changed(&state, &loaded, "U1", &change(&view, "production")).await?;
+        assert!(replies()[0].contains("Analyze new incidents"));
+        assert!(environment_changed(&state, &loaded, "U2", &change(&view, "staging")).await.is_err());
+        assert!(replies().is_empty());
 
         // The name is always the person's. One repository is selected; with two they choose.
         let click_block = |block: &Value| {
@@ -1273,12 +1381,50 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         fixture.edits_refused.store(false, SeqCst);
         assert!(replies()[0].contains(&thread.to_string()));
 
-        // Revoked since: nothing opens.
-        sqlx::query("UPDATE telemetry_setups SET thread_id=NULL WHERE id=$1")
-            .bind(setup)
+        // Revoked by another admin while the thread's work starts: the message gets no buttons.
+        let reset = "UPDATE telemetry_setups SET thread_id=NULL,revoked_at=NULL WHERE id=$1";
+        sqlx::query(reset).bind(setup).execute(&pool).await?;
+        sqlx::raw_sql("CREATE FUNCTION revoke_now() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.revoked_at=now(); RETURN NEW; END'; \
+            CREATE TRIGGER revoke_now BEFORE UPDATE OF thread_id ON telemetry_setups FOR EACH ROW WHEN (NEW.thread_id IS NOT NULL) EXECUTE FUNCTION revoke_now()")
             .execute(&pool)
             .await?;
-        setups::mark_revoked(&state, setup).await?;
+        act(&state, &slack, "U1", OPEN_THREAD, &late).await?;
+        sqlx::raw_sql("DROP TRIGGER revoke_now ON telemetry_setups").execute(&pool).await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains(&thread.to_string())
+            && !shown[0].contains(CHECK) && !shown[0].contains(REVOKE), "{shown:?}");
+
+        // Revoked while a press waits for the setup's lock: nothing opens, and no buttons.
+        sqlx::query(reset).bind(setup).execute(&pool).await?;
+        let mut held = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("telemetry-setup-thread:{setup}"))
+            .execute(&mut *held)
+            .await?;
+        let revoke = async {
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype='advisory' AND NOT l.granted AND a.datname=current_database())")
+                .fetch_one(&pool)
+                .await?
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            setups::mark_revoked(&state, setup).await?;
+            held.commit().await?;
+            anyhow::Ok(())
+        };
+        let (pressed, revoked) = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            async { tokio::join!(act(&state, &slack, "U1", OPEN_THREAD, &late), revoke) },
+        )
+        .await?;
+        pressed?;
+        revoked?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains("was revoked, so I opened no thread")
+            && !shown[0].contains(CHECK) && !shown[0].contains(REVOKE), "{shown:?}");
+        assert!(setups::by_id(&state, setup).await?.expect("setup").thread.is_none());
+
+        // Revoked since: nothing opens.
         press().await?;
         let shown = edits();
         assert!(shown.len() == 1 && shown[0].contains("was revoked, so I opened no thread"), "{shown:?}");
@@ -1355,6 +1501,114 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         assert_eq!((added(), reads()), (1, 0));
         let sent = replies();
         assert!(sent[0].contains("I could not check `a-library` for OpenTelemetry code."), "{sent:?}");
+
+        // Both incident choices: on as the person who submitted, who alone reads it. The
+        // application's reply is the usual one.
+        let edit_form = async |view: &str, change: Value| -> anyhow::Result<()> {
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(envelope,'{fields,incidents}',$2),'{form,request,TelemetrySetUp,source}',$3) WHERE event_id=$1")
+                .bind(format!("view:{view}"))
+                .bind(&change["incidents"])
+                .bind(&change["source"])
+                .execute(&pool)
+                .await?;
+            Ok(())
+        };
+        let handoff = async || -> anyhow::Result<Option<(Uuid, bool)>> {
+            Ok(sqlx::query_as("SELECT updated_by,start_work FROM signals_discovery_settings WHERE project_id=$1")
+                .bind(project)
+                .fetch_optional(&pool)
+                .await?)
+        };
+        edits();
+        replies();
+        assert_eq!(handoff().await?, None, "the forms before chose nothing");
+        let both = json!({"analyze":true,"fix":true});
+        submit("V30", Some("9.6"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{fields,repository}','\"o/a-library\"') WHERE event_id='view:V30'")
+            .execute(&pool)
+            .await?;
+        edit_form("V30", json!({"incidents":both,"source":["C1","1.1"]})).await?;
+        run().await?;
+        assert_eq!(handoff().await?, Some((owner.actor_id, true)));
+        let sent = replies();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[0].contains("channelU1") && sent[0].contains("starts work on fixes"),
+            "{sent:?}"
+        );
+        assert!(
+            sent[1].contains("channelC1") && !sent[1].contains("incidents in"),
+            "{sent:?}"
+        );
+        assert_eq!(added(), 1);
+
+        // Turned off since: the same form, tried again, does not turn it on.
+        sqlx::query("DELETE FROM signals_discovery_settings WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE chat_events SET state='queued',envelope=envelope-'receipt'-'receiptTarget' WHERE event_id='view:V30'")
+            .execute(&pool)
+            .await?;
+        again("V30").await?;
+        assert_eq!((handoff().await?, added()), (None, 0));
+        assert!(replies()[0].contains("did not turn on"));
+
+        // In a direct message there is one reply, with the line in it.
+        submit("V31", Some("9.7"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{fields,repository}','\"o/a-library\"') WHERE event_id='view:V31'")
+            .execute(&pool)
+            .await?;
+        edit_form("V31", json!({"incidents":{"analyze":true,"fix":false},"source":["D1","1.1"]})).await?;
+        run().await?;
+        assert_eq!(handoff().await?, Some((owner.actor_id, false)));
+        let sent = replies();
+        assert!(
+            sent.len() == 1 && sent[0].contains("now analyzes new production incidents"),
+            "{sent:?}"
+        );
+
+        // The reply says who the alerts reach now. The editor, linked and an adder, is one of them.
+        let people = crate::chat::incident_notice::recipient_names(&pool, owner.org_id, project).await?;
+        assert_eq!(people.len(), 2, "{people:?}");
+        sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C7','secret-ops')")
+            .bind(install).bind(project).execute(&pool).await?;
+        let telemetry_page = format!("/#settings/projects/{project}/telemetry)");
+        let told = async |view: &str, place: &str, environment: &str| -> anyhow::Result<String> {
+            submit(view, None, owner.id).await?;
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(jsonb_set(envelope,'{fields,repository}','\"o/a-library\"'),'{fields,environment}',to_jsonb($2::text)),'{form,request,TelemetrySetUp,source}',$3) WHERE event_id=$1")
+                .bind(format!("view:{view}"))
+                .bind(environment)
+                .bind(json!([place, "1.1"]))
+                .execute(&pool)
+                .await?;
+            run().await?;
+            let sent = replies();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].contains("Two steps left") && sent[0].contains("I'll reply here when"), "{sent:?}");
+            Ok(sent[0].clone())
+        };
+        let direct = told("V40", "D1", "production").await?;
+        assert!(direct.contains(&format!("DM {} and {} and post in #secret-ops. Change this in", people[0], people[1])), "{direct}");
+        assert!(direct.contains(&telemetry_page), "{direct}");
+        let shared = told("V41", "C1", "production").await?;
+        assert!(shared.contains("send a direct message to 2 people and post in the project's incident channel. Change"), "{shared}");
+        assert!(shared.contains(&telemetry_page), "{shared}");
+        assert!(!shared.contains("secret-ops") && people.iter().all(|name| !shared.contains(name.as_str())), "{shared}");
+        let staging = told("V42", "D1", "staging").await?;
+        assert!(staging.contains("Incidents in staging show on [Signals]"), "{staging}");
+        assert!(!staging.contains("When errors repeat"), "{staging}");
+        sqlx::query("DELETE FROM chat_project_channels").execute(&pool).await?;
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,notify_admins,notify_adders) VALUES($1,false,false)")
+            .bind(project).execute(&pool).await?;
+        let nobody = told("V43", "D1", "production").await?;
+        assert!(nobody.contains("but nobody gets a message about it now. Choose who is told in"), "{nobody}");
+        // The list cannot be read: the application is added and its reply goes out without the line.
+        sqlx::query("ALTER TABLE telemetry_incident_destinations RENAME TO unreadable").execute(&pool).await?;
+        added();
+        let unread = told("V44", "D1", "production").await?;
+        assert!(!unread.contains("open an incident") && !unread.contains("nobody"), "{unread}");
+        assert_eq!(added(), 1);
         Ok(())
     })
     .await;

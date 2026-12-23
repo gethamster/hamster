@@ -6,8 +6,9 @@ import type { ThreadCommand } from "./api";
 import { ThreadClosure } from "./ThreadClosure";
 import type { ThreadStatus } from "./thread-shapes";
 import { PersonAvatar } from "./components/PersonAvatar";
-import { StatusPill, type StatusTone } from "./components/StatusPill";
+import { StatusPill } from "./components/StatusPill";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableSortHead, TableTitle, TableTitleText } from "./components/ui/table";
+import { statusTone } from "./thread-list-presentation.mjs";
 import { formatUpdated } from "./threads.mjs";
 import { useVirtualWindow } from "./hooks/useVirtualWindow";
 import { useHoverPrefetch } from "./hooks/useHoverPrefetch";
@@ -21,12 +22,13 @@ export type ThreadTableRow = {
   statusKey?: string; detail?: string; action?: ThreadStatus["action"];
   /** The full waiting-on names and context, available on hover and focus. */
   statusContext?: string;
+  /** Why and by whom a closed thread was closed. */
+  closed?: ThreadStatus["closed"];
   /** The viewer may Close or Reopen this thread. */
   canClose?: boolean;
   projectId?: string | null;
 };
 
-const TONES: Record<string, StatusTone> = { needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", closed: "ended", stopped: "ended" };
 /** A group of this many rows or more shows only its latest few until "Show all". */
 const COLLAPSED_ROWS: Record<string, number> = { Done: 5 };
 const ACTION_LABEL: Record<string, string> = { nudge: "Nudge", send_for_review: "Send for review" };
@@ -175,7 +177,7 @@ function ThreadTableGroupBody({
               <StatusPill tone="waiting">Waiting</StatusPill>
             </TooltipTrigger>
             <TooltipContent role="tooltip">{row.statusContext || row.status}</TooltipContent>
-          </Tooltip> : row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
+          </Tooltip> : row.activity ?? <StatusPill tone={statusTone(row.statusKey ?? row.state, row.closed)}>{row.status}</StatusPill>}
         </TableCell>
         {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:basis-full @max-xl/table:order-last @max-xl/table:empty:hidden">
           {/* Done with an action means unreviewed commits, including when the action nudges their owner. */}
@@ -199,7 +201,7 @@ function ThreadTableGroupBody({
               ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
               : <Button size="xs" variant="outline" onClick={() => onAction(row)}>{ACTION_LABEL[row.action.kind]}</Button>)}
             {hasClosure && row.canClose && row.statusKey && command && <ThreadClosure size="xs" threadId={row.id} orgId={orgId} projectId={row.projectId}
-              status={{ key: row.statusKey, label: row.status, detail: row.detail ?? null, waitingOn: null, action: row.action ?? null }}
+              status={{ key: row.statusKey, label: row.status, detail: row.detail ?? null, waitingOn: null, action: row.action ?? null, closed: row.closed }}
               canClose command={command(row.id)} onDone={onClosed} />}
           </span>
         </TableCell>}

@@ -780,6 +780,7 @@ export function changeRows(changes) {
 export function threadCard(data, meta) {
   const source = object(data);
   const attention = object(source.attention);
+  const closedLabel = object(attention.status).key === "closed" ? text(object(attention.status).label) : "";
   const waiting = object(attention.waitingFor);
   const questions = list(source.questions).map(object).map(item => ({ id: text(item.id), question: text(item.question), answer: text(item.answer) }));
   const deliveries = list(source.deliveries).map(object).map(item => ({
@@ -807,8 +808,8 @@ export function threadCard(data, meta) {
     kind: "thread",
     threadId: text(source.threadId),
     title: displayTitle(source, "Untitled thread"),
-    state: text(attention.state) || "Working",
-    stage: distinctStage(text(attention.state) || "Working", text(attention.stage)),
+    state: closedLabel || text(attention.state) || "Working",
+    stage: closedLabel ? "" : distinctStage(text(attention.state) || "Working", text(attention.stage)),
     work: text(source.state),
     waiting: text(waiting.message),
     actionRequired: waiting.actionRequired === true,
