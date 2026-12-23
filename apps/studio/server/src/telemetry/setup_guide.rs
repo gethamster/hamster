@@ -1345,6 +1345,9 @@ mod postgres_tests {
         const NAMED: &str = "I will DM Riley Chen and post in #secret-ops.";
         const COUNTED: &str =
             "I will send a direct message to 1 person and post in the project's incident channel.";
+        // Services with their own alerts follow the same rule.
+        const OWN_NAMED: &str = "for `billing` I will DM Riley Chen and post in #secret-ops; for `jobs` I will DM Riley Chen.";
+        const OWN_COUNTED: &str = "for `billing` I will send a direct message to 1 person and post in the project's incident channel; for `jobs` I will send a direct message to 1 person.";
         let pool = &state.pool;
         let install = Uuid::new_v4();
         sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
@@ -1358,6 +1361,14 @@ mod postgres_tests {
             .bind(Uuid::new_v4()).bind(project).bind(member).execute(pool).await?;
         sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C7','secret-ops')")
             .bind(install).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,routes) VALUES($1,$2)")
+            .bind(project)
+            .bind(json!([
+                {"service": "billing", "people": [member], "channel": true},
+                {"service": "jobs", "people": [member], "channel": false},
+            ]))
+            .execute(pool)
+            .await?;
 
         // (case, where the latest message came from, what else is on record, names shown)
         for (case, place, record, named) in [
@@ -1440,8 +1451,12 @@ mod postgres_tests {
             )
             .await?;
             let answer = help["answer"].as_str().unwrap_or_default();
+            let (usual, own) = match named {
+                true => (NAMED, OWN_NAMED),
+                false => (COUNTED, OWN_COUNTED),
+            };
             assert!(
-                answer.contains(if named { NAMED } else { COUNTED }),
+                answer.contains(usual) && answer.contains(own),
                 "{case}: {answer}"
             );
             // The whole result, not only the answer: the agent reads all of it.
@@ -1462,7 +1477,33 @@ mod postgres_tests {
             client_id: "names".into(),
         };
         let mcp = crate::system_mcp::signals::sources(state, &grant, None).await?;
-        assert!(mcp["answer"].as_str().unwrap().contains(NAMED), "{mcp}");
+        let answer = mcp["answer"].as_str().unwrap();
+        assert!(
+            answer.contains(NAMED) && answer.contains(OWN_NAMED),
+            "{mcp}"
+        );
+
+        // A service with its own alerts is named with its own people, not the project's.
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',$1::text,now()+interval '1 hour')")
+            .bind(connection).bind(admin).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'UMAYA',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(admin).bind(connection).execute(pool).await?;
+        sqlx::query(
+            "UPDATE telemetry_incident_destinations SET notify_adders=false WHERE project_id=$1",
+        )
+        .bind(project)
+        .execute(pool)
+        .await?;
+        for actor in [admin, member] {
+            let guide = assert_parity(state, org, project, actor).await?;
+            let answer = guide["answer"].as_str().unwrap();
+            assert!(
+                answer.contains("When one opens, I will DM Maya Lee and post in #secret-ops. Some services have their own alerts instead: ")
+                    && answer.contains(OWN_NAMED),
+                "{answer}"
+            );
+        }
         Ok(())
     }
 
