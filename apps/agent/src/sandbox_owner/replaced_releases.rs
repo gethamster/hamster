@@ -32,6 +32,11 @@ const RETRY_CAP: Duration = Duration::from_secs(300);
 /// Unix seconds. A sandbox identity never comes back.
 const GONE: &str = "sandboxGoneAt";
 
+/// Whether the provider answered that this replaced record's sandbox is gone.
+pub(super) fn gone(value: &Value) -> bool {
+    value[GONE].is_u64()
+}
+
 /// The providers an environment still wants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Keep {
@@ -259,17 +264,20 @@ impl Owner {
         self.store.record(event);
     }
 
-    fn mark_gone(&mut self, key: &str, gone: &[String]) -> Result<()> {
-        if gone.is_empty() || !self.store.records.contains_key(key) {
+    /// Notes on the records `key` replaced that these sandboxes are gone.
+    pub(super) fn mark_gone(&mut self, key: &str, ids: &[String]) -> Result<()> {
+        let named = |value: &Value| {
+            let id = value["sandboxId"].as_str();
+            !gone(value) && id.is_some_and(|id| ids.iter().any(|gone| gone == id))
+        };
+        let record = self.store.records.get(key);
+        if !record.is_some_and(|record| record.replaced.iter().any(named)) {
             return Ok(());
         }
         let at = super::workspace::image::now();
         self.store.update(key, |mut record| {
-            for value in &mut record.replaced {
-                let named = |id: &str| gone.iter().any(|gone| gone == id);
-                if value["sandboxId"].as_str().is_some_and(named) {
-                    value[GONE] = Value::from(at);
-                }
+            for value in record.replaced.iter_mut().filter(|value| named(value)) {
+                value[GONE] = Value::from(at);
             }
             record
         })
