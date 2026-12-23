@@ -1715,7 +1715,10 @@ pub(super) static ROUTES: [Route; 161] = [
     },
     // What the Signals page shows, under the member's own project permissions
     // (`signals.rs`). Every telemetry read takes the page's time window.
-    base(&[Seg::Lit("signals")], signals::SOURCES),
+    Route {
+        query: &[Query::Text("repository", "repository")],
+        ..base(&[Seg::Lit("signals")], signals::SOURCES)
+    },
     Route {
         query: &[
             START_AT,
