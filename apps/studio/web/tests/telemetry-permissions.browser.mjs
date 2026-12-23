@@ -117,11 +117,23 @@ try {
     await page.close();
   }
   const onlyRevoked = await open(true, [revokedRow]);
-  await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).waitFor();
+  await onlyRevoked.telemetry.getByText('No active applications', { exact: true }).waitFor();
+  assert.equal(await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).count(), 0, 'A revoked application can have sent telemetry');
   assert.equal(await onlyRevoked.telemetry.getByRole('button', { name: 'Revoked (1)', exact: true }).getAttribute('aria-expanded'), 'false');
   assert.deepEqual(onlyRevoked.errors, []);
   await onlyRevoked.page.close();
   console.log('PASS Telemetry keeps revoked applications in a closed group under the active ones.');
+
+  // The app still uses the token that was replaced: the server's own rule says it stopped, so it is not "waiting for the first" batch.
+  const shop = { ...credential, id: 'credential-5', name: 'shop', environment: 'production' };
+  const replaced = await open(true, [shop, { ...shop, id: 'credential-6', name: 'new-shop' }, { ...shop, id: 'credential-7', revoked_at: '2026-12-23T14:30:00Z', last_received_at: '2026-12-23T14:00:00Z' }], undefined, {}, {
+    applications: [{ name: 'shop', environment: 'production', state: 'stopped', lastReceivedAt: '2026-12-23T14:00:00Z' }, { name: 'new-shop', environment: 'production', state: 'never_sent', lastReceivedAt: null }],
+  });
+  await replaced.telemetry.getByText(/^production · Last received .*2026.* with another token\. Check that your app uses this one\./).waitFor();
+  assert.equal(await replaced.telemetry.getByText('production · Waiting for the first telemetry batch', { exact: false }).count(), 1, 'Only the application that never sent waits for its first batch');
+  assert.deepEqual(replaced.errors, []);
+  await replaced.page.close();
+  console.log('PASS Telemetry says when only a replaced token received data.');
 
   // A stored token that does not open is named, apart from one that is ready to copy, and a new one replaces it.
   const lost = { ...credential, id: 'credential-8', name: 'checkout', environment: 'production' };

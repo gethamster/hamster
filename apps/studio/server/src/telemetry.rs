@@ -195,6 +195,13 @@ async fn list(
     if view.unwrap_or("credentials") == "credentials" {
         let endpoint = data["endpoint"].as_str().unwrap_or_default();
         data["envLines"] = json!(setup_guide::env_lines(endpoint));
+        // A row knows only its own token; the application's state covers a replaced one too.
+        data["applications"] = json!(
+            sending::applications(&items, chrono::Utc::now())
+                .iter()
+                .map(sending::Application::json)
+                .collect::<Vec<_>>()
+        );
     }
     Ok(private(data))
 }

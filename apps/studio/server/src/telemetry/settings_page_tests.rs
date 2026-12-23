@@ -147,3 +147,33 @@ async fn postgres_a_token_that_does_not_open_is_named_and_does_not_hide_the_othe
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_credentials_list_says_an_application_with_a_replaced_token_stopped()
+-> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    studio_db::test_util::isolated("telemetry_replaced_token", |pool| async move {
+        let page = Page::open(pool).await?;
+        let project = page.project;
+        let credential = |id: &str, revoked: &str, received: &str| {
+            json!({"id":id,"tenant_id":WORKSPACE,"project_id":project,"scope":"product","name":"shop",
+                "environment":"production","revoked_at":revoked,"last_received_at":received})
+        };
+        *page.credentials.lock().unwrap() = vec![
+            credential("new", "", ""),
+            credential("old", "2026-12-23T14:30:00Z", "2026-12-23T14:00:00Z"),
+        ];
+        let body = page.read("?view=credentials").await?;
+        assert_eq!(body["items"].as_array().map(Vec::len), Some(2), "{body}");
+        assert_eq!(
+            body["applications"],
+            json!([{"name":"shop","environment":"production","state":"stopped",
+                "lastReceivedAt":"2026-12-23T14:00:00Z"}])
+        );
+        // Only the credentials list has applications.
+        assert!(page.read("?view=issues").await?.get("applications").is_none());
+        Ok(())
+    })
+    .await
+}
