@@ -1399,13 +1399,14 @@ async fn a_402_for_credits_with_rate_limit_headers_is_not_a_rate_limit() {
 }
 
 #[tokio::test]
-async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
+async fn a_reply_above_its_output_limit_ends_as_a_length_finish_and_settles_failed() {
     let f = Fixture::new().await;
     let mut lease = f.lease();
     lease["max_output_bytes"] = 10.into();
     f.claim(lease).await;
     f.completion().await;
-    f.upstream(TERMINAL).await;
+    let text = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"more than ten\"}\n\n";
+    f.upstream(&format!("{text}{text}{TERMINAL}")).await;
     let response = f
         .broker
         .clone()
@@ -1413,16 +1414,24 @@ async fn output_limits_interrupt_stream_and_retain_failure_accounting() {
         .oneshot(f.request())
         .await
         .unwrap();
-    assert!(to_bytes(response.into_body(), 8192).await.is_err());
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    let ending = body.strip_prefix(text).unwrap();
+    assert!(
+        ending.starts_with("event: response.incomplete\n"),
+        "{ending}"
+    );
+    assert!(ending.contains("max_output_tokens"), "{ending}");
     let receipt = f.receipt().await;
     assert_eq!(receipt["outcome"], "failed");
+    assert_eq!(receipt["output_bytes"], 13);
     assert!(receipt["output_tokens"].is_null());
 }
 
 /// A failure the provider reports in its own event is a known outcome: the client
 /// receives that event and a cleanly finished body, so it classifies the failure as the
-/// provider reported it, and the call settles failed. Only a body this broker had to cut
-/// off is interrupted, because its outcome is unknown and the client must not replay it.
+/// provider reported it, and the call settles failed. Only a body with no end of its own is
+/// interrupted, because its outcome is unknown and the client must not replay it.
 #[tokio::test]
 async fn a_provider_failure_event_reaches_the_client_and_settles_failed() {
     let f = Fixture::new().await;

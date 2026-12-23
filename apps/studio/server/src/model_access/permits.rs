@@ -426,11 +426,11 @@ async fn reserve_steps(
     let max_tokens = max_tokens.min(64_000);
     // Both personal and installation OpenRouter calls use this framing.
     let output = if provider == "openrouter.chat" {
-        // OpenRouter can include reasoning metadata in each SSE event, and the broker
-        // meters that framing too, so this call may reserve 1024 bytes per token up to a
-        // third of the window. Where the Vertex rule is larger than that third, the call
-        // gets exactly the Vertex allowance, which can cut off a reasoning stream before
-        // the model sends an answer or usage receipt.
+        // OpenRouter can include reasoning metadata in each SSE event. The broker counts
+        // only what the model wrote, but an earlier one meters that framing too, so this
+        // call may reserve 1024 bytes per token up to a third of the window. Where the
+        // Vertex rule is larger than that third, the call gets exactly the Vertex allowance,
+        // at which an earlier broker can cut off a reasoning stream before the answer.
         reserve_framed_output(output, window, max_tokens, OPENROUTER_BYTES_PER_TOKEN)
     } else {
         reserve_output(output, max_tokens)
