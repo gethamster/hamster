@@ -1,10 +1,11 @@
 // End-to-end browser test for Chief chat working indicator across real Adam events
 // (session.started/turn.started without data.sessionId, input.requested parking) and
 // the unified single bottom Answer Chief composer.
+// CHIEF_CHAT_BUILT=1 runs it against the built app in dist (npm run build first).
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const session = {
@@ -31,12 +32,15 @@ const json = (res, body, status = 200) => {
   res.end(JSON.stringify(body));
 };
 
-const server = await createServer({
+const built = process.env.CHIEF_CHAT_BUILT === '1';
+const listen = { host: '127.0.0.1', port: 0 };
+const server = await (built ? preview : createServer)({
   root,
-  server: { host: '127.0.0.1', port: 0 },
+  server: listen,
+  preview: listen,
   plugins: [{
     name: 'chief-chat-ux-fixture',
-    configureServer(server) {
+    [built ? 'configurePreviewServer' : 'configureServer'](server) {
       server.middlewares.use(async (req, res, next) => {
         const path = new URL(req.url, 'http://fixture').pathname;
         if (path === '/auth/session') return json(res, session);
@@ -94,7 +98,7 @@ const server = await createServer({
   }],
 });
 
-await server.listen();
+if (!built) await server.listen();
 server.httpServer.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
 const browser = await chromium.launch({
@@ -220,13 +224,20 @@ try {
   if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-writing.png` });
   await stopBtn.click({ timeout: 5000 });
   await waitFor(() => cancellations === 1);
+  await page.waitForTimeout(300);
   assert.equal(await stopBtn.count(), 1, 'Stop work stays until the turn has ended');
+  assert.equal(await stopBtn.isDisabled(), true, 'One Stop is enough: it stays pressed after its request returned, until the turn has ended');
   emit({ type: 'turn.cancelled', meta: { id: 's3', at: now }, data: { sequence: 2, turnId: 'turn_long' } });
   await page.getByText('Stopped', { exact: true }).waitFor();
   assert.equal(await page.getByText('The first part of a long answer', { exact: true }).count(), 1, 'The text written before Stop stays');
   await waitFor(async () => (await stopBtn.count()) === 0);
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
   if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-stopped.png` });
+  emit({ type: 'turn.started', meta: { id: 's4', at: now }, data: { sequence: 3, turnId: 'turn_next' } });
+  await stopBtn.waitFor();
+  assert.equal(await stopBtn.isEnabled(), true, 'The next turn can be stopped again');
+  emit({ type: 'turn.completed', meta: { id: 's5', at: now }, data: { sequence: 3, turnId: 'turn_next' } });
+  await waitFor(async () => (await stopBtn.count()) === 0);
 
   // 5. >1 simultaneous freeform inputs fall back to inline inputs.
   pendingInputs = [

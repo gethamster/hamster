@@ -173,6 +173,10 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
 function turnActive(session:ChiefSession|undefined):session is ChiefSession {
   return !!session&&!session.terminal&&!session.waiting&&session.active.size>0;
 }
+/** Whether a turn of the observed session has started and not ended. */
+export function chiefTurnActive(observation:ChiefResponseObservation):boolean {
+  return turnActive(observation.sessionId?observation.sessions.get(observation.sessionId):undefined);
+}
 export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number,options?:{awaitingDelivery?:boolean;waitingForInput?:boolean}):{working:boolean;reconnecting:boolean;label:string} {
   const denied=[401,403,404].includes(contact.accessStatus??0);
   const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
@@ -186,8 +190,7 @@ export function chiefResponsePresentation(observation:ChiefResponseObservation,c
  * ended. `working` above is only the working label, which hides while the answer's text streams. */
 export function chiefResponseRunning(observation:ChiefResponseObservation,contact:ChiefResponseContact,options?:{awaitingDelivery?:boolean;waitingForInput?:boolean}):boolean {
   if([401,403,404].includes(contact.accessStatus??0))return false;
-  const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
-  return (!options?.waitingForInput&&turnActive(session))||Boolean(options?.awaitingDelivery);
+  return (!options?.waitingForInput&&chiefTurnActive(observation))||Boolean(options?.awaitingDelivery);
 }
 
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */

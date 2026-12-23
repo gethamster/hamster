@@ -1,4 +1,4 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, chiefResponseRunning, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, chiefResponseRunning, chiefTurnActive, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError, latestTurnFailure } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
@@ -58,6 +58,10 @@ type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
 // `access` "participant": a member who did not start it takes part in the Slack thread it came from. They message it too; each message acts with their own permissions. "reader": the starter added them, and they only read it. Anyone who can message it can answer Chief's questions; a reader cannot.
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;access?:"owner"|"participant"|"reader";agentSessionId?:string|null;title?:string;starterName?:string|null;said?:Said[];postsToSlackThread?:boolean;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
+
+/** How long a sent Stop stays pressed when the turn does not end. */
+const STOP_RETRY_MS=30_000;
+
 export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowserOnly,browserOnlyBusy,active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,routeConversationId,onConversationChange,onConversationLoaded}:{firstRun?:FirstRunStatus;connectData:AgentConnectionsData|null;onSourceSaved:()=>void;onBrowserOnly:()=>void;browserOnlyBusy:boolean;active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;routeConversationId?:string|null;onConversationChange?:(id:string|null)=>void;onConversationLoaded?:(conversation:{orgId?:string;projectId?:string|null})=>void}) {
   const { session } = useAuth();
   const guideHiddenKey = `studio:first-run:${session.user.id}:${orgId}:hidden`;
@@ -278,21 +282,27 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const excludedInboxIds=activeQuestionSet?new Set<string>(activeQuestionSet.allIds):undefined;
   const freeformInputs=pendingInputs.filter(isFreeformInput);
   const unifiedAnswerInput=!activeQuestionSet&&conversationId&&freeformInputs.length===1?freeformInputs[0]:null;
-  const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
-  const ownWait={awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0};
+  const ownWait={awaitingDelivery:deliveryWaiting(),waitingForInput:pendingInputs.length>0};
   const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),ownWait);
   // A running ask: Chief is working on it, writes its answer or waits for one. Stop is offered for
   // it, except once its reads stopped (`stalled`): Send is free again then.
   const askRunning=!!conversationId&&!sessionEnded&&((!stalled&&chiefResponseRunning(ownResponse.current,ownContact.current,ownWait))||pendingInputs.length>0);
   const canStopAsk=(!postsToSlack&&!participant)||said.at(-1)?.own||pendingInputs.some(input=>input.respondentId===session.user.id)
     ||session.organizations.some(org=>org.id===orgId&&org.canManageOrganization);
+  // A sent Stop stays pressed until its turn has ended. If that takes too long, or the end was
+  // missed, it can be pressed again: stopping twice is safe.
+  useEffect(()=>{
+    if(!stopping)return;
+    if(!askRunning){setStopping(false);return;}
+    const retry=window.setTimeout(()=>setStopping(false),STOP_RETRY_MS);
+    return ()=>window.clearTimeout(retry);
+  },[stopping,askRunning]);
+  /** The sent message has not reached Chief yet. */
+  function deliveryWaiting():boolean {
+    return !!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
+  }
   function ownResponseWaiting():boolean {
-    const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
-    if(waitingForDelivery)return true;
-    if(ownContact.current.accessStatus!==null)return false;
-    const lifecycle=ownResponse.current.sessionId?ownResponse.current.sessions.get(ownResponse.current.sessionId):undefined;
-    const hasActiveTurn=!!lifecycle&&!lifecycle.terminal&&!lifecycle.waiting&&lifecycle.active.size>0;
-    return hasActiveTurn;
+    return deliveryWaiting()||(ownContact.current.accessStatus===null&&chiefTurnActive(ownResponse.current));
   }
   function publish(next:any[],runtimeEvent?:Parameters<typeof observeChiefResponse>[0][number],sessionId?:string){
     const changed=next!==events.current;events.current=next;
@@ -305,7 +315,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     setOutbox(current=>current&&receivedPendingMessage(next,current)?null:current);
     setAdmissions(current=>current.filter(item=>!receivedPendingMessage(next,{...item,seen:[]})));
     if(runtimeEvent)ownResponse.current=observeChiefResponse([runtimeEvent],ownResponse.current,sessionId);
-    if(runtimeEvent?.type==="turn.started")setTurnError("");
+    if(runtimeEvent?.type==="turn.started"){setTurnError("");setStopping(false);}
     // A failure on the live stream ends the wait for the sent message, even when the turn
     // failed before the runtime recorded the message: the failure shows in its place.
     if(runtimeEvent?.type==="turn.failed"||runtimeEvent?.type==="session.failed")awaitingDelivery.current=undefined;
@@ -501,6 +511,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
     delivery.current=null;
     generation.current++;
     setPending(false);
+    setStopping(false);
     setOutbox(null);
     followLatest.current=true;
     pendingCardJump.current=0;
@@ -731,8 +742,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
       await durableAction(`chief-stop:${id}`,{},operation=>post(`/api/v1/conversations/${encodeURIComponent(id)}/cancellation`,{operationId:operation.operationId}));
       refreshPanels();endedQuestions.invalidate();chief.invalidate();
       resumeReads.current();
-    }catch(cause){setError(userMessage(cause,"Chief could not be stopped. Try again."));}
-    finally{setStopping(false);}
+    }catch(cause){setStopping(false);setError(userMessage(cause,"Chief could not be stopped. Try again."));}
   }
   function recover(){startNew(true);}
   function discardPendingSend(){
