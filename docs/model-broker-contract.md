@@ -403,9 +403,10 @@ no tenant holds the platform key, and each call is billed to the calling instanc
   (default `/etc/platform/ca.crt`). `https` with any host, or `http` to a literal loopback
   address only (local dev, no CA read). A trailing `/` is dropped.
 - Credits: on the platform key, before anything goes upstream, the broker runs the same read-only check as a
-  Vertex session (`/api/internal/billing/model-session` for the tenant). No credits (a
-  refusal) is `402 payment_required`. No billing authority, or one that does not answer,
-  is `503 billing_unavailable`. Neither is sent upstream or charged; Studio treats both as
+  Vertex session (`/api/internal/billing/model-session` for the tenant). No credit
+  (402 or 409) is `402 payment_required`. Any other refusal, such as ended billing, is
+  `403 billing_refused`. No billing authority, or one that does not answer,
+  is `503 billing_unavailable`. None is sent upstream or charged; Studio treats each as
   a failed decision, so the bot stays silent.
 - Upstream: the broker posts to `https://openrouter.ai/api/v1/systemone` with
   `Authorization: Bearer <MODEL_BROKER_OPENROUTER_API_KEY>` and adds

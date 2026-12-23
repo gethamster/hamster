@@ -2396,7 +2396,11 @@ pub(crate) fn request_as(id: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
-    for (credit_status, expected) in [(200, StatusCode::OK), (409, StatusCode::PAYMENT_REQUIRED)] {
+    for (credit_status, expected) in [
+        (200, StatusCode::OK),
+        (409, StatusCode::PAYMENT_REQUIRED),
+        (403, StatusCode::FORBIDDEN),
+    ] {
         let mut f = Fixture::new().await;
         let billing = MockServer::start().await;
         let metadata = MockServer::start().await;
