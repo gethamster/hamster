@@ -1039,6 +1039,14 @@ async fn reply_in(
         operations::Reservation::Complete(receipt) => return Ok(receipt),
         operations::Reservation::Held(lease) => lease,
     };
+    operations::record_connection(
+        state,
+        conversation.org,
+        actor,
+        &input.operation_id,
+        state.authz.external_grant_id(),
+    )
+    .await?;
     let input_id: Uuid = row.get("id");
     let already_frozen = row.get::<Option<String>, _>("reply_operation_id").is_some();
     // Resolve the runtime route before freezing `reply_operation_id` when this reply will
