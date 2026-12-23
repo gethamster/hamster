@@ -225,6 +225,9 @@ struct Owner {
     /// The workspace the owner last ended for its image, and when
     /// (`workspace/image.rs`).
     image_replacement: Option<(String, Instant)>,
+    /// The workspaces whose update waits for a running command
+    /// (`workspace/running_commands.rs`).
+    command_waits: HashMap<String, workspace::running_commands::Wait>,
     /// Alerts an operator must hear about (`alert.rs`).
     alerts: alert::Alerts,
     /// Team workspaces that want to run without a ready sandbox (`workspace/ready_watch.rs`).
@@ -567,6 +570,7 @@ impl Owner {
             retained_cleanup: None,
             retained_checks: HashMap::new(),
             image_replacement: None,
+            command_waits: HashMap::new(),
             alerts: alert::Alerts::from_env(),
             ready_watch: Default::default(),
             next_retained_cleanup: Instant::now(),
