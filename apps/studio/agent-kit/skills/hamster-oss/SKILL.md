@@ -163,7 +163,7 @@ what you’re doing. Summarize a worker’s assignment in your own words. Keep f
 function names, branch names, specifications, plans and acceptance checklists in
 your working notes, a thread comment or an attached page. Propose only choices
 the team still needs to settle. When joining, give one plain sentence about your part.
-Pass the repository and branch in the join query.
+Pass the branch in the join query and apply the repository rule below, even to a join line printed by the kit.
 
 Look for the same idea, using the developer's words and the team's terms for it:
 
@@ -201,12 +201,13 @@ separate.
   follow-up. Tell the developer which thread it follows and offer to join it: joining
   reopens it, so the follow-up and its change stay on the same thread. Nobody was alerted.
 - **A thread matches:** offer to join it. With the developer's yes,
-  `create threads/<threadId>/participants?key=<key>&repository=<fullName>&branch=<branch>`
+  `create threads/<threadId>/participants?key=<key>[&repository=<fullName>]&branch=<branch>`
   with one line on what this session works on as body. Use the `fullName` that
   `read source` gives for this checkout's remote (for example, `acme/storefront`), not its
-  `repositoryId`; that ID is for raising a change. Leave `repository` out when no
-  repository listed there matches this checkout, or when the name is over 200 bytes; never
-  shorten it. `<branch>` is the branch checked out here. Record the thread's link in the
+  `repositoryId`; that ID is for raising a change. If no repository matches, use the
+  checkout folder name from the kit's join line if it gives one; otherwise omit `repository`.
+  Omit `repository` if the name is over 200 bytes; never shorten it. `<branch>` is the
+  branch checked out here. Record the thread's link in the
   work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
 - **Only a Closed thread matches** (`newWork` is `new_thread_follows_from`): do not

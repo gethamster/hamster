@@ -453,11 +453,13 @@ thread (`kind: knowledge_acceptance`) it also lists their `documentIds`. `involv
 the thread's members and the local sessions working on it.
 
 A local session (a member's own Claude Code or Codex) joins a thread record with
-`create threads/<threadId>/participants?key=<key>[&repository=<repository>][&branch=<branch>]`,
-with what it works on as an optional body. Joining needs only `read` on the thread: it
+`create threads/<threadId>/participants?key=<key>[&repository=<fullName>][&branch=<branch>]`,
+with what it works on as an optional body. Use the checkout's `fullName` from `read source`, not its `repositoryId`.
+If no repository matches, use the checkout folder name from the kit's join line if it gives one; otherwise omit `repository`.
+Omit `repository` if the name is over 200 bytes; never shorten it. Joining needs only `read` on the thread: it
 lists the member as a participant with role `member` (an owner or reviewer keeps their
 role), writes no grant, and records "<name> is working on this from a local session on
-<repository> <branch>" as an audit event (`local_session`); the thread shows each
+<repository> <branch>" (leaving out either field if it was not sent) as an audit event (`local_session`); the thread shows each
 member's newest one in `involved.localSessions` (and `localSessions` in Studio's thread
 detail). A retry with the same key applies once. Joining starts no agent work.
 
