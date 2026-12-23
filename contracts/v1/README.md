@@ -139,11 +139,15 @@ level 1. Today only Foundry's release controller and its followers act on holds;
   when more comes to wait than the last one said, and one when the read or the lookup
   works again. A person on the host can let promotion go on without the holds that
   cannot be read or looked up, for at most 24 hours.
-- **The install control document.** An install that reads the hosted control document
-  accepts an optional `holds` array of these records in it, and its updater pauses while
-  a `rollout` hold for that install is in force. The document's writer does not fill
-  `holds` yet. Standing release policy, such as general-release-only hosts, is not a
-  hold and keeps its own settings.
+- **The install control document.** Two updaters read an install's hosted control
+  document. The Python Standalone updater (`standalone/control.py` in oss-sre) accepts an
+  optional `holds` array of these records in it and pauses while a `rollout` hold for
+  that install is in force. The Rust host updater
+  (`packages/system/src/host_update/engine.rs`) refuses the whole document when it carries
+  `holds`, even an empty array, so that install follows no update, pause or maintenance
+  until the field is gone. The document's writer does not fill `holds` today and must not
+  until the Rust updater accepts it. Standing release policy, such as
+  general-release-only hosts, is not a hold and keeps its own settings.
 - **The release check result** (`release-check-result.schema.json`). One record per
   build and deployment target, kept on the Releases build and returned with the build
   read as its `check_results` array. A second run on the same build and target updates the record and raises
@@ -187,7 +191,8 @@ project, never from the request.
 ### Limits today
 
 - Holds work on Foundry only. Installs outside Foundry do not receive them yet, so a
-  `rollout` hold does not stop their updates.
+  `rollout` hold does not stop their updates. Sending them has to wait until the Rust
+  host updater accepts `holds` in the control document.
 - A hold placed through a repository that the controller is not set up for stops
   nothing.
 - A hold placed while its repository cannot be read is not seen until the read works
