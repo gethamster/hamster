@@ -249,9 +249,9 @@ async fn detect_state(
     if !matches!(clients.signals_read_enabled(&backend, &tenant), Ok(true)) {
         return SetupState::NotConnected;
     }
-    match clients.uses_private_signals(&backend, &tenant) {
-        Ok(true) => return SetupState::PlatformSource,
-        Ok(false) => {}
+    match super::add_refusal(&clients, &backend, &tenant) {
+        Ok(Some(_)) => return SetupState::PlatformSource,
+        Ok(None) => {}
         Err(_) => return SetupState::Unreachable,
     }
     match credentials {
@@ -269,6 +269,8 @@ async fn detect_state(
 pub(crate) fn classify_credentials(items: &[Value]) -> SetupState {
     let live: Vec<&Value> = items
         .iter()
+        // The installer's own applications say nothing about the ones people add.
+        .filter(|item| item.get("scope").is_none_or(|scope| scope == "product"))
         .filter(|item| {
             item["revoked_at"].is_null()
                 || item["revoked_at"]
@@ -523,10 +525,10 @@ fn copy_for(facts: &GuideFacts) -> Copy {
         ),
         SetupState::PlatformSource => Copy::single(
             format!(
-                "{} gets its telemetry from a platform source, so no application can be added to it. To send telemetry from your own app, a project admin adds an application in another project. {telemetry} shows this project's state.",
+                "{} keeps its telemetry in a separate Signals, which your app cannot reach. To send telemetry from your own app, a project admin adds an application in another project. {telemetry} shows this project's state.",
                 facts.project_name
             ),
-            "A platform source does not take an added application.",
+            "An application added here could not send telemetry.",
         ),
         SetupState::Unreachable => Copy::single(
             format!(
@@ -879,7 +881,7 @@ mod tests {
         assert!(answer.contains(&format!("[Settings → Telemetry]({LINK}) shows the state.")));
         let platform = receipt(&facts(SetupState::PlatformSource, false, true));
         let answer = platform["answer"].as_str().unwrap();
-        assert!(answer.contains("platform source"));
+        assert!(answer.contains("separate Signals"));
         assert!(!answer.contains("Add one"));
         assert!(answer.contains("a project admin adds an application in another project"));
         let unreachable = receipt(&facts(SetupState::Unreachable, false, true));
@@ -1376,7 +1378,23 @@ mod postgres_tests {
         }
         fixture.down.store(false, Ordering::SeqCst);
 
+        // Its own connection to the Signals the public address feeds: as in any project.
         configure_signals(org, project, &url, true);
+        for actor in [admin, member] {
+            assert_eq!(assert_parity(&state, org, project, actor).await?["state"], "sending");
+        }
+        let own = setup_guide(&state, admin, &[admin], org, project).await?;
+        assert_eq!(own["canAdd"], true);
+        fixture.items.lock().unwrap()[0]["scope"] = json!("system");
+        let installer = setup_guide(&state, admin, &[admin], org, project).await?;
+        assert_eq!(installer["state"], "no_application");
+
+        // A separate Signals: the public address cannot take a token from it.
+        // SAFETY: this ignored probe owns process configuration for its run.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_SIGNALS_URL", "http://127.0.0.1:1")
+        };
         let platform_admin = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(platform_admin["state"], "platform_source");
         assert_eq!(platform_admin["canAdd"], false);

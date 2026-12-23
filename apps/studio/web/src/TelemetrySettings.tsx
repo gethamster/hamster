@@ -9,12 +9,13 @@ import { FilterPill } from './components/FilterPill';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
-import { SettingsStatus, SettingsActions, SettingsRow } from './components/SettingsSection';
+import { SettingsStatus, SettingsActions, SettingsNote, SettingsRow } from './components/SettingsSection';
 import { SetupGuideLink } from './components/SetupGuideLink';
 import { LoadingPulse } from './components/LoadingPulse';
 import { PanelAddAction } from './components/PanelAddAction';
 import { CopyValue } from './components/CopyValue';
 import { EvidenceDisclosure } from './components/EvidenceDisclosure';
+import { StatusPill } from './components/StatusPill';
 import { StatusRegion } from './components/StatusRegion';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
@@ -28,7 +29,8 @@ import { incidentAlertSummary, isProductionEnvironment } from './incident-destin
 export { isProductionEnvironment };
 
 type RecordRow = { id: string; name?: string; scope?: string; environment?: string; revoked_at?: string; last_received_at?: string };
-type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string; envLines?: string[] };
+/** `addRefusal`: why an application added here could not work. */
+type Data = { items: RecordRow[]; endpoint: string; grpc_endpoint: string; envLines?: string[]; addRefusal?: string | null };
 const fallbackEnvLines = (endpoint: string) => [
   `OTEL_EXPORTER_OTLP_ENDPOINT=${endpoint}`,
   'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf',
@@ -129,9 +131,10 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={loading}>
     <PanelContentHeader title="Telemetry" titleAccessory={items.length > 0 && <FilterPill
       ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
-      options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
+      options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !data.addRefusal && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
     <div className="grid min-w-0 gap-5">
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
+    {canManageAccess && data?.addRefusal && <SettingsNote>{data.addRefusal}</SettingsNote>}
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}
     {loading && <LoadingPulse label="Loading telemetry credentials…" />}
     <StatusRegion className="sr-only">{revokedNotice}</StatusRegion>
@@ -173,9 +176,9 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         <Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button>
       </div>
     </div>}
-    {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !active.length ? <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry. Add an application and send telemetry; “Last received” confirms it arrived. Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching active applications" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
-    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{isProductionEnvironment(item.environment) && incidents.state && <span className="block text-muted-foreground">Incident alerts: <a href={`#${INCIDENT_SECTION_ID}`} className="underline underline-offset-4" onClick={event => { event.preventDefault(); document.getElementById(INCIDENT_SECTION_ID)?.scrollIntoView({ block: 'center' }); }}>{incidentAlertSummary(incidents.state)}</a></span>}</>}
-      actions={canManageAccess && <Button size="sm" variant="secondary" disabled={busy || item.scope !== 'product'} aria-expanded={revoking === item.id} onClick={() => { setRevokedNotice(''); setRevoking(revoking === item.id ? null : item.id); }}>Revoke</Button>}
+    {!configured ? <SettingsStatus label="Telemetry" description={<>Signals finds problems in application telemetry. Connect a repository under Project → Source, or ask an installation administrator to connect Signals. Then add an application to send telemetry. <SetupGuideLink section="signals-telemetry">How to set up Signals</SetupGuideLink></>} /> : data && !adding && !token && !active.length ? <SettingsStatus label="Nothing has sent telemetry yet" description={<>Signals finds application errors from telemetry.{!data.addRefusal && ' Add an application and send telemetry; “Last received” confirms it arrived.'} Controller events and log or metric rules need an operator to configure them.</>} /> : noMatches && !adding && <SettingsStatus label="No matching active applications" action={<Button size="sm" variant="secondary" onClick={() => setFilterEnvironment([])}>Clear filters</Button>} />}
+    {visible.length > 0 && <DividedList card>{visible.map(item => <DetailRow key={item.id} icon={null} title={item.name} meta={<>{`${item.environment} · ${item.last_received_at ? `Last received ${new Date(item.last_received_at).toLocaleString()}` : 'Waiting for the first telemetry batch'}`}{item.scope === 'product' && isProductionEnvironment(item.environment) && incidents.state && <span className="block text-muted-foreground">Incident alerts: <a href={`#${INCIDENT_SECTION_ID}`} className="underline underline-offset-4" onClick={event => { event.preventDefault(); document.getElementById(INCIDENT_SECTION_ID)?.scrollIntoView({ block: 'center' }); }}>{incidentAlertSummary(incidents.state)}</a></span>}</>}
+      actions={item.scope !== 'product' ? <StatusPill>Used by the platform</StatusPill> : canManageAccess && <Button size="sm" variant="secondary" disabled={busy} aria-expanded={revoking === item.id} onClick={() => { setRevokedNotice(''); setRevoking(revoking === item.id ? null : item.id); }}>Revoke</Button>}
       panel={revoking === item.id && <ConfirmInline label={`Revoke ${item.name ?? 'credential'}`} message={`Revoke ${item.name ?? 'this credential'}? Its token stops working. You cannot undo this.`} confirmLabel="Revoke" busy={busy}
         onConfirm={() => void act(async () => {
           const current = generation.current;

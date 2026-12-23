@@ -372,9 +372,17 @@ configuration.
    was enrolled. Use the platform Signals environment that matches the release
    evidence for the affected deployment.
 
-The public OTLP route and customer application credentials belong to the local
-Signals backend. Manage platform reporting credentials through platform
-provisioning. Keep qualification reports in the separate test environment.
+A member who manages access adds, lists and revokes applications in this project
+as in any other. The new token is an ordinary `product` token for the public OTLP
+route. Settings > Telemetry also lists the producers that provisioning created for
+platform services. Studio refuses to revoke those (every scope except `product`).
+The public OTLP route feeds the Signals at `STUDIO_SIGNALS_URL`. If
+`signalsConnection.url` names a different Signals, Studio refuses to add an
+application, because the public route would refuse its token. An alert rule in this
+project counts the platform's `system` records and its applications' `product`
+records together.
+
+Keep qualification reports in the separate test environment.
 
 When investigating a platform incident, use Foundry as the repair workspace
 and the reporting installations as the source of the measurements. Identify

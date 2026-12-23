@@ -99,10 +99,11 @@ async fn evaluate_claimed(
     let (tenant, backend) =
         crate::telemetry::scope(state, actor, org, definition.project_id, true).await?;
     let client = Clients::configured(org)?.within_signals_project(definition.project_id);
-    let scope = if client.product_telemetry(&backend, &tenant)? {
-        "product"
+    // A project with its own Signals connection also holds the platform's records.
+    let scopes: &[&str] = if client.product_telemetry(&backend, &tenant)? {
+        &["product"]
     } else {
-        "system"
+        &["product", "system"]
     };
     let previous: Option<DateTime<Utc>> = row.get("last_evaluated_at");
     // Resume one minute at a time after downtime so duration and recovery evidence stay complete.
@@ -113,45 +114,75 @@ async fn evaluate_claimed(
     }
     let end = previous.map_or(latest, |at| (at + TimeDelta::minutes(1)).min(latest));
     let start = end - TimeDelta::seconds(definition.window_seconds);
-    let body = json!({"project_id":backend,"scope":scope,"environment":definition.environment,"service":definition.service,"kind":definition.kind,"message":definition.message,"status_code":definition.status_code,"start":start,"end":end});
-    let observed = client
-        .signals(
-            &backend,
-            &tenant,
-            &["v1", "telemetry", "alerts", "evaluate"],
-            &format!("alert:{}:{}", row.get::<Uuid, _>("id"), end.timestamp()),
-            &body,
-        )
-        .await?;
-    let returned_start = observed["start"]
-        .as_str()
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&Utc));
-    let returned_end = observed["end"]
-        .as_str()
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&Utc));
-    if returned_start != Some(start) || returned_end != Some(end) {
+    let mut has_source = false;
+    let mut total: Option<f64> = None;
+    for scope in scopes {
+        let body = json!({"project_id":backend,"scope":scope,"environment":definition.environment,"service":definition.service,"kind":definition.kind,"message":definition.message,"status_code":definition.status_code,"start":start,"end":end});
+        let answer = client
+            .signals(
+                &backend,
+                &tenant,
+                &["v1", "telemetry", "alerts", "evaluate"],
+                &format!(
+                    "alert:{}:{}:{scope}",
+                    row.get::<Uuid, _>("id"),
+                    end.timestamp()
+                ),
+                &body,
+            )
+            .await;
+        // Signals has no such records in this environment, so the other scope decides.
+        if scopes.len() > 1 && matches!(answer, Err(AppError::Conflict(_))) {
+            continue;
+        }
+        has_source = true;
+        if let Some(count) = observed_count(&answer?, start, end)? {
+            total = Some(total.unwrap_or(0.0) + count);
+        }
+    }
+    if !has_source {
         return Err(AppError::Unavailable(
-            "Signals returned a different alert window.".into(),
+            "Signals has no telemetry source for this alert.".into(),
         ));
     }
-    if observed.get("observed").and_then(Value::as_bool) == Some(false) {
+    let Some(value) = total else {
         // A complete empty window breaks duration evidence, but cannot recover a firing alert.
         sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$4,breached_since=NULL,lease_id=NULL,lease_until=NULL,last_delivery_error=CASE WHEN last_delivery_error IS NULL OR last_delivery_error=ANY($6::text[]) THEN $5 ELSE last_delivery_error END WHERE id=$1 AND revision=$2 AND lease_id=$3")
             .bind(row.get::<Uuid,_>("id")).bind(row.get::<i64,_>("revision")).bind(lease).bind(end).bind(EVALUATION_EMPTY).bind(&EVALUATION_WARNINGS[..]).execute(&state.pool).await?;
         return Ok(());
-    }
-    if observed.get("observed").and_then(Value::as_bool) != Some(true) {
+    };
+    commit(state, row, definition, lease, end, value).await
+}
+
+/// The matching records Signals counted in exactly this window, or none when the service
+/// sent nothing at all in it.
+fn observed_count(
+    answer: &Value,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+) -> AppResult<Option<f64>> {
+    let time = |name: &str| {
+        answer[name]
+            .as_str()
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|t| t.with_timezone(&Utc))
+    };
+    if time("start") != Some(start) || time("end") != Some(end) {
         return Err(AppError::Unavailable(
-            "Signals returned incomplete alert evidence.".into(),
+            "Signals returned a different alert window.".into(),
         ));
     }
-    let value = observed["value"]
-        .as_f64()
-        .filter(|value| value.is_finite() && *value >= 0.0)
-        .ok_or_else(|| AppError::Unavailable("Signals could not evaluate this alert.".into()))?;
-    commit(state, row, definition, lease, end, value).await
+    match answer["observed"].as_bool() {
+        Some(false) => Ok(None),
+        Some(true) => answer["value"]
+            .as_f64()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(Some)
+            .ok_or_else(|| AppError::Unavailable("Signals could not evaluate this alert.".into())),
+        None => Err(AppError::Unavailable(
+            "Signals returned incomplete alert evidence.".into(),
+        )),
+    }
 }
 
 #[derive(Debug, PartialEq)]

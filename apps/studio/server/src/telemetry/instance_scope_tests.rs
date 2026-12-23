@@ -94,7 +94,7 @@ async fn answer(State(fixture): State<Fixture>, request: Request) -> (StatusCode
     (StatusCode::OK, Json(json!({"items":records})))
 }
 
-fn state(pool: sqlx::PgPool, url: String, authz: crate::authz::Authorization) -> AppState {
+pub(super) fn state(pool: sqlx::PgPool, url: String, authz: crate::authz::Authorization) -> AppState {
     AppState {
         pool,
         config: Arc::new(crate::config::Config {
@@ -132,14 +132,14 @@ fn configure(organization: Option<Uuid>, repository_org: Uuid) {
 }
 
 /// A signed-in browser session against the whole router.
-struct Browser {
+pub(super) struct Browser {
     app: Router,
     cookie: String,
     csrf: String,
 }
 
 impl Browser {
-    async fn sign_in(app: Router) -> anyhow::Result<Self> {
+    pub(super) async fn sign_in(app: Router) -> anyhow::Result<Self> {
         let request = Request::builder()
             .method("POST")
             .uri("/auth/smoke")
@@ -173,7 +173,7 @@ impl Browser {
         Ok(browser)
     }
 
-    async fn send(
+    pub(super) async fn send(
         &self,
         method: &str,
         path: &str,
@@ -198,7 +198,7 @@ impl Browser {
         ))
     }
 
-    async fn get(&self, path: &str) -> anyhow::Result<(StatusCode, Value)> {
+    pub(super) async fn get(&self, path: &str) -> anyhow::Result<(StatusCode, Value)> {
         self.send("GET", path, None).await
     }
 

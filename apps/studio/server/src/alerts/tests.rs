@@ -187,6 +187,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Unavailable,
         Empty,
         Observed(f64),
+        /// The product and system counts; none where Signals has no such source.
+        Scoped(Option<f64>, Option<f64>),
     }
     let evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
     let queries = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -201,7 +203,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 async move {
                     queries.lock().unwrap().push(body.clone());
                     let mode = *evaluation.lock().unwrap();
+                    let mode = match mode {
+                        Evaluation::Scoped(product, system) => {
+                            let count = if body["scope"] == "product" { product } else { system };
+                            let Some(count) = count else {
+                                return (
+                                    StatusCode::CONFLICT,
+                                    axum::Json(json!({"error":"telemetry_source_unavailable"})),
+                                );
+                            };
+                            Evaluation::Observed(count)
+                        }
+                        mode => mode,
+                    };
                     match mode {
+                        Evaluation::Scoped(..) => unreachable!("resolved above"),
                         Evaluation::Unavailable => (
                             StatusCode::SERVICE_UNAVAILABLE,
                             axum::Json(json!({"error":"Alert evaluation is temporarily unavailable."})),
@@ -228,7 +244,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     unsafe {
         std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", identity.path());
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
-        std::env::set_var("STUDIO_SIGNALS_URL", evaluation_url);
+        std::env::set_var("STUDIO_SIGNALS_URL", &evaluation_url);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsToken":"test-operator-token"}}).to_string());
     }
     let input = Definition {
@@ -402,6 +418,38 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         delivery_error().await?,
         None,
         "A successful delivery clears its own warning"
+    );
+    // A project with its own Signals connection holds the platform's records and its
+    // applications'. A rule there counts both, and either may have no source yet.
+    unsafe {
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsToken":"signals","signalsConnection":{"studioProjectId":project,"url":evaluation_url,"token":"platform"}}}).to_string());
+    }
+    queries.lock().unwrap().clear();
+    for (minutes, product, system, fires) in [
+        (7, None, Some(0.0), false),
+        (8, None, Some(1.0), true),
+        (9, Some(0.0), Some(0.0), false),
+        (10, Some(1.0), Some(0.0), true),
+        (11, Some(0.0), None, false),
+    ] {
+        *evaluation.lock().unwrap() = Evaluation::Scoped(product, system);
+        worker::evaluate(&state, id, latest + TimeDelta::minutes(minutes)).await?;
+        let firing: bool = sqlx::query_scalar("SELECT firing FROM telemetry_alerts WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(firing, fires, "product {product:?}, system {system:?}");
+        let scopes: Vec<Value> = std::mem::take(&mut *queries.lock().unwrap())
+            .iter()
+            .map(|query| query["scope"].clone())
+            .collect();
+        assert_eq!(scopes, ["product", "system"]);
+    }
+    *evaluation.lock().unwrap() = Evaluation::Scoped(None, None);
+    assert!(
+        worker::evaluate(&state, id, latest + TimeDelta::minutes(12))
+            .await
+            .is_err()
     );
     // A saved edit cancels an old, pending revision before it can send.
     let old = Uuid::new_v4();
