@@ -255,17 +255,32 @@ pub(super) fn log(pool: &sqlx::PgPool, holders: &[Holder]) {
     }
 }
 
-/// `sql` with every literal replaced by `?`, on one line and cut short. Bound values are never
-/// in it; what is left out is what a statement, or a person's `psql`, wrote out.
+/// `sql` with every literal replaced by `?` and every comment left out, on one line and cut
+/// short. Bound values are never in it; what is left out is what a statement, or a person's
+/// `psql`, wrote out. A quoted name is kept only when it is a plain one.
 pub(super) fn without_values(sql: &str) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let mut out = String::new();
     let mut at = 0;
     while at < chars.len() && out.chars().count() < STATEMENT {
         let here = chars[at];
-        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '"');
+        let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
         let after_word = at > 0 && word(chars[at - 1]);
-        if here == '\'' {
+        if let Some(end) = end_of_comment(&chars, at) {
+            at = end;
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else if here == '"' {
+            let end = end_of_name(&chars, at);
+            let name = &chars[at + 1..(end - 1).max(at + 1)];
+            if name.iter().all(|c| c.is_ascii_alphabetic() || *c == '_') {
+                out.extend(&chars[at..end]);
+            } else {
+                out.push_str("\"?\"");
+            }
+            at = end;
+        } else if here == '\'' {
             at = end_of_quoted(&chars, at);
             out.push('?');
         } else if let Some(end) = end_of_dollar_quoted(&chars, at).filter(|_| !after_word) {
@@ -286,11 +301,50 @@ pub(super) fn without_values(sql: &str) -> String {
             at += 1;
         }
     }
-    out.trim().to_owned()
+    out.trim().chars().take(STATEMENT).collect()
+}
+
+/// Past the comment that opens at `start`, if one does. A `/* */` comment can hold others.
+fn end_of_comment(chars: &[char], start: usize) -> Option<usize> {
+    let pair = |at: usize| (chars.get(at).copied(), chars.get(at + 1).copied());
+    match pair(start) {
+        (Some('-'), Some('-')) => Some(
+            chars[start..]
+                .iter()
+                .position(|c| matches!(c, '\n' | '\r'))
+                .map_or(chars.len(), |found| start + found),
+        ),
+        (Some('/'), Some('*')) => {
+            let (mut at, mut depth) = (start + 2, 1);
+            while at < chars.len() && depth > 0 {
+                match pair(at) {
+                    (Some('/'), Some('*')) => (at, depth) = (at + 2, depth + 1),
+                    (Some('*'), Some('/')) => (at, depth) = (at + 2, depth - 1),
+                    _ => at += 1,
+                }
+            }
+            Some(at)
+        }
+        _ => None,
+    }
+}
+
+/// Past the `"name"` that opens at `start`; past the end when it was cut off.
+fn end_of_name(chars: &[char], start: usize) -> usize {
+    let mut at = start + 1;
+    while at < chars.len() {
+        match chars[at] {
+            '"' if chars.get(at + 1) == Some(&'"') => at += 2,
+            '"' => return at + 1,
+            _ => at += 1,
+        }
+    }
+    chars.len()
 }
 
 /// Past the literal that opens at `start`; past the end when it was cut off. A backslash
-/// escapes a quote only in an `E''` literal.
+/// escapes a quote only in an `E''` literal, and in the parts that continue it after a line
+/// break.
 fn end_of_quoted(chars: &[char], start: usize) -> usize {
     let escapes = start > 0
         && matches!(chars[start - 1], 'e' | 'E')
@@ -300,11 +354,31 @@ fn end_of_quoted(chars: &[char], start: usize) -> usize {
         match chars[at] {
             '\\' if escapes => at += 2,
             '\'' if chars.get(at + 1) == Some(&'\'') => at += 2,
-            '\'' => return at + 1,
+            '\'' => match continued(chars, at + 1).filter(|_| escapes) {
+                Some(next) => at = next + 1,
+                None => return at + 1,
+            },
             _ => at += 1,
         }
     }
     chars.len()
+}
+
+/// Where the literal that ended before `at` goes on: at a quote after white space or comments
+/// with a line break among them.
+fn continued(chars: &[char], mut at: usize) -> Option<usize> {
+    let mut line_break = false;
+    loop {
+        let here = *chars.get(at)?;
+        if here.is_whitespace() {
+            line_break |= matches!(here, '\n' | '\r');
+            at += 1;
+        } else if let Some(end) = end_of_comment(chars, at) {
+            at = end;
+        } else {
+            return (here == '\'' && line_break).then_some(at);
+        }
+    }
 }
 
 /// Past the `$tag$…$tag$` literal that opens at `start`, if one does. `$1` is a parameter.
@@ -354,7 +428,30 @@ mod tests {
             ("SELECT 'cut off in the mid", "SELECT ?"),
             (
                 "UPDATE t SET n=-3.5e7,\"col 9\"=1",
-                "UPDATE t SET n=-?,\"col ?\"=?",
+                "UPDATE t SET n=-?,\"?\"=?",
+            ),
+            (
+                "SELECT 1 -- it's for max@example.com\nFROM t WHERE a='x@example.com'",
+                "SELECT ? FROM t WHERE a=?",
+            ),
+            (
+                "/* don't /* nested ' */ still ' */ SELECT a--b'\n, 'x@example.com'/**/'y'",
+                "SELECT a , ? ?",
+            ),
+            ("SELECT a /* cut off, isn't it", "SELECT a"),
+            (
+                "SELECT \"it's\", 'x@example.com' AS \"max@example.com\", \"plain_name\"",
+                "SELECT \"?\", ? AS \"?\", \"plain_name\"",
+            ),
+            (
+                "SELECT E'a' -- b\n 'c\\'max@example.com', 'd'",
+                "SELECT E?, ?",
+            ),
+            ("SELECT \"date\"$$x@example.com$$", "SELECT \"date\"?"),
+            ("SELECT \"cut off max@example.com", "SELECT \"?\""),
+            (
+                "SELECT '--', '/*', a-1, b/2, c*3",
+                "SELECT ?, ?, a-?, b/?, c*?",
             ),
         ] {
             assert_eq!(without_values(sql), shown);
