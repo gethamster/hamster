@@ -44,6 +44,7 @@ mod readiness;
 #[cfg(test)]
 mod recovery_tests;
 mod relay;
+mod replaced_releases;
 mod route;
 mod sandbox_access;
 mod state;
@@ -153,6 +154,8 @@ struct Owner {
     provider_refreshes: providers::RefreshPacing,
     /// Provider installation waits must not hold up another project's startup.
     provider_updates: HashMap<String, providers::Pending>,
+    /// Providers to detach from sandboxes that were replaced (`replaced_releases.rs`).
+    replaced_releases: replaced_releases::ReplacedReleases,
     /// When each environment was first seen not serving once placed on a node
     /// (starting, or its agent not answering); this is bounded by STARTUP_WINDOW.
     starting_since: HashMap<String, Instant>,
@@ -236,6 +239,7 @@ impl Drop for Owner {
         for pending in self.provider_updates.values() {
             pending.task.abort();
         }
+        self.replaced_releases.abort();
         for pending in self.deletions.values() {
             pending.task.abort();
         }
@@ -536,6 +540,7 @@ impl Owner {
             served: HashMap::new(),
             provider_refreshes: providers::RefreshPacing::default(),
             provider_updates: HashMap::new(),
+            replaced_releases: Default::default(),
             starting_since: HashMap::new(),
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
@@ -645,6 +650,7 @@ impl Owner {
                 next_provider_migration = Instant::now() + Duration::from_secs(60);
             }
             self.settle_boots().await;
+            self.advance_replaced_releases().await;
             // The thread sizes this host may place, which Studio offers in Settings > Delivery.
             let sizes: Vec<&str> = self
                 .config
