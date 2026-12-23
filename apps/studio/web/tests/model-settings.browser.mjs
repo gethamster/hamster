@@ -367,7 +367,7 @@ try {
   assert.deepEqual(writes.at(-1), { scope: 'instance', role: 'coding', connectionId: 'shared', modelId: 'vendor/coder' });
   if (shots) await dialog.screenshot({ path: `${shots}/built-in-coding-own.png` });
   // The server's reason shows here before a job starts, on the instance page only.
-  const problem = 'The model `vendor/coder` cannot call tools, so it cannot write code. Choose another model.';
+  const problem = 'The model vendor/coder cannot call tools, so it cannot write code. Choose another model.';
   settings = { ...settings, codingProblem: problem };
   await open();
   assert.equal(await dialog.getByText(problem, { exact: true }).count(), 0, 'Personal does not show it');

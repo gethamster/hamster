@@ -81,7 +81,7 @@ pub(super) async fn choice(
     }
     if !selection::model_for_library(&library, &model) {
         return Ok(unusable(format!(
-            "The provider does not take the model `{model}`."
+            "The provider does not take the model {model}."
         )));
     }
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
@@ -151,13 +151,13 @@ pub(super) async fn unsuitable(provider: ModelProvider, model: &str) -> Option<S
     let provider = provider.as_str();
     if catalog::advertised_tools(provider, model).await == Some(false) {
         return Some(format!(
-            "The model `{model}` cannot call tools, so it cannot write code. {CHOOSE}"
+            "The model {model} cannot call tools, so it cannot write code. {CHOOSE}"
         ));
     }
     let window = catalog::advertised_window(provider, model).await?;
     (window < MIN_CONTEXT_TOKENS).then(|| {
         format!(
-            "The model `{model}` reads {window} tokens at once, and built-in coding needs {MIN_CONTEXT_TOKENS}. {CHOOSE}"
+            "The model {model} reads {window} tokens at once, and built-in coding needs {MIN_CONTEXT_TOKENS}. {CHOOSE}"
         )
     })
 }
