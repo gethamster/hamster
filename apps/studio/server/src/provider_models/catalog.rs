@@ -2,6 +2,7 @@
 //! advertises a context window for every model Studio can select, without a credential.
 use super::*;
 use std::{
+    collections::BTreeSet,
     future::Future,
     sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
@@ -14,7 +15,7 @@ const STALE: Duration = Duration::from_secs(24 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 /// ChatGPT's model list does not advertise a window. Every Codex model advertises at least
 /// 272k on its backend; this matches the agent compiler's ChatGPT default below that.
-const CHATGPT_CONTEXT_WINDOW_TOKENS: u64 = 200_000;
+pub(super) const CHATGPT_WINDOW: u64 = 200_000;
 /// Reasoning levels from least to most, as OpenRouter's index and the agent harness name them.
 pub(crate) const EFFORTS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 /// What a model advertises about its reasoning: the levels it accepts, least first, and the
@@ -338,43 +339,17 @@ fn compatible_models(value: &Value) -> Vec<Value> {
         .map(|id| json!({"id":id,"name":id}))
         .collect()
 }
-/// The OpenRouter id under which each agent provider's model advertises its limits.
-fn advertised_id(provider: &str, model: &str) -> Option<String> {
-    match provider {
-        "openrouter" | "tuara" => Some(model.to_owned()),
-        "vertex" => Some(format!("google/{model}")),
-        "anthropic" => Some(format!("anthropic/{model}")),
-        "bedrock" => {
-            // The catalog uses dotted Claude versions. Keep the regional inference
-            // profile unchanged everywhere except this lookup.
-            let name = model
-                .strip_prefix("us.")
-                .unwrap_or(model)
-                .strip_prefix("anthropic.")?;
-            let version = match name.rsplit_once('-') {
-                Some((base, minor))
-                    if minor.len() == 1
-                        && minor.as_bytes()[0].is_ascii_digit()
-                        && base.ends_with(|c: char| c.is_ascii_digit()) =>
-                {
-                    format!("{base}.{minor}")
-                }
-                _ => name.to_owned(),
-            };
-            Some(format!("anthropic/{version}"))
-        }
-        "openai" => Some(format!("openai/{model}")),
-        _ => None,
-    }
-}
-fn window_in(models: &[Value], id: &str) -> Option<u64> {
-    models
+/// The list's entry for an agent provider's model, under any name the list gives it.
+fn entry_in<'a>(models: &'a [Value], provider: &str, model: &str) -> Option<&'a Value> {
+    super::advertised_names::candidates(provider, model)
         .iter()
-        .find(|model| model["id"] == id)
-        .and_then(|model| model["contextWindowTokens"].as_u64())
+        .find_map(|id| models.iter().find(|entry| entry["id"] == id.as_str()))
 }
-fn reasoning_in(models: &[Value], id: &str) -> Reasoning {
-    let Some(model) = models.iter().find(|model| model["id"] == id) else {
+fn window_in(models: &[Value], provider: &str, model: &str) -> Option<u64> {
+    entry_in(models, provider, model)?["contextWindowTokens"].as_u64()
+}
+fn reasoning_in(models: &[Value], provider: &str, model: &str) -> Reasoning {
+    let Some(model) = entry_in(models, provider, model) else {
         return Reasoning::default();
     };
     Reasoning {
@@ -393,13 +368,17 @@ fn reasoning_in(models: &[Value], id: &str) -> Reasoning {
 /// The reasoning the model advertises, for an agent provider name and model id. Empty when
 /// the index is unavailable or lists nothing for the model.
 pub(crate) async fn advertised_reasoning(provider: &str, model: &str) -> Reasoning {
-    let Some(id) = advertised_id(provider, model) else {
+    if !listed_provider(provider) {
         return Reasoning::default();
-    };
+    }
     match openrouter().await {
-        Ok(models) => reasoning_in(&models, &id),
+        Ok(models) => reasoning_in(&models, provider, model),
         Err(_) => Reasoning::default(),
     }
+}
+/// Whether the list covers this provider's models. A person's own server is never looked up.
+fn listed_provider(provider: &str) -> bool {
+    !super::advertised_names::candidates(provider, "model").is_empty()
 }
 /// Replaces the index with `models`, as OpenRouter's list would give them, so a test reads no network.
 #[cfg(test)]
@@ -413,43 +392,91 @@ pub(crate) async fn set_for_test(models: Value) {
     state.refreshing = false;
     state.in_flight = None;
 }
+/// Makes the index unreadable, as when OpenRouter does not answer and no earlier list is kept.
+#[cfg(test)]
+pub(crate) fn set_unreadable_for_test() {
+    let mut state = cache()
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.models = None;
+    state.failed_at = Some(Instant::now());
+    state.refreshing = false;
+    state.in_flight = None;
+}
 /// The display name Settings shows for a model, for an agent provider name and model id:
 /// ChatGPT's own list for `chatgpt`, else OpenRouter's index under the model's advertised id
 /// (`bedrock`, `us.anthropic.claude-sonnet-4-6` is `Anthropic: Claude Sonnet 4.6`). `None`
 /// when the index is unavailable or lists no name of its own for the model.
 pub(crate) async fn advertised_name(provider: &str, model: &str) -> Option<String> {
     if provider == "chatgpt" {
-        return name_in(&crate::providers::codex_models(), model);
+        let models = crate::providers::codex_models();
+        return name_of(models.iter().find(|entry| entry["id"] == model)?);
     }
-    name_in(&openrouter().await.ok()?, &named_id(provider, model)?)
-}
-/// The catalog entry a model's name is read from. An Anthropic model is read with its dotted
-/// version, as a Bedrock id is: the hosted broker serves a Bedrock model under the Anthropic
-/// API, so a turn can record `anthropic/us.anthropic.claude-sonnet-4-6`, and Anthropic's own
-/// ids (`claude-sonnet-4-6`) use dashes where the catalog uses a dot.
-fn named_id(provider: &str, model: &str) -> Option<String> {
-    if provider != "anthropic" {
-        return advertised_id(provider, model);
+    if !listed_provider(provider) {
+        return None;
     }
-    let bare = model.strip_prefix("us.").unwrap_or(model);
-    let bare = bare.strip_prefix("anthropic.").unwrap_or(bare);
-    advertised_id("bedrock", &format!("anthropic.{bare}"))
+    name_of(entry_in(&openrouter().await.ok()?, provider, model)?)
 }
-fn name_in(models: &[Value], id: &str) -> Option<String> {
-    models
-        .iter()
-        .find(|model| model["id"] == id)
-        .and_then(|model| model["name"].as_str())
-        .filter(|name| *name != id)
+/// An entry's own name; its id is no name.
+fn name_of(entry: &Value) -> Option<String> {
+    entry["name"]
+        .as_str()
+        .filter(|name| entry["id"] != *name)
         .map(str::to_owned)
 }
-/// The context window the model advertises, for an agent provider name and model id.
-pub(crate) async fn advertised_window(provider: &str, model: &str) -> Option<u64> {
-    if provider == "chatgpt" {
-        return Some(CHATGPT_CONTEXT_WINDOW_TOKENS);
+/// What is known of a model's context window. The agent shortens a conversation at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Window {
+    Tokens(u64),
+    /// Nothing advertises a limit for this model.
+    Unlisted,
+    /// The list could not be read, so the model may well have a limit.
+    Unreadable,
+}
+impl Window {
+    pub(crate) fn tokens(self) -> Option<u64> {
+        match self {
+            Self::Tokens(tokens) => Some(tokens),
+            Self::Unlisted | Self::Unreadable => None,
+        }
     }
-    let id = advertised_id(provider, model)?;
-    window_in(&openrouter().await.ok()?, &id)
+    pub(crate) fn unreadable(self) -> bool {
+        self == Self::Unreadable
+    }
+}
+/// The context window the model advertises, for an agent provider name and model id.
+pub(crate) async fn advertised_window(provider: &str, model: &str) -> Window {
+    if provider == "chatgpt" {
+        return Window::Tokens(CHATGPT_WINDOW);
+    }
+    if !listed_provider(provider) {
+        return Window::Unlisted;
+    }
+    let Ok(models) = openrouter().await else {
+        return Window::Unreadable;
+    };
+    match window_in(&models, provider, model) {
+        Some(tokens) => Window::Tokens(tokens),
+        None => {
+            static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+            if first_time(&REPORTED, &format!("{provider}/{model}")) {
+                tracing::warn!(
+                    provider,
+                    model,
+                    "The model list has no context limit for this model, so its conversations are shortened at the agent's small default"
+                );
+            }
+            Window::Unlisted
+        }
+    }
+}
+/// True once for each `name`. It stops adding names at a bound a real installation never meets.
+fn first_time(seen: &Mutex<BTreeSet<String>>, name: &str) -> bool {
+    let mut seen = seen
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    seen.len() < 1000 && seen.insert(name.to_owned())
 }
 #[cfg(test)]
 mod advertised_tests {
@@ -463,7 +490,7 @@ mod advertised_tests {
             {"id":"openai/unadvertised"}
         ]}))
         .unwrap();
-        let window = |provider, model| window_in(&models, &advertised_id(provider, model)?);
+        let window = |provider, model| window_in(&models, provider, model);
         assert_eq!(window("vertex", "gemini-4-argon"), Some(1_048_576));
         assert_eq!(window("tuara", "google/gemini-4-argon"), Some(1_048_576));
         assert_eq!(window("anthropic", "claude-sonnet-5"), Some(1_000_000));
@@ -476,7 +503,14 @@ mod advertised_tests {
             Some(1_000_000)
         );
         assert_eq!(window("openai", "unadvertised"), None);
-        assert_eq!(advertised_id("chatgpt", "gpt-6.1-sol"), None);
+        assert!(!listed_provider("chatgpt") && !listed_provider("openai-compatible"));
+    }
+    #[test]
+    fn a_model_without_a_limit_is_reported_once() {
+        let seen = Mutex::new(BTreeSet::new());
+        assert!(first_time(&seen, "anthropic/new"));
+        assert!(!first_time(&seen, "anthropic/new"));
+        assert!(first_time(&seen, "openai/new"));
     }
     #[test]
     fn a_model_is_named_as_its_advertised_entry_names_it() {
@@ -491,16 +525,18 @@ mod advertised_tests {
             ("anthropic", "claude-sonnet-4-6"),
             ("anthropic", "claude-sonnet-4.6"),
         ] {
-            let id = named_id(provider, model).unwrap();
             assert_eq!(
-                name_in(&models, &id).as_deref(),
+                entry_in(&models, provider, model)
+                    .and_then(name_of)
+                    .as_deref(),
                 Some("Anthropic: Claude Sonnet 4.6"),
                 "{provider}/{model}"
             );
         }
         // An entry without a name of its own (its id) is no name.
-        assert_eq!(name_in(&models, "particle-ai/particle-1"), None);
-        assert_eq!(name_in(&models, "other/model"), None);
+        let particle = entry_in(&models, "openrouter", "particle-ai/particle-1").unwrap();
+        assert_eq!(name_of(particle), None);
+        assert_eq!(entry_in(&models, "openrouter", "other/model"), None);
     }
     #[test]
     fn a_model_advertises_its_reasoning_levels_least_first() {
@@ -510,15 +546,18 @@ mod advertised_tests {
             {"id":"openai/plain","reasoning":null}
         ]}))
         .unwrap();
-        let particle = reasoning_in(&models, "particle-ai/particle-1");
+        let particle = reasoning_in(&models, "openrouter", "particle-ai/particle-1");
         assert_eq!(particle.efforts, EFFORTS);
         assert_eq!(particle.default.as_deref(), Some("high"));
-        let argon = reasoning_in(&models, &advertised_id("vertex", "gemini-4-argon").unwrap());
+        let argon = reasoning_in(&models, "vertex", "gemini-4-argon");
         assert_eq!(argon.efforts, ["low", "medium", "high"]);
         assert_eq!(argon.default.as_deref(), Some("medium"));
-        assert_eq!(reasoning_in(&models, "openai/plain"), Reasoning::default());
         assert_eq!(
-            reasoning_in(&models, "openai/unlisted"),
+            reasoning_in(&models, "openrouter", "openai/plain"),
+            Reasoning::default()
+        );
+        assert_eq!(
+            reasoning_in(&models, "openrouter", "openai/unlisted"),
             Reasoning::default()
         );
     }

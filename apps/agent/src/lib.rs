@@ -29,6 +29,7 @@ mod model_broker;
 mod model_rate_limit;
 mod model_relay;
 mod model_selection;
+mod model_window;
 pub mod provider_environment;
 mod vertex;
 
