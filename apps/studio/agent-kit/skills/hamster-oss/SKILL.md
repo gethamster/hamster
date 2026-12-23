@@ -201,7 +201,7 @@ separate.
   follow-up. Tell the developer which thread it follows and offer to join it: joining
   reopens it, so the follow-up and its change stay on the same thread. Nobody was alerted.
 - **A thread matches:** offer to join it. With the developer's yes,
-  `create threads/<threadId>/participants?key=<key>[&repository=<fullName>]&branch=<branch>`
+  `create threads/<threadId>/participants?key=<key>&repository=<fullName>&branch=<branch>`
   with one line on what this session works on as body. Use the `fullName` that
   `read source` gives for this checkout's remote (for example, `acme/storefront`), not its
   `repositoryId`; that ID is for raising a change. If no repository matches, use the
