@@ -99,6 +99,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // Raised on a thread with no source binding: pending, frozen at the head, and the same
     // key again is the same change.
+    let rules = super::super::access_rules(&pool, org).await?;
     let id = raise_as(&state, actor, org, project, raise("r1", branch, &first)).await?;
     assert_eq!(
         id,
@@ -287,6 +288,22 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         resolved,
         "merging keeps the branch"
     );
+
+    // Raising, approving, rejecting and merging are audited and change nobody's access.
+    assert_eq!(super::super::access_rules(&pool, org).await?, rules);
+    for (action, times) in [
+        ("source.raise", 5),
+        ("source.approve", 3),
+        ("source.reject", 1),
+    ] {
+        let audited: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE org_id=$1 AND action=$2")
+                .bind(org)
+                .bind(action)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(audited, times, "{action}");
+    }
     server.abort();
     Ok(())
 }

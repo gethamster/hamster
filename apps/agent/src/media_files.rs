@@ -106,12 +106,11 @@ pub async fn execute(
                 ensure!(ids.len() <= 20, "Choose up to 20 media items.");
                 ids
             } else {
-                let mut project = Project::open(&authority).await?;
                 ensure!(
                     crate::project_files::supported(&authority),
                     "Studio needs an update to search saved media. View a known media ID or use the image attached to this message."
                 );
-                project.sync(&client, "media").await?;
+                let mut project = Project::current(&client, authority, "media").await?.project;
                 let mut rows = project
                     .hits(
                         "media",

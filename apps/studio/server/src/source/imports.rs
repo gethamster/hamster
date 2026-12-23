@@ -278,7 +278,7 @@ pub(super) async fn approve(
         ));
     }
     if inserted.is_some() {
-        crate::authz::Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "source.approve", json!({"imported":true,"repositoryId":binding.repository_id,"commitSha":commit,"treeSha":tree,"baseSha":head})).await?;
+        crate::authz::Authorization::audit_in_tx(&mut tx, org, user.user_id, project, "source.approve", json!({"imported":true,"repositoryId":binding.repository_id,"commitSha":commit,"treeSha":tree,"baseSha":head})).await?;
     }
     let id: Uuid = row.get("id");
     tx.commit().await?;

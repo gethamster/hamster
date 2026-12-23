@@ -1327,7 +1327,9 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "a stale head is not rejected"
     );
     let rejection = Uuid::new_v4();
+    let rules = changes::access_rules(&pool, org).await?;
     let rejected = reject(refrozen.id.clone(), rejection, &head).await?.0;
+    assert_eq!(changes::access_rules(&pool, org).await?, rules);
     assert_eq!(
         (rejected.id.as_str(), rejected.state.as_str()),
         (refrozen.id.as_str(), "rejected")
