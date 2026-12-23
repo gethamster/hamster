@@ -436,12 +436,18 @@ async fn cost(pool: sqlx::PgPool) -> anyhow::Result<()> {
         sources.push(fixture.plain().await?);
     }
     sqlx::query("ANALYZE").execute(&fixture.state.pool).await?;
-    let context = fixture.context().await?;
+    let everyone = fixture.context().await?;
+    let five = ExecutionContext {
+        audience: everyone.audience[..5].to_vec(),
+        ..everyone.clone()
+    };
     let mut checks = Vec::new();
-    for count in [10, 250] {
+    // 195 sources and five readers is the question whose answer held Foundry's organization for
+    // over ten seconds (2026-12-23); 250 sources is the most a question keeps.
+    for (count, context) in [(10, &five), (195, &five), (250, &five), (250, &everyone)] {
         let sources = &sources[..count];
-        let (before, before_checks) = timed(&fixture, &context, sources, true).await?;
-        let (after, after_checks) = timed(&fixture, &context, sources, false).await?;
+        let (before, before_checks) = timed(&fixture, context, sources, true).await?;
+        let (after, after_checks) = timed(&fixture, context, sources, false).await?;
         println!(
             "COSTS {count} sources, {} readers | before {} ms, {before_checks} policy checks | after {} ms, {after_checks} policy checks",
             context.audience.len(),
@@ -450,7 +456,10 @@ async fn cost(pool: sqlx::PgPool) -> anyhow::Result<()> {
         );
         checks.push(after_checks);
     }
-    assert_eq!(checks[0], checks[1], "one check per reader, for any number");
+    assert!(
+        checks[..3].iter().all(|&count| count == checks[0]),
+        "one check per reader, for any number of sources: {checks:?}"
+    );
     Ok(())
 }
 
