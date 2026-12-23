@@ -73,6 +73,21 @@ test("a step that could not be prepared says what failed and that the work befor
   }
 });
 
+// The model refused nothing: the conversation, or what Hamster sends with every message, does not
+// fit its context. The reader learns whether a new conversation helps, or only another model does.
+test("a conversation that does not fit says what helps", () => {
+  for (const [code, sentence] of [
+    ["conversation_too_long", "This conversation does not fit in the model's context. Start a new conversation with a short message, or select a model with a larger context."],
+    ["model_context_too_small", "This model's context is too small for Hamster. Select another model with a larger context."],
+    ["model_request_refused", "The model refused this request. Start a new conversation, or select another model."],
+  ]) {
+    const failure = { type: "turn.failed", data: { code: "COMPACTION_FAILED", message: UPSTREAM,
+      failure: { success: false, code, reason: "The agent's sentence.", effect: "none", retryable: false, next: "The agent's next step." } } };
+    assert.equal(agentFailureReason(failure), sentence);
+    assert.equal(turnFailure(failure).retryable, false);
+  }
+});
+
 // Foundry, 17 December 2026 (error 20384375-…): OpenRouter rate limited particle-1 until the
 // agent's wait was used up. The agent now names the reason, so the reader learns the provider is
 // rate limiting and that sending again later can help, not that Hamster failed.

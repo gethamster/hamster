@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 pub(crate) use system_model_federation::{
     CLASS_BILLING, CLASS_BILLING_ENDED, CLASS_BUSY, CLASS_CREDIT, CLASS_KEY, CLASS_MODEL_NOT_FOUND,
-    CLASS_OTHER, CLASS_PROVIDER, OUTCOME_UNKNOWN, PROVIDER_RATE_LIMITED,
+    CLASS_OTHER, CLASS_PROVIDER, CODE_OVER_CONTEXT, OUTCOME_UNKNOWN, PROVIDER_RATE_LIMITED,
 };
 
 /// The API a call comes in on and leaves by. It decides whether a call is billed and how its

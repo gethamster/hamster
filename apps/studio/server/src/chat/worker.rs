@@ -7632,6 +7632,36 @@ pub(in crate::chat) mod tests {
         );
     }
 
+    /// A conversation that does not fit stays that way, so Slack does not invite a reply in
+    /// the same thread: it says what helps.
+    #[test]
+    fn a_conversation_that_does_not_fit_says_what_helps_in_slack() {
+        for (code, expected) in [
+            (
+                "conversation_too_long",
+                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or select a model with a larger context. Error `01JDXV`.",
+            ),
+            (
+                "model_context_too_small",
+                "Hamster could not finish this ask. This model's context is too small for Hamster. Select another model with a larger context. Error `01JDXV`.",
+            ),
+        ] {
+            let failure = studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
+                "type":"turn.failed", "data":{
+                    "code":"MODEL_CALL_FAILED", "message":"private detail",
+                    "details":{"errorId":"01JDXV"},
+                    "failure":{"success":false,"code":code,"reason":"The agent's sentence.",
+                        "effect":"none","retryable":false,"next":"The agent's next step."}
+                }
+            }))
+            .unwrap();
+            let text =
+                super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
+            println!("Slack does not fit: {text}");
+            assert_eq!(text, expected);
+        }
+    }
+
     /// A failed ask names what failed, the step, and the error id; a failure a reply cannot
     /// fix does not invite one.
     #[test]

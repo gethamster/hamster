@@ -139,6 +139,16 @@ async fn execute(
             }})),
         )
             .into_response(),
+        Err(Denied::OverContext) => (
+            StatusCode::BAD_GATEWAY,
+            axum::Json(serde_json::json!({"error":{
+                "message":"Model request denied or unavailable.",
+                "type":"model_broker_error",
+                "class": crate::contract::CLASS_OTHER,
+                "code": crate::contract::CODE_OVER_CONTEXT,
+            }})),
+        )
+            .into_response(),
         Err(Denied::OutcomeUnknown) => (
             StatusCode::BAD_GATEWAY,
             axum::Json(serde_json::json!({"error":{"message":"Model request outcome unknown.","type":crate::contract::OUTCOME_UNKNOWN}})),
@@ -191,6 +201,9 @@ enum Denied {
     /// A provider error that is not a rate limit. The status stays 502 so an old client
     /// retries as today; `class` is the new field a new client reads.
     Provider(&'static str),
+    /// The provider refused the request because it is longer than the model's context: a
+    /// [`Denied::Provider`] of class `other` that also names this in `code`.
+    OverContext,
 }
 impl From<StatusCode> for Denied {
     fn from(status: StatusCode) -> Self {
@@ -666,6 +679,9 @@ async fn admit(
         .await;
         if rate_limited {
             return Err(Denied::RateLimited(wait));
+        }
+        if crate::upstream::over_context(status, &upstream) {
+            return Err(Denied::OverContext);
         }
         return Err(Denied::Provider(crate::upstream::provider_error_class(
             &lease.provider,

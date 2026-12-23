@@ -718,6 +718,40 @@ mod tests {
         }
     }
 
+    /// A request that did not fit was not refused by the model. The reader learns whether a new
+    /// conversation helps, or only another model does.
+    #[test]
+    fn a_conversation_that_does_not_fit_says_what_helps() {
+        for (code, sentence) in [
+            (
+                "conversation_too_long",
+                "This conversation does not fit in the model's context. Start a new conversation \
+                 with a short message, or select a model with a larger context.",
+            ),
+            (
+                "model_context_too_small",
+                "This model's context is too small for Hamster. Select another model with a \
+                 larger context.",
+            ),
+            (
+                "model_request_refused",
+                "The model refused this request. Start a new conversation, or select another \
+                 model.",
+            ),
+        ] {
+            let failure = TurnFailure::from_event(&turn_failed(json!({
+                "code": "COMPACTION_FAILED",
+                "message": "private detail",
+                "failure": {"success": false, "code": code, "reason": "The agent's sentence.",
+                    "effect": "none", "retryable": false, "next": "The agent's next step."}
+            })))
+            .unwrap();
+            assert_eq!(failure.code, code);
+            assert_eq!(failure.sentence(), sentence);
+            assert!(!failure.retryable);
+        }
+    }
+
     #[test]
     fn unconfirmed_effect_overrides_an_earlier_retryable_turn_failure() {
         for data in [

@@ -727,7 +727,12 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
     let ModelError::ApiCall { status, data, .. } = error else {
         return None;
     };
-    let class = data.as_ref()?.get("error")?.get("class")?.as_str()?;
+    let answer = data.as_ref()?.get("error")?;
+    if answer["code"] == system_model_federation::CODE_OVER_CONTEXT {
+        tracing::warn!(%error, "hosted model call over the model's context");
+        return Some(Attempt::Failed(over_context_error()));
+    }
+    let class = answer.get("class")?.as_str()?;
     if *status == 402 && class == system_model_federation::CLASS_BILLING {
         return Some(Attempt::Failed(person_refusal(
             "installation_model_billing",
@@ -764,6 +769,23 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
         error: ModelError::other("brief provider error"),
         reason,
     })
+}
+
+/// The provider measured the request and it is longer than the model's context. Sending it again
+/// changes nothing. Adam's harness reads the code and says what helps: a new conversation, or
+/// only another model. The coding session reads the message and shortens its history.
+fn over_context_error() -> ModelError {
+    let message = "The request exceeds the context window of the model.";
+    ModelError::ApiCall {
+        provider: "model-broker".into(),
+        status: 400,
+        message: message.into(),
+        body: String::new(),
+        data: Some(json!({"error":{
+            "code": system_model_federation::CODE_OVER_CONTEXT, "message": message,
+        }})),
+        retryable: Some(false),
+    }
 }
 
 /// A 429 from the broker: its own (typed `model_broker_error`, the team's share is full) or
@@ -1329,6 +1351,46 @@ mod tests {
         }
     }
 
+    /// A conversation that does not fit is not a model out of reach: nothing is sent again, and
+    /// the harness and the coding session each learn what happened.
+    #[test]
+    fn a_request_over_the_models_context_is_not_retried_and_says_so() {
+        use adam_harness::model_call_error::{ModelCallRecovery, describe_model_call_failure};
+        let answer = |code: Value| ModelError::ApiCall {
+            provider: "openai-compatible".into(),
+            status: 502,
+            message: "Model request denied or unavailable.".into(),
+            body: String::new(),
+            data: Some(json!({"error":{
+                "type":"model_broker_error","class":"other","code":code}})),
+            retryable: None,
+        };
+        for own in [false, true] {
+            let over = || {
+                let attempt = broker_error(answer(json!("context_length_exceeded")), true);
+                let Attempt::Failed(error) = owned_failure(attempt, own, own) else {
+                    panic!("an over-long request should fail at once");
+                };
+                error
+            };
+            assert_eq!(
+                crate::native_coding::hosted::classify(over()),
+                crate::native_coding::hosted::Failure::TooLarge
+            );
+            let failure = describe_model_call_failure(&over().into());
+            assert_eq!(failure.code.as_str(), "conversation_too_long");
+            assert_eq!(failure.recovery, ModelCallRecovery::Stop);
+        }
+        // An older broker names no code: the answer stays a brief provider error.
+        assert!(matches!(
+            broker_error(answer(Value::Null), true),
+            Attempt::Brief {
+                reason: "team_model_unreachable",
+                ..
+            }
+        ));
+    }
+
     /// The broker's own billing refusals end the call at once, each with its own reason. A 403
     /// from a broker that names no class, or another one, stays the plain error it was.
     #[test]
@@ -1664,6 +1726,8 @@ mod tests {
             ModelReplyFiltered,
             ModelCallNotStarted,
             ModelRequestRefused,
+            ConversationTooLong,
+            ModelContextTooSmall,
             ModelCallRejected,
             ModelConfigurationInvalid,
             ModelAccessRefused,
@@ -1680,6 +1744,8 @@ mod tests {
                 | ModelReplyFiltered
                 | ModelCallNotStarted
                 | ModelRequestRefused
+                | ConversationTooLong
+                | ModelContextTooSmall
                 | ModelCallRejected
                 | ModelConfigurationInvalid
                 | ModelAccessRefused
