@@ -171,7 +171,8 @@ fn wire(provider: ModelProvider) -> Option<Wire> {
     }
 }
 
-/// Whether the built-in coding session runs on this provider's hosted model.
+/// Whether the built-in coding session runs on this provider's hosted model when the team
+/// chose none.
 fn codes(provider: ModelProvider) -> bool {
     match provider {
         ModelProvider::Vertex | ModelProvider::Bedrock | ModelProvider::OpenRouter => true,
@@ -179,6 +180,18 @@ fn codes(provider: ModelProvider) -> bool {
         | ModelProvider::OpenAi
         | ModelProvider::ChatGpt
         | ModelProvider::Tuara => false,
+    }
+}
+
+/// Whether the team can choose a model of this provider for built-in coding. Bedrock and
+/// Vertex are only ever the installation's own; a ChatGPT sign-in is for Codex.
+fn chosen(provider: ModelProvider) -> bool {
+    match provider {
+        ModelProvider::Anthropic
+        | ModelProvider::OpenAi
+        | ModelProvider::OpenRouter
+        | ModelProvider::Tuara => true,
+        ModelProvider::Vertex | ModelProvider::Bedrock | ModelProvider::ChatGpt => false,
     }
 }
 
@@ -206,7 +219,10 @@ fn chat_model(provider: ModelProvider, model: &str) -> SharedModel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Class {
     Chat,
+    /// Built-in coding on the installation's own model.
     Coding,
+    /// Built-in coding on the model the team chose for it.
+    Chosen,
 }
 
 #[derive(Debug, PartialEq)]
@@ -226,11 +242,17 @@ async fn call(
     request: ModelRequest,
 ) -> Result<GenerateResult, Failed> {
     let config = &Config::plain(broker, String::new());
-    if class == Class::Coding {
+    if class != Class::Chat {
         let scope = json!({"organizationId":uuid::Uuid::new_v4(),"conversationId":uuid::Uuid::new_v4(),
             "actorId":uuid::Uuid::new_v4(),"sessionId":"session-1"});
         let client = StudioClient::for_coding_session(&scope).unwrap();
-        let relay = Relay::new(config, client, model, hosted::adapter(provider).unwrap());
+        let relay = match class {
+            Class::Chosen => {
+                let selection = json!({"provider":provider.name(),"modelId":model});
+                Relay::chosen(config, client, &selection).unwrap()
+            }
+            _ => Relay::new(config, client, model, hosted::adapter(provider).unwrap()),
+        };
         return relay
             .generate(request)
             .await
@@ -295,8 +317,10 @@ async fn every_provider_carries_chat_and_coding_or_says_why_not() {
             assert!(!codes(provider), "{provider:?}");
             continue;
         };
-        for class in [Class::Chat, Class::Coding] {
-            if class == Class::Coding && !codes(provider) {
+        for class in [Class::Chat, Class::Coding, Class::Chosen] {
+            if (class == Class::Coding && !codes(provider))
+                || (class == Class::Chosen && !chosen(provider))
+            {
                 continue;
             }
             let case = format!("{provider:?} {class:?}");
@@ -383,8 +407,10 @@ async fn every_provider_carries_chat_and_coding_or_says_why_not() {
                 let body: Value = serde_json::from_slice(&reserved.body).unwrap();
                 assert_eq!(body["capability"], "budget.reserve", "{case}");
                 let arguments = &body["arguments"];
-                let coding = class == Class::Coding;
+                let coding = class != Class::Chat;
                 assert_eq!(arguments["class"] == "coding", coding, "{case}");
+                let marked = class == Class::Chosen;
+                assert_eq!(arguments["codingModel"] == true, marked, "{case}");
                 assert_eq!(arguments["provider"], wire.transport, "{case}");
                 assert_eq!(arguments["modelId"], wire.model, "{case}");
             }

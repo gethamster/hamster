@@ -5452,7 +5452,7 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
         chief["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("system, discovery or decisions"),
+            .contains("system, discovery, coding or decisions"),
         "{chief}"
     );
 

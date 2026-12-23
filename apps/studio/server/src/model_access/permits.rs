@@ -115,8 +115,7 @@ pub(crate) async fn reserve_selected_scoped(
     selection: &crate::provider_models::Selection,
     pre_scoped: Option<(&AppState, &ExecutionContext)>,
 ) -> AppResult<Value> {
-    // A selected Vertex model is the hosted Vertex path; any other provider is not.
-    let coding = selection.wire_provider() == vertex::PROVIDER && coding::switched_on();
+    let coding = coding::switched_on();
     if !coding && BudgetClass::of(args)? == BudgetClass::Coding {
         return Err(denied(
             "reserve: coding class needs the installation’s brokered model",

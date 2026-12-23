@@ -998,8 +998,12 @@ enum Reservation<'a> {
     /// The Adam turn the call belongs to ([`budgets::execute`]).
     Turn,
     /// The built-in coding session, outside any Adam turn: its own client reserves in
-    /// Studio's `coding` budget class.
-    Coding(&'a crate::client::StudioClient),
+    /// Studio's `coding` budget class. `chosen`: Studio named the model, so it checks the
+    /// call against the team's current choice.
+    Coding {
+        studio: &'a crate::client::StudioClient,
+        chosen: bool,
+    },
 }
 
 /// Why a call of the built-in coding session did not start or did not finish.
@@ -1023,6 +1027,7 @@ pub(crate) async fn coding_stream(
     model: &SharedModel,
     request: &ModelRequest,
     bytes: &[u8],
+    chosen: bool,
 ) -> Result<ModelStream, CodingFailure> {
     // Checked before a permit is reserved, as `stream` does. The cause stays in the log: the
     // session gives this message to the member as it is.
@@ -1037,13 +1042,24 @@ pub(crate) async fn coding_stream(
         request,
         &scope,
         bytes,
-        Reservation::Coding(client),
+        Reservation::Coding {
+            studio: client,
+            chosen,
+        },
     )
     .await
     .map_err(|attempt| match attempt {
-        // An outage and a rate limit ran nothing: the session waits and sends again. A rate
-        // limit keeps its reason, so the person reads who limited the call.
-        Attempt::Unavailable(_) | Attempt::Brief { .. } => CodingFailure::Unavailable,
+        // An outage and a rate limit ran nothing: the session waits and sends again. A
+        // provider's failure and a rate limit keep their reason, so the person reads whose it is.
+        Attempt::Unavailable(_) => CodingFailure::Unavailable,
+        Attempt::Brief { reason, .. } => CodingFailure::Failed(person_refusal(
+            reason,
+            match reason {
+                "team_model_busy" => "The model's provider is busy.",
+                "team_model_provider_problems" => "The model's provider has problems.",
+                _ => "The model's provider did not take the call.",
+            },
+        )),
         Attempt::RateLimited { limiter, asked, .. } => {
             CodingFailure::Failed(crate::model_rate_limit::exhausted(limiter, asked))
         }
@@ -1112,8 +1128,11 @@ async fn reserve_and_send_with(
         Reservation::Turn => budgets::execute("budget.reserve", args)
             .await
             .map_err(reservation_error)?,
-        Reservation::Coding(studio) => {
+        Reservation::Coding { studio, chosen } => {
             args["class"] = json!("coding");
+            if chosen {
+                args["codingModel"] = json!(true);
+            }
             studio
                 .execute("budget.reserve", args)
                 .await

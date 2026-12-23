@@ -1144,7 +1144,7 @@ const INSTANCE_MODEL_WRITES: &[Write] = &[
         method: Method::POST,
         path: "/api/v1/models/settings",
         send: Send::Form {
-            form: r#"{"role":"required: system or discovery for that job's default model, or decisions for the Decisions choice","connectionId":"required: an id from connections (for decisions, from decisions.connections or decisions.platformConnectionId), or null with modelId null to clear the choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
+            form: r#"{"role":"required: system or discovery for that job's default model, coding for the built-in coding model, or decisions for the Decisions choice","connectionId":"required: an id from connections (for decisions, from decisions.connections or decisions.platformConnectionId), or null with modelId null to clear the choice","modelId":"required: an exact model id that connection offers, or null with connectionId null"}"#,
             fixed: Some(r#"{"scope":"instance"}"#),
             fits: any_fields,
             whole: true,
@@ -1455,7 +1455,7 @@ fn personal_inference_models(read: &mut Value) {
         settings.remove("decisions");
     }
     if let Some(defaults) = read["defaults"].as_array_mut() {
-        defaults.retain(|default| default["role"] != "decisions");
+        defaults.retain(|default| default["role"] != "decisions" && default["role"] != "coding");
     }
     keep_scope(&mut read["reasoning"], "personal");
     keep_scope_key(&mut read["reasoningOptions"], "personal");
@@ -2530,6 +2530,8 @@ pub(super) const PAGES: &[Page] = &[
             "model defaults",
             "reasoning",
             "decisions model",
+            "built-in coding model",
+            "coding model",
         ],
         who: Who::Anyone,
         router: crate::provider_models::router,

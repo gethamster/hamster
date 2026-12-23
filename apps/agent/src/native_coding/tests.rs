@@ -230,7 +230,7 @@ fn the_command_line_names_the_session_its_directory_and_the_task() {
 }
 
 /// The session sends its calls as the delivery agent's go: the relay, OpenShell's Vertex
-/// provider, else the thread's Delivery model.
+/// provider, else the provider itself.
 #[test]
 fn the_route_follows_the_agents_own_model_calls() {
     let route = |pairs: &[(&str, &str)]| {
@@ -252,18 +252,18 @@ fn the_route_follows_the_agents_own_model_calls() {
     );
     assert_eq!(
         route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "")]),
-        super::Route::Delivery
+        super::Route::Direct
     );
     assert_eq!(
         route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "chatgpt")]),
-        super::Route::Delivery
+        super::Route::Direct
     );
 }
 
-/// On the Delivery route the session runs only on a provider whose credential the sandbox
-/// can hold, and only at an endpoint the sandbox may reach.
+/// Without the broker the session runs only on a provider whose credential the sandbox can
+/// hold, and only at an endpoint the sandbox may reach.
 #[test]
-fn the_delivery_model_needs_a_provider_the_sandbox_holds_a_key_for() {
+fn a_direct_model_needs_a_provider_the_sandbox_holds_a_key_for() {
     let error = |selection: Value| {
         format!(
             "{:#}",
@@ -284,6 +284,97 @@ fn the_delivery_model_needs_a_provider_the_sandbox_holds_a_key_for() {
     );
     assert!(error(json!({"provider":"openrouter","modelId":" "})).contains("Invalid"));
     assert!(error(json!({"modelId":"m"})).contains("not named"));
+}
+
+/// Every provider the team can choose for built-in coding becomes a broker call, on the wire
+/// Studio reserves for it. A provider only a subscription or the installation has does not.
+#[test]
+fn the_teams_model_is_called_through_the_broker_on_its_own_wire() {
+    let compatible = |transport: &str| {
+        json!({"provider":"openai-compatible","modelId":"qwen","transport":transport,
+            "baseUrl":"https://models.example.com/v1"})
+    };
+    for (selection, wire) in [
+        (
+            json!({"provider":"openrouter","modelId":"particle-ai/particle-1","chosen":true}),
+            "openrouter.chat",
+        ),
+        (
+            json!({"provider":"tuara","modelId":"org/model"}),
+            "tuara.chat",
+        ),
+        (
+            json!({"provider":"openai","modelId":"gpt-6"}),
+            "openai.responses",
+        ),
+        (
+            json!({"provider":"anthropic","modelId":"claude-sonnet-5"}),
+            "anthropic.messages",
+        ),
+        (compatible("chat"), "openai.chat"),
+        (compatible("responses"), "openai-compatible.responses"),
+    ] {
+        let model = crate::model_selection::brokered_coding_model(&selection).unwrap();
+        assert_eq!(model.provider(), wire, "{selection}");
+        assert_eq!(model.model_id(), selection["modelId"], "{selection}");
+    }
+    for provider in ["chatgpt", "vertex"] {
+        let selection = json!({"provider":provider,"modelId":"m"});
+        assert!(crate::model_selection::brokered_coding_model(&selection).is_err());
+    }
+}
+
+/// Studio's reason why the team's model cannot run is what the thread reads, whatever this
+/// sandbox could call instead.
+#[test]
+fn a_refused_model_starts_no_session_on_another_one() {
+    let why = "The model `a/b` cannot call tools, so it cannot write code.";
+    let error = super::hosted::from_environment(None, Some(&json!({ "refusal": why })))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error
+            .downcast_ref::<super::hosted::Refused>()
+            .unwrap()
+            .to_string(),
+        why
+    );
+}
+
+/// What a person can fix is said with what to do, by the broker's class or, without a
+/// broker, by the provider's own status.
+#[test]
+fn a_lasting_provider_failure_says_what_to_do() {
+    use super::hosted::{KEY_REFUSED, NOT_OFFERED, OUT_OF_CREDIT, classify};
+    use adam::model::ModelError;
+    let class = |reason: &str| ModelError::AdmissionRefused {
+        reason: reason.into(),
+        message: "The model did not answer.".into(),
+        retryable: false,
+    };
+    let status = |status, message: &str| ModelError::ApiCall {
+        provider: "openrouter.chat".into(),
+        status,
+        message: message.into(),
+        body: String::new(),
+        data: None,
+        retryable: None,
+    };
+    for (error, sentence) in [
+        (class("team_model_out_of_credit"), OUT_OF_CREDIT),
+        (class("team_model_key_invalid"), KEY_REFUSED),
+        (class("team_model_not_offered"), NOT_OFFERED),
+        (status(402, "Insufficient credits"), OUT_OF_CREDIT),
+        (status(401, "No auth credentials found"), KEY_REFUSED),
+        (
+            status(404, "No endpoints found that support tool use"),
+            NOT_OFFERED,
+        ),
+    ] {
+        assert_eq!(classify(error), Failure::End(sentence.into()));
+    }
+    let long = "This endpoint's maximum context length is 128000 tokens.";
+    assert_eq!(classify(status(400, long)), Failure::TooLarge);
 }
 
 #[tokio::test]

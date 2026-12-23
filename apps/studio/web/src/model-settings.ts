@@ -2,7 +2,7 @@ import { post, request } from './api';
 import type { ProviderConnection, ProviderScope } from './provider-connections';
 
 /** The jobs Settings chooses a model for. A thread's delivery runs on the Discovery model. */
-export type ModelRole = 'system' | 'discovery' | 'decisions';
+export type ModelRole = 'system' | 'discovery' | 'coding' | 'decisions';
 export type ModelDefault = { role: ModelRole; scope: ProviderScope; connectionId: string; modelId: string };
 export type EffectiveModel = { provider: string; modelId: string; source: ProviderScope | 'installation' };
 /** A connected provider that cannot serve Studio's agent; `category` comes from the provider library. */

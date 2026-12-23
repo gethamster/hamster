@@ -43,6 +43,7 @@ pub mod external_native;
 pub mod code_checkpoint;
 pub mod coding;
 pub mod coding_auth;
+mod coding_model;
 pub mod conversation_sandbox;
 mod decisions_list;
 mod knowledge_dream;

@@ -271,6 +271,13 @@ fn parse(value: &Value) -> Option<Vec<Value>> {
                 if let Some(context) = item["context_length"].as_u64() {
                     model["contextWindowTokens"] = json!(context.clamp(4096, 2_000_000));
                 }
+                // Kept only when the index says it: a model it says nothing about may call tools.
+                if let Some(parameters) = item["supported_parameters"]
+                    .as_array()
+                    .filter(|parameters| !parameters.is_empty())
+                {
+                    model["tools"] = json!(parameters.iter().any(|name| name == "tools"));
+                }
                 let supported: Vec<&str> = item["reasoning"]["supported_efforts"]
                     .as_array()
                     .map(|efforts| efforts.iter().filter_map(Value::as_str).collect())
@@ -450,6 +457,14 @@ pub(crate) async fn advertised_window(provider: &str, model: &str) -> Option<u64
     }
     let id = advertised_id(provider, model)?;
     window_in(&openrouter().await.ok()?, &id)
+}
+/// Whether the model advertises tool calls; `None` when the index does not say.
+pub(crate) async fn advertised_tools(provider: &str, model: &str) -> Option<bool> {
+    let id = advertised_id(provider, model)?;
+    tools_in(&openrouter().await.ok()?, &id)
+}
+fn tools_in(models: &[Value], id: &str) -> Option<bool> {
+    models.iter().find(|model| model["id"] == id)?["tools"].as_bool()
 }
 #[cfg(test)]
 mod advertised_tests {

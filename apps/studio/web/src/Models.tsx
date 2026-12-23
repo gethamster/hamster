@@ -18,7 +18,12 @@ import { isTransientError, userMessage } from "./api-errors.mjs";
 
 type Choice = { connectionId: string; modelId: string };
 // Delivery has no row: each thread's delivery agent runs on the Discovery model.
-const roles: {id:ModelRole;name:string}[] = [{id:'system',name:'Default'},{id:'discovery',name:'Discovery'}];
+// Built-in coding is one choice for the instance, and is never taken from Discovery or a person's own default.
+const roles: {id:ModelRole;name:string;description?:string;instanceOnly?:boolean}[] = [
+  {id:'system',name:'Default'},
+  {id:'discovery',name:'Discovery',description:'Chief and the agent that runs each thread’s delivery.'},
+  {id:'coding',name:'Built-in coding',description:'Writes the code in a thread when no Claude, Codex or Cursor subscription is connected. The model must be able to call tools.',instanceOnly:true},
+];
 const codingAgentNames: Record<CodingAgent,string> = {claude:'Claude Code',codex:'Codex',cursor:'Cursor'};
 const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
@@ -138,13 +143,13 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
         : <SettingsStatus label="No instance model providers" description="Personal providers apply only to their owner's chats and threads. Connect a provider with Entire instance access so team chats and other members have a model." action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>} />)}
       {notice&&<SettingsStatus label={notice.label} description={notice.description} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>{notice.actionLabel}</Button>:undefined} />}
       <div className="grid gap-5">
-        {roles.map(role=>{
+        {roles.filter(role=>scope==='instance'||!role.instanceOnly).map(role=>{
           const selected=drafts[key(scope,role.id)]??choice(settings.defaults,scope,role.id);
           const inheritedSettings={...settings,defaults:settings.defaults.filter(item=>item.scope!==scope||item.role!==role.id)};
           const effective=effectiveModel(settings,scope,role.id);
           const effectiveDefault=settings.defaults.find(item=>item.scope===effective?.source&&item.role===role.id)??settings.defaults.find(item=>item.scope===effective?.source&&item.role==='system');
           const effectiveConnection=settings.connections.find(item=>item.id===effectiveDefault?.connectionId);
-          return <ModelChoice key={`${scope}:${role.id}`} userId={userId} role={role.id} name={roleNames?.[role.id]??role.name} scope={scope} selected={selected}
+          return <ModelChoice key={`${scope}:${role.id}`} userId={userId} role={role.id} name={roleNames?.[role.id]??role.name} description={role.description} scope={scope} selected={selected}
             saveError={errorRole===role.id?error:undefined}
             connections={connections} effective={effective} inherited={effectiveModel(inheritedSettings,scope,role.id)} inheritedUnavailable={effectiveConnection?.usable===false} inheritedUnusableMessage={effectiveConnection?.unusableMessage} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             reasoning={role.id==='discovery'?{value:settings.reasoning.find(item=>item.scope===scope)?.effort??'',options:settings.reasoningOptions[scope],onApply:effort=>void applyReasoning(effort)}:undefined}
@@ -181,8 +186,8 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
   </section>;
 }
 
-function ModelChoice({userId,role,name,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply,saveError}: {
-  userId:string;role:ModelRole;name:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
+function ModelChoice({userId,role,name,description,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply,saveError}: {
+  userId:string;role:ModelRole;name:string;description?:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
   busy:boolean;saving:boolean;saveError?:string;reasoning?:{value:ReasoningEffort|'';options:ReasoningOptions;onApply:(effort:ReasoningEffort|'')=>void};onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
 }) {
   const errorId = useId();
@@ -210,7 +215,7 @@ function ModelChoice({userId,role,name,scope,selected,connections,effective,inhe
   const sourceLabel=unavailable||(!selected.connectionId&&inheritedUnavailable)?'Unavailable':effective?.source==='personal'?'Personal':effective?.source==='instance'?'Instance':effective?.source==='installation'?'Installation configuration':'Unavailable';
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
   return <section className="grid gap-2" aria-label={`${name} model`} aria-describedby={saveError ? errorId : undefined}>
-    <SettingsSection label={name} description={role==='discovery'?'Chief and the agent that runs each thread’s delivery.':undefined} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
+    <SettingsSection label={name} description={description} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
       <DividedList as="div" card>
         <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
           onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>

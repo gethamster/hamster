@@ -64,8 +64,6 @@ struct Fake {
     unrecorded_start: Option<&'static str>,
     /// The member's connected harnesses; Claude and Codex when the test says nothing.
     subscriptions: Option<Vec<Harness>>,
-    /// Why the installation's model provider cannot run the built-in session.
-    built_in_refusal: Option<&'static str>,
     /// Reads of the subscriptions that find none (only the built-in session, when offered),
     /// before they reach the sandbox.
     unsettled: Mutex<u32>,
@@ -288,10 +286,6 @@ impl Effects for Fake {
 
     fn application(&self) -> Option<PathBuf> {
         Some("/sandbox/app".into())
-    }
-
-    fn built_in_refusal(&self) -> Option<&'static str> {
-        self.built_in_refusal
     }
 
     fn connected(&self) -> Vec<Harness> {
@@ -2316,26 +2310,6 @@ async fn a_member_with_no_subscription_is_asked_to_connect_one_and_no_session_st
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_member_reads_why_the_model_provider_cannot_run_the_built_in_session() {
-    let refusal =
-        crate::native_coding::hosted::adapter(crate::execution::ModelProvider::Tuara).unwrap_err();
-    let fake = Fake {
-        offered: one_repository(),
-        subscriptions: Some(Vec::new()),
-        built_in_refusal: Some(refusal),
-        ..Fake::default()
-    };
-    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
-        .await
-        .unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
-    assert!(result["what"].as_str().unwrap().contains(refusal));
-    // Turning built-in coding on would not help here.
-    assert!(!result["next"].as_str().unwrap().contains("enable built-in"));
-    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
-}
-
 /// The order a new session's harness is chosen in, with the built-in coding session
 /// (`native`) available only when Studio offers it, which `connected` then lists last.
 #[tokio::test(start_paused = true)]
@@ -2405,6 +2379,56 @@ async fn the_built_in_coding_session_is_chosen_only_when_nothing_else_is_named_o
     assert!(
         next.contains("connect a coding subscription") && next.contains("installation operator"),
         "{next}"
+    );
+}
+
+/// A connected subscription always goes before built-in coding, also when OpenRouter serves both
+/// the hosted model and the model chosen for built-in coding, so its key is in the sandbox.
+#[tokio::test(start_paused = true)]
+async fn a_connected_subscription_is_used_before_built_in_coding_on_openrouter() {
+    const CLAUDE: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+    const CODEX: &str = "SYSTEM_CODEX_ACCESS_TOKEN";
+    let cases = [
+        (
+            vec![CLAUDE],
+            vec![Harness::Claude, Harness::Native],
+            "Claude",
+        ),
+        (vec![CODEX], vec![Harness::Codex, Harness::Native], "Codex"),
+        (
+            vec![CODEX, CLAUDE],
+            vec![Harness::Claude, Harness::Codex, Harness::Native],
+            "Claude",
+        ),
+        (vec![], vec![Harness::Native], "Native"),
+    ];
+    for (references, order, first) in cases {
+        let held = |key: &str| key == "OPENROUTER_API_KEY" || references.contains(&key);
+        let connected = available(held, false, true);
+        assert_eq!(connected, order, "{references:?}");
+        let fake = Fake {
+            offered: one_repository(),
+            subscriptions: Some(connected),
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![delivered()])
+        .with_checks(&[true]);
+        run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        assert_eq!(
+            fake.count(&format!("start:round-1:start:1:{first}:")),
+            1,
+            "{references:?}: {:?}",
+            fake.calls()
+        );
+        assert_eq!(fake.count("start:"), 1, "{:?}", fake.calls());
+    }
+    // Not offered: built-in coding is never in the list.
+    assert_eq!(
+        available(|key| key == CODEX, false, false),
+        [Harness::Codex]
     );
 }
 
@@ -3462,38 +3486,6 @@ async fn a_replacing_session_system_did_not_record_is_the_one_the_same_call_wait
     assert_eq!(fake.count("inspect:att-2"), 1, "{:?}", fake.calls());
     assert_eq!(fake.count("inspect:att-1"), 0);
     assert_eq!(fake.count("start:"), 2);
-}
-
-#[test]
-fn the_relay_takes_only_configured_hosted_models_and_other_routes_take_the_delivery_model() {
-    let route = |pairs: &[(&str, &str)]| {
-        hosted_route(|name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| (*value).to_owned())
-        })
-    };
-    let vertex = ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex");
-    let relay = ("SYSTEM_AGENT_MODEL_BROKER_RELAY", "1");
-    // On the relay each provider either runs the session or gives the member its reason.
-    for &provider in crate::execution::ModelProvider::ALL {
-        let named = ("SYSTEM_AGENT_MODEL_PROVIDER", provider.name());
-        assert_eq!(
-            route(&[named, relay]),
-            crate::native_coding::hosted::adapter(provider).map(|_| ()),
-            "{provider:?}"
-        );
-        // Self-hosted installs: the Delivery model with the sandbox's own credential.
-        assert_eq!(route(&[named]), Ok(()), "{provider:?}");
-    }
-    assert!(route(&[vertex, relay]).is_ok());
-    assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "chatgpt"), relay]).is_err());
-    assert!(route(&[relay]).is_err());
-    assert!(route(&[("SYSTEM_AGENT_MODEL_PROVIDER", "unknown"), relay]).is_err());
-    // Hosted instances: OpenShell's Vertex provider, no relay.
-    assert!(route(&[vertex, ("GOOGLE_VERTEX_AI_TOKEN", "placeholder")]).is_ok());
-    assert!(route(&[]).is_ok());
 }
 
 #[test]
