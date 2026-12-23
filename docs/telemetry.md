@@ -96,6 +96,18 @@ and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
 Errors shows grouped platform diagnostics. For app failures, use Traces with
 Status set to Error, or Incidents for detected problems.
+
+An open trace shows the type, message and stack of the errors the application
+recorded in it: exception events on spans, and error logs with the trace ID and an
+`exception.*` attribute. Everyone who can read the project sees this text, and so do
+the agents they connect (`signals/traces/<traceId>/errors`). It never goes to Slack or
+to Hamster's own chat. Studio reads it when a person or an agent asks, stores none of
+it, and covers Product telemetry only. It masks secrets, email addresses and the query
+part of web addresses. It cannot recognize names, IDs or quoted user input, so keep
+personal data and secrets out of exception messages. Stacks show as the application
+sent them: Studio does not apply source maps. With a Signals from before this read, the
+trace opens and says that error details are not available yet.
+
 Incidents links to evidence and the later Discovery thread for that issue.
 Alerts shows your alert rules for the current project.
 

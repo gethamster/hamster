@@ -46,7 +46,8 @@ async function fixture(width, options) {
     const path = url.pathname.slice(base.length + 1);
     if (!path) return body(route, { items: incidents });
     if (path === "sources") return body(route, { items: [{ scope: "product", environment: "qa" }] });
-    if (path === `traces/${traceId}`) return body(route, { spans: [entries.traces] });
+    if (path === `traces/${traceId}/errors`) return (options.traceErrors ?? (() => body(route, { available: true, items: [] })))(route, url.searchParams);
+    if (path === `traces/${traceId}`) return body(route, { spans: options.spans ?? [entries.traces] });
     if (path.startsWith("incidents/")) return body(route, { releases: [] });
     if (path.startsWith("issues/")) return body(route, { finding: { summary: "Queue errors" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
     return options.list(route, path, url.searchParams);
@@ -352,6 +353,84 @@ async function searchWithErrorOpen(width) {
   } finally { await page.close(); }
 }
 
+async function traceErrors(width) {
+  const error = { error_type: "StorageError", message: "Could not store <b>the</b> file", stacktrace: Array.from({ length: 40 }, (_, line) => `    at step${line} (/app/${"long-".repeat(20)}file.js:${line}:1)`).join("\n"), cut: false };
+  const open = async (options, name, check) => {
+    const reads = [];
+    const page = await fixture(width, { list: route => body(route, { items: [] }), ...options, traceErrors: (route, params) => {
+      reads.push(Object.fromEntries(params));
+      return options.answer(route);
+    } });
+    try {
+      const hash = new URLSearchParams({ signals: "", view: "traces", signal: traceId, scope: "product", environment: "qa",
+        start: new Date(now - hour).toISOString(), end: new Date(now).toISOString(), ...options.hash });
+      await page.goto(`${origin}#${hash}`);
+      const detail = page.getByRole("region", { name: "Trace details" });
+      await detail.getByText(options.spans?.length === 0 ? "No spans found in this time range." : "Span ID", { exact: true }).waitFor();
+      await check(detail, page, reads);
+      await capture(page, `trace-errors-${name}`);
+    } finally { await page.close(); }
+  };
+  const answer = data => route => body(route, { available: true, items: [], truncated: false, ...data });
+  const healthy = [{ ...entries.traces, status: "ok" }];
+  const says = text => detail => detail.getByRole("region", { name: "Error", exact: true }).getByText(text, { exact: true }).waitFor();
+  const silent = expected => async (detail, page, reads) => {
+    await page.waitForTimeout(100);
+    assert.equal(await detail.getByRole("heading", { name: /^Errors?$/ }).count(), 0);
+    assert.equal(reads.length > 0, expected);
+  };
+  await open({ answer: answer({ items: [error] }) }, "text", async (detail, page, reads) => {
+    await says(error.message)(detail);
+    const stack = detail.getByRole("region", { name: "Stack", exact: true });
+    assert.equal(await stack.textContent(), error.stacktrace);
+    await detail.getByRole("button", { name: "Copy", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await stack.evaluate(element => element === document.activeElement && element.scrollHeight > element.clientHeight), true);
+    const opened = reads.length;
+    await page.clock.setFixedTime(now + minute);
+    await page.evaluate(() => { window.dispatchEvent(new Event("visibilitychange")); });
+    await page.waitForTimeout(100);
+    assert.equal(reads.length, opened, "Window focus does not read the errors again");
+    assert.equal(reads[0].environment, "qa");
+  });
+  await open({ answer: answer({ items: [{ ...error, message: "", stacktrace: "", cut: true }] }) }, "too-long", says("The error text was too long to show."));
+  await open({ answer: answer({ items: [error, { ...error, error_type: "Other" }], truncated: true }) }, "several", async detail => {
+    await detail.getByRole("region", { name: "Stack 2", exact: true }).waitFor();
+    await detail.getByText("More errors were recorded in this trace.", { exact: true }).waitFor();
+  });
+  await open({ answer: answer({}) }, "no-text", says("The app sent no message or stack for this error."));
+  await open({ answer: answer({ available: false }) }, "older", says("Error details are not available on this installation yet."));
+  await open({ answer: answer({ available: false }), spans: healthy }, "older-healthy", silent(true));
+  await open({ answer: answer({}), spans: healthy }, "healthy", silent(true));
+  await open({ answer: answer({ items: [error] }), spans: [] }, "log-only", says(error.message));
+  const platform = [{ ...entries.traces, scope: "system" }];
+  await open({ answer: answer({ items: [error] }), spans: platform, hash: { scope: "system" } }, "platform", silent(false));
+  await open({ answer: answer({ items: [error] }), spans: platform, hash: { scope: "" } }, "platform-unscoped", silent(false));
+  // Text that comes after the spans are on screen does not move them.
+  for (const [items, line] of [[[error], "StorageError"], [[], "No errors were recorded in this trace."]]) {
+    let send;
+    const held = new Promise(resolve => { send = resolve; });
+    await open({ spans: healthy, answer: async route => { await held; await answer({ items })(route); } }, `late-${items.length}`, async detail => {
+      const top = () => detail.getByRole("heading", { name: "Spans", exact: true }).evaluate(element => element.getBoundingClientRect().top);
+      await says("Loading error details…")(detail);
+      const before = await top();
+      send();
+      await says(line)(detail);
+      assert.equal(await top(), before, "Late error text does not move the spans");
+      if (!items.length) return;
+      await detail.getByRole("button", { name: "Show", exact: true }).click();
+      await says(error.message)(detail);
+    });
+  }
+  let down = true;
+  await open({ spans: healthy, answer: route => down ? body(route, { error: "Signals couldn't load telemetry." }, 503) : answer({ items: [error] })(route) }, "retry", async detail => {
+    await detail.getByRole("alert").getByText("Error details could not be loaded.", { exact: true }).waitFor();
+    down = false;
+    await detail.getByRole("button", { name: "Retry", exact: true }).click();
+    await says(error.message)(detail);
+  });
+}
+
 async function incidentClose(width, manager, status) {
   const page = await fixture(width, { manager });
   try {
@@ -425,6 +504,7 @@ try {
         [`error continuation ${outcome}`, () => errorContinuation(width, outcome)]),
       ["keep paged error open", () => keepPagedErrorOpen(width)],
       ...(width === 1280 ? [["search with error open", () => searchWithErrorOpen(width)]] : []),
+      ["trace errors", () => traceErrors(width)],
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
       ["manager recovered incident", () => incidentClose(width, true, "recovered")],
