@@ -391,7 +391,10 @@ impl SystemMcp {
             call.operation(),
             &call.arguments,
             wait,
-            |_, activity| std::future::ready(say(activity)),
+            |_, activity| {
+                say(activity);
+                std::future::ready(())
+            },
         ));
         Ok(progress::beside(work, said, || say(None), send)
             .await
