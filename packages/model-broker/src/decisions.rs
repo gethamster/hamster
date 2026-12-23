@@ -168,7 +168,7 @@ pub(crate) async fn relay(
     ) else {
         return refuse(StatusCode::BAD_REQUEST, "invalid_request");
     };
-    let _capacity = match crate::proxy::throttle(&tenant).await {
+    let _capacity = match crate::proxy::throttle(&tenant) {
         Ok(permit) => permit,
         Err(status) => return refuse(status, "rate_limited"),
     };
@@ -293,19 +293,21 @@ fn app_headers(id: &str) -> reqwest::header::HeaderMap {
     headers
 }
 
-/// The instance's prepaid credits allow a call, checked exactly as for a Vertex session. A
-/// refusal (no credits) is `402 payment_required`; no billing authority, or one that does not
-/// answer, is `503 billing_unavailable`. Either way nothing is sent upstream or charged.
+/// The instance's prepaid credits allow a call, checked exactly as for a Vertex session. No
+/// credit is `402 payment_required`, credit that running calls hold `429 credit_held`, any other refusal `403 billing_refused`, and no billing
+/// authority, or one that does not answer, `503 billing_unavailable`. In each case nothing is
+/// sent upstream or charged.
 // ponytail: one authority round trip per call; cache an allow for a few seconds per tenant if
 // it shows in decision latency.
 async fn gate(tenant: &Tenant) -> Result<(), (StatusCode, &'static str)> {
-    crate::sessions::credits(tenant).await.map_err(|status| {
-        if status == StatusCode::PAYMENT_REQUIRED {
-            (status, "payment_required")
-        } else {
-            (StatusCode::SERVICE_UNAVAILABLE, "billing_unavailable")
-        }
-    })
+    crate::sessions::credits(tenant)
+        .await
+        .map_err(|status| match status {
+            StatusCode::PAYMENT_REQUIRED => (status, "payment_required"),
+            StatusCode::TOO_MANY_REQUESTS => (status, "credit_held"),
+            StatusCode::FORBIDDEN => (status, "billing_refused"),
+            _ => (StatusCode::SERVICE_UNAVAILABLE, "billing_unavailable"),
+        })
 }
 
 /// The request OpenRouter gets: only `model`, `state` and `questions` from the caller, the
@@ -861,7 +863,9 @@ mod tests {
         assert_eq!((status, event), (StatusCode::SERVICE_UNAVAILABLE, None));
         assert_eq!(body, json!({"error":"billing_unavailable"}));
         for (answer, want, error) in [
-            (409, StatusCode::PAYMENT_REQUIRED, "payment_required"),
+            (402, StatusCode::PAYMENT_REQUIRED, "payment_required"),
+            (409, StatusCode::SERVICE_UNAVAILABLE, "billing_unavailable"),
+            (403, StatusCode::FORBIDDEN, "billing_refused"),
             (500, StatusCode::SERVICE_UNAVAILABLE, "billing_unavailable"),
         ] {
             let fixture = crate::tests::Fixture::new().await;

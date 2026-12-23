@@ -5,6 +5,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Button, buttonVariants } from "./components/ui/button";
 import { runAction } from "./run-action";
 import "./uncertain-line.css";
+import { SignalTime } from "./SignalList";
 import { SignalResults } from "./SignalResults";
 import { feedbackAbout, metricKey, metricSelection, signalLabel, signalsHash } from "./signals.mjs";
 import { useSignalRead } from "./signals-requests";
@@ -94,7 +95,7 @@ function FeedbackReport({ report, path, refresh }: {
   }
   return <li className="signal-suggestion">
     <p className="signal-evidence">
-      {signalLabel(report.kind)} · {feedbackAbout(report.about)} · <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time>
+      {signalLabel(report.kind)} · {feedbackAbout(report.about)} · <SignalTime value={report.createdAt} />
       {" · "}{[report.reportId, report.sender, report.operation, report.sourceRevision].filter(Boolean).join(" · ")}
     </p>
     <p className="whitespace-pre-wrap wrap-anywhere">{report.body}</p>

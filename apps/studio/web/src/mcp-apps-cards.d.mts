@@ -273,7 +273,6 @@ export function toolCancelled(studioUrl?: string): ToolResultLike;
 export function decisionLabel(document: { status: string; standing: string }): string;
 /** A list row's meta line: its text, what a screen reader says for it, and the person it names (for their avatar). */
 export function rowMeta(row: DecisionRow, canDecide: boolean, locale?: string, now?: Date): { text: string; name: string; person: Person | null };
-export function shortDate(at: string, locale?: string, now?: Date): string;
 /** `verb` is the fact label and the screen reader's lead ("Proposed"); `channel` names a decision made on a card. */
 export type PersonChip = { verb: string; actor: string; date: string; channel: string };
 type ByAction<T> = Record<"accept" | "reject", T>;

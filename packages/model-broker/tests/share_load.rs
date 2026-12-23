@@ -35,6 +35,10 @@ const THINKS: Duration = Duration::from_millis(300);
 /// Between two pieces of text: 20 a second, as a fast model writes.
 const PAUSE: Duration = Duration::from_millis(50);
 
+/// Between the starts of two calls. A hundred large requests in one millisecond use up the
+/// network memory of a Mac ("No buffer space available") before they reach the broker.
+const APART: Duration = Duration::from_millis(20);
+
 fn setting(name: &str, default: usize) -> usize {
     std::env::var(name).map_or(default, |value| value.parse().expect(name))
 }
@@ -247,7 +251,13 @@ async fn call(
     let response = match sent {
         Ok(response) if response.status().is_success() => response,
         Ok(response) => return (response.status().as_u16().to_string(), None),
-        Err(_) => return ("no answer".into(), None),
+        Err(error) => {
+            let mut cause: &dyn std::error::Error = &error;
+            while let Some(deeper) = cause.source() {
+                cause = deeper;
+            }
+            return (format!("no answer: {cause}"), None);
+        }
     };
     let mut first = None;
     let mut tail = Vec::new();
@@ -281,20 +291,20 @@ async fn step(
     input: usize,
 ) -> BTreeMap<String, usize> {
     let seconds = setting("SHARE_LOAD_SECONDS", 60);
-    let pieces = seconds * 1000 / PAUSE.as_millis() as usize;
+    // The last call starts late; every reply lasts until then, so all are open at once.
+    let length = Duration::from_secs(seconds as u64) + APART * streams as u32;
+    let pieces = (length.as_millis() / PAUSE.as_millis()) as usize;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let (_, before) = process.usage();
     let started = Instant::now();
     let calls: Vec<_> = (0..streams)
         .map(|at| {
             let workspace = QUIET + 1 + at % busy;
-            tokio::spawn(call(
-                client.clone(),
-                base.to_owned(),
-                workspace,
-                pieces,
-                input,
-            ))
+            let call = call(client.clone(), base.to_owned(), workspace, pieces, input);
+            tokio::spawn(async move {
+                tokio::time::sleep(APART * u32::try_from(at).expect("few calls")).await;
+                call.await
+            })
         })
         .collect();
     let mut quiet = Vec::new();

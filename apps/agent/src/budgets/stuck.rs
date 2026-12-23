@@ -2,12 +2,14 @@
 //! turn. Nothing else limits how many model calls a turn makes: long work with different
 //! steps goes on.
 //!
-//! Foundry, 18 December 2026: one turn sent the same incomplete thread start 38 times, and
-//! another the same search without a query 42 times. In the turns that ended with a useful
-//! answer, no call was sent twice with the same input.
+//! Foundry, 18 December 2026: one turn sent the same incomplete thread start 38 times in a
+//! row. Another sent 42 searches without a query, with 21 different inputs and one refusal,
+//! between useful calls. No useful call of the two turns repeated an earlier one.
+//! `stuck_turns.tsv` holds their order.
 //!
-//! The check reads the request before it is sent, so it also covers a tool call that was
-//! refused before its tool ran, and model calls that nobody bills.
+//! A check on work elsewhere (a delivery, a change, a build) repeats on purpose, so it has its
+//! own much higher limit. The check reads the request before it is sent, so it also covers a
+//! tool call that was refused before its tool ran, and model calls that nobody bills.
 use adam::model::{
     FinishReason, ModelRequest, ModelResult, ModelStream, ModelStreamPart, ToolSpec,
 };
@@ -20,21 +22,66 @@ use opentelemetry::{
     KeyValue,
     trace::{Span, Tracer},
 };
+use regex::Regex;
 use serde_json::Value;
+use std::{cell::OnceCell, sync::LazyLock};
 
-/// Repeats in a row before the model is told to change course.
+/// Repeats in the turn before each further one tells the model to change course.
 const TELL_AFTER: usize = 3;
 /// Repeats in a row before the turn ends.
 const STOP_AFTER: usize = 10;
+/// The same two limits for a check on work elsewhere that found nothing new.
+const TELL_WAITING_AFTER: usize = 10;
+const STOP_WAITING_AFTER: usize = 100;
 /// What the person reads when the turn ends.
 pub(super) const STOPPED: &str =
     "I stopped because I kept repeating the same step. Tell me what to try next.";
-const HINT: &str = "Your last steps repeated an earlier tool call with the same input and brought nothing new. Do not send it again unchanged. Correct what its result names, take another way, or tell the person what is missing.";
+const HINT: &str = "You repeated an earlier tool call, or got the same refusal again, and it brought nothing new. Do not send it again like this. Correct what its result names, take another way, or tell the person what is missing.";
+const WAITING_HINT: &str = "Your last checks all found the same thing. If you wait for something, wait longer before you check again. If it goes on without you, end the turn and tell the person what is still open.";
 const BLOCK: &str = "stuck";
-/// Tools that wait on a coding session and are called again while it works.
-const WAITING_TOOLS: [&str; 2] = ["delivery_run", "coding_session"];
+/// Tools whose answer other people, a coding session, a build or a service can change while
+/// the agent waits. A tool that acts, or that reads what only the agent changes, is not here.
+const WAITING_TOOLS: [&str; 22] = [
+    "bash",
+    "clock",
+    "coding_session",
+    "context",
+    "decisions_list",
+    "delivery_run",
+    "feature_context",
+    "fetch_url",
+    "knowledge_files",
+    "media_files",
+    "read_hit",
+    "recent_work",
+    "repositories_list",
+    "search",
+    "signals_inspect",
+    "signals_investigate",
+    "signals_lookup_error",
+    "source_change_get",
+    "source_changes_list",
+    "source_readiness",
+    "source_repositories_list",
+    "team_status",
+];
+/// The parts of a result that differ although nothing happened: an ID, a time, a duration.
+static CHANGES_ALONE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+        r"|\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)?",
+        r"|\d\d:\d\d:\d\d(?:\.\d+)?",
+        r"|1\d{9}(?:\d{3})?\b",
+        r"|(?:\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hours?))+\b",
+    ))
+    .expect("a valid pattern")
+});
 
-/// Adds [`HINT`] to a request whose last steps repeat, and ends the turn once they keep
+/// How long a command sleeps, in its lower-case text.
+static SLEEPS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\bsleep\s+\d+(?:\.\d+)?[smh]?\b").expect("a valid pattern"));
+
+/// Adds a hint to a request whose last steps repeat, and ends the turn once they keep
 /// repeating: the stream says [`STOPPED`] and no model is called. Work so far stays.
 pub(super) fn check(request: &mut ModelRequest) -> Option<ModelResult<ModelStream>> {
     // Calls without the agent's own tools (a summary, a title) are no steps of a turn.
@@ -45,18 +92,27 @@ pub(super) fn check(request: &mut ModelRequest) -> Option<ModelResult<ModelStrea
     if !turn {
         return None;
     }
-    let (repeats, tool) = repeats(&request.messages);
-    if repeats < TELL_AFTER {
-        return None;
-    }
-    if repeats < STOP_AFTER {
+    let Repeats {
+        stuck,
+        all,
+        so_far,
+        tool,
+    } = repeats(&request.messages);
+    if stuck < STOP_AFTER && all < STOP_WAITING_AFTER {
+        let hint = if stuck > 0 && so_far >= TELL_AFTER {
+            HINT
+        } else if all >= TELL_WAITING_AFTER {
+            WAITING_HINT
+        } else {
+            return None;
+        };
         request.messages.push(ModelMessage::framework_user(
             UserMessageKind::ContextInstruction,
-            HINT,
+            hint,
         ));
         return None;
     }
-    record(tool, repeats);
+    record(tool, all);
     // A program reads a structured answer, so it gets the failure and not a sentence.
     if request.response_format.is_some() {
         return Some(Err(super::error(STOPPED)));
@@ -114,17 +170,73 @@ struct Call<'a> {
     tool: &'a str,
     input: &'a Value,
     output: Option<&'a ToolResultOutput>,
+    /// The input as [`Self::words`] gives it, once it was compared.
+    words: OnceCell<String>,
+    /// The result without [`CHANGES_ALONE`], once it was compared.
+    lasting: OnceCell<String>,
 }
 
-/// How many of the turn's last steps repeat an earlier one, and the tool they called.
-fn repeats(messages: &[ModelMessage]) -> (usize, &str) {
+impl Call<'_> {
+    /// The input without what a model changes when it tries the same again: the operation
+    /// ID, capitals, spaces, punctuation, and how long a command sleeps first. Numbers and
+    /// IDs stay: the next page or another item is new work.
+    fn words(&self) -> &str {
+        self.words.get_or_init(|| {
+            let input = match self.input.as_object() {
+                Some(fields) => fields
+                    .iter()
+                    .filter(|(name, _)| *name != "operationId")
+                    .map(|(name, value)| format!("{name} {value} "))
+                    .collect(),
+                None => self.input.to_string(),
+            };
+            let input = input.to_lowercase();
+            SLEEPS
+                .replace_all(&input, " ")
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    fn lasting(&self) -> &str {
+        self.lasting.get_or_init(|| {
+            let output = serde_json::to_string(&self.output).unwrap_or_default();
+            CHANGES_ALONE.replace_all(&output, "").into_owned()
+        })
+    }
+}
+
+/// The turn's last steps that each repeat an earlier one.
+struct Repeats<'a> {
+    /// Those that are no check on work elsewhere.
+    stuck: usize,
+    all: usize,
+    /// Like `stuck`, in the whole turn: useful steps may stand between them.
+    so_far: usize,
+    /// The tool of the last step.
+    tool: &'a str,
+}
+
+fn repeats(messages: &[ModelMessage]) -> Repeats<'_> {
     let steps = steps(messages);
-    let count = (0..steps.len())
+    let all = (0..steps.len())
         .rev()
         .take_while(|&at| repeated(&steps, at))
         .count();
+    let stuck = |from: usize| {
+        (from..steps.len())
+            .filter(|&at| !steps[at].iter().any(waits) && repeated(&steps, at))
+            .count()
+    };
     let tool = steps.last().and_then(|step| step.first());
-    (count, tool.map_or("", |call| call.tool))
+    Repeats {
+        stuck: stuck(steps.len() - all),
+        all,
+        so_far: if all > 0 { stuck(0) } else { 0 },
+        tool: tool.map_or("", |call| call.tool),
+    }
 }
 
 /// The turn's steps in order: the tool calls of each model answer. An answer without tool
@@ -200,45 +312,41 @@ fn calls(content: &AssistantMessageContent) -> Vec<Call<'_>> {
                 tool: tool_name,
                 input,
                 output: None,
+                words: OnceCell::new(),
+                lasting: OnceCell::new(),
             });
         }
     }
     calls
 }
 
-/// Whether every call of the step was made in an earlier step of the turn with the same
-/// input, and brought the same result or failed again.
+/// Whether every call of the step repeats one of an earlier step of the turn.
 fn repeated(steps: &[Vec<Call>], at: usize) -> bool {
     let step = &steps[at];
     !step.is_empty()
         && step.iter().all(|call| {
-            !waits(call)
-                && steps[..at]
-                    .iter()
-                    .flatten()
-                    .any(|earlier| same(earlier, call))
+            steps[..at]
+                .iter()
+                .flatten()
+                .any(|earlier| same(earlier, call))
         })
 }
 
+/// The same input that brought the same result or failed again, or the same refusal
+/// whatever the input: the model changed something else than what the refusal names.
 fn same(earlier: &Call, call: &Call) -> bool {
     let (Some(before), Some(now)) = (earlier.output, call.output) else {
         return false;
     };
-    earlier.tool == call.tool
-        && same_input(earlier.input, call.input)
-        && (before == now || (failed(before) && failed(now)))
-}
-
-/// The model writes a new operation ID for each attempt of the same call.
-fn same_input(a: &Value, b: &Value) -> bool {
-    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
-        return a == b;
-    };
-    let compared = |key: &&String| *key != "operationId";
-    a.keys().filter(compared).count() == b.keys().filter(compared).count()
-        && a.iter()
-            .filter(|(key, _)| compared(key))
-            .all(|(key, value)| b.get(key) == Some(value))
+    if earlier.tool != call.tool {
+        return false;
+    }
+    let refused = failed(before) && failed(now);
+    // A command fails with the same bare exit code for many reasons.
+    let same_refusal = refused && call.tool != "bash" && earlier.lasting() == call.lasting();
+    same_refusal
+        || ((earlier.input == call.input || earlier.words() == call.words())
+            && (refused || before == now || earlier.lasting() == call.lasting()))
 }
 
 fn failed(output: &ToolResultOutput) -> bool {
@@ -250,15 +358,9 @@ fn failed(output: &ToolResultOutput) -> bool {
     )
 }
 
-/// A call that waits on work elsewhere is meant to be sent again: a coding session that still
-/// runs, or a shell command that sleeps before it looks.
+/// Whether the call checks on work elsewhere. A refused call finds nothing out.
 fn waits(call: &Call) -> bool {
-    let running = WAITING_TOOLS.contains(&call.tool)
-        && matches!(call.output, Some(ToolResultOutput::Json { value }) if value["state"] == "running");
-    let sleeps = call.input["command"]
-        .as_str()
-        .is_some_and(|command| command.split_whitespace().any(|word| word == "sleep"));
-    running || sleeps
+    WAITING_TOOLS.contains(&call.tool) && call.output.is_some_and(|output| !failed(output))
 }
 
 #[cfg(test)]
