@@ -1,14 +1,15 @@
 //! Incident posts in the project's chosen private channel (`chat_channel_posts`, kind
 //! [`KIND`]). One row per incident per channel. Within [`STORM_MINUTES`] the first row leads:
 //! later incidents are stored as `joined` rows pointing at it, and the leader's card is updated
-//! in place with the count. A leader Slack has not taken yet holds every incident until it is
+//! in place with every name. A leader Slack has not taken yet holds every incident until it is
 //! posted, so an outage delays incidents and loses none. A channel where someone may not read
-//! the project gets a minimal card.
+//! the project gets a minimal card. The routes are read again each time: an incident of a service
+//! whose route has no channel is neither named nor counted.
 //!
 //! The leader's `detail.size` counts its incidents and `detail.count` those its message shows;
 //! the message is edited while they differ.
 
-use super::{CHANNEL_PURPOSE, Channel, Facts, KEEP_DAYS, STORM_MINUTES, code};
+use super::{CHANNEL_PURPOSE, Channel, Facts, KEEP_DAYS, STORM_MINUTES, code, named, routes};
 use crate::{
     AppState,
     chat::{Install, alignment, slack::api, thread_list},
@@ -37,6 +38,7 @@ pub(super) async fn queue(
     let mut tx = pool.begin().await?;
     let detail = json!({
         "what": facts.what,
+        "service": facts.service,
         "projectName": facts.project_name,
         "openedAt": facts.opened_at,
     });
@@ -101,20 +103,29 @@ pub(super) async fn queue(
     Ok(true)
 }
 
-/// The card: full, or minimal (nothing about the incident beyond its link).
+fn what(detail: &Value) -> &str {
+    detail["what"].as_str().unwrap_or("A production incident")
+}
+
+/// The card of these incidents, newest first: full, or minimal (nothing about them beyond the
+/// link).
 pub(super) fn card(
     origin: &str,
     project: Uuid,
-    incident: Uuid,
-    latest: &Value,
-    count: i64,
+    incidents: &[(Uuid, Value)],
     minimal: bool,
 ) -> (Value, String, String) {
+    let count = incidents.len();
     let one = count <= 1;
-    let link = if one {
-        links::incident(origin, project, &incident.to_string())
-    } else {
-        links::signals_incidents(origin, project)
+    let (link, latest) = match incidents {
+        [(incident, latest)] => (
+            links::incident(origin, project, &incident.to_string()),
+            latest,
+        ),
+        _ => (
+            links::signals_incidents(origin, project),
+            incidents.first().map_or(&Value::Null, |(_, latest)| latest),
+        ),
     };
     let open = if one {
         "Open incident"
@@ -135,12 +146,11 @@ pub(super) fn card(
         }
         return (card, title, link);
     }
-    let what = latest["what"].as_str().unwrap_or("A production incident");
     let project_name = latest["projectName"].as_str().unwrap_or("a project");
     let title = if one {
-        what.to_owned()
+        what(latest).to_owned()
     } else {
-        format!("{count} production incidents opened. Latest: {what}")
+        format!("{count} production incidents opened")
     };
     let mut card = json!({
         "kind": "notice",
@@ -157,7 +167,12 @@ pub(super) fn card(
     if let Some(at) = at {
         card["at"] = json!(at);
     }
-    let text = format!("New incident in {project_name}: {title}");
+    let mut text = format!("New incident in {project_name}: {title}");
+    if !one {
+        let list = named(incidents.iter().map(|(_, detail)| what(detail)), count);
+        text = format!("{text}\n{list}");
+        card["quote"] = json!(list);
+    }
     (card, text, link)
 }
 
@@ -262,20 +277,31 @@ async fn retry_later(pool: &PgPool, post: &Post) -> AppResult<()> {
     Ok(())
 }
 
-/// The newest incident's facts in this bucket.
-async fn latest(pool: &PgPool, post: &Post) -> AppResult<Value> {
-    Ok(sqlx::query_scalar(
-        "SELECT detail FROM chat_channel_posts \
+/// The incidents this message may name now, newest first: all of its bucket, without those of a
+/// service whose route has no channel. The route may be newer than the stored incident.
+async fn incidents(pool: &PgPool, post: &Post) -> AppResult<Vec<(Uuid, Value)>> {
+    let stored: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT target_id,detail FROM chat_channel_posts \
          WHERE install_id=$1 AND channel_id=$2 AND kind=$3 \
            AND (target_id=$4 OR detail->>'leader'=$4::text) \
-         ORDER BY created_at DESC LIMIT 1",
+         ORDER BY created_at DESC",
     )
     .bind(post.install)
     .bind(&post.channel)
     .bind(KIND)
     .bind(post.target)
-    .fetch_one(pool)
-    .await?)
+    .fetch_all(pool)
+    .await?;
+    let routes = routes::load(pool, post.project).await?;
+    let elsewhere = |detail: &Value| {
+        routes
+            .iter()
+            .any(|route| !route.channel && detail["service"] == route.service.as_str())
+    };
+    Ok(stored
+        .into_iter()
+        .filter(|(_, detail)| !elsewhere(detail))
+        .collect())
 }
 
 /// Posts one waiting channel card, or updates one whose count changed. True when a row was handled.
@@ -313,6 +339,7 @@ async fn reroute(pool: &PgPool, post: &Post, chosen: Option<(Uuid, Channel)>) ->
     for (incident, detail) in waiting {
         let facts = Facts {
             incident,
+            service: detail["service"].as_str().unwrap_or_default().to_owned(),
             project_name: detail["projectName"]
                 .as_str()
                 .unwrap_or("a project")
@@ -372,15 +399,11 @@ async fn deliver(state: &AppState, post: &Post) -> AppResult<()> {
             }
         };
     let origin = state.config.origin().trim_end_matches('/').to_owned();
-    let latest = latest(&state.pool, post).await?;
-    let (card, text, link) = card(
-        &origin,
-        post.project,
-        post.target,
-        &latest,
-        post.size,
-        !full,
-    );
+    let incidents = incidents(&state.pool, post).await?;
+    if incidents.is_empty() {
+        return give_up(&state.pool, post, "routed_elsewhere").await;
+    }
+    let (card, text, link) = card(&origin, post.project, &incidents, !full);
     let blocks = crate::chat::slack::prompt_card_blocks(&card, post.target, &[], &link);
     let id = post.target.to_string();
     let sent = show(&install.token, post, &text, &blocks, &id).await;

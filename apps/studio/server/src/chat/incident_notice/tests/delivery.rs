@@ -177,6 +177,10 @@ async fn answer(State(stub): State<Stub>, uri: Uri, body: Bytes) -> (StatusCode,
 
 fn signals(stub: &Stub, uri: &Uri) -> (StatusCode, Json<Value>) {
     let events = stub.events.lock().unwrap();
+    if uri.path() == "/v1/incidents" {
+        let items: Vec<&Value> = events.iter().map(|(_, incident)| incident).collect();
+        return (StatusCode::OK, Json(json!({"items": items})));
+    }
     let query = uri.query().unwrap_or_default();
     let ok = |body: Value| (StatusCode::OK, Json(body));
     let missing = (StatusCode::NOT_FOUND, Json(json!({"error": "not found"})));
@@ -515,6 +519,253 @@ async fn two_routes(schema: &'static str, own_signals: bool) -> anyhow::Result<(
     .await
 }
 
+/// Routes both services to the owner and the editor; only the first posts in the channel.
+async fn two_services(pool: &PgPool, world: &World) -> anyhow::Result<()> {
+    let people = [world.owner.actor_id, world.editor.actor_id];
+    let route = |service: &str, channel: bool| json!({"service": service, "people": people, "channel": channel});
+    sqlx::query(
+        "INSERT INTO telemetry_incident_destinations(project_id,routes) VALUES($1,$2) \
+         ON CONFLICT (project_id) DO UPDATE SET routes=EXCLUDED.routes",
+    )
+    .bind(world.owner.project_id)
+    .bind(json!([
+        route("platform-lifecycle", true),
+        route("platform-billing", false)
+    ]))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+impl World {
+    async fn fails(&self, service: &str, error_type: &str) -> anyhow::Result<Uuid> {
+        let id = Uuid::new_v4();
+        let failure = job_failure(id, "product", service, error_type);
+        let (org, project) = (self.owner.org_id, self.owner.project_id);
+        notify(&self.state, org, project, &failure).await?;
+        Ok(id)
+    }
+
+    /// Everything Slack was asked to show in a conversation, first to last.
+    fn all(&self, conversation: &str) -> String {
+        let posts = self.stub.sent("chat.postMessage", conversation);
+        let edits = self.stub.sent("chat.update", conversation);
+        [posts, edits].concat().join("\n")
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_routed_person_gets_a_new_message_for_each_new_failure() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_new_kind", |pool| async move {
+        let world = world(&pool).await?;
+        two_services(&pool, &world).await?;
+        let posts = |conversation: &str| world.stub.sent("chat.postMessage", conversation).len();
+
+        // Three failures within the storm window: three direct messages, which notify; one channel
+        // message, edited to name both of its own, newest first, and nothing about billing.
+        for (service, error_type) in [
+            ("platform-lifecycle", "workspace_setup_failed"),
+            ("platform-billing", "billing_step_failed"),
+            ("platform-lifecycle", "storage_reading_overdue"),
+        ] {
+            world.fails(service, error_type).await?;
+            world.work().await?;
+        }
+        assert_eq!(["DOWNER", "DEDITOR", "C1"].map(posts), [3, 3, 1]);
+        assert!(world.stub.sent("chat.update", "DOWNER").is_empty());
+        let channel = world.stub.shown("C1");
+        assert!(
+            channel.contains("2 production incidents opened"),
+            "{channel}"
+        );
+        let place = |name: &str| {
+            channel
+                .find(name)
+                .unwrap_or_else(|| panic!("{name}: {channel}"))
+        };
+        assert!(place("Storage reading overdue") < place("Workspace setup failed"));
+
+        // A failure they were told about repeats: its own message counts it, and nothing is new.
+        world
+            .fails("platform-billing", "billing_step_failed")
+            .await?;
+        world.work().await?;
+        assert_eq!(["DOWNER", "DEDITOR", "C1"].map(posts), [3, 3, 1]);
+        let edited = world.stub.shown("DOWNER");
+        assert!(
+            edited.contains("Billing step failed in `platform-billing` (production): 2 incidents"),
+            "{edited}"
+        );
+        assert!(!edited.contains("Storage reading"), "{edited}");
+        // The same error type in another service is another failure.
+        world
+            .fails("platform-lifecycle", "billing_step_failed")
+            .await?;
+        world.work().await?;
+        assert_eq!(["DOWNER", "DEDITOR", "C1"].map(posts), [4, 4, 1]);
+        assert!(
+            !world.all("C1").contains("platform-billing"),
+            "{}",
+            world.all("C1")
+        );
+
+        // Someone who leaves one route while its message waits gets only the other route's.
+        past_the_storm(&pool).await?;
+        world.stub.outage.store(true, SeqCst);
+        world.fails("platform-lifecycle", "disk_lost").await?;
+        world
+            .fails("platform-billing", "invoice_step_failed")
+            .await?;
+        sqlx::query(
+            "UPDATE telemetry_incident_destinations SET routes=jsonb_set(routes,'{1,people}',$1)",
+        )
+        .bind(json!([world.owner.actor_id]))
+        .execute(&pool)
+        .await?;
+        world.stub.outage.store(false, SeqCst);
+        world.work().await?;
+        assert_eq!(["DOWNER", "DEDITOR"].map(posts), [6, 5]);
+        assert!(!world.all("DEDITOR").contains("Invoice step failed"));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_channel_never_names_a_failure_routed_away_from_it() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("incident_channel_route", |pool| async move {
+        let world = world(&pool).await?;
+        // Stored for the channel before its service had a route, and still waiting for Slack.
+        world.stub.outage.store(true, SeqCst);
+        world
+            .fails("platform-billing", "billing_step_failed")
+            .await?;
+        world.work().await?;
+        two_services(&pool, &world).await?;
+        world.fails("platform-lifecycle", "disk_lost").await?;
+        world.stub.outage.store(false, SeqCst);
+        world.wait().await?;
+        world.work().await?;
+        let first = world.stub.shown("C1");
+        assert!(
+            first.contains("Disk lost in `platform-lifecycle`"),
+            "{first}"
+        );
+        assert!(!first.contains("2 production incidents"), "{first}");
+        assert!(!world.all("C1").contains("billing"), "{}", world.all("C1"));
+
+        // Alone in its message it is never posted, and the next failure still is.
+        sqlx::query("UPDATE telemetry_incident_destinations SET routes='[]'")
+            .execute(&pool)
+            .await?;
+        past_the_storm(&pool).await?;
+        world.stub.outage.store(true, SeqCst);
+        world
+            .fails("platform-billing", "billing_step_failed")
+            .await?;
+        two_services(&pool, &world).await?;
+        world.stub.outage.store(false, SeqCst);
+        world.wait().await?;
+        world.work().await?;
+        assert_eq!(world.stub.sent("chat.postMessage", "C1").len(), 1);
+        world
+            .fails("platform-lifecycle", "workspace_setup_failed")
+            .await?;
+        world.work().await?;
+        assert_eq!(world.stub.sent("chat.postMessage", "C1").len(), 2);
+        assert!(!world.all("C1").contains("billing"), "{}", world.all("C1"));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_failure_past_the_hourly_limit_is_counted_and_named() -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    studio_db::test_util::isolated("incident_hourly_limit", |pool| async move {
+        let world = world(&pool).await?;
+        let (org, project) = (world.owner.org_id, world.owner.project_id);
+        let grant = json!({"organizationId": org, "tenantId": TENANT,
+            "repo": "/repositories/app.git", "signalsToken": "fixture-operator"});
+        // SAFETY: as in Stub::start.
+        unsafe {
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", json!({BACKEND: grant}).to_string());
+        }
+        sqlx::query("UPDATE projects SET backend_tenant_id=$2,backend_project_id=$3 WHERE id=$1")
+            .bind(project)
+            .bind(TENANT)
+            .bind(BACKEND)
+            .execute(&pool)
+            .await?;
+        two_services(&pool, &world).await?;
+        // The owner already got this hour's messages. They wait for nothing else.
+        for n in 0..prompts::HOURLY {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,state,conversation_id,message_ts) VALUES($1,$2,'UOWNER','thread_question',$1,'q','{}','closed','DOWNER',$3)")
+                .bind(Uuid::new_v4())
+                .bind(world.app)
+                .bind(format!("1600000000.{n:06}"))
+                .execute(&pool)
+                .await?;
+        }
+        let summary = || async {
+            sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '6 minutes' WHERE kind='overflow'")
+                .execute(&pool)
+                .await?;
+            anyhow::Ok(prompts::summary_next(&world.state).await?)
+        };
+        let failure = Uuid::new_v4();
+        let event = job_failure(failure, "product", "platform-billing", "billing_step_failed");
+        world.stub.opens(event.clone());
+        notify(&world.state, org, project, &event).await?;
+        world.work().await?;
+        assert!(world.stub.sent("chat.postMessage", "DOWNER").is_empty(), "past the limit");
+        assert_eq!(world.stub.sent("chat.postMessage", "DEDITOR").len(), 1, "their own limit");
+
+        // One "more items" message counts it, names it and links to it.
+        assert!(summary().await?);
+        let posts = world.stub.sent("chat.postMessage", "DOWNER");
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        for part in [
+            "1 production incident waits for you".to_owned(),
+            "Billing step failed in `platform-billing` (production)".to_owned(),
+            format!("/projects/{project}/incidents/{failure}"),
+        ] {
+            assert!(posts[0].contains(&part), "{part}: {}", posts[0]);
+        }
+        // A second one is added to it. Slack's time of the message, as if it was just posted.
+        sqlx::query("UPDATE chat_prompts SET message_ts=extract(epoch from now())::text WHERE kind='overflow'")
+            .execute(&pool)
+            .await?;
+        world.fails("platform-lifecycle", "disk_lost").await?;
+        world.work().await?;
+        assert!(summary().await?);
+        let shown = world.stub.shown("DOWNER");
+        assert!(shown.contains("2 production incidents wait for you"), "{shown}");
+        assert!(shown.contains("Disk lost in `platform-lifecycle`"), "{shown}");
+
+        // Studio's own incident list does not depend on Slack.
+        let owner = world.owner.actor_id;
+        let listed =
+            crate::telemetry::records(&world.state, owner, org, project, Some("incidents")).await?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["id"], failure.to_string());
+        let named = &listed[0]["evidence"]["product"]["errors"][0]["error_type"];
+        assert_eq!(named, "billing_step_failed");
+
+        // Whoever leaves the routes is no longer told of them, here either.
+        sqlx::query("UPDATE telemetry_incident_destinations SET routes='[]'")
+            .execute(&pool)
+            .await?;
+        assert!(summary().await?);
+        assert!(world.stub.shown("DOWNER").contains(prompts::CAUGHT_UP));
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_an_incident_during_the_first_post_shows_everywhere() -> anyhow::Result<()> {
@@ -725,14 +976,19 @@ fn names_that_slack_would_link_stay_plain_text() {
         );
         let facts = Facts {
             incident: Uuid::nil(),
+            service: name.into(),
             project_name: "Shop".into(),
             what: what.clone(),
             opened_at: None,
         };
-        let dm = dm_detail("https://h", Uuid::nil(), &facts, &["a".into()])["card"].clone();
-        let latest = json!({"what": what, "projectName": "Shop"});
-        let (post, ..) = channel::card("https://h", Uuid::nil(), Uuid::nil(), &latest, 2, false);
-        for card in [dm, post] {
+        let dm = |ids: &[String], whats: &[String]| {
+            dm_detail("https://h", Uuid::nil(), &facts, ids, whats)["card"].clone()
+        };
+        let one = dm(&["a".into()], std::slice::from_ref(&what));
+        let two = dm(&["a".into(), "b".into()], &[what.clone(), what.clone()]);
+        let row = (Uuid::nil(), json!({"what": what, "projectName": "Shop"}));
+        let (post, ..) = channel::card("https://h", Uuid::nil(), &[row.clone(), row], false);
+        for card in [one, two, post] {
             let blocks =
                 crate::chat::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "https://h");
             let section = blocks

@@ -4,11 +4,13 @@
 //! production application by DM (`telemetry_incident_destinations`; no row means both on), and an
 //! optional private channel (`chat_project_channels`, purpose [`CHANNEL_PURPOSE`]).
 //! DMs are `chat_prompts` rows of kind `notice` (target: the project). A second incident within
-//! [`STORM_MINUTES`] joins the person's open notice and updates it in place with the count, so a
+//! [`STORM_MINUTES`] joins the person's open notice and updates it in place with every name, so a
 //! bad deploy does not use up their hourly prompt limit. Channel posts use the same bucket
 //! (`channel.rs`). Nothing is sent on recovery: only `signal.incident.opened.v1` calls [`notify`].
 //!
-//! A route (`routes.rs`) replaces these destinations for one service.
+//! A route (`routes.rs`) replaces these destinations for one service. An edit notifies nobody in
+//! Slack, so a routed person's notice takes only repeats of the failure it names: any other
+//! failure is a new DM. Past the hourly limit a notice waits in the person's summary ([`unsent`]).
 
 use crate::{
     AppState,
@@ -18,6 +20,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 mod channel;
@@ -31,6 +34,10 @@ pub(crate) const STORM_MINUTES: i32 = 10;
 pub(crate) const CHANNEL_PURPOSE: &str = "incidents";
 /// How long an unsent notice is still tried, and how long channel posts are kept.
 pub(crate) const KEEP_DAYS: i32 = 30;
+/// The failures a shared message names; it counts the others.
+const NAMES_MAX: usize = 10;
+/// How long a person's summary counts a notice the hourly limit held back.
+const UNSENT_HOURS: i32 = 24;
 /// Customer-written values (service, route, error type) are cleaned and cut to this length.
 const VALUE_MAX: usize = 80;
 
@@ -249,20 +256,15 @@ pub(crate) async fn still_told(
     } else {
         return Ok(true);
     };
-    let org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1")
-        .bind(install)
-        .fetch_optional(pool)
-        .await?;
-    let Some(org) = org else { return Ok(false) };
-    let told = sqlx::query(&recipients_sql(reason))
-        .bind(org)
-        .bind(project)
-        .bind(Some(install))
-        .bind(Some(user))
-        .bind(services.as_deref().unwrap_or_default())
-        .fetch_optional(pool)
-        .await?
-        .is_some();
+    let told = reaches(
+        pool,
+        install,
+        user,
+        project,
+        reason,
+        services.as_deref().unwrap_or_default(),
+    )
+    .await?;
     if let Some(services) = services.filter(|_| !told) {
         tracing::warn!(%project, slack_user = user, ?services,
             "an incident route skipped a person: they left the route, lost access or turned messages off before it was sent");
@@ -270,13 +272,77 @@ pub(crate) async fn still_told(
     Ok(told)
 }
 
+/// Whether `reason` still tells this person about the project's incidents.
+async fn reaches(
+    pool: &PgPool,
+    install: Uuid,
+    user: &str,
+    project: Uuid,
+    reason: &str,
+    services: &[String],
+) -> AppResult<bool> {
+    let org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1")
+        .bind(install)
+        .fetch_optional(pool)
+        .await?;
+    let Some(org) = org else { return Ok(false) };
+    Ok(sqlx::query(&recipients_sql(reason))
+        .bind(org)
+        .bind(project)
+        .bind(Some(install))
+        .bind(Some(user))
+        .bind(services)
+        .fetch_optional(pool)
+        .await?
+        .is_some())
+}
+
+/// The notices the hourly limit held back, newest first, which this person may still see. They get
+/// no message of their own, so the person's summary counts and names them for [`UNSENT_HOURS`].
+pub(crate) async fn unsent(
+    pool: &PgPool,
+    install: Uuid,
+    user: &str,
+) -> AppResult<Vec<(Uuid, Value)>> {
+    let held: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT target_id,detail FROM chat_prompts \
+         WHERE install_id=$1 AND external_user_id=$2 AND kind='notice' AND state='open' \
+           AND message_ts IS NULL AND detail ? 'quiet' AND detail ? 'incidents' \
+           AND created_at>now()-make_interval(hours=>$3) \
+         ORDER BY created_at DESC",
+    )
+    .bind(install)
+    .bind(user)
+    .bind(UNSENT_HOURS)
+    .fetch_all(pool)
+    .await?;
+    // A burst holds back many notices of few routes: each rule is read once.
+    let mut rules: HashMap<(Uuid, Option<Vec<String>>), bool> = HashMap::new();
+    let mut unsent = Vec::with_capacity(held.len());
+    for (project, detail) in held {
+        let rule = (project, routed(&detail));
+        let told = match rules.get(&rule) {
+            Some(told) => *told,
+            None => {
+                let reason = if rule.1.is_some() { ROUTED } else { CHOSEN };
+                let services = rule.1.as_deref().unwrap_or_default();
+                let told = reaches(pool, install, user, project, reason, services).await?;
+                rules.insert(rule, told);
+                told
+            }
+        };
+        if told {
+            unsent.push((project, detail));
+        }
+    }
+    Ok(unsent)
+}
+
 /// The services whose routes sent this notice; `None` for a notice no route sent.
 fn routed(detail: &Value) -> Option<Vec<String>> {
-    let services = detail["routed"].as_array()?;
-    let names = services
-        .iter()
-        .filter_map(|s| s.as_str().map(str::to_owned));
-    Some(names.collect())
+    detail["routed"]
+        .is_array()
+        .then(|| strings(&detail["routed"]))
 }
 
 /// A `thread.updated` "started" event for the hand-off thread of an incident this person already
@@ -333,6 +399,8 @@ pub(crate) async fn recipient_names(
 #[derive(Debug, Clone)]
 pub(crate) struct Facts {
     incident: Uuid,
+    /// The service as its telemetry names it, to find its route. Never shown.
+    service: String,
     project_name: String,
     what: String,
     opened_at: Option<i64>,
@@ -345,10 +413,55 @@ fn opened_at(incident: &Value) -> Option<i64> {
         .map(|at| at.timestamp())
 }
 
-/// The DM card. One incident links to it; several link to the project's incident list.
-fn dm_detail(origin: &str, project: Uuid, facts: &Facts, incidents: &[String]) -> Value {
+/// Every failure of a shared message, newest first, one line each: at most [`NAMES_MAX`], then how
+/// many of the `count` incidents are not named. A failure that repeats is one line with its count,
+/// so it hides no other.
+fn named<'a>(newest_first: impl IntoIterator<Item = &'a str>, count: usize) -> String {
+    let kinds = newest_first
+        .into_iter()
+        .fold(Vec::<(&str, usize)>::new(), |mut kinds, name| {
+            match kinds.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, times)) => *times += 1,
+                None => kinds.push((name, 1)),
+            }
+            kinds
+        });
+    let shown = &kinds[..kinds.len().min(NAMES_MAX)];
+    let others = count.saturating_sub(shown.iter().map(|(_, times)| times).sum());
+    let lines = shown.iter().map(|(name, times)| match times {
+        1 => format!("• {name}"),
+        _ => format!("• {name}: {times} incidents"),
+    });
+    let rest = match others {
+        0 => None,
+        1 => Some("and 1 other".to_owned()),
+        _ => Some(format!("and {others} others")),
+    };
+    lines.chain(rest).collect::<Vec<_>>().join("\n")
+}
+
+/// The `what` of each incident a notice holds, oldest first. A notice of an older version has none.
+fn whats(detail: &Value) -> Vec<String> {
+    strings(&detail["whats"])
+}
+
+fn strings(list: &Value) -> Vec<String> {
+    let list = list.as_array().into_iter().flatten();
+    list.filter_map(|v| v.as_str().map(str::to_owned)).collect()
+}
+
+/// The DM card. One incident links to it; several are named and link to the project's incident
+/// list. `incidents` and `whats` are oldest first and end with this one.
+fn dm_detail(
+    origin: &str,
+    project: Uuid,
+    facts: &Facts,
+    incidents: &[String],
+    whats: &[String],
+) -> Value {
     let count = incidents.len();
-    let (title, link, open) = if count <= 1 {
+    let list = (count > 1).then(|| named(whats.iter().rev().map(String::as_str), count));
+    let (title, link, open) = if list.is_none() {
         (
             facts.what.clone(),
             links::incident(origin, project, &facts.incident.to_string()),
@@ -356,10 +469,7 @@ fn dm_detail(origin: &str, project: Uuid, facts: &Facts, incidents: &[String]) -
         )
     } else {
         (
-            format!(
-                "{count} production incidents opened. Latest: {}",
-                facts.what
-            ),
+            format!("{count} production incidents opened"),
             links::signals_incidents(origin, project),
             "Open incidents",
         )
@@ -380,11 +490,17 @@ fn dm_detail(origin: &str, project: Uuid, facts: &Facts, incidents: &[String]) -
     if let Some(at) = facts.opened_at {
         card["at"] = json!(at);
     }
+    let mut text = format!("New incident in {}: {title}", code(&facts.project_name));
+    if let Some(list) = list {
+        text = format!("{text}\n{list}");
+        card["quote"] = json!(list);
+    }
     json!({
         "notice": true,
         "incidents": incidents,
+        "whats": whats,
         "card": card,
-        "text": format!("New incident in {}: {title}", code(&facts.project_name)),
+        "text": text,
         "link": link,
     })
 }
@@ -430,6 +546,7 @@ pub(crate) async fn notify(
     };
     let facts = Facts {
         incident: incident_id,
+        service: service.to_owned(),
         project_name,
         what: what_failed(route.is_some(), incident),
         opened_at: opened_at(incident),
@@ -475,7 +592,7 @@ pub(crate) async fn notify(
 
 /// Queues or updates one person's DM. True when something new waits to be posted or refreshed.
 /// Routed incidents and the others never share a message: each is checked again by its own rule
-/// before it is sent.
+/// before it is sent. A routed one joins only a message that already names the same failure.
 async fn dm(
     pool: &PgPool,
     origin: &str,
@@ -488,22 +605,27 @@ async fn dm(
     let id = facts.incident.to_string();
     let mut tx = pool.begin().await?;
     // One reader runs at a time, but lock the person's notices so a retry never races itself.
-    let recent: Vec<(Uuid, Value)> = sqlx::query_as(
-        "SELECT id,detail FROM chat_prompts \
+    sqlx::query(
+        "SELECT id FROM chat_prompts \
          WHERE install_id=$1 AND external_user_id=$2 AND kind='notice' AND target_id=$3 AND detail ? 'incidents' \
          ORDER BY created_at DESC LIMIT 20 FOR UPDATE",
     )
     .bind(install)
     .bind(user)
     .bind(project)
-    .fetch_all(&mut *tx)
+    .execute(&mut *tx)
     .await?;
-    let told = |detail: &Value| {
-        detail["incidents"]
-            .as_array()
-            .is_some_and(|ids| ids.iter().any(|known| known == &json!(id)))
-    };
-    if recent.iter().any(|(_, detail)| told(detail)) {
+    let told: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_prompts \
+         WHERE install_id=$1 AND external_user_id=$2 AND kind='notice' AND target_id=$3 AND detail->'incidents' ? $4)",
+    )
+    .bind(install)
+    .bind(user)
+    .bind(project)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if told {
         return Ok(false);
     }
     // A notice Slack has not taken yet holds every incident until it is posted.
@@ -511,6 +633,7 @@ async fn dm(
         "SELECT id,detail FROM chat_prompts \
          WHERE install_id=$1 AND external_user_id=$2 AND kind='notice' AND target_id=$3 AND detail ? 'incidents' \
            AND state='open' AND NOT detail ? 'quiet' AND (detail ? 'routed')=$5 \
+           AND (NOT $5 OR (detail->'whats' ? $6 AND detail->'routed' ? $7)) \
            AND (message_ts IS NULL OR COALESCE((detail->>'postedAt')::timestamptz,created_at)>now()-make_interval(mins=>$4)) \
          ORDER BY created_at DESC LIMIT 1",
     )
@@ -519,26 +642,16 @@ async fn dm(
     .bind(project)
     .bind(STORM_MINUTES)
     .bind(route.is_some())
+    .bind(&facts.what)
+    .bind(route.unwrap_or_default())
     .fetch_optional(&mut *tx)
     .await?;
     if let Some((prompt, detail)) = open {
-        let mut incidents: Vec<String> = detail["incidents"]
-            .as_array()
-            .map(|ids| {
-                ids.iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut incidents = strings(&detail["incidents"]);
         incidents.push(id);
-        let mut next = dm_detail(origin, project, facts, &incidents);
-        if let Some(service) = route {
-            let mut services = routed(&detail).unwrap_or_default();
-            if !services.iter().any(|known| known == service) {
-                services.push(service.to_owned());
-            }
-            next["routed"] = json!(services);
-        }
+        let mut whats = whats(&detail);
+        whats.push(facts.what.clone());
+        let next = dm_detail(origin, project, facts, &incidents, &whats);
         // More incidents than `detail.count` make a posted notice due for an edit. `attempts` and
         // `updated_at` stay: they time the next try, and hold off a second server during an edit.
         sqlx::query(
@@ -552,7 +665,8 @@ async fn dm(
         return Ok(true);
     }
     tx.commit().await?;
-    let mut detail = dm_detail(origin, project, facts, std::slice::from_ref(&id));
+    let (incidents, whats) = (std::slice::from_ref(&id), std::slice::from_ref(&facts.what));
+    let mut detail = dm_detail(origin, project, facts, incidents, whats);
     if let Some(service) = route {
         detail["routed"] = json!([service]);
     }

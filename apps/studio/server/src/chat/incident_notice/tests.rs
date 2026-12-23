@@ -95,11 +95,13 @@ fn the_card_links_settings_and_opens_the_incident() {
     let project = Uuid::from_u128(1);
     let facts = Facts {
         incident: Uuid::from_u128(2),
+        service: "checkout".into(),
         project_name: "Shop".into(),
         what: "HTTP 5xx on /pay in checkout (production)".into(),
         opened_at: None,
     };
-    let detail = dm_detail("https://h", project, &facts, &[facts.incident.to_string()]);
+    let one = [facts.incident.to_string()];
+    let detail = dm_detail("https://h", project, &facts, &one, &[facts.what.clone()]);
     let blocks = crate::chat::slack::prompt_card_blocks(
         &detail["card"],
         Uuid::nil(),
@@ -122,14 +124,65 @@ fn the_card_links_settings_and_opens_the_incident() {
         "{text}"
     );
     assert!(!text.contains("Chief"));
-    let two = dm_detail("https://h", project, &facts, &["a".into(), "b".into()]);
-    assert!(
-        two["card"]["title"]
-            .as_str()
-            .unwrap()
-            .starts_with("2 production incidents opened")
-    );
+    let whats = [
+        "`KeyError` in `api` (production)".into(),
+        facts.what.clone(),
+    ];
+    let ids = ["a", "b"].map(String::from);
+    let two = dm_detail("https://h", project, &facts, &ids, &whats);
+    assert_eq!(two["card"]["title"], "2 production incidents opened");
     assert_eq!(two["card"]["open"], "Open incidents");
+    let list = format!("• {}\n• `KeyError` in `api` (production)", facts.what);
+    assert_eq!(two["card"]["quote"], list.as_str());
+    // An older app version shows the text instead of the card.
+    assert!(two["text"].as_str().unwrap().ends_with(&list), "{two}");
+}
+
+#[test]
+fn a_shared_message_names_ten_failures_newest_first_and_counts_the_others() {
+    let failures: Vec<String> = (1..=12).map(|n| format!("`E{n}` in `api`")).collect();
+    let newest_first = || failures.iter().rev().map(String::as_str);
+    let list = named(newest_first(), 12);
+    let lines: Vec<&str> = list.lines().collect();
+    assert_eq!(lines.len(), 11, "{list}");
+    assert_eq!(
+        (lines[0], lines[9]),
+        ("• `E12` in `api`", "• `E3` in `api`")
+    );
+    assert_eq!(lines[10], "and 2 others");
+    // A failure that repeats takes one line, where it last happened, and hides no other.
+    let repeats = std::iter::repeat_n("`Loud` in `api`", 30).chain(["`Rare` in `api`"]);
+    assert_eq!(
+        named(repeats, 31),
+        "• `Loud` in `api`: 30 incidents\n• `Rare` in `api`"
+    );
+    // An older version stored an incident without its name: it is counted.
+    assert_eq!(
+        named(["`New` in `api`"], 2),
+        "• `New` in `api`\nand 1 other"
+    );
+
+    // The longest names still fit in Slack's section, the count of the others too.
+    let name = |n: usize| format!("`{n:02}{}`", "x".repeat(VALUE_MAX - 2));
+    let long: Vec<String> = (0..40)
+        .map(|n| format!("{} in {} (production)", name(n), name(n)))
+        .collect();
+    let rows: Vec<(Uuid, Value)> = long
+        .iter()
+        .map(|what| (Uuid::new_v4(), json!({"what": what, "projectName": "Shop"})))
+        .collect();
+    let (card, ..) = channel::card("https://h", Uuid::nil(), &rows, false);
+    let blocks = crate::chat::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "https://h");
+    let section = blocks.iter().find(|b| b["type"] == "section").unwrap();
+    let text = section["text"]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("*40 production incidents opened*\n• `00"),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("and 30 others") && text.chars().count() <= 3000,
+        "{text}"
+    );
 }
 
 // --- database ---
@@ -348,22 +401,32 @@ async fn postgres_a_chosen_channel_gets_one_post_per_incident_and_bucket() -> an
 
 #[test]
 fn a_restricted_channel_card_names_nothing_but_the_link() {
-    let latest =
-        json!({"what": "HTTP 5xx on /pay in checkout (production)", "projectName": "Shop"});
     let (project, incident) = (Uuid::from_u128(1), Uuid::from_u128(2));
-    let (card, text, link) = channel::card("https://h", project, incident, &latest, 1, true);
+    let row = |what: &str| (incident, json!({"what": what, "projectName": "Shop"}));
+    let rows = [
+        "HTTP 5xx on /pay in checkout (production)",
+        "Errors in jobs (production)",
+    ]
+    .map(row);
+    let (card, text, link) = channel::card("https://h", project, &rows[..1], true);
     let shown = format!("{card}{text}");
     assert!(
         !shown.contains("/pay") && !shown.contains("checkout") && !shown.contains("Shop"),
         "{shown}"
     );
     assert!(link.ends_with(&format!("/incidents/{incident}")));
-    let (card, _, link) = channel::card("https://h", project, incident, &latest, 3, false);
+    let (card, text, _) = channel::card("https://h", project, &rows, true);
+    let shown = format!("{card}{text}");
+    assert!(shown.contains("2 production incidents opened"), "{shown}");
     assert!(
-        card["title"]
-            .as_str()
-            .unwrap()
-            .starts_with("3 production incidents opened. Latest: HTTP 5xx")
+        !shown.contains("checkout") && !shown.contains("jobs"),
+        "{shown}"
+    );
+    let (card, _, link) = channel::card("https://h", project, &rows, false);
+    assert_eq!(card["title"], "2 production incidents opened");
+    assert_eq!(
+        card["quote"],
+        "• HTTP 5xx on /pay in checkout (production)\n• Errors in jobs (production)"
     );
     assert_eq!(card["open"], "Open incidents");
     assert!(!link.contains("/incidents/"));
