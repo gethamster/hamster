@@ -1,4 +1,4 @@
-use super::candidates;
+use super::{candidates, makers_limit};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -10,9 +10,11 @@ fn listed() -> BTreeMap<String, u64> {
 }
 
 fn limit(listed: &BTreeMap<String, u64>, provider: &str, model: &str) -> Option<u64> {
-    candidates(provider, model)
-        .iter()
-        .find_map(|id| listed.get(id).copied())
+    makers_limit(provider, model).or_else(|| {
+        candidates(provider, model)
+            .iter()
+            .find_map(|id| listed.get(id).copied())
+    })
 }
 
 /// The models we offer by name: the agent's own defaults (its tests keep that file complete),
@@ -75,12 +77,44 @@ fn every_listed_claude_is_found_under_its_direct_and_bedrock_names() {
             ("bedrock", format!("global.anthropic.{direct}-v1")),
             ("bedrock", format!("us.anthropic.{direct}-20260115-v1:0")),
         ] {
+            let tokens = makers_limit(provider, &model).unwrap_or(*tokens);
             let found = limit(&listed, provider, &model);
-            assert_eq!(found, Some(*tokens), "{provider}/{model}");
+            assert_eq!(found, Some(tokens), "{provider}/{model}");
             checked += 1;
         }
     }
     assert!(checked >= 14 * 20, "only {checked} names were checked");
+}
+
+/// The list says 1,000,000 for Sonnet 4.5, but Anthropic takes 200,000. A conversation that is
+/// only shortened at the list's limit would be refused on every turn before it gets there.
+#[test]
+fn sonnet_4_5_has_its_makers_limit_on_a_direct_key_and_on_bedrock() {
+    let listed = listed();
+    for (provider, model) in [
+        ("anthropic", "claude-sonnet-4.5"),
+        ("anthropic", "claude-sonnet-4-5"),
+        ("anthropic", "claude-sonnet-4-5-20250929"),
+        ("anthropic", "claude-sonnet-4-5-latest"),
+        ("anthropic", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"),
+        ("bedrock", "anthropic.claude-sonnet-4-5-20250929-v1:0"),
+        ("bedrock", "us.anthropic.claude-sonnet-4-5"),
+        ("bedrock", "us.anthropic.claude-sonnet-4-5-20250929-v1:0"),
+        ("bedrock", "eu.anthropic.claude-sonnet-4-5-20250929-v1:0"),
+        (
+            "bedrock",
+            "global.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        ),
+    ] {
+        let found = limit(&listed, provider, model);
+        assert_eq!(found, Some(200_000), "{provider}/{model}");
+    }
+    let id = "anthropic/claude-sonnet-4.5";
+    assert_eq!(limit(&listed, "openrouter", id), listed.get(id).copied());
+    // Its neighbours keep the list's limit.
+    for model in ["claude-sonnet-4-6", "claude-haiku-4-5", "claude-sonnet-5"] {
+        assert_eq!(makers_limit("anthropic", model), None, "{model}");
+    }
 }
 
 #[test]

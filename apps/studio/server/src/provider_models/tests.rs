@@ -759,6 +759,10 @@ async fn postgres_chief_reasons_at_the_discovery_setting_and_a_thread_at_medium(
             let told = packaged.get("contextWindowUnavailable");
             assert_eq!(told, capable.then_some(&json!(true)));
         }
+        // A limit the model's maker sets does not come from that list.
+        let sonnet = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+        let known = catalog::advertised_window("bedrock", sonnet).await;
+        assert_eq!(known, catalog::Window::Tokens(200_000));
         catalog::set_for_test(json!([{"id":"google/gemini-4-argon","context_length":1_048_576,
             "reasoning":{"supported_efforts":["low","medium","high"],"default_effort":"medium"}}]))
         .await;

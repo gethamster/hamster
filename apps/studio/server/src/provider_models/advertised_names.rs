@@ -1,6 +1,24 @@
 //! The names under which OpenRouter's public list carries a model that a direct key, a
 //! Bedrock region or a router names differently.
 
+/// Claude models whose maker takes less than the list says. A call past the maker's limit is
+/// refused, so a direct key and Bedrock use these; a router's own limit is the list's.
+/// Source: <https://platform.claude.com/docs/en/models/overview>, "All models", read on
+/// 24 December 2026. Every other Claude model in the list agrees with that table.
+const MAKERS_LIMITS: [(&str, u64); 1] = [("anthropic/claude-sonnet-4.5", 200_000)];
+
+/// The context limit the model's maker sets, where it differs from the list's.
+pub(super) fn makers_limit(provider: &str, model: &str) -> Option<u64> {
+    if !matches!(provider, "anthropic" | "bedrock") {
+        return None;
+    }
+    let names = claude(model);
+    MAKERS_LIMITS
+        .into_iter()
+        .find(|(id, _)| names.iter().any(|name| name == id))
+        .map(|(_, tokens)| tokens)
+}
+
 /// The list's possible ids for an agent provider's model, the most exact first. Empty for a
 /// provider the list does not cover: ChatGPT, or a person's own server.
 pub(super) fn candidates(provider: &str, model: &str) -> Vec<String> {

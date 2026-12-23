@@ -453,6 +453,9 @@ pub(crate) async fn advertised_window(provider: &str, model: &str) -> Window {
     if !listed_provider(provider) {
         return Window::Unlisted;
     }
+    if let Some(tokens) = super::advertised_names::makers_limit(provider, model) {
+        return Window::Tokens(tokens);
+    }
     let Ok(models) = openrouter().await else {
         return Window::Unreadable;
     };
