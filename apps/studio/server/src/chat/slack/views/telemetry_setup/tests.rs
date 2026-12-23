@@ -1293,12 +1293,50 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         fixture.edits_refused.store(false, SeqCst);
         assert!(replies()[0].contains(&thread.to_string()));
 
-        // Revoked since: nothing opens.
-        sqlx::query("UPDATE telemetry_setups SET thread_id=NULL WHERE id=$1")
-            .bind(setup)
+        // Revoked by another admin while the thread's work starts: the message gets no buttons.
+        let reset = "UPDATE telemetry_setups SET thread_id=NULL,revoked_at=NULL WHERE id=$1";
+        sqlx::query(reset).bind(setup).execute(&pool).await?;
+        sqlx::raw_sql("CREATE FUNCTION revoke_now() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.revoked_at=now(); RETURN NEW; END'; \
+            CREATE TRIGGER revoke_now BEFORE UPDATE OF thread_id ON telemetry_setups FOR EACH ROW WHEN (NEW.thread_id IS NOT NULL) EXECUTE FUNCTION revoke_now()")
             .execute(&pool)
             .await?;
-        setups::mark_revoked(&state, setup).await?;
+        act(&state, &slack, "U1", OPEN_THREAD, &late).await?;
+        sqlx::raw_sql("DROP TRIGGER revoke_now ON telemetry_setups").execute(&pool).await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains(&thread.to_string())
+            && !shown[0].contains(CHECK) && !shown[0].contains(REVOKE), "{shown:?}");
+
+        // Revoked while a press waits for the setup's lock: nothing opens, and no buttons.
+        sqlx::query(reset).bind(setup).execute(&pool).await?;
+        let mut held = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("telemetry-setup-thread:{setup}"))
+            .execute(&mut *held)
+            .await?;
+        let revoke = async {
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype='advisory' AND NOT l.granted AND a.datname=current_database())")
+                .fetch_one(&pool)
+                .await?
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            setups::mark_revoked(&state, setup).await?;
+            held.commit().await?;
+            anyhow::Ok(())
+        };
+        let (pressed, revoked) = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            async { tokio::join!(act(&state, &slack, "U1", OPEN_THREAD, &late), revoke) },
+        )
+        .await?;
+        pressed?;
+        revoked?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains("was revoked, so I opened no thread")
+            && !shown[0].contains(CHECK) && !shown[0].contains(REVOKE), "{shown:?}");
+        assert!(setups::by_id(&state, setup).await?.expect("setup").thread.is_none());
+
+        // Revoked since: nothing opens.
         press().await?;
         let shown = edits();
         assert!(shown.len() == 1 && shown[0].contains("was revoked, so I opened no thread"), "{shown:?}");

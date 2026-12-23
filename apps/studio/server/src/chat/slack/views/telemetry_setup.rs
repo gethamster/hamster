@@ -1001,6 +1001,8 @@ enum ThreadOutcome {
     Started(Uuid),
     /// The thread exists but its work did not start; the Markdown says why.
     NotStarted(Uuid, String),
+    /// The setup's token was revoked, so no thread opens.
+    Revoked,
     Failed,
 }
 
@@ -1020,6 +1022,10 @@ impl ThreadOutcome {
                     link(thread)
                 )
             }
+            Self::Revoked => format!(
+                "The token for **{}** was revoked, so I opened no thread.",
+                crate::chat::slack::escaped(name)
+            ),
             Self::Failed => format!(
                 "{PRODUCT_NAME} could not open the thread that adds OpenTelemetry. Press Open a thread to try again."
             ),
@@ -1046,11 +1052,14 @@ async fn open_thread(
             .bind(format!("telemetry-setup-thread:{}", setup.id))
             .execute(&mut *tx)
             .await?;
-        if let Some(thread) = setups::by_id(state, setup.id)
-            .await?
-            .and_then(|setup| setup.thread)
-        {
-            return Ok((thread, false));
+        // Another admin can revoke the token or open the thread while this press waits.
+        if let Some(now) = setups::by_id(state, setup.id).await? {
+            if now.revoked {
+                return Ok(None);
+            }
+            if let Some(thread) = now.thread {
+                return Ok(Some((thread, false)));
+            }
         }
         let created = crate::workspace::create_thread_as(
             state,
@@ -1069,12 +1078,13 @@ async fn open_thread(
             tracing::warn!(%error, "telemetry setup thread not recorded");
         }
         tx.commit().await?;
-        Ok::<_, AppError>((thread, true))
+        Ok::<_, AppError>(Some((thread, true)))
     }
     .await;
     let thread = match created {
-        Ok((thread, true)) => thread,
-        Ok((thread, false)) => return ThreadOutcome::Started(thread),
+        Ok(Some((thread, true))) => thread,
+        Ok(Some((thread, false))) => return ThreadOutcome::Started(thread),
+        Ok(None) => return ThreadOutcome::Revoked,
         Err(error) => {
             tracing::warn!(%error, setup = %setup.id, "telemetry setup thread not opened");
             return ThreadOutcome::Failed;
@@ -1327,40 +1337,40 @@ pub(super) async fn act(
         CHECK => watch::check(state, &install.token, &setup, &channel, &thread_ts).await,
         OPEN_THREAD => {
             let origin = state.config.origin();
-            let line = if setup.revoked {
-                format!(
-                    "The token for **{}** was revoked, so I opened no thread.",
-                    crate::chat::slack::escaped(&setup.name)
-                )
+            let outcome = if setup.revoked {
+                ThreadOutcome::Revoked
+            } else if let Some(thread) = setup.thread {
+                ThreadOutcome::Started(thread)
             } else {
-                let outcome = if let Some(thread) = setup.thread {
-                    ThreadOutcome::Started(thread)
-                } else {
-                    let repositories =
-                        telemetry::connected_repositories(&state.pool, setup.org, setup.project)
-                            .await?;
-                    let Some(repo) = repositories
-                        .into_iter()
-                        .find(|repo| Some(&repo.full_name) == setup.repository.as_ref())
-                    else {
-                        return tell(format!(
-                            "{} I opened no thread.",
-                            disconnected(state, setup.project)
-                        ))
-                        .await;
-                    };
-                    open_thread(state, &grant, &setup, &repo.label, &setup.id.to_string()).await
+                let repositories =
+                    telemetry::connected_repositories(&state.pool, setup.org, setup.project)
+                        .await?;
+                let Some(repo) = repositories
+                    .into_iter()
+                    .find(|repo| Some(&repo.full_name) == setup.repository.as_ref())
+                else {
+                    return tell(format!(
+                        "{} I opened no thread.",
+                        disconnected(state, setup.project)
+                    ))
+                    .await;
                 };
-                let line = outcome.markdown(origin, &setup.name);
-                match outcome {
-                    ThreadOutcome::Started(thread) | ThreadOutcome::NotStarted(thread, _) => {
-                        setup.thread = Some(thread);
-                    }
-                    // The button stays: no thread exists.
-                    ThreadOutcome::Failed => return tell(line).await,
-                }
-                line
+                open_thread(state, &grant, &setup, &repo.label, &setup.id.to_string()).await
             };
+            let line = outcome.markdown(origin, &setup.name);
+            match outcome {
+                ThreadOutcome::Started(thread) | ThreadOutcome::NotStarted(thread, _) => {
+                    setup.thread = Some(thread);
+                    // Starting the work takes a while. A token revoked meanwhile keeps its
+                    // message without buttons.
+                    if let Ok(Some(now)) = setups::by_id(state, setup.id).await {
+                        setup.revoked = now.revoked;
+                    }
+                }
+                ThreadOutcome::Revoked => setup.revoked = true,
+                // The button stays: no thread exists.
+                ThreadOutcome::Failed => return tell(line).await,
+            }
             let (text, blocks) = if raw["actions"][0]["block_id"] != watch::BLOCK {
                 without_thread_button(&raw["message"], &line)
             } else if setup.revoked {
