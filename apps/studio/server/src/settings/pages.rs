@@ -2389,7 +2389,8 @@ pub(super) const PAGES: &[Page] = &[
         // GitHub repositories are chosen through `update source/repositories`. Connecting or
         // replacing an export carries the other host's token, force sync overwrites commits on
         // another host, and two-way sync and an import bring in commits nobody reviewed here, so
-        // those stay with the person.
+        // no change here does them. The older `update source/export` and its `import` name no
+        // repository and still work while the project has one in Built-in Git.
         writes: &[
             Write {
                 name: "our-git",
@@ -3212,7 +3213,7 @@ fn stays_with_person(origin: &str, page: &Page, value: &Value) -> Option<String>
             "This is the current month; the page shows earlier ones. When billed is false this instance shows no costs, and decisions is only what the chat bot spent deciding whether to answer, not all AI use."
         }
         (Scope::Project, "source") => {
-            "Choose GitHub repositories with update source/repositories. The older source/export paths refuse when the project has more than one repository; the changes here name one. Done on the page: turning on two-way sync, importing the other host's commits, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
+            "Choose GitHub repositories with update source/repositories. The changes here name a repository. The older source/export paths name none, so they work only while the project has one Built-in Git repository; then they still connect its export and import the other host's commits. Done on the page: both of those for one of several repositories, turning on two-way sync, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, and force sync."
         }
         (Scope::Project, "telemetry") => {
             "handoff-off stops Chief analyzing new incidents; start-work only stops it starting a sandbox for them. Done on the page: turning on the hand-off, Start work or GitHub intake, changing GitHub issue intake routes, adding an application, and storing a new application's token, which is shown once. Revoke an application with update signals/credentials/<credentialId>/revocation."
