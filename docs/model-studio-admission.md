@@ -334,7 +334,7 @@ or Cursor subscription is connected. With no choice of its own it uses the insta
 Default, then the installation model; it never uses the Discovery choice or a personal one.
 A choice that cannot be used (its connection is gone, or the model calls no tools or reads
 fewer than 64,000 tokens at once) stops the session with a sentence and is not replaced by
-another model. With the hosted model
+another model. Settings shows the same sentence (`codingProblem`) before a job starts. With the hosted model
 transport and no `STUDIO_PROVIDER_CREDENTIALS_CONFIG`, no row can be saved.
 Personal role choices inherit the personal System default, then instance
 role and System defaults, then the installation model. Instance choices inherit

@@ -50,6 +50,11 @@ fn refusal(answer: &Value) -> &str {
     answer["refusal"].as_str().unwrap_or_default()
 }
 
+/// What Settings says about built-in coding before a thread starts it.
+async fn shown(roles: &Roles) -> anyhow::Result<Value> {
+    Ok(settings_for(&roles.state, roles.actor, true).await?["codingProblem"].take())
+}
+
 async fn choose(roles: &Roles, scope: &str, connection: Uuid, model: &str) -> AppResult<()> {
     save_default(
         &roles.state,
@@ -152,6 +157,7 @@ async fn postgres_an_unusable_coding_choice_is_said_and_never_replaced() -> anyh
         roles.save_on("system", router, PARTICLE).await?;
         roles.save_on("coding", gone, "gpt-5.5").await?;
         assert!(refusal(&told(roles).await?).contains("is disconnected"));
+        assert_eq!(shown(roles).await?, told(roles).await?["refusal"]);
         for (model, why) in [
             ("vendor/talker", "cannot call tools"),
             ("vendor/short", "reads 32000 tokens at once"),
@@ -161,11 +167,13 @@ async fn postgres_an_unusable_coding_choice_is_said_and_never_replaced() -> anyh
             let answer = told(roles).await?;
             assert!(refusal(&answer).contains(why), "{answer}");
             assert!(refusal(&answer).contains("Settings"), "{answer}");
+            assert_eq!(shown(roles).await?, answer["refusal"]);
         }
         // The index says nothing about this one's tools: the provider answers for it.
         sqlx::query("UPDATE provider_model_defaults SET model_id='vendor/unsaid' WHERE role='coding'")
             .execute(&roles.state.pool).await?;
         assert_eq!(told(roles).await?["selection"]["modelId"], "vendor/unsaid");
+        assert_eq!(shown(roles).await?, Value::Null);
         // The thread's sandbox holds the member's own key for the provider; the same
         // provider still serves the team's model.
         openrouter(roles, Some(roles.actor)).await?;

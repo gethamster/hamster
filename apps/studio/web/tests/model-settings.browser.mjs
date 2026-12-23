@@ -366,6 +366,16 @@ try {
   await builtIn.getByRole('combobox', { name: 'Built-in coding model', exact: true }).filter({ hasText: 'Coder' }).waitFor();
   assert.deepEqual(writes.at(-1), { scope: 'instance', role: 'coding', connectionId: 'shared', modelId: 'vendor/coder' });
   if (shots) await dialog.screenshot({ path: `${shots}/built-in-coding-own.png` });
+  // The server's reason shows here before a job starts, on the instance page only.
+  const problem = 'The model `vendor/coder` cannot call tools, so it cannot write code. Choose another model.';
+  settings = { ...settings, codingProblem: problem };
+  await open();
+  assert.equal(await dialog.getByText(problem, { exact: true }).count(), 0, 'Personal does not show it');
+  await modelScope('instance');
+  await builtIn.getByText('Built-in coding cannot start', { exact: true }).waitFor();
+  await builtIn.getByText(problem, { exact: true }).waitFor();
+  await builtIn.scrollIntoViewIfNeeded();
+  if (shots) await dialog.screenshot({ path: `${shots}/built-in-coding-problem.png` });
   catalogModels = [{ id: 'particle-ai/particle-1', name: 'Particle' }];
 
   // Decisions: instance-wide, so only Instance Models shows it; nothing chosen is Automatic.

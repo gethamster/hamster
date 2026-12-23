@@ -15,6 +15,8 @@ export type ModelSettings = { defaults: ModelDefault[]; decisions: DecisionOptio
   chiefHasModel?: boolean;
   /** Active administrators in a shared organization who can choose Chief's model, populated for non-admins when Chief has no model. */
   administrators?: string[];
+  /** Why built-in coding cannot start on these settings; null or absent when it can. */
+  codingProblem?: string | null;
   reasoning: ReasoningSetting[]; reasoningOptions: Record<ProviderScope, ReasoningOptions>;
   /** The member's preferred coding agent; null is automatic. */
   codingAgent: CodingAgent | null };

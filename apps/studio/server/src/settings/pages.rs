@@ -1453,6 +1453,7 @@ fn instance_inference_models(read: &mut Value) {
 fn personal_inference_models(read: &mut Value) {
     if let Some(settings) = read.as_object_mut() {
         settings.remove("decisions");
+        settings.remove("codingProblem");
     }
     if let Some(defaults) = read["defaults"].as_array_mut() {
         defaults.retain(|default| default["role"] != "decisions" && default["role"] != "coding");

@@ -149,7 +149,7 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
           const effective=effectiveModel(settings,scope,role.id);
           const effectiveDefault=settings.defaults.find(item=>item.scope===effective?.source&&item.role===role.id)??settings.defaults.find(item=>item.scope===effective?.source&&item.role==='system');
           const effectiveConnection=settings.connections.find(item=>item.id===effectiveDefault?.connectionId);
-          return <ModelChoice key={`${scope}:${role.id}`} userId={userId} role={role.id} name={roleNames?.[role.id]??role.name} description={role.description} scope={scope} selected={selected}
+          return <ModelChoice key={`${scope}:${role.id}`} userId={userId} role={role.id} name={roleNames?.[role.id]??role.name} description={role.description} problem={role.id==='coding'?settings.codingProblem??undefined:undefined} scope={scope} selected={selected}
             saveError={errorRole===role.id?error:undefined}
             connections={connections} effective={effective} inherited={effectiveModel(inheritedSettings,scope,role.id)} inheritedUnavailable={effectiveConnection?.usable===false} inheritedUnusableMessage={effectiveConnection?.unusableMessage} busy={!!busy||(scope==='instance'&&!settings.canManageInstance)} saving={busy===role.id}
             reasoning={role.id==='discovery'?{value:settings.reasoning.find(item=>item.scope===scope)?.effort??'',options:settings.reasoningOptions[scope],onApply:effort=>void applyReasoning(effort)}:undefined}
@@ -186,8 +186,8 @@ export function Models({onOpenProviders, scope: fixedScope, embedded = false, on
   </section>;
 }
 
-function ModelChoice({userId,role,name,description,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply,saveError}: {
-  userId:string;role:ModelRole;name:string;description?:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
+function ModelChoice({userId,role,name,description,problem,scope,selected,connections,effective,inherited,inheritedUnavailable,inheritedUnusableMessage,busy,saving,reasoning,onChange,onApply,saveError}: {
+  userId:string;role:ModelRole;name:string;description?:string;problem?:string;scope:ProviderScope;selected:Choice;connections:ModelSettingsConnection[];effective:EffectiveModel|null;inherited:EffectiveModel|null;inheritedUnavailable:boolean;inheritedUnusableMessage?:string;
   busy:boolean;saving:boolean;saveError?:string;reasoning?:{value:ReasoningEffort|'';options:ReasoningOptions;onApply:(effort:ReasoningEffort|'')=>void};onChange:(choice:Choice)=>void;onApply:(choice:Choice)=>void;
 }) {
   const errorId = useId();
@@ -216,6 +216,7 @@ function ModelChoice({userId,role,name,description,scope,selected,connections,ef
   if(selected.connectionId&&!provider)providerOptions.push({value:selected.connectionId,label:'Unavailable provider',disabled:true});
   return <section className="grid gap-2" aria-label={`${name} model`} aria-describedby={saveError ? errorId : undefined}>
     <SettingsSection label={name} description={description} actions={saving&&<span role="status" className="text-sm text-muted-foreground">Applying…</span>}>
+      {problem&&<SettingsStatus label={`${name} cannot start`} description={problem} />}
       <DividedList as="div" card>
         <SettingsRow label="Provider" control={<div className="w-72 max-w-full"><PillPicker variant="field" value={selected.connectionId} options={providerOptions} ariaLabel={`${name} provider`} disabled={disabled}
           onChange={connectionId=>{const next={connectionId,modelId:''};onChange(next);if(!connectionId)onApply(next);}}/></div>}/>

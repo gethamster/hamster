@@ -104,7 +104,7 @@ pub(crate) async fn settings_for(
             .fetch_one(&state.pool)
             .await?;
     let has_model = chief_has_model(&state.pool).await?;
-    let mut payload = json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":has_model,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?});
+    let mut payload = json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"chiefHasModel":has_model,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?,"codingProblem":coding::problem(state).await?});
     if !has_model && !can_manage_instance {
         payload["administrators"] = json!(model_administrators(&state.pool, user).await?);
     }

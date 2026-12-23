@@ -48,10 +48,11 @@ fn codes(provider: ModelProvider) -> bool {
     }
 }
 
-/// The team's current choice, read through `conn` alone.
+/// The team's current choice, read through `conn` alone. `context` is the thread's work;
+/// Settings has none, so it cannot see what a member's own connection changes there.
 pub(super) async fn choice(
     conn: &mut sqlx::PgConnection,
-    context: &ExecutionContext,
+    context: Option<&ExecutionContext>,
 ) -> AppResult<Choice> {
     if !selection::registry(conn).await? {
         return Ok(Choice::Installation);
@@ -86,7 +87,10 @@ pub(super) async fn choice(
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
         return Ok(unusable(reason.message()));
     }
-    if !hosted_transport()? && !sandbox_holds(conn, context, &row, &library).await? {
+    if let Some(context) = context
+        && !hosted_transport()?
+        && !sandbox_holds(conn, context, &row, &library).await?
+    {
         return Ok(Choice::Unusable(REPLACED.into()));
     }
     match from_row(&row) {
@@ -130,7 +134,7 @@ pub(super) async fn selected_on(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
 ) -> AppResult<Option<Selection>> {
-    Ok(match choice(conn, context).await? {
+    Ok(match choice(conn, Some(context)).await? {
         Choice::Selected(selection) => Some(selection),
         Choice::Installation | Choice::Unusable(_) => None,
     })
@@ -166,18 +170,33 @@ pub(super) async fn answer(
     args: &Value,
 ) -> AppResult<Value> {
     let mut conn = state.pool.acquire().await?;
-    let choice = choice(&mut conn, context).await?;
+    let choice = choice(&mut conn, Some(context)).await?;
     drop(conn);
-    let mut answer = match choice {
-        Choice::Installation => installation().await?,
-        Choice::Unusable(why) => json!({"refusal": why}),
-        Choice::Selected(selection) => chosen(selection).await?,
-    };
+    let mut answer = resolve(choice).await?;
     answer["job"] = json!(ROLE);
     if args["webSearchCapable"] == true {
         answer["webSearch"] = json!(crate::web_research::builtin_enabled(state).await?);
     }
     Ok(answer)
+}
+
+/// Why built-in coding cannot start on the current settings, so that Settings says it before
+/// a thread does. `None` when it can.
+pub(super) async fn problem(state: &AppState) -> AppResult<Option<String>> {
+    let mut conn = state.pool.acquire().await?;
+    let choice = choice(&mut conn, None).await?;
+    drop(conn);
+    Ok(resolve(choice).await?["refusal"]
+        .as_str()
+        .map(str::to_owned))
+}
+
+async fn resolve(choice: Choice) -> AppResult<Value> {
+    match choice {
+        Choice::Installation => installation().await,
+        Choice::Unusable(why) => Ok(json!({"refusal": why})),
+        Choice::Selected(selection) => chosen(selection).await,
+    }
 }
 
 async fn chosen(selection: Selection) -> AppResult<Value> {
@@ -231,7 +250,7 @@ pub(super) async fn reserve(
         }
     };
     let mut conn = state.pool.acquire().await?;
-    let choice = choice(&mut conn, context).await?;
+    let choice = choice(&mut conn, Some(context)).await?;
     drop(conn);
     let selection = match choice {
         Choice::Installation => return Ok(None),
