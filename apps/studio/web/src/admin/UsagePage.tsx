@@ -42,7 +42,7 @@ const GROUPS = [
 const num = 'text-right whitespace-nowrap tabular-nums';
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 const monthName = (month: string) =>
-  new Date(`${month}-01T00:00:00Z`).toLocaleString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  new Date(`${month}-01T00:00:00Z`).toLocaleString(undefined, { month: 'long', year: 'numeric', calendar: 'gregory', timeZone: 'UTC' });
 
 function usageUrl(orgId: string, month: string) {
   return `/api/v1/admin/organizations/${encodeURIComponent(orgId)}/usage?month=${encodeURIComponent(month)}`;

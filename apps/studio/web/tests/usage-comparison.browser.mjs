@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
-const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+const page = await browser.newPage({ locale: 'en-US', viewport: { width: 1280, height: 900 } });
 page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
@@ -26,11 +26,12 @@ const hold = month => {
 };
 const requested = [];
 
-await page.addInitScript(() => localStorage.setItem('studio.appearance', 'light'));
-await page.route('**/auth/session', route => reply(route, {
+const session = {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }],
-}));
+};
+await page.addInitScript(() => localStorage.setItem('studio.appearance', 'light'));
+await page.route('**/auth/session', route => reply(route, session));
 await page.route('**/api/**', async route => {
   const url = new URL(route.request().url());
   if (url.pathname !== '/api/v1/admin/organizations/org-1/usage') return reply(route, {});
@@ -78,6 +79,26 @@ await requestedBy(jul);
 assert.deepEqual((await read()).map(card => [card.label, card.value]), [[names([aug])[0], '$3.00']]);
 releaseComparison();
 await page.locator('dl').getByText(names([jul])[0], { exact: true }).waitFor();
+
+// Months stay Gregorian for a reader whose own calendar starts its months on other days.
+const persian = await browser.newPage({ locale: 'fa-IR', timezoneId: 'Asia/Tehran' });
+persian.setDefaultTimeout(10000);
+persian.on('pageerror', error => errors.push(error.message));
+await persian.clock.setFixedTime(new Date('2027-02-01T00:00:00Z'));
+await persian.route('**/auth/session', route => reply(route, session));
+await persian.route('**/api/**', route => {
+  const url = new URL(route.request().url());
+  if (url.pathname !== '/api/v1/admin/organizations/org-1/usage') return reply(route, {});
+  const total = { billedUsd: 12, modelUsd: 12, sandboxUsd: 0, tokens: 1000, sandboxSeconds: 0 };
+  return reply(route, { billed: true, month: url.searchParams.get('month'), total, projects: [], members: [], threads: [] });
+});
+await persian.goto(`${server.resolvedUrls.local[0]}#settings/usage`);
+await persian.reload();
+await persian.locator('dl > div').nth(1).waitFor();
+const gregorian = await persian.evaluate(() => ['2027-02-01', '2027-01-01'].map(day =>
+  new Date(day).toLocaleString('fa-IR-u-ca-gregory', { month: 'long', year: 'numeric', timeZone: 'UTC' })));
+assert.notEqual(gregorian[0], gregorian[1]);
+assert.deepEqual(await persian.locator('dl > div dt').allTextContents(), gregorian);
 
 assert.deepEqual(errors, []);
 await browser.close();
