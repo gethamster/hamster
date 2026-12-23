@@ -12,7 +12,7 @@ use system_service_lifecycle::{
 /// so log filters and error telemetry operations do not change.
 const LOG_TARGET: &str = "studio";
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | threads create <org> <project> <actor> <operation-id> <idea> | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>] | secrets keys | secrets move [--apply | --verify | --reverse]]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | threads create <org> <project> <actor> <operation-id> <idea> | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>] | secrets keys | secrets move [--apply | --verify | --reverse] | storage check]";
 
 /// Stack size of every runtime thread. Tokio's default is 2 MiB. An unoptimised build of
 /// one System MCP call (a thread comment or join) nests several large dispatch frames that
@@ -102,8 +102,38 @@ async fn run() -> anyhow::Result<()> {
         ["secrets", "move", "--apply"] => secrets(Some("apply")).await,
         ["secrets", "move", "--verify"] => secrets(Some("verify")).await,
         ["secrets", "move", "--reverse"] => secrets(Some("reverse")).await,
+        ["storage", "check"] => check_storage().await,
         _ => anyhow::bail!(USAGE),
     }
+}
+
+/// Counts, for a workspace restored from another store, the stored files its database and
+/// lists still name there and the copies found for them. It writes nothing: the database
+/// session is read-only. It also counts the rows that open with the service secret and those
+/// lost with an earlier one. It fails when a file does not have exactly one copy, or when a
+/// row that Studio must open does not, and is not known to be lost.
+async fn check_storage() -> anyhow::Result<()> {
+    let options: sqlx::postgres::PgConnectOptions = std::env::var("DATABASE_URL")?.parse()?;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options.options([("default_transaction_read_only", "on")]))
+        .await?;
+    let storage = crate::knowledge_files::Storage::configured()?;
+    let report = crate::knowledge_files::storage::check::run(&pool, &storage).await?;
+    let mut conn = pool.acquire().await?;
+    let sealed = studio_core::restored::count(&mut conn, None).await?;
+    let mut printed = serde_json::to_value(&report)?;
+    printed["sealedRows"] = serde_json::to_value(&sealed)?;
+    println!("{}", serde_json::to_string_pretty(&printed)?);
+    anyhow::ensure!(
+        report.sound(),
+        "Some stored files do not have exactly one copy. Nothing was changed."
+    );
+    anyhow::ensure!(
+        sealed.sound(),
+        "Some messages, webhooks, alert destinations or pending sign-ins do not open, and nothing shows that their secret is lost. Nothing was changed. Check the service secret. In a restored workspace, set STUDIO_RESTORED_AT, and send a teammate a message if nobody has written one since."
+    );
+    Ok(())
 }
 
 /// Operator commands for app secrets. `secrets keys` prints how many secrets use each key ID;

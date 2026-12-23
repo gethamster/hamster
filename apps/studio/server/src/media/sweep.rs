@@ -1,5 +1,9 @@
 //! The sweeper: deletes items nobody attached, then the stored files of deleted items.
-use crate::{AppState, error::AppResult, knowledge_files::Storage};
+use crate::{
+    AppState,
+    error::AppResult,
+    knowledge_files::{Storage, storage::ObjectRef},
+};
 use serde::Serialize;
 use sqlx::Row;
 use std::time::Duration;
@@ -100,11 +104,7 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
                 let Some(value) = row.get::<Option<serde_json::Value>, _>(column) else {
                     continue;
                 };
-                let purge = match serde_json::from_value(value) {
-                    Ok(object) => storage.purge(&object).await,
-                    Err(error) => Err(anyhow::Error::from(error).into()),
-                };
-                if let Err(error) = purge {
+                if let Err(error) = purge(state, &storage, row.get("org_id"), id, value).await {
                     tracing::warn!(media = %id, %error, "A deleted media file is not deleted yet");
                     complete = false;
                 }
@@ -133,4 +133,32 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
         purged,
         links,
     })
+}
+
+/// Deletes one stored version of deleted item `media`. A version that something else still
+/// names stays, and goes with the last item that names it.
+async fn purge(
+    state: &AppState,
+    storage: &Storage,
+    org: Uuid,
+    media: Uuid,
+    value: serde_json::Value,
+) -> AppResult<()> {
+    let named: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM media WHERE org_id=$1 AND id<>$2 AND state<>'deleted' AND (object=$3 OR preview_object=$3))",
+    )
+    .bind(org)
+    .bind(media)
+    .bind(&value)
+    .fetch_one(&state.pool)
+    .await?;
+    let object: ObjectRef = serde_json::from_value(value.clone()).map_err(anyhow::Error::from)?;
+    // Walkthrough events of a restored workspace can still be the only record of an item.
+    if named
+        || storage.restored(&object)
+            && crate::team_work::screenshot::records(state, org, &value).await?
+    {
+        return Ok(());
+    }
+    storage.purge(&object).await
 }

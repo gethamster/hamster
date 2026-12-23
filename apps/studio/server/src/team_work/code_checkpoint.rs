@@ -222,7 +222,8 @@ async fn commit(
     tx.commit().await?;
     for object in orphans {
         if let Ok(object) = serde_json::from_value(object) {
-            // ponytail: best effort; the bucket's noncurrent-version lifecycle reclaims the rest.
+            // ponytail: best effort; the older versions stay. Do not reclaim them with a
+            // lifecycle rule: a restored workspace reads files from older versions.
             let _ = storage.delete(&object).await;
         }
     }

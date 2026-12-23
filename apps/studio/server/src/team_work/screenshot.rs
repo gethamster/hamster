@@ -56,6 +56,18 @@ pub(crate) fn path(thread: Uuid, id: Uuid) -> String {
     format!("/api/v1/threads/{thread}/screenshots/{id}")
 }
 
+/// Whether a walkthrough event that never moved into media pins the stored version `object`.
+pub(crate) async fn records(state: &AppState, org: Uuid, object: &Value) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM audit_events e WHERE e.org_id=$1 AND e.action=$2 AND e.data->'object'=$3 AND NOT EXISTS(SELECT 1 FROM media m WHERE m.id::text=e.data->>'id'))",
+    )
+    .bind(org)
+    .bind(ACTION)
+    .bind(object)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
 /// Validated `team.delivery_screenshot` arguments.
 struct Shot<'a> {
     index: u64,

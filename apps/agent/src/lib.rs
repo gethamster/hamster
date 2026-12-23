@@ -32,6 +32,7 @@ mod model_relay;
 mod model_selection;
 mod model_window;
 pub mod provider_environment;
+mod safety_identifier;
 mod vertex;
 
 pub mod guidance;
