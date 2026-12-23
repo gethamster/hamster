@@ -136,6 +136,7 @@ This runbook defines the two-tier verification workflow for Hamster OSS Slack in
 
 ### 12. Interactive Buttons & Stopping an Answer (<3 s Ack)
 - **Trigger:** Click interactive buttons (`Open`, `Stop`, or proposal/review actions) on a live card/prompt. Then ask a question and, as the person who asked, press `Stop` on the answer while it is still being written.
+- **Setup for `Stop`:** Ask in a direct message, on app version 14 or later. In a channel shared outside the workspace, the answer has no `Stop`.
 - **Expected behavior:** Slack receives an acknowledgment in under 3 seconds (no Slack timeout warning triangle); buttons transition cleanly to progress/outcome states without double-submission; `Stop` on the answer cancels that ask, and a press by anyone else changes nothing.
 - **Pass/Fail check:**
   - [ ] Zero Slack `dispatch_failed` / 3-second timeout errors.
