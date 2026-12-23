@@ -810,8 +810,8 @@ async fn postgres_a_reply_that_failed_after_its_claim_is_retried_once() -> anyho
     result
 }
 
-/// What the card fixture's Signals and Slack answer, every card edit and reply, and the
-/// applications Signals added.
+/// What the card fixture's Signals and Slack answer, every card edit and reply, the
+/// applications Signals added, and the requests to an Our Git repository.
 #[derive(Clone, Default)]
 struct CardWire {
     signals_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -819,6 +819,7 @@ struct CardWire {
     edits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     replies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     added: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    git_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn card_wire(
@@ -832,6 +833,10 @@ async fn card_wire(
         .map(|(key, value)| format!("{key}{value}"))
         .collect::<String>();
     let path = uri.path();
+    if path.starts_with("/git/") {
+        wire.git_reads.fetch_add(1, SeqCst);
+        return (StatusCode::NOT_FOUND, Json(json!({})));
+    }
     if path.starts_with("/v1/") {
         if wire.signals_down.load(SeqCst) {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
@@ -889,6 +894,7 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         "STUDIO_SIGNALS_URL",
         "STUDIO_PROJECT_SECRETS_GCLOUD",
         "STUDIO_PROJECT_SECRETS_PROJECT",
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
     ]);
     let temporary = tempfile::tempdir()?;
     let secrets = temporary.path().join("secret-fixture");
@@ -909,6 +915,7 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &secrets);
         std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
         std::env::set_var("STUDIO_HARNESS_URL", &url);
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "card-fixture");
         std::env::set_var(
             "STUDIO_SECRETS_KEYS",
             "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -1031,8 +1038,16 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
                 .bind(id).bind(project).bind(name).execute(&pool).await?;
             Ok(())
         };
+        // The project moved here from GitHub: the old link stays, and is no second choice.
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,91,'fixture','Organization')")
+            .bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,91,92,'old/card-check','main')")
+            .bind(project).bind(owner.org_id).execute(&pool).await?;
+        assert_eq!(fields_of(click("2.0")).await?, (Value::Null, json!("old/card-check")));
         connect("card-check").await?;
         assert_eq!(fields_of(click("2.0")).await?, (Value::Null, json!("o/card-check")));
+        sqlx::query("DELETE FROM project_repositories WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
         // The card the person's words make, and the repository its button selects.
         let offer = async |named: &str| -> anyhow::Result<(String, Value)> {
             let offered = json!({"projectId": project, "repository": named});
@@ -1293,12 +1308,14 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
             "{sent:?}"
         );
         assert_eq!((added(), edits().len()), (0, 0));
-        // The editor may read the code here, but not in the project the repository moves from.
-        let granted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+        // The editor, now an admin, may read the code here, but not in the project the
+        // repository moves from.
+        let granted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Admin'")
             .bind(Uuid::new_v4()).bind(owner.org_id).bind(project).bind(editor.actor_id).execute(&pool).await?;
         assert_eq!(granted.rows_affected(), 1);
-        sqlx::query("UPDATE provider_connections SET tenant_id=$1,public_config='{\"remote\":\"http://127.0.0.1:1/o/a-library.git\"}' WHERE id=(SELECT id FROM our_git_repositories WHERE full_name='o/a-library')")
+        sqlx::query("UPDATE provider_connections SET tenant_id=$1,public_config=jsonb_build_object('remote',$2::text) WHERE id=(SELECT id FROM our_git_repositories WHERE full_name='o/a-library')")
             .bind(studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT").unwrap_or_default())
+            .bind(format!("{url}/git/o/a-library.git"))
             .execute(&pool)
             .await?;
         let may = async |actor: Uuid, repo: &str| {
@@ -1326,6 +1343,18 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
                 .await?;
         assert_eq!(used.as_deref(), Some("o/a-library"));
         assert_eq!(threads().await?, 2, "its code cannot be read, so a thread checks first");
+        let reads = || fixture.git_reads.swap(0, SeqCst);
+        assert!(reads() > 0, "the owner may read it, so it was asked");
+
+        // The editor submits the same form: the same reply, and the repository is never asked.
+        submit("V23", Some("9.8"), editor.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(envelope,'{fields,repository}','\"o/a-library\"'),'{form,user}','\"U2\"') WHERE event_id='view:V23'")
+            .execute(&pool)
+            .await?;
+        run().await?;
+        assert_eq!((added(), reads()), (1, 0));
+        let sent = replies();
+        assert!(sent[0].contains("I could not check `a-library` for OpenTelemetry code."), "{sent:?}");
         Ok(())
     })
     .await;

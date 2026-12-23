@@ -375,7 +375,8 @@ fn distinct(mut repositories: Vec<Repository>) -> Vec<Repository> {
     repositories
 }
 
-/// Every repository connected to the project, Our Git first: the Set it up dialog's choices.
+/// Every repository connected to the project: the Set it up dialog's choices. A selected
+/// Our Git repository leaves the GitHub links out, as `source::project_sources` does.
 pub(crate) async fn connected_repositories(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -387,8 +388,9 @@ pub(crate) async fn connected_repositories(
            UNION
            SELECT r.full_name, false FROM project_repositories r
            JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
-           WHERE r.project_id=$1 AND r.org_id=$2) repos
-         ORDER BY our_git DESC, full_name",
+           WHERE r.project_id=$1 AND r.org_id=$2
+             AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)) repos
+         ORDER BY full_name",
     )
     .bind(project)
     .bind(org)

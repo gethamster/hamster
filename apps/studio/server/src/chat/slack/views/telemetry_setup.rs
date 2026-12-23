@@ -857,7 +857,8 @@ fn telemetry_endpoint(state: &AppState) -> String {
 async fn is_github(state: &AppState, org: Uuid, project: Uuid, repo: Option<&str>) -> bool {
     let Some(repo) = repo else { return false };
     sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND full_name=$3)",
+        "SELECT EXISTS(SELECT 1 FROM project_repositories WHERE org_id=$1 AND project_id=$2 AND full_name=$3)
+           AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$2 AND selected)",
     )
     .bind(org)
     .bind(project)
