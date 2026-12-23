@@ -272,19 +272,23 @@ impl Part {
     }
 }
 
-/// The result of a part that was read, or `None` with the part added to `unread`. Logs the
-/// part and the kind of failure, never the failure's words: they can quote what was read.
+/// Logs what failed and the kind of failure, never its words: they can quote what was read.
+fn log_failed(part: &str, error: &anyhow::Error) {
+    tracing::warn!(
+        part,
+        kind = %crate::telemetry::failures::code(error),
+        "Chief's lookup at the start of a turn failed; the turn goes on without it"
+    );
+}
+
+/// The result of a part that was read, or `None` with the part added to `unread`.
 fn settle(
     part: Part,
     result: anyhow::Result<Option<Value>>,
     unread: &mut Vec<Part>,
 ) -> Option<Value> {
     result.unwrap_or_else(|error| {
-        tracing::warn!(
-            part = part.name(),
-            kind = %crate::telemetry::failures::code(&error),
-            "Chief's lookup at the start of a turn failed; the turn goes on without it"
-        );
+        log_failed(part.name(), &error);
         unread.push(part);
         None
     })
@@ -327,33 +331,81 @@ async fn recall(
     let session = operation.session.session();
     crate::external_native::admit(session).await?;
     let client = StudioClient::from_callback_session(session)?;
-    // Turn bootstrap shares the turn-scoped context memo; compaction re-reads fresh authority.
-    let authority = match phase {
-        RecallPhase::TurnStarted => client.context_for_turn().await?,
-        RecallPhase::CompactionCompleted => client.context().await?,
+    Ok(look_up(&client, query, phase, &operation.operation_id).await)
+}
+
+/// A lookup that failed within this time is tried once more; one that took longer already
+/// waited. Adam does the same for a recall that returns an error, but it would read every
+/// part again, and drop all of them when it fails again.
+const RETRY_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+const RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(100);
+/// The longest the second try may take.
+const RETRY_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Reads, and once more when the first try failed quickly. A refusal is an answer: asking
+/// again gives the same one.
+async fn read_with_retry<T, Reading>(read: impl Fn() -> Reading) -> anyhow::Result<T>
+where
+    Reading: Future<Output = anyhow::Result<T>>,
+{
+    let started = tokio::time::Instant::now();
+    let error = match read().await {
+        Ok(found) => return Ok(found),
+        Err(error) => error,
     };
-    Ok(look_up(&client, &authority, query, phase, &operation.operation_id).await)
+    let refused = error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|refused| refused.status.is_client_error());
+    if refused || started.elapsed() > RETRY_WITHIN {
+        return Err(error);
+    }
+    tokio::time::sleep(RETRY_PAUSE).await;
+    tokio::time::timeout(RETRY_LIMIT, read())
+        .await
+        .unwrap_or(Err(error))
 }
 
 /// Looks up every part this conversation may read and turns what was read into context. It
-/// has no error: once Adam started the turn, an error here ends the whole session.
+/// has no error: Adam answers one by going on with no part at all, and Chief never hears of it.
 async fn look_up(
     client: &StudioClient,
-    authority: &crate::contracts::ExecutionContext,
     query: &str,
     phase: RecallPhase,
     operation_id: &str,
 ) -> MemoryRecallResult {
+    let asked = !query.trim().is_empty();
+    // Turn bootstrap shares the turn-scoped context memo; compaction re-reads fresh authority.
+    let authority = read_with_retry(|| async {
+        match phase {
+            RecallPhase::TurnStarted => client.context_for_turn().await,
+            RecallPhase::CompactionCompleted => client.context().await,
+        }
+    })
+    .await;
+    let authority = match authority {
+        Ok(authority) => authority,
+        Err(error) => {
+            // What this conversation may read is not known, so no part can be read.
+            log_failed("access", &error);
+            let mut unread = vec![Part::Memory];
+            if asked {
+                unread.extend([Part::Vocabulary, Part::Knowledge]);
+            }
+            return unread_message(&unread, operation_id).map(|message| vec![message]);
+        }
+    };
     let may = |capability: &str| authority.capabilities.iter().any(|c| c == capability);
     if !may("memory.recall") {
         return None;
     }
-    let search = !query.trim().is_empty() && may("knowledge.search");
-    let glossary = !query.trim().is_empty() && may("vocabulary.glossary");
+    let search = asked && may("knowledge.search");
+    let glossary = asked && may("vocabulary.glossary");
     let prefetch_guidance = phase == RecallPhase::TurnStarted;
     let read = |wanted: bool, capability: &'static str, arguments: Value| async move {
         if wanted {
-            client.execute(capability, arguments).await.map(Some)
+            read_with_retry(|| client.execute(capability, arguments.clone()))
+                .await
+                .map(Some)
         } else {
             Ok(None)
         }
@@ -370,7 +422,7 @@ async fn look_up(
         ),
         async {
             if prefetch_guidance {
-                crate::guidance::prefetch_for_turn(client, authority).await;
+                crate::guidance::prefetch_for_turn(client, &authority).await;
             }
         },
     );
@@ -567,20 +619,36 @@ mod tests {
     }
 
     /// A stand-in Studio that answers each capability with a given status and body, after an
-    /// optional delay. `context` always answers.
+    /// optional delay. A capability named twice gives its answers in turn, the last one for
+    /// good. `context` answers with every part allowed unless `replies` says otherwise.
     async fn studio(replies: Vec<(&'static str, u16, Value, u64)>) -> wiremock::MockServer {
         use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
         let studio = MockServer::start().await;
+        let asked = std::sync::Mutex::new(std::collections::HashMap::<String, usize>::new());
+        let context = json!({
+            "organizationId":"org","actorId":"actor","initiatingActorId":"actor",
+            "conversationId":"conversation","audience":[],"policyRevision":1,
+            "capabilities":["memory.recall","vocabulary.glossary","knowledge.search"]});
         Mock::given(method("POST"))
             .respond_with(move |request: &Request| {
                 let body: Value = serde_json::from_slice(&request.body).unwrap();
-                let (_, status, reply, delay) = replies
+                let capability = body["capability"].as_str().unwrap();
+                let answers: Vec<_> = replies
                     .iter()
-                    .find(|(capability, ..)| body["capability"] == *capability)
-                    .unwrap_or_else(|| panic!("unexpected call {body}"));
-                ResponseTemplate::new(*status)
+                    .filter(|(name, ..)| *name == capability)
+                    .collect();
+                let mut asked = asked.lock().unwrap();
+                let nth = asked.entry(capability.to_owned()).or_default();
+                let answer = answers.get(*nth).or(answers.last());
+                *nth += 1;
+                let (status, reply, delay) = match answer {
+                    Some((_, status, reply, delay)) => (*status, reply, *delay),
+                    None if capability == "context" => (200, &context, 0),
+                    None => panic!("unexpected call {body}"),
+                };
+                ResponseTemplate::new(status)
                     .set_body_json(reply)
-                    .set_delay(std::time::Duration::from_millis(*delay))
+                    .set_delay(std::time::Duration::from_millis(delay))
             })
             .mount(&studio)
             .await;
@@ -626,14 +694,8 @@ mod tests {
         let base = format!("{}/", studio.uri());
         let _env = crate::budgets::smoke::StudioEnvironment::start(&base).await;
         let client = StudioClient::for_tests_at(&base);
-        let authority = serde_json::from_value(json!({
-            "organizationId":"org","actorId":"actor","initiatingActorId":"actor",
-            "conversationId":"conversation","audience":[],"policyRevision":1,
-            "capabilities":["memory.recall","vocabulary.glossary","knowledge.search"]}))
-        .unwrap();
         look_up(
             &client,
-            &authority,
             "How do we show a pitch?",
             RecallPhase::TurnStarted,
             operation,
@@ -719,6 +781,33 @@ mod tests {
                 context.contains("the project's published knowledge"),
                 "{context}"
             );
+        }
+    }
+
+    /// A failure that is over a moment later costs nothing: the part is read again, alone.
+    #[tokio::test]
+    async fn a_part_that_fails_once_is_read_again_and_chief_hears_of_no_failure() {
+        for (flaky, ..) in PARTS {
+            let mut replies = vec![(flaky, 503, json!({"error":"private words"}), 0)];
+            replies.extend(with_failing(&[]));
+            let context = text(&recalled(replies, "turn-1").await);
+            for (_, content, _) in PARTS {
+                assert!(context.contains(content), "{flaky}: {context}");
+            }
+            assert!(!context.contains("Could not be read"), "{context}");
+        }
+    }
+
+    /// Without the access answer no part can be asked for, and Chief is told so.
+    #[tokio::test]
+    async fn when_access_cannot_be_read_every_part_is_named_as_unread() {
+        let mut replies = vec![("context", 500, json!({"error":"private words"}), 0)];
+        replies.extend(with_failing(&[]));
+        let messages = recalled(replies, "turn-1").await;
+        assert_eq!(messages.len(), 1);
+        for (_, content, described) in PARTS {
+            assert!(!messages[0].content.contains(content));
+            assert!(messages[0].content.contains(described));
         }
     }
 
