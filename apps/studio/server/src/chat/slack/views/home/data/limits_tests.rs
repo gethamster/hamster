@@ -222,7 +222,6 @@ fn home(needs: Vec<Row>, expanded: bool) -> Value {
         pulse: None,
         art: &blocks::Art::default(),
         now: Utc::now(),
-        offset: 0,
     })
 }
 
