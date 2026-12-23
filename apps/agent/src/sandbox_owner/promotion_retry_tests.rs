@@ -601,7 +601,7 @@ async fn owned_target_retry_a_thread_target_that_waits_never_costs_the_source() 
     let _ = complete_promotion(&mut h, &work).await.unwrap_err();
     let target = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
     let target_id = target.target_id.unwrap();
-    let since = super::workspace::image::now() - 6 * CAPACITY_WINDOW.as_secs();
+    let since = super::workspace::image::now() - 5 * CAPACITY_WINDOW.as_secs();
     h.owner
         .store
         .update(&key, |record| Record {

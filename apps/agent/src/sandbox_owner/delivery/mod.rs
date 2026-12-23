@@ -298,7 +298,7 @@ impl Owner {
         match presence {
             Presence::Stopped | Presence::Failed(_) | Presence::DiskLost => {}
             Presence::Missing(_) => {
-                self.start_failing.remove(thread);
+                self.forget_refusals(thread);
                 return Ok(());
             }
             _ => return Err(error),
@@ -307,7 +307,7 @@ impl Owner {
             .record(json!({"event": "replacing_unstartable", "threadId": thread,
             "sandboxId": sandbox,
             "error": format!("{error:#}").chars().take(200).collect::<String>()}));
-        self.start_failing.remove(thread);
+        self.forget_refusals(thread);
         if let Err(error) = self.placement.delete(authority, &prior.name, sandbox).await {
             // The replacement takes a new name; the leftover stays in `replaced`.
             self.store

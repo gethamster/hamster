@@ -192,13 +192,12 @@ impl Owner {
             failed = presence == Presence::Failed(Failure::Other)
                 && !record.agent_update
                 && takeover::due(record);
+            self.note_disk(&key, &presence);
             match presence {
                 Presence::Unschedulable => {
                     return Err(backoff::no_capacity("OpenShell placement returned"));
                 }
-                Presence::DiskLost
-                    if !self.start_keeps_failing(&key, Instant::now(), STARTUP_WINDOW) =>
-                {
+                Presence::DiskLost if !self.disk_stays_lost(&key, Instant::now()) => {
                     return Err(backoff::StartWait::DiskLost.into());
                 }
                 Presence::DiskLost | Presence::Failed(Failure::Gone) => {
@@ -357,7 +356,7 @@ impl Owner {
         let now = Instant::now();
         match presence {
             Presence::Missing(_) | Presence::Failed(Failure::Gone) => Ok(()),
-            Presence::DiskLost if self.start_keeps_failing(key, now, STARTUP_WINDOW) => Ok(()),
+            Presence::DiskLost if self.disk_stays_lost(key, now) => Ok(()),
             Presence::Failed(Failure::Other)
                 if self.start_keeps_failing(key, now, UNSTARTABLE_AFTER)
                     && !record.agent_update
@@ -592,7 +591,7 @@ impl Owner {
                 let replaced: Vec<Value> = match &prior {
                     Some(prior) => {
                         self.unforward(&key).await;
-                        self.start_failing.remove(&key);
+                        self.forget_refusals(&key);
                         // A fresh create copies nothing: the predecessor is never
                         // deleted when its successor serves (`delete_replaced`).
                         let retired = serde_json::to_value(Record {
@@ -798,7 +797,7 @@ impl Owner {
         let record = self.store.get(&key)?.clone();
         // Its sandbox runs: whatever kept it from starting is over.
         self.start_waits.over(project);
-        self.start_failing.remove(&key);
+        self.forget_refusals(&key);
         self.forward(&key).await?;
         let grant = boot::Grant::read(&self.config.root);
         let revision = grant

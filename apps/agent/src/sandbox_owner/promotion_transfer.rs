@@ -27,8 +27,8 @@ impl std::fmt::Display for SourceNotReady {
 /// ready, Access refused a call because the tenant's calls for the minute were
 /// spent, or the target waits for a node (the cluster is adding one) or to start. Any
 /// other failure may have left the target in a state a second copy should not build on, so
-/// that target is discarded. The owner bounds a workspace's wait for a node
-/// (`Owner::bound_capacity_wait`).
+/// that target is discarded. The owner bounds every wait for a node
+/// (`Owner::bound_capacity_wait`, `Owner::end_waiting_move`).
 pub(super) fn leaves_target_usable(error: &anyhow::Error) -> bool {
     error.downcast_ref::<SourceNotReady>().is_some()
         || error.downcast_ref::<StartWait>().is_some()

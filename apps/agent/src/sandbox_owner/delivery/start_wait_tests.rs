@@ -38,10 +38,14 @@ fn assert_kept(h: &Harness) {
 
 /// The windows and refusals of an hour ago, so that every bound has passed.
 fn waited_for_an_hour(h: &mut Harness) {
-    let since = Instant::now() - Duration::from_secs(3600);
+    let (since, times) = an_hour_ago();
     h.owner.unschedulable_since.insert(THREAD.into(), since);
     h.owner.starting_since.insert(THREAD.into(), since);
-    h.owner.start_failing.insert(THREAD.into(), (since, 9));
+    h.owner.start_failing.insert(THREAD.into(), (since, times));
+}
+
+fn an_hour_ago() -> (Instant, u32) {
+    (Instant::now() - Duration::from_secs(3600), 9)
 }
 
 /// The gateway refuses to stop a sandbox that is starting.
@@ -185,12 +189,34 @@ async fn a_thread_whose_disk_or_sandbox_the_cluster_lost_is_replaced() {
             // One look is not enough to give a disk up.
             let _ = attempt(&mut h, &lost).await;
             assert_kept(&h);
-            waited_for_an_hour(&mut h);
+            h.owner.disk_lost.insert(THREAD.into(), an_hour_ago());
         }
         let _ = h.owner.converge(&lost).await;
         assert_eq!(calls_with(&h, "delete"), [format!("delete {NAME}")]);
         assert_eq!(calls_with(&h, "create"), ["create tm-thread1-4"]);
     }
+}
+
+/// A start that was refused for an hour says nothing about the disk, which gets its own
+/// three minutes. A look that finds the disk again ends them.
+#[tokio::test]
+async fn refusals_from_before_do_not_give_up_a_disk_seen_gone_for_the_first_time() {
+    let mut h = Harness::thread(Some(Phase::Starting), vec![lifecycle("activate", 409)]).await;
+    let lost = desired("run", "lost");
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::DiskLost);
+    for _ in 0..4 {
+        waited_for_an_hour(&mut h);
+        let _ = attempt(&mut h, &lost).await;
+        assert_kept(&h);
+    }
+    h.owner.disk_lost.insert(THREAD.into(), an_hour_ago());
+    *h.placement.trouble.lock().unwrap() = None;
+    *h.placement.unschedulable.lock().unwrap() = true;
+    let _ = attempt(&mut h, &lost).await;
+    *h.placement.unschedulable.lock().unwrap() = false;
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::DiskLost);
+    let _ = attempt(&mut h, &lost).await;
+    assert_kept(&h);
 }
 
 /// The wait never ends in a failure, so an operator hears of it once.
