@@ -97,12 +97,6 @@ impl Caller<'_> {
 
 type Operation<'a, T> = Pin<Box<dyn Future<Output = AppResult<T>> + Send + 'a>>;
 
-#[derive(Clone, Copy)]
-pub enum Visibility {
-    Hidden,
-    NameAndReason(&'static str),
-}
-
 pub struct Definition {
     pub key: &'static str,
     pub scope: Scope,
@@ -115,7 +109,6 @@ pub struct Definition {
 pub enum Entries {
     One {
         kind: ValueKind,
-        visibility: Visibility,
         resolve: for<'a> fn(&'a AppState, Caller<'a>) -> Operation<'a, Resolution>,
         change: Option<
             for<'a> fn(
@@ -225,9 +218,6 @@ pub enum Resolution {
 #[derive(Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Availability {
-    NameOnly {
-        reason: &'static str,
-    },
     Readable {
         value: SafeValue,
     },
@@ -268,20 +258,11 @@ impl Definition {
     }
 
     pub fn entry_for(&self, resolution: Resolution) -> AppResult<Option<Entry>> {
-        let Entries::One {
-            kind,
-            visibility,
-            change,
-            ..
-        } = self.entries
-        else {
+        let Entries::One { kind, change, .. } = self.entries else {
             return Ok(None);
         };
         let availability = match resolution {
-            Resolution::Refused => match visibility {
-                Visibility::Hidden => return Ok(None),
-                Visibility::NameAndReason(reason) => Availability::NameOnly { reason },
-            },
+            Resolution::Refused => return Ok(None),
             Resolution::Changeable { value } if change.is_none() => {
                 Availability::Readable { value }
             }
@@ -294,12 +275,9 @@ impl Definition {
         let value = match &availability {
             Availability::Readable { value }
             | Availability::Changeable { value }
-            | Availability::NeedsPerson { value, .. } => Some(value),
-            _ => None,
+            | Availability::NeedsPerson { value, .. } => value,
         };
-        if matches!(kind, ValueKind::Secret)
-            && value.is_some_and(|value| !matches!(value, SafeValue::SecretPresence { .. }))
-        {
+        if matches!(kind, ValueKind::Secret) && !matches!(value, SafeValue::SecretPresence { .. }) {
             return Err(AppError::Internal(anyhow::anyhow!(
                 "Secret setting returned something other than presence"
             )));
