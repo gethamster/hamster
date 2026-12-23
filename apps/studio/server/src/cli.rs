@@ -111,7 +111,7 @@ async fn run() -> anyhow::Result<()> {
 /// lists still name there and the copies found for them. It writes nothing: the database
 /// session is read-only. It also counts the rows that open with the service secret and those
 /// lost with an earlier one. It fails when a file does not have exactly one copy, or when a
-/// row does not open and is not known to be lost.
+/// row that Studio must open does not, and is not known to be lost.
 async fn check_storage() -> anyhow::Result<()> {
     let options: sqlx::postgres::PgConnectOptions = std::env::var("DATABASE_URL")?.parse()?;
     let pool = PgPoolOptions::new()
@@ -131,7 +131,7 @@ async fn check_storage() -> anyhow::Result<()> {
     );
     anyhow::ensure!(
         sealed.sound(),
-        "Some rows do not open, and nothing shows that their secret is lost. Nothing was changed. Check the service secret. In a restored workspace, set STUDIO_RESTORED_AT, and send a teammate a message if nobody has written one since."
+        "Some messages, webhooks, alert destinations or pending sign-ins do not open, and nothing shows that their secret is lost. Nothing was changed. Check the service secret. In a restored workspace, set STUDIO_RESTORED_AT, and send a teammate a message if nobody has written one since."
     );
     Ok(())
 }

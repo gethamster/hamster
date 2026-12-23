@@ -29,8 +29,10 @@ struct Kind {
     name: &'static str,
     /// What the value was sealed for; `None` for the words of a message.
     purpose: Option<&'static str>,
-    /// Selects `id`, `sealed`, `sealed_at` in milliseconds, and `owner`, or for messages
-    /// `key_version`.
+    /// Whether Studio must open the value to use the row.
+    needed: bool,
+    /// Selects `id`, `sealed`, `sealed_at` in milliseconds, `expired`, and `owner`, or for
+    /// messages `key_version`.
     rows: &'static str,
 }
 
@@ -38,31 +40,36 @@ const KINDS: &[Kind] = &[
     Kind {
         name: "messages",
         purpose: None,
-        rows: "SELECT id::text AS id,body_sealed AS sealed,key_version,\
+        needed: true,
+        rows: "SELECT id::text AS id,body_sealed AS sealed,key_version,false AS expired,\
                (extract(epoch FROM created_at)*1000)::bigint AS sealed_at \
                FROM team_messages WHERE body_sealed IS NOT NULL",
     },
     Kind {
         name: "webhooks",
         purpose: Some(MCP_EVENT_SUBSCRIPTION_SECRET),
-        rows: "SELECT id,secret_sealed AS sealed,grant_id::text AS owner,\
+        needed: true,
+        rows: "SELECT id,secret_sealed AS sealed,grant_id::text AS owner,false AS expired,\
                (extract(epoch FROM updated_at)*1000)::bigint AS sealed_at \
                FROM mcp_event_subscriptions \
-               WHERE secret_sealed IS NOT NULL AND origin IN ('client','studio')",
+               WHERE secret_sealed IS NOT NULL AND origin NOT IN ('chat','chat-thread-list')",
     },
-    // These work without their secret.
+    // These work without their secret, and nothing writes over it.
     Kind {
         name: "Slack subscriptions",
         purpose: Some(MCP_EVENT_SUBSCRIPTION_SECRET),
-        rows: "SELECT id,secret_sealed AS sealed,grant_id::text AS owner,\
+        needed: false,
+        rows: "SELECT id,secret_sealed AS sealed,grant_id::text AS owner,false AS expired,\
                (extract(epoch FROM updated_at)*1000)::bigint AS sealed_at \
                FROM mcp_event_subscriptions \
-               WHERE secret_sealed IS NOT NULL AND origin NOT IN ('client','studio')",
+               WHERE secret_sealed IS NOT NULL AND origin IN ('chat','chat-thread-list')",
     },
     Kind {
         name: "alert destinations",
         purpose: Some(ALERT_DESTINATION_SIGNING_SECRET),
+        needed: true,
         rows: "SELECT id::text AS id,signing_secret AS sealed,actor_id::text AS owner,\
+               false AS expired,\
                (extract(epoch FROM updated_at)*1000)::bigint AS sealed_at \
                FROM alert_destinations",
     },
@@ -70,7 +77,9 @@ const KINDS: &[Kind] = &[
     Kind {
         name: "pending sign-ins",
         purpose: Some(IDENTITY_LOGIN_FLOW_SESSION_TOKEN),
+        needed: true,
         rows: "SELECT id_hash AS id,provider_session_token AS sealed,binding_hash AS owner,\
+               expires_at<=now() AS expired,\
                (extract(epoch FROM expires_at-interval '5 minutes')*1000)::bigint AS sealed_at \
                FROM identity_login_flows WHERE provider_session_token<>''",
     },
@@ -186,6 +195,8 @@ pub struct Counts {
     pub opens: usize,
     /// Rows Studio gives up: see [`Restore`].
     pub lost: usize,
+    /// Sign-ins past their time, which nobody can use, whether they open or not.
+    pub expired: usize,
     /// Rows that do not open for a reason nobody has shown. Studio leaves them as they are.
     pub other: usize,
 }
@@ -200,9 +211,12 @@ pub struct Report {
 }
 
 impl Report {
-    /// Whether every row either opens or is known to be lost.
+    /// Whether every row that Studio must open does open, has expired or is known to be lost.
     pub fn sound(&self) -> bool {
-        self.kinds.values().all(|counts| counts.other == 0)
+        KINDS
+            .iter()
+            .filter(|kind| kind.needed)
+            .all(|kind| self.kinds[kind.name].other == 0)
     }
 }
 
@@ -221,7 +235,9 @@ pub async fn count(conn: &mut PgConnection, configured_secret: Option<&str>) -> 
     for kind in KINDS {
         let mut counts = Counts::default();
         for row in sqlx::query(kind.rows).fetch_all(&mut *conn).await? {
-            if kind.opens(&secret, &row) {
+            if row.get("expired") {
+                counts.expired += 1;
+            } else if kind.opens(&secret, &row) {
                 counts.opens += 1;
             } else if restore.covers(row.get("sealed_at")) {
                 counts.lost += 1;

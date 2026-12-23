@@ -61,7 +61,19 @@ async fn sealed(pool: &PgPool) -> anyhow::Result<restored::Report> {
 }
 
 fn counts(opens: usize, lost: usize, other: usize) -> Counts {
-    Counts { opens, lost, other }
+    Counts {
+        opens,
+        lost,
+        other,
+        ..Counts::default()
+    }
+}
+
+fn expired(expired: usize) -> Counts {
+    Counts {
+        expired,
+        ..Counts::default()
+    }
 }
 
 async fn save_destination(
@@ -386,7 +398,7 @@ async fn postgres_a_restored_alert_destination_or_sign_in_never_stops_the_others
         destinations::load_for_test(&state, ana, new).await?;
         let report = sealed(&pool).await?;
         assert_eq!(report.kinds["alert destinations"], counts(1, 1, 0));
-        assert_eq!(report.kinds["pending sign-ins"], counts(1, 1, 0));
+        assert_eq!(report.kinds["pending sign-ins"], expired(2));
         save_destination(&state, ana, old, "Again", true).await?;
         destinations::load_for_test(&state, ana, old).await?;
 
@@ -462,7 +474,7 @@ async fn postgres_a_wrong_secret_makes_no_row_of_a_restored_workspace_lost() -> 
         for kind in ["webhooks", "alert destinations", "messages"] {
             assert_eq!(report.kinds[kind], counts(0, 0, 1), "{kind}");
         }
-        assert_eq!(report.kinds["pending sign-ins"], counts(1, 0, 1));
+        assert_eq!(report.kinds["pending sign-ins"], expired(2));
         assert!(!report.sound());
         assert!(store::live(&pool).await?.1.is_empty());
         assert!(client_subscription(&state, &ana).await.is_err());
@@ -477,6 +489,84 @@ async fn postgres_a_wrong_secret_makes_no_row_of_a_restored_workspace_lost() -> 
         destinations::load_for_test(&state, ana.actor_id, destination).await?;
         let inbox = team_messages::execute(&state, &bob, "messages.list", &json!({})).await?;
         assert_eq!(inbox["messages"][0]["body"], "Before.");
+        Ok(())
+    })
+    .await;
+    studio_with(NEW, false);
+    result
+}
+
+/// Slack subscriptions work without their secret, and an expired sign-in is of no use. So a
+/// workspace that holds nothing else from before the restore passes the check, although no row
+/// sealed since then shows that the key is the right one. Every other row still counts.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_slack_subscriptions_and_expired_sign_ins_pass_the_check() -> anyhow::Result<()> {
+    studio_with(OLD, false);
+    let result = studio_db::test_util::isolated("restored_slack_only", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let ana = member(&state, "Ana").await?;
+        for n in 0..17 {
+            let origin = if n < 15 { chat::ORIGIN } else { thread_list_feed::ORIGIN };
+            let new = store::New {
+                id: &format!("sub_{n:032x}"),
+                grant_id: ana.id,
+                event: THREAD_UPDATED,
+                arguments: &json!({}),
+                url: &format!("{origin}:{n}"),
+                secret: "whsec_unused",
+                expires_at: None,
+                seen: &store::Seen::default(),
+                origin,
+                batch: false,
+            };
+            assert!(store::upsert(&pool, new).await?);
+        }
+        let long_ago = "UPDATE mcp_event_subscriptions SET updated_at='2000-01-01'";
+        sqlx::query(long_ago).execute(&pool).await?;
+        sign_in(&pool, "old", OLD, "2000-01-01").await?;
+        let subscriptions = rows(&pool, "mcp_event_subscriptions").await?;
+        let sign_ins = rows(&pool, "identity_login_flows").await?;
+
+        studio_with(NEW, true);
+        let report = sealed(&pool).await?;
+        assert_eq!(report.first_since_restore_opens, None);
+        assert_eq!(report.kinds["Slack subscriptions"], counts(0, 0, 17));
+        assert_eq!(report.kinds["pending sign-ins"], expired(1));
+        assert!(report.sound());
+        assert_eq!(rows(&pool, "mcp_event_subscriptions").await?, subscriptions);
+        assert_eq!(rows(&pool, "identity_login_flows").await?, sign_ins);
+
+        // A webhook from before the restore needs its secret.
+        let webhook = "https://receiver.example/client";
+        let token = column_seal::seal_with(
+            OLD,
+            column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
+            "sub_000000000000000000000000000000ff",
+            &ana.id.to_string(),
+            "whsec_old",
+        )?;
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,secret_sealed,origin,updated_at) VALUES('sub_000000000000000000000000000000ff',$1,$2,'{}',$3,'whsec_sealed',$4,'client','2000-01-01')")
+            .bind(ana.id)
+            .bind(THREAD_UPDATED)
+            .bind(webhook)
+            .bind(token)
+            .execute(&pool)
+            .await?;
+        let report = sealed(&pool).await?;
+        assert_eq!(report.kinds["webhooks"], counts(0, 0, 1));
+        assert!(!report.sound());
+
+        // So does a sign-in that can still be finished.
+        sqlx::query("DELETE FROM mcp_event_subscriptions WHERE origin='client'")
+            .execute(&pool)
+            .await?;
+        assert!(sealed(&pool).await?.sound());
+        sign_in(&pool, "current", OLD, "now").await?;
+        let report = sealed(&pool).await?;
+        let one_of_each = Counts { other: 1, ..expired(1) };
+        assert_eq!(report.kinds["pending sign-ins"], one_of_each);
+        assert!(!report.sound());
         Ok(())
     })
     .await;

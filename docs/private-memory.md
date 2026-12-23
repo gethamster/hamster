@@ -63,9 +63,12 @@ versions as unused, and never add a lifecycle rule for them.
 
 `studio storage check` reads every reference and counts for each kind of file how many
 copies are found, missing or not unique. It also counts, for each kind of row sealed with
-the service secret, how many open, are lost, or neither (`other`). It changes nothing, and
-fails if a copy is missing or not unique, or if any row is `other`. Run it with both
-settings in its environment before Studio gets them.
+the service secret, how many open, are lost, have expired, or none of these (`other`). It
+changes nothing, and fails if a copy is missing or not unique, or if a message, a webhook, an
+alert destination or a pending sign-in is `other`. Slack subscriptions are counted too, but
+never fail the check: they work without their secret. Only a sign-in can be `expired`, and
+then nobody can use it. Run the check with both settings in its environment before Studio
+gets them.
 
 **Rows sealed with a service secret that no longer exists.** `STUDIO_HARNESS_SERVICE_SECRET`
 seals webhook subscriptions, messages between members, alert destinations and pending
