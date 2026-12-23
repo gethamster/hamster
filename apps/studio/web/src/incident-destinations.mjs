@@ -13,6 +13,7 @@ export function nobodyIsTold(state) {
 /** Short summary for an application row, e.g. "admins and adder by DM, #ops". */
 export function incidentAlertSummary(state) {
   if (!state) return '';
+  if (!state.slackConnected) return 'nobody until Slack is connected';
   const people = [state.notifyAdmins && 'admins', state.notifyAdders && 'adder'].filter(Boolean).join(' and ');
   const parts = [people && `${people} by DM`, state.channel && `#${state.channel.name}`].filter(Boolean);
   return parts.length ? parts.join(', ') : 'nobody';
