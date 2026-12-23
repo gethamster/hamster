@@ -868,6 +868,7 @@ Quartz decision content in Open project.
 
     // Next turn under the fenced Slack state passes sources::revalidate!
     sources::revalidate(&priv_fenced, &priv_ctx).await?;
+    long_slack_conversation(&priv_fenced, &priv_ctx, open, bob).await?;
 
     // 8. projects.read on non-home proposed decision:
     //    - succeeds under fenced Slack state (read-only verified chat link, zero rows added to agent_connection_projects)
@@ -2660,5 +2661,74 @@ async fn exercise_directory_and_workspace_context(pool: PgPool) -> anyhow::Resul
         "fallback channel must get Forbidden on open thread with private child artifact in non-home project"
     );
 
+    Ok(())
+}
+
+/// A Slack conversation goes on for ever, so it reads any number of records, here of a project
+/// other than its own. One record a reader loses still closes it.
+async fn long_slack_conversation(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    project: Uuid,
+    reader: Uuid,
+) -> anyhow::Result<()> {
+    use crate::intelligence::presentation;
+    assert_ne!(ctx.project_id, Some(project));
+    assert!(ctx.audience.contains(&reader));
+    let pool = &state.pool;
+    let mut read: Vec<Uuid> = Vec::new();
+    for _ in 0..3 {
+        let page: Vec<Uuid> = sqlx::query_scalar(
+            "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) \
+             SELECT gen_random_uuid(),$1,$2,$2,'thread',$3 FROM generate_series(1,200) RETURNING id",
+        )
+        .bind(ctx.organization_id)
+        .bind(project)
+        .bind(ctx.actor_id)
+        .fetch_all(pool)
+        .await?;
+        let results: Vec<_> = page.iter().map(|id| json!({"id":id})).collect();
+        sources::capture(state, ctx, &json!({"results":results})).await?;
+        read.extend(page);
+    }
+    let started = std::time::Instant::now();
+    sources::revalidate(state, ctx).await?;
+    println!(
+        "MEASURE Slack, 600 records of another project: recheck {:?}",
+        started.elapsed()
+    );
+    let mut tx = pool.begin().await?;
+    let frozen = presentation::capture_source_snapshot(state, &mut tx, ctx, &json!({})).await?;
+    assert!(frozen.as_array().unwrap().len() >= read.len());
+    assert!(presentation::snapshot_valid(state, &mut tx, ctx, &frozen).await?);
+    tx.rollback().await?;
+
+    let (role, deny) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Long conversation denial',ARRAY['read'])")
+        .bind(role).bind(ctx.organization_id).execute(pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$3,'user',$4,$5,'deny',false,'manual')")
+        .bind(deny).bind(ctx.organization_id).bind(read[0]).bind(reader).bind(role).execute(pool).await?;
+    assert!(matches!(
+        sources::revalidate(state, ctx).await,
+        Err(AppError::Forbidden)
+    ));
+    let mut tx = pool.begin().await?;
+    assert!(!presentation::snapshot_valid(state, &mut tx, ctx, &frozen).await?);
+    assert!(!presentation::snapshot_readable(state, &mut tx, ctx, &frozen).await?);
+    tx.rollback().await?;
+
+    for (sql, id) in [
+        ("DELETE FROM authz_grants WHERE id=$1", deny),
+        ("DELETE FROM authz_roles WHERE id=$1", role),
+    ] {
+        sqlx::query(sql).bind(id).execute(pool).await?;
+    }
+    for sql in [
+        "DELETE FROM intelligence_context_sources WHERE source_id=ANY($1)",
+        "DELETE FROM resources WHERE id=ANY($1)",
+    ] {
+        sqlx::query(sql).bind(&read).execute(pool).await?;
+    }
+    sources::revalidate(state, ctx).await?;
     Ok(())
 }
