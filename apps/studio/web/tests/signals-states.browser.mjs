@@ -406,6 +406,22 @@ async function traceErrors(width) {
   const platform = [{ ...entries.traces, scope: "system" }];
   await open({ answer: answer({ items: [error] }), spans: platform, hash: { scope: "system" } }, "platform", silent(false));
   await open({ answer: answer({ items: [error] }), spans: platform, hash: { scope: "" } }, "platform-unscoped", silent(false));
+  // Text that comes after the spans are on screen does not move them.
+  for (const [items, line] of [[[error], "StorageError"], [[], "No errors were recorded in this trace."]]) {
+    let send;
+    const held = new Promise(resolve => { send = resolve; });
+    await open({ spans: healthy, answer: async route => { await held; await answer({ items })(route); } }, `late-${items.length}`, async detail => {
+      const top = () => detail.getByRole("heading", { name: "Spans", exact: true }).evaluate(element => element.getBoundingClientRect().top);
+      await says("Loading error details…")(detail);
+      const before = await top();
+      send();
+      await says(line)(detail);
+      assert.equal(await top(), before, "Late error text does not move the spans");
+      if (!items.length) return;
+      await detail.getByRole("button", { name: "Show", exact: true }).click();
+      await says(error.message)(detail);
+    });
+  }
   let down = true;
   await open({ spans: healthy, answer: route => down ? body(route, { error: "Signals couldn't load telemetry." }, 503) : answer({ items: [error] })(route) }, "retry", async detail => {
     await detail.getByRole("alert").getByText("Error details could not be loaded.", { exact: true }).waitFor();

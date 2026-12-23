@@ -112,7 +112,7 @@ static LOG_EXTRA_PATTERNS: LazyLock<Vec<(Regex, String)>> = LazyLock::new(|| {
             format!("${{1}}{MASK}"),
         ),
         (
-            r#"(?i)(\b(?:[a-z0-9_-]*(?:[_-]key|api[_-]?key|token|secret|passw(?:or)?d|passphrase)|(?:[a-z0-9_-]*[_-])?(?:pwd|session(?:[_-]?id)?|sid|auth(?:orization)?|credentials?|cookies?))(?:\\?["'])?\s*[=:]\s*)(?:(?:bearer|basic|token)\s+)?(?:\[redacted\]|\\"(?:[^"\\]|\\[^"])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\?["'][^\r\n]*|[^\s"'&]+)"#,
+            r#"(?i)(\b(?:[a-z0-9_-]*(?:[_-]key|api[_-]?key|token|secret|passw(?:or)?d|passphrase)|(?:[a-z0-9_-]*[_-])?(?:pwd|session(?:[_-]?id)?|sid|auth(?:orization)?|credentials?|cookies?))(?:\\?["'])?\s*(?:=>|[=:])\s*)(?:(?:bearer|basic|token)\s+)?(?:\[redacted\]|\\"(?:[^"\\]|\\[^"])*\\"|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\\?["'][^\r\n]*|[^\s"'&]+)"#,
             format!("${{1}}{MASK}"),
         ),
     ]
@@ -379,6 +379,8 @@ mod tests {
             ("sid=s-fixture", "s-fixture"),
             ("cookies: c-fixture", "c-fixture"),
             ("token=a1,b2-fixture)", "b2-fixture"),
+            (r#"{:password=>"ruby-fixture"}"#, "ruby-fixture"),
+            (r#""password" => "php-fixture""#, "php-fixture"),
         ] {
             let out = redact_log(log);
             assert!(
