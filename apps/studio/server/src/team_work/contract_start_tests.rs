@@ -26,8 +26,13 @@ async fn mode(pool: &PgPool, project: Uuid, mode: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A key may hold no spaces.
+fn key(title: &str) -> String {
+    title.replace([' ', ':'], "-")
+}
+
 fn ask(title: &str, message: &str) -> Value {
-    json!({"operationId":title.replace([' ', ':'], "-"),"title":title,"message":message,"readOnly":false,"separate":true})
+    json!({"operationId":key(title),"title":title,"message":message,"readOnly":false,"separate":true})
 }
 
 /// The refusal's text, once it is sure that the refused start left nothing behind.
@@ -114,7 +119,7 @@ async fn starts(pool: PgPool, url: String) -> anyhow::Result<()> {
         if off {
             mode(&pool, project, "off").await?;
         }
-        let who = invocation(&state, &chief, title).await?;
+        let who = invocation(&state, &chief, &key(title)).await?;
         let started = delegate_as(&state, &who, ask(title, title)).await?;
         assert_eq!(started["startDelivery"], json!(true), "{started}");
         assert_eq!(
@@ -134,7 +139,7 @@ async fn starts(pool: PgPool, url: String) -> anyhow::Result<()> {
         ("enforce", "Refuse an empty name"),
     ] {
         mode(&pool, project, rule).await?;
-        let who = invocation(&state, &chief, title).await?;
+        let who = invocation(&state, &chief, &key(title)).await?;
         let refusal = refused(&state, &who, ask(title, title)).await?;
         assert!(refusal.contains("there is none"), "{refusal}");
         // What Chief does next: it takes the block out of the refusal and fills it in.
@@ -159,7 +164,7 @@ async fn starts(pool: PgPool, url: String) -> anyhow::Result<()> {
 
         // An investigation that changes no code needs no checks.
         let looking = format!("Find out: {title}");
-        let who = invocation(&state, &chief, &looking).await?;
+        let who = invocation(&state, &chief, &key(&looking)).await?;
         let mut read_only = ask(&looking, &looking);
         read_only["readOnly"] = json!(true);
         let started = delegate_as(&state, &who, read_only).await?;
