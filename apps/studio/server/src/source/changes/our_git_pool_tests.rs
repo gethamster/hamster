@@ -338,9 +338,12 @@ async fn approval_on_one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
         let (thread, head) = fixture.thread(name).await?;
         let submission = fixture.submit(thread, &head, "pending").await?;
         if raised {
+            // A member's own branch: names under `threads/` belong to the threads themselves.
+            let branch = "member/raised";
+            git(&fixture.repo, &["branch", branch, &head])?;
             sqlx::query("UPDATE source_submissions SET source_branch=$2 WHERE id=$1")
                 .bind(submission)
-                .bind(format!("threads/{thread}"))
+                .bind(branch)
                 .execute(&pool)
                 .await?;
             sqlx::query("DELETE FROM thread_source_bindings WHERE thread_id=$1")
