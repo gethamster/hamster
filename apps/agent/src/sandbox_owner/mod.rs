@@ -757,6 +757,7 @@ impl Owner {
                             }
                         } else {
                             self.watch_thread_wait(&subject, &env);
+                            self.report_machine_wait(&subject, &env).await;
                         }
                         let key = if env["kind"] == "workspace" {
                             &workspace_key

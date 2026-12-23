@@ -266,3 +266,56 @@ async fn a_long_wait_for_a_machine_alerts_once() {
     h.owner.watch_thread_wait(THREAD, &desired("run", "active"));
     assert_eq!(h.owner.start_waits.reason(THREAD), "");
 }
+
+/// People read why a start takes long. Studio hears what waits, so that it promises no
+/// files that are not there, and hears nothing about an ordinary start.
+#[tokio::test]
+async fn a_wait_for_a_machine_is_told_to_studio_with_what_waits() {
+    let answers = vec![lifecycle("machine_wait", 200)];
+    let mut h = Harness::thread(Some(Phase::Starting), answers).await;
+    let lost = desired("run", "lost");
+    *h.placement.unschedulable.lock().unwrap() = true;
+    let _ = attempt(&mut h, &lost).await;
+    h.owner.report_machine_wait(THREAD, &lost).await;
+    assert!(h.sent("machine_wait").await.is_empty(), "an ordinary start");
+
+    h.owner.start_waits.age(THREAD, Duration::from_secs(90));
+    for _ in 0..3 {
+        h.owner.report_machine_wait(THREAD, &lost).await;
+    }
+    let told = h.sent("machine_wait").await;
+    assert_eq!(told.len(), 1, "once a minute");
+    assert_eq!(
+        told[0],
+        json!({"action":"machine_wait","threadId":THREAD,"phase":"lost","generation":3,
+            "waits":"kept"})
+    );
+
+    // A machine took it, and it starts slowly there.
+    let slow = backoff::StartWait::Slow.into();
+    h.owner.start_waits.note(THREAD, &slow, Instant::now());
+    for _ in 0..2 {
+        h.owner.report_machine_wait(THREAD, &lost).await;
+    }
+    let told = h.sent("machine_wait").await;
+    assert_eq!(told.len(), 2, "its end is told once");
+    assert_eq!(told[1]["waits"], Value::Null);
+}
+
+/// A thread that is asleep, or that starts already, waits for no machine.
+#[tokio::test]
+async fn only_a_thread_that_is_to_start_is_told_as_waiting() {
+    let mut h = Harness::thread(Some(Phase::Starting), vec![]).await;
+    let full = backoff::no_capacity("lookup returned");
+    h.owner.start_waits.note(THREAD, &full, Instant::now());
+    h.owner.start_waits.age(THREAD, Duration::from_secs(90));
+    for (want, phase) in [
+        ("stop", "suspended"),
+        ("run", "starting"),
+        ("run", "active"),
+    ] {
+        let work = desired(want, phase);
+        h.owner.report_machine_wait(THREAD, &work).await;
+    }
+    assert!(h.sent("machine_wait").await.is_empty());
+}

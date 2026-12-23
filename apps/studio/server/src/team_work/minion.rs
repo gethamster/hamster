@@ -915,6 +915,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if action == "thread_media_part" {
         return super::delivery_media::owner_part(state, id(input, "threadId")?, input).await;
     }
+    if action == "machine_wait" {
+        return super::machine_wait::record(state, input).await;
+    }
     if action == "thread_code_checkpoint" {
         return super::code_checkpoint::owner_part(state, input).await;
     }
@@ -1042,7 +1045,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 // A new generation's sandbox has not had its providers refreshed: the revision the
                 // last one applied does not count, or a checkout of a recorded repository would
                 // clone before Our Git is admitted (`team.source.checkout` answers `pending`).
-                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,stop_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
+                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,stop_requested_at=NULL,machine_wait_at=NULL,machine_wait_kind=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if rotation.is_some() {
                     // The operator ended these processes deliberately. Keep their
@@ -1650,6 +1653,10 @@ mod contract_tests;
 #[cfg(test)]
 #[path = "minion_given_up_tests.rs"]
 mod given_up_tests;
+
+#[cfg(test)]
+#[path = "machine_wait_tests.rs"]
+mod machine_wait_tests;
 
 #[cfg(test)]
 mod tests {

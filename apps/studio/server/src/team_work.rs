@@ -37,6 +37,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 mod approval_wait;
 mod delegate_claim;
 pub(crate) mod delivery_gate;
+mod machine_wait;
 pub(crate) mod preview;
 pub(crate) mod project_move;
 // The held-delivery tests sit beside the move they test.

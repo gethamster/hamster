@@ -21,6 +21,8 @@ struct Wait {
     ended: u32,
     /// Whether an alert told about this wait.
     alerted: bool,
+    /// When Studio was last told that it waits for a machine (`machine_report`).
+    told: Option<Instant>,
 }
 
 /// The team workspaces and threads waiting to start, by project or thread.
@@ -46,6 +48,7 @@ impl StartWaits {
             cause,
             ended: 0,
             alerted: false,
+            told: None,
         });
         wait.cause = cause;
         wait.ended += u32::from(ended.is_some());
@@ -96,6 +99,25 @@ impl StartWaits {
         Some((wait.cause, waited))
     }
 
+    /// What Studio should hear now about a wait for a free machine: `Some(true)` every
+    /// `every` while people should be told of it, `Some(false)` once when the sandbox waits
+    /// for something else by now.
+    pub(in crate::sandbox_owner) fn machine_report(
+        &mut self,
+        subject: &str,
+        now: Instant,
+        every: Duration,
+    ) -> Option<bool> {
+        let waits = self.for_room(subject) && self.shown(subject, now);
+        let wait = self.0.get_mut(subject)?;
+        match wait.told {
+            Some(at) if waits && now.saturating_duration_since(at) < every => return None,
+            None if !waits => return None,
+            _ => wait.told = waits.then_some(now),
+        }
+        Some(waits)
+    }
+
     /// The workspace's sandbox started, or nothing wants it to.
     pub(in crate::sandbox_owner) fn over(&mut self, project: &str) {
         self.0.remove(project);
@@ -137,5 +159,23 @@ mod tests {
         assert_eq!(waits.alert_due("p", now + 9 * ORDINARY, ORDINARY), None);
         waits.over("p");
         assert!(!waits.shown("p", now + ORDINARY) && !waits.for_room("p"));
+    }
+
+    #[test]
+    fn a_wait_for_a_machine_is_told_again_each_minute_and_its_end_once() {
+        let mut waits = StartWaits::default();
+        let (now, minute) = (Instant::now(), Duration::from_secs(60));
+        assert_eq!(waits.machine_report("t", now, minute), None);
+        waits.note("t", &backoff::no_capacity("lookup returned"), now);
+        assert_eq!(waits.machine_report("t", now, minute), None, "ordinary");
+        let shown = now + ORDINARY;
+        assert_eq!(waits.machine_report("t", shown, minute), Some(true));
+        assert_eq!(waits.machine_report("t", shown + minute / 2, minute), None);
+        let later = shown + minute;
+        assert_eq!(waits.machine_report("t", later, minute), Some(true));
+        // A machine took it, and it starts slowly there.
+        waits.note("t", &StartWait::Slow.into(), later);
+        assert_eq!(waits.machine_report("t", later, minute), Some(false));
+        assert_eq!(waits.machine_report("t", later + 2 * minute, minute), None);
     }
 }

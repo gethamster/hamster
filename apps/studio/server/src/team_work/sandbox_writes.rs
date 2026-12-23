@@ -120,7 +120,7 @@ fn size_label(size: &str) -> Option<&'static str> {
 pub(super) fn step_up_comment(step_up: &Value) -> Option<String> {
     let to = size_label(step_up["to"].as_str()?)?;
     (step_up["because"] == "out_of_memory")
-        .then(|| format!("Moved this sandbox up to {to} because the work ran out of memory."))
+        .then(|| format!("The work ran out of memory. This sandbox is moving up to {to}."))
 }
 
 /// Records the step-up comment on `thread`, written as the member the delivery acts for and
@@ -494,11 +494,11 @@ mod tests {
         assert_eq!(
             step_up_comment(&json!({"from":"standard","to":"large","because":"out_of_memory"}))
                 .as_deref(),
-            Some("Moved this sandbox up to Large because the work ran out of memory.")
+            Some("The work ran out of memory. This sandbox is moving up to Large.")
         );
         assert_eq!(
             step_up_comment(&json!({"to":"extra-large","because":"out_of_memory"})).as_deref(),
-            Some("Moved this sandbox up to Extra large because the work ran out of memory.")
+            Some("The work ran out of memory. This sandbox is moving up to Extra large.")
         );
         assert!(step_up_comment(&json!({"to":"huge","because":"out_of_memory"})).is_none());
         assert!(step_up_comment(&json!({"to":"large","because":"docker"})).is_none());

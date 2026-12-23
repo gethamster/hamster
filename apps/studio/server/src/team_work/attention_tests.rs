@@ -587,6 +587,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         moving: false,
         wake_requested: false,
         held_for_capacity: false,
+        machine_wait: None,
         question: Some((
             Uuid::new_v4(),
             "Which region ships first?".into(),
@@ -624,6 +625,7 @@ fn failed(change_merged: bool, can_code: bool) -> Signals {
         moving: false,
         wake_requested: false,
         held_for_capacity: false,
+        machine_wait: None,
         question: None,
         delivery: None,
         last_delivery: Some(Uuid::new_v4()),
@@ -1136,6 +1138,64 @@ fn a_move_to_docker_waits_as_a_move_not_a_recovery() {
         environment(&triggered).unwrap()["message"],
         "The delivery environment is moving to a sandbox that can run Docker, because the agent ran: docker compose up -d. A move usually takes a few minutes. It has not finished."
     );
+}
+
+/// While no machine is free the thread says that, and gives no time. It promises files only
+/// where they are: a sandbox that takes over for a lost one holds none.
+#[test]
+fn a_thread_that_waits_for_a_machine_says_so_and_gives_no_time() {
+    let now = chrono::Utc::now();
+    let waiting = |phase: &str, waits| Signals {
+        state: "running".into(),
+        environment: Some(phase.into()),
+        wake_requested: phase == "suspended",
+        machine_wait: Some(waits),
+        ..failed(false, true)
+    };
+    let new = "The delivery environment waits for a free machine. It starts by itself when there is one. You can stop the thread at any time.";
+    let kept = "The delivery environment waits for a free machine. It keeps its files and starts by itself when there is one. You can stop the thread at any time.";
+    for (phase, waits, says) in [
+        ("requested", Waits::New, new),
+        ("lost", Waits::New, new),
+        ("lost", Waits::Kept, kept),
+        ("lost", Waits::Move, kept),
+        ("suspended", Waits::Kept, kept),
+    ] {
+        let signals = waiting(phase, waits);
+        let view = derive(&signals, Uuid::new_v4());
+        assert_eq!(view["state"], "Working", "{phase} {waits:?}");
+        assert_eq!(view["waitingFor"]["message"], says, "{phase} {waits:?}");
+        assert_eq!(view["waitingFor"]["waitsForMachine"], true);
+        let activity = derive_activity(&signals, now);
+        assert_eq!(activity["kind"], "starting", "{phase} {waits:?}");
+        assert_eq!(activity["reason"], "machine", "{phase} {waits:?}");
+    }
+    let moving = Signals {
+        lost_reason: Some("Docker capability requested Triggered by: docker compose up -d".into()),
+        moving: true,
+        ..waiting("lost", Waits::Move)
+    };
+    assert_eq!(
+        environment(&moving).unwrap()["message"],
+        "The delivery environment is moving to a sandbox that can run Docker, because the agent ran: docker compose up -d. It waits for a free machine. The files stay in the old sandbox until the move is done. You can stop the thread at any time."
+    );
+    // The team's own limit is the reason people can act on, and a thread that sleeps waits
+    // for nothing.
+    let held = Signals {
+        held_for_capacity: true,
+        ..waiting("requested", Waits::New)
+    };
+    let message = environment(&held).unwrap()["message"].clone();
+    assert!(
+        message.as_str().unwrap().starts_with("Queued:"),
+        "{message}"
+    );
+    let asleep = Signals {
+        wake_requested: false,
+        ..waiting("suspended", Waits::Kept)
+    };
+    assert!(environment(&asleep).is_none());
+    assert_eq!(derive_activity(&asleep, now)["kind"], "asleep");
 }
 
 /// An owner that stopped restarting an environment says so in its loss reason. The

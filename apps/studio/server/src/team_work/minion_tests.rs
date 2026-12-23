@@ -270,7 +270,16 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     }
     sqlx::query("INSERT INTO project_variables(project_id,name,kind,value,consumers) VALUES($1,'DELIVERY_REGION','variable','first',ARRAY['delivery'])")
         .bind(project).execute(pool).await?;
+    // A first start can wait for a free machine; its activation ends that.
+    let waits = json!({"action":"machine_wait","threadId":thread,"generation":0,
+        "phase":"requested","waits":"new"});
+    assert_eq!(lifecycle_action(&state, &waits).await?["recorded"], true);
     let first = lifecycle_action(&state, &activate(1, "sandbox-a", 18810)).await?;
+    let waits: bool = sqlx::query_scalar("SELECT machine_wait_at IS NOT NULL OR machine_wait_kind IS NOT NULL FROM team_delivery_environments WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(pool)
+        .await?;
+    assert!(!waits, "a sandbox that starts waits for no machine");
     let source_binding: Uuid = serde_json::from_value(first["bindingId"].clone())?;
     crate::identity_fixture::bind_token(pool, &delivery_bearer, source_binding).await?;
     let source_key = first["key"].as_str().unwrap();
