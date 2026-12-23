@@ -141,6 +141,7 @@ async fn postgres_coding_class_paths() -> anyhow::Result<()> {
             model_id: "fixture/model".into(),
             base_url: None,
             context_window_tokens: None,
+            context_window_unavailable: false,
             connection_id: Uuid::new_v4(),
             connection_revision: 1,
             work: "delivery",

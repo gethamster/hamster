@@ -110,6 +110,8 @@ struct Assignment {
     operation_id: Uuid,
     expires_at: i64,
     source: String,
+    /// The approved commit of each pinned source. The Mac compares its bundle with it.
+    sources: Option<BTreeMap<String, String>>,
     request: Request,
 }
 
@@ -372,9 +374,12 @@ async fn controller(
             if !grant.free {
                 return Err(AppError::Forbidden);
             }
-            let payload = json!({"operation_id":id,"tenant":tenant_id,"project":backend,
+            let mut payload = json!({"operation_id":id,"tenant":tenant_id,"project":backend,
                 "runner_id":runner,"binding":a.binding,"source":a.source,"build_id":a.build_id,
                 "manifest":manifest,"expires_at":a.expires_at});
+            if let Some(sources) = &a.sources {
+                payload["sources"] = json!(sources);
+            }
             sizes(&payload, false)?;
             let (signed, key) = sign(&payload)?;
             job = sqlx::query_as(

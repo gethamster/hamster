@@ -63,7 +63,7 @@ async fn postgres_registered_dispatch() -> anyhow::Result<()> {
         };
         let send=|request:Value| {
             let a=json!({"build_id":"1".repeat(64),"binding":candidate["binding"],"operation_id":operation,
-                "source":commit,"expires_at":chrono::Utc::now().timestamp()+3600,"request":request});
+                "source":commit,"sources":{"sdk":tree},"expires_at":chrono::Utc::now().timestamp()+3600,"request":request});
             controller(State(state.clone()),Path((org.to_string(),project.to_string())),auth(&control),
                 Json(serde_json::from_value(a).unwrap()))
         };
@@ -75,6 +75,7 @@ async fn postgres_registered_dispatch() -> anyhow::Result<()> {
             .bind(project).bind(format!("our_git:{submission}")).execute(&pool).await?;
         let first=send(offer.clone()).await?.0;
         assert_eq!(first,send(offer).await?.0);
+        assert_eq!(parse(&first["job"])?["sources"],json!({"sdk":tree}));
         assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],0);
         let chunk=json!({"type":"input","sha384":digest,"offset":0,"data":STANDARD.encode(b"source")});
         let _=send(chunk.clone()).await?;

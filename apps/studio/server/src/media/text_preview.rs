@@ -6,11 +6,15 @@
 //! - Styled HTML pages (validation reports with headings, cards, tables, lists, paragraphs, or
 //!   pages containing `<style>`, `<script>`, `<svg>`, `<canvas>`, etc.) strip non-visible blocks
 //!   and extract readable structured text into the same bounded light-theme JPEG summary card.
-//! - Pure graphic pages with no visible body text still render a minimal card when a `<title>`
-//!   or caption is present, returning `None` only when completely empty.
+//! - A page of one embedded (`data:`) picture and little text shows that picture, checked as an
+//!   uploaded image is. No address from a page is ever fetched.
+//! - A page with nothing readable has no preview: chat apps show its caption and link.
+//!
+//! Tags are read as a browser reads them, whatever their length, so none reaches the text.
 
-use super::kind;
+use super::{kind, store::PREVIEW_BOUNDS};
 use crate::team_work::screenshot::jpeg;
+use base64::Engine;
 use fontdue::{Font, FontSettings, Metrics};
 use image::{Rgb, RgbImage};
 use std::collections::HashMap;
@@ -32,6 +36,10 @@ const MAX_LINES: usize = 40;
 const MAX_COLS: usize = 100;
 /// Maximum header title characters before truncating with an ellipsis.
 const MAX_TITLE_CHARS: usize = 92;
+/// The most text, in characters, a page may hold and still be shown as its one picture.
+const LITTLE_TEXT_CHARS: usize = 280;
+/// Beside text, a picture narrower than this is an icon, not the page's content.
+const MIN_PICTURE_WIDTH: u32 = 200;
 /// Minimum card height so one-line outputs still look like a balanced card.
 const MIN_CARD_HEIGHT: u32 = 120;
 
@@ -60,25 +68,27 @@ const NON_TEXT_TAGS: &[&str] = &[
 
 /// Extracted text-output HTML content ready for bounded rasterization.
 #[derive(Debug, PartialEq, Eq)]
-struct ExtractedText {
+struct ExtractedText<'a> {
     title: Option<String>,
     lines: Vec<String>,
     omitted_lines: usize,
+    /// The `src` of the page's one embedded picture, when the page holds little text.
+    picture: Option<&'a str>,
 }
 
-/// Renders a JPEG preview for a poster-less HTML page, or returns `None` only when the HTML is
-/// not valid UTF-8 or has neither visible text nor a title/caption.
+/// Renders a JPEG preview for a poster-less HTML page, or returns `None` when the HTML is not
+/// valid UTF-8 or has neither visible text nor one embedded picture.
 pub(crate) fn render(html_bytes: &[u8], caption: &str) -> Option<Vec<u8>> {
     let extracted = extract(html_bytes, caption)?;
+    let has_text = !extracted.lines.is_empty();
+    if let Some(picture) = extracted.picture.and_then(|src| fit_picture(src, has_text)) {
+        return Some(picture);
+    }
+    if !has_text {
+        return None;
+    }
     let card = rasterize_card(&extracted);
-    let bounds = jpeg::Bounds {
-        width: kind::PREVIEW_SIDE,
-        height: kind::PREVIEW_SIDE,
-        decode_width: kind::MAX_IMAGE_SIDE,
-        decode_height: kind::MAX_IMAGE_SIDE,
-        decode_alloc: u64::from(kind::MAX_IMAGE_SIDE).pow(2) * 4,
-    };
-    match jpeg::fit_rgb_image(&card, &bounds, kind::PREVIEW_BYTES) {
+    match jpeg::fit_rgb_image(&card, &PREVIEW_BOUNDS, kind::PREVIEW_BYTES) {
         Ok(fitted) => fitted,
         Err(error) => {
             tracing::warn!(%error, "Failed to encode HTML preview JPEG");
@@ -87,12 +97,37 @@ pub(crate) fn render(html_bytes: &[u8], caption: &str) -> Option<Vec<u8>> {
     }
 }
 
+/// An embedded picture as a preview JPEG. It is untrusted: its type comes from its bytes, and it
+/// must pass an uploaded image's limits. `None` for anything but a base64 `data:` image.
+fn fit_picture(src: &str, beside_text: bool) -> Option<Vec<u8>> {
+    let (header, data) = src.trim_start().split_once(',')?;
+    let header = header.to_ascii_lowercase();
+    if !header.starts_with("data:image/") || !header.ends_with(";base64") {
+        return None;
+    }
+    let data: String = data.split_ascii_whitespace().collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    let found = kind::sniff(&bytes).ok()?;
+    let format = found.image_format()?;
+    if bytes.len() as u64 > found.max_bytes() {
+        return None;
+    }
+    let reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
+    let (width, height) = reader.into_dimensions().ok()?;
+    if width.max(height) > kind::MAX_IMAGE_SIDE || (beside_text && width < MIN_PICTURE_WIDTH) {
+        return None;
+    }
+    jpeg::fit_image(&bytes, format, &PREVIEW_BOUNDS, kind::PREVIEW_BYTES).ok()?
+}
+
 /// Extracts a bounded set of wrapped lines plus an optional header title from an HTML page.
 ///
 /// Plain `<pre>` text-output pages without [`NON_TEXT_TAGS`] use the verbatim `<pre>` fast-path.
 /// All other HTML pages fall back to structured text extraction (stripping `<script>`, `<style>`,
 /// `<noscript>`, `<template>`, `<svg>`, `<canvas>`, and comments).
-fn extract(html_bytes: &[u8], caption: &str) -> Option<ExtractedText> {
+fn extract<'a>(html_bytes: &'a [u8], caption: &str) -> Option<ExtractedText<'a>> {
     let raw = std::str::from_utf8(html_bytes).ok()?;
     let html = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let title = extract_title(html, caption);
@@ -106,25 +141,19 @@ fn extract(html_bytes: &[u8], caption: &str) -> Option<ExtractedText> {
                 title,
                 lines,
                 omitted_lines,
+                picture: None,
             });
         }
     }
 
-    let (lines, omitted_lines) = extract_structured_lines(html);
-    if !lines.is_empty() && !lines.iter().all(|line| line.trim().is_empty()) {
-        return Some(ExtractedText {
-            title,
-            lines,
-            omitted_lines,
-        });
-    }
-
-    // Pure graphic page (for example `<canvas>` or `<svg>` with no body text): render a minimal
-    // card if we have a title or caption, and return `None` only when completely empty.
-    title.map(|title| ExtractedText {
-        title: Some(title),
-        lines: vec!["Open in Hamster to view this HTML page.".to_owned()],
-        omitted_lines: 0,
+    let (lines, omitted_lines, picture) = extract_structured_lines(html);
+    let chars: usize = lines.iter().map(|line| line.chars().count()).sum();
+    let picture = picture.filter(|_| omitted_lines == 0 && chars <= LITTLE_TEXT_CHARS);
+    (!lines.is_empty() || picture.is_some()).then_some(ExtractedText {
+        title,
+        lines,
+        omitted_lines,
+        picture,
     })
 }
 
@@ -182,10 +211,7 @@ fn extract_tag_inner<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
                 Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c')
             )
         {
-            let close_rel = bytes[i + tag_bytes.len()..]
-                .iter()
-                .position(|&b| b == b'>')?;
-            break i + tag_bytes.len() + close_rel + 1;
+            break find_tag_end(bytes, i)? + 1;
         }
     };
 
@@ -224,7 +250,6 @@ fn find_ascii_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// default when a more descriptive `caption` is available), otherwise `caption`.
 fn extract_title(html: &str, caption: &str) -> Option<String> {
     let raw_title = extract_tag_inner(html, "title")
-        .map(|inner| split_utf8_prefix(inner, MAX_TITLE_CHARS * 12).0)
         .map(|inner| decode_entities(&strip_inner_tags(inner)))
         .map(|decoded| collapse_single_line(&decoded))
         .filter(|s| !s.is_empty());
@@ -278,6 +303,9 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 /// Extracts up to [`MAX_LINES`] wrapped lines (each at most [`MAX_COLS`] characters) from the
 /// `<pre>` inner HTML, plus a fast count of remaining lines if truncated.
 fn extract_bounded_lines(pre_inner: &str) -> (Vec<String>, usize) {
+    // Tags go first: a line break or the byte budget below may fall inside one.
+    let pre_inner = strip_inner_tags(pre_inner);
+    let pre_inner = pre_inner.as_str();
     let mut lines: Vec<String> = Vec::with_capacity(MAX_LINES);
     let mut omitted_lines: usize = 0;
 
@@ -312,8 +340,7 @@ fn extract_bounded_lines(pre_inner: &str) -> (Vec<String>, usize) {
         // Each character can be at most ~10 bytes as an HTML entity; cap decoded slice cleanly.
         let decode_byte_budget = (remaining_slots + 1) * MAX_COLS * 12;
         let (head, overflow_bytes) = split_utf8_prefix(raw_line, decode_byte_budget);
-        let stripped = strip_inner_tags(head);
-        let decoded = decode_entities(&stripped);
+        let decoded = decode_entities(head);
         let expanded = expand_tabs_and_clean(&decoded);
 
         if expanded.is_empty() {
@@ -366,26 +393,24 @@ fn extract_bounded_lines(pre_inner: &str) -> (Vec<String>, usize) {
 
 /// Tags whose inner text is never visible body copy in a structured HTML summary.
 const SKIP_CONTAINER_TAGS: &[&str] = &[
-    "script", "style", "noscript", "template", "head", "svg", "canvas", "iframe", "object", "embed",
+    "script", "style", "noscript", "template", "title", "svg", "canvas", "iframe", "object",
+    "embed",
 ];
-
-/// Maximum bytes scanned when looking for the closing `>` of a single opening tag.
-const MAX_TAG_BYTES: usize = 4096;
 
 /// Extracts readable structured lines from general/styled HTML (headings, cards, paragraphs,
 /// list items, table rows joined by ` | `, and `<pre>`/`<code>` blocks), stripping `<script>`,
 /// `<style>`, `<noscript>`, `<template>`, `<svg>`, `<canvas>`, and HTML comments.
 ///
+/// Also returns the `src` of the page's embedded picture when it has exactly one.
+///
 /// Strict single-pass O(N) over `html` with bounded output memory (`MAX_LINES` lines).
-fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
-    let source = extract_tag_inner(html, "body").unwrap_or(html);
+fn extract_structured_lines(source: &str) -> (Vec<String>, usize, Option<&str>) {
     let bytes = source.as_bytes();
+    let mut pictures = 0usize;
+    let mut picture = None;
     let mut collector = LineCollector::new();
     let mut i = 0usize;
     let mut pre_depth = 0usize;
-    let mut no_more_gt = false;
-    let mut next_gt: Option<usize> = None;
-    let mut tag_scan_budget = bytes.len().saturating_mul(2).saturating_add(MAX_TAG_BYTES);
 
     while i < bytes.len() {
         let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
@@ -413,35 +438,15 @@ fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
 
         let next = bytes[after_lt];
         let looks_like_tag = next.is_ascii_alphabetic() || matches!(next, b'/' | b'!' | b'?');
-        if !looks_like_tag || no_more_gt {
+        if !looks_like_tag {
             collector.push_raw_slice("<", pre_depth > 0);
             i = after_lt;
             continue;
         }
 
-        // Advance cached `next_gt` monotonically so finding the next `>` is O(N) across the file.
-        if next_gt.is_none_or(|gt| gt < after_lt) {
-            match bytes[after_lt..].iter().position(|&b| b == b'>') {
-                Some(gt_rel) => next_gt = Some(after_lt + gt_rel),
-                None => {
-                    no_more_gt = true;
-                    collector.push_raw_slice("<", pre_depth > 0);
-                    i = after_lt;
-                    continue;
-                }
-            }
-        }
-        let first_gt = next_gt.expect("next_gt populated above");
-        if first_gt >= after_lt + MAX_TAG_BYTES {
-            collector.push_raw_slice("<", pre_depth > 0);
-            i = after_lt;
-            continue;
-        }
-
-        let Some(tag_end) = find_tag_end(bytes, after_lt, first_gt, &mut tag_scan_budget) else {
-            collector.push_raw_slice("<", pre_depth > 0);
-            i = after_lt;
-            continue;
+        // The page ends inside this tag: a browser shows nothing of it.
+        let Some(tag_end) = find_tag_end(bytes, after_lt) else {
+            break;
         };
 
         // Parse tag name (ASCII lowercase comparison without allocating).
@@ -454,7 +459,8 @@ fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
             name_end += 1;
         }
         let tag_name = &source[name_start..name_end];
-        let self_closing = !is_closing && tag_end > after_lt && bytes[tag_end - 1] == b'/';
+        // Only `<svg/>` closes itself: a browser reads on after `<script/>` as script.
+        let self_closing = bytes[tag_end - 1] == b'/' && tag_name.eq_ignore_ascii_case("svg");
         i = tag_end + 1;
 
         if tag_name.is_empty() {
@@ -477,15 +483,25 @@ fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
             }
         }
 
+        if !is_closing
+            && tag_name.eq_ignore_ascii_case("img")
+            && let Some(src) = attribute(&source[name_end..tag_end], "src")
+            && src
+                .trim_start()
+                .get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        {
+            pictures += 1;
+            picture = Some(src);
+        }
+
         if tag_name.eq_ignore_ascii_case("pre") {
             if is_closing {
                 pre_depth = pre_depth.saturating_sub(1);
                 collector.flush_line();
             } else {
                 collector.request_blank_line();
-                if !self_closing {
-                    pre_depth += 1;
-                }
+                pre_depth += 1;
             }
             continue;
         }
@@ -520,39 +536,68 @@ fn extract_structured_lines(html: &str) -> (Vec<String>, usize) {
         }
     }
 
-    collector.finish()
+    let (lines, omitted_lines) = collector.finish();
+    (lines, omitted_lines, picture.filter(|_| pictures == 1))
 }
 
-/// Finds the byte offset of the closing `>` of a tag starting at `after_lt`, respecting quoted
-/// attribute values within [`MAX_TAG_BYTES`]. Stops immediately on an unquoted `<` and enforces
-/// the caller's global `scan_budget` so adversarial inputs stay strictly O(N).
-fn find_tag_end(
-    bytes: &[u8],
-    after_lt: usize,
-    first_gt: usize,
-    scan_budget: &mut usize,
-) -> Option<usize> {
-    let limit = (after_lt + MAX_TAG_BYTES).min(bytes.len());
-    if *scan_budget == 0 {
-        return None;
+/// Finds the byte offset of the `>` that closes the tag whose `<` is just before `after_lt`, as a
+/// browser does: a tag has no greatest length, and a `>` inside a quoted attribute value does not
+/// close it. `None` when the page ends first; the caller then stops, so all scans together stay
+/// O(N).
+fn find_tag_end(bytes: &[u8], after_lt: usize) -> Option<usize> {
+    let mut rest = bytes[after_lt..].iter().enumerate();
+    let name = bytes.get(after_lt + usize::from(bytes.get(after_lt) == Some(&b'/')));
+    if !name.is_some_and(u8::is_ascii_alphabetic) {
+        // `<!doctype>`, `<?xml>` and `</ >` have no attributes: the first `>` closes them.
+        return rest.find(|(_, b)| **b == b'>').map(|(i, _)| after_lt + i);
     }
-    let mut quote: Option<u8> = None;
-    for (idx, &b) in bytes[after_lt..limit].iter().enumerate() {
-        if *scan_budget == 0 {
+    // A quote opens a value only right after `=`, so the one in `title=it's` does not.
+    let mut value_starts = false;
+    while let Some((i, &b)) = rest.next() {
+        match b {
+            b'>' => return Some(after_lt + i),
+            b'"' | b'\'' if value_starts => {
+                rest.find(|(_, end)| **end == b)?;
+                value_starts = false;
+            }
+            _ => value_starts = b == b'=' || (value_starts && b.is_ascii_whitespace()),
+        }
+    }
+    None
+}
+
+/// The value of attribute `name` in `tag`, the text between a tag's name and its `>`.
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut rest = tag;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '/');
+        if rest.is_empty() {
             return None;
         }
-        *scan_budget -= 1;
-        match quote {
-            Some(q) if b == q => quote = None,
-            Some(_) => {}
-            None if b == b'"' || b == b'\'' => quote = Some(b),
-            None if b == b'>' => return Some(after_lt + idx),
-            None if b == b'<' => return None,
-            None => {}
+        // The first character always belongs to the name, so each pass moves on.
+        let end = rest
+            .char_indices()
+            .skip(1)
+            .find(|(_, c)| c.is_ascii_whitespace() || matches!(c, '/' | '='))
+            .map_or(rest.len(), |(at, _)| at);
+        let (key, after) = rest.split_at(end);
+        let mut value = "";
+        rest = after;
+        if let Some(after) = after.trim_start().strip_prefix('=') {
+            let after = after.trim_start();
+            (value, rest) = match after.chars().next() {
+                Some(quote @ ('"' | '\'')) => after[1..].split_once(quote)?,
+                _ => after.split_at(
+                    after
+                        .find(|c: char| c.is_ascii_whitespace())
+                        .unwrap_or(after.len()),
+                ),
+            };
+        }
+        if key.eq_ignore_ascii_case(name) {
+            return Some(value);
         }
     }
-    // Malformed unclosed quote within the bounded window: fall back to the cached `first_gt`.
-    (first_gt < limit).then_some(first_gt)
 }
 
 /// Scans linearly from `start` for a matching `</tag>` (ASCII case-insensitive) and returns the
@@ -860,47 +905,35 @@ fn split_utf8_prefix(s: &str, max_bytes: usize) -> (&str, usize) {
 }
 
 /// Strips raw HTML tags (`<tag...>`, `</tag>`, `<!--...-->`) inside `<pre>` while leaving
-/// escaped entities (`&lt;...&gt;`) and stray `<` comparisons intact. Strict O(N) even on
-/// adversarial unclosed `<a<a...` or `<!--<!--...` inputs.
+/// escaped entities (`&lt;...&gt;`) and stray `<` comparisons intact. Text after a tag or comment
+/// that never closes is dropped, as a browser does, which also keeps this O(N).
 fn strip_inner_tags(input: &str) -> String {
-    if !input.contains('<') {
-        return input.to_owned();
-    }
     let bytes = input.as_bytes();
     let mut out = String::with_capacity(input.len());
     let mut i = 0;
-    let mut no_more_gt = false;
-    let mut no_more_comment_end = false;
-    while i < bytes.len() {
-        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
-            out.push_str(&input[i..]);
-            break;
-        };
-        out.push_str(&input[i..i + rel]);
-        let start = i + rel;
-        let next = bytes.get(start + 1).copied();
-        let looks_like_tag =
-            next.is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?'));
-        if looks_like_tag {
-            if bytes[start + 1..].starts_with(b"!--") {
-                if !no_more_comment_end {
-                    if let Some(end) = find_ascii_subslice(&bytes[start + 4..], b"-->") {
-                        i = start + 4 + end + 3;
-                        continue;
-                    }
-                    no_more_comment_end = true;
-                }
-            } else if !no_more_gt {
-                if let Some(end) = bytes[start + 1..].iter().position(|&b| b == b'>') {
-                    i = start + 1 + end + 1;
-                    continue;
-                }
-                no_more_gt = true;
+    while let Some(rel) = input[i..].find('<') {
+        let after_lt = i + rel + 1;
+        out.push_str(&input[i..after_lt - 1]);
+        let end = match bytes.get(after_lt) {
+            _ if bytes[after_lt..].starts_with(b"!--") => {
+                find_ascii_subslice(&bytes[after_lt + 3..], b"-->")
+                    .map(|end| after_lt + 3 + end + 2)
             }
-        }
-        out.push('<');
-        i = start + 1;
+            Some(b) if b.is_ascii_alphabetic() || matches!(b, b'/' | b'!' | b'?') => {
+                find_tag_end(bytes, after_lt)
+            }
+            _ => {
+                out.push('<');
+                i = after_lt;
+                continue;
+            }
+        };
+        let Some(end) = end else {
+            return out;
+        };
+        i = end + 1;
     }
+    out.push_str(&input[i..]);
     out
 }
 
@@ -1310,23 +1343,13 @@ mod tests {
     }
 
     #[test]
-    fn graphic_only_html_falls_back_to_title_card_and_completely_empty_returns_none() {
-        let canvas_with_caption =
-            b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>";
-        let extracted = extract(canvas_with_caption, "Latency chart").expect("caption fallback");
-        assert_eq!(extracted.title.as_deref(), Some("Latency chart"));
-        assert!(!extracted.lines.is_empty());
-        assert!(render(canvas_with_caption, "Latency chart").is_some());
-
-        let svg_with_title = b"<!doctype html><html><head><title>Sparkline</title></head><body><svg width=\"200\" height=\"20\"><rect width=\"100\" height=\"20\"/></svg></body></html>";
-        let extracted = extract(svg_with_title, "").expect("title fallback");
-        assert_eq!(extracted.title.as_deref(), Some("Sparkline"));
-        assert!(!extracted.lines.is_empty());
-
-        let completely_empty =
-            b"<!doctype html><html><body><canvas id=\"c\"></canvas><script>x()</script></body></html>";
-        assert_eq!(extract(completely_empty, "   "), None);
-        assert_eq!(render(completely_empty, ""), None);
+    fn a_page_with_nothing_readable_has_no_preview() {
+        for page in [
+            "<!doctype html><html><body><canvas id=\"c\"></canvas><script>draw()</script></body></html>",
+            "<!doctype html><html><head><title>Sparkline</title></head><body><svg width=\"200\"><rect width=\"100\"/></svg></body></html>",
+        ] {
+            assert_eq!(render(page.as_bytes(), "Latency chart"), None);
+        }
 
         // Escaped <script> inside <pre> is plain text output and still uses the <pre> fast-path.
         let escaped_script = media_py_text_html(
@@ -1427,12 +1450,12 @@ mod tests {
     #[test]
     fn adversarial_unclosed_tags_in_title_and_pre_stay_linear_time() {
         let evil_title = "<a".repeat(200_000);
-        let evil_pre = format!("{}\nsecond line", "<a".repeat(50_000));
+        let evil_pre = format!("first line\n{}\nsecond line", "<a".repeat(50_000));
         let html = media_py_text_html(&evil_title, &evil_pre);
         let start = Instant::now();
         let extracted = extract(&html, "fallback").expect("should extract safely");
         assert!(extracted.title.as_deref().unwrap().chars().count() <= MAX_TITLE_CHARS);
-        assert!(extracted.lines.len() <= MAX_LINES);
+        assert_eq!(extracted.lines, vec!["first line"]);
         assert!(
             start.elapsed().as_millis() < 100,
             "adversarial unclosed tags took {}ms",
@@ -1442,11 +1465,11 @@ mod tests {
 
     #[test]
     fn structured_html_adversarial_unclosed_tags_and_quotes_stay_linear_time() {
-        // 1. No closing `>` anywhere after `<!doctype html>`: cached `next_gt` flips `no_more_gt`
-        //    on the first `<a` instead of rescanning MAX_TAG_BYTES per tag.
+        // 1. No closing `>` anywhere after `<!doctype html>`: the first `<a` reads to the end
+        //    of the page and stops.
         let no_gt = format!("<!doctype html>{}", "<a".repeat(200_000));
         let start = Instant::now();
-        let (lines, _) = extract_structured_lines(&no_gt);
+        let (lines, ..) = extract_structured_lines(&no_gt);
         assert!(lines.len() <= MAX_LINES);
         assert!(
             start.elapsed().as_millis() < 100,
@@ -1454,11 +1477,11 @@ mod tests {
             start.elapsed().as_millis()
         );
 
-        // 2. Repeated `<a<a...>` windows: stopping on unquoted `<` keeps each `<a` O(1).
+        // 2. Repeated `<a<a...>` windows: each window is one long tag.
         let window = format!("{}>", "<a".repeat(2_000));
         let repeated_windows = format!("<!doctype html><div>{}</div>", window.repeat(50));
         let start = Instant::now();
-        let (lines, _) = extract_structured_lines(&repeated_windows);
+        let (lines, ..) = extract_structured_lines(&repeated_windows);
         assert!(lines.len() <= MAX_LINES);
         assert!(
             start.elapsed().as_millis() < 100,
@@ -1466,11 +1489,11 @@ mod tests {
             start.elapsed().as_millis()
         );
 
-        // 3. Repeated unclosed attribute quotes: global `tag_scan_budget` keeps total work O(N).
+        // 3. Repeated unclosed attribute quotes: every scan starts where the last ended.
         let quoted_window = format!("{}>", "<a x=\"".repeat(2_000));
         let repeated_quotes = format!("<!doctype html><div>{}</div>", quoted_window.repeat(50));
         let start = Instant::now();
-        let (lines, _) = extract_structured_lines(&repeated_quotes);
+        let (lines, ..) = extract_structured_lines(&repeated_quotes);
         assert!(lines.len() <= MAX_LINES);
         assert!(
             start.elapsed().as_millis() < 200,
@@ -1504,5 +1527,104 @@ mod tests {
 
         let jpeg = render(html.as_bytes(), "UTF-8 report").expect("should render UTF-8 JPEG");
         assert!(jpeg.starts_with(&[0xFF, 0xD8]));
+    }
+
+    fn picture_uri(width: u32, height: u32) -> String {
+        let mut png = Vec::new();
+        // Noise, so the PNG stays far larger than any tag a page usually holds.
+        RgbImage::from_fn(width, height, |x, y| {
+            let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)).to_le_bytes();
+            Rgb([200, n[1], n[2]])
+        })
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(png);
+        format!("data:image/png;base64,{data}")
+    }
+
+    fn size(jpeg: &[u8]) -> (u32, u32) {
+        let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).unwrap();
+        (image.width(), image.height())
+    }
+
+    #[test]
+    fn a_page_of_one_embedded_picture_shows_that_picture() {
+        let uri = picture_uri(640, 300);
+        assert!(uri.len() > 100_000);
+        let page = format!(
+            "<!doctype html><title>Before, live</title><body style=\"margin:0\"><img alt=\"A > B\" style=\"max-width:100%\" src=\"{uri}\">\n<p>One short note</p>"
+        );
+        assert_eq!(
+            size(&render(page.as_bytes(), "Before").unwrap()),
+            (640, 300)
+        );
+        // A small icon beside text is not the page's content.
+        let icon = page.replace(&uri, &picture_uri(16, 16));
+        assert_eq!(
+            size(&render(icon.as_bytes(), "Before").unwrap()).0,
+            CARD_WIDTH
+        );
+        // Two pictures, or a page of text around one: the text is the preview.
+        let text = "Readable words. ".repeat(40);
+        for page in [
+            format!("<!doctype html><p>Two</p><img src='{uri}'><img src='{uri}'>"),
+            format!("<!doctype html><p>{text}</p><img src='{uri}'>"),
+        ] {
+            assert_eq!(size(&render(page.as_bytes(), "x").unwrap()).0, CARD_WIDTH);
+        }
+    }
+
+    #[test]
+    fn an_embedded_picture_is_checked_and_an_address_is_never_a_picture() {
+        let html = "data:image/png;base64,PCFkb2N0eXBlIGh0bWw+PHA+SGk8L3A+";
+        let svg =
+            "data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnLz4=";
+        for src in [
+            html,
+            svg,
+            "data:image/png;base64,iVBORw0KGgo=",
+            "data:image/png;base64,%%%",
+            "https://example.com/a.png",
+            "file:///etc/passwd",
+            &picture_uri(kind::MAX_IMAGE_SIDE + 1, 1),
+        ] {
+            let page = format!("<!doctype html><title>T</title><img src=\"{src}\">");
+            assert_eq!(render(page.as_bytes(), "Caption"), None, "{src:.60}");
+        }
+    }
+
+    #[test]
+    fn no_tag_of_any_length_is_read_as_text() {
+        let long = "QUJD".repeat(50_000);
+        for tag in [
+            format!("<img alt=\"a\" src=\"data:image/png;base64,{long}\">"),
+            format!("<div style='background:url(data:image/png;base64,{long})'></div>"),
+            format!("<a title=\"a>QUJD<b\" href={long}></a>"),
+            format!("<p class=it's title=\"\n{long}\n\"></p>"),
+            format!("<!-- {long} -->"),
+            format!("<script/>{long}</script>"),
+        ] {
+            let kept = |html: &str| extract(html.as_bytes(), "").unwrap().lines.join("\n");
+            for page in [
+                format!("<!doctype html><p>before</p>{tag}<p>after</p>"),
+                format!(
+                    "<!doctype html><html><head><title>T</title><body x='>QUJD'><p>before</p>{tag}<p>after</p>"
+                ),
+                format!("<!doctype html><pre data-x='>QUJD'>before\n{tag}after</pre>"),
+            ] {
+                let text = kept(&page);
+                assert!(
+                    text.contains("before") && text.contains("after"),
+                    "{text:.200}"
+                );
+                assert!(!text.contains("QUJD") && !text.contains('<'), "{text:.200}");
+            }
+        }
+        // A page that ends inside a tag shows only what came before it, as a browser does.
+        let cut = format!("<!doctype html><p>before</p><img src=\"{long}");
+        assert_eq!(extract(cut.as_bytes(), "").unwrap().lines, vec!["before"]);
+        let title = format!("<!doctype html><title><i x=\"{long}\">Name</i></title><p>before</p>");
+        let extracted = extract(title.as_bytes(), "").unwrap();
+        assert_eq!(extracted.title.as_deref(), Some("Name"));
     }
 }
