@@ -170,14 +170,24 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
   }
   return {sessionId:sessionId===null?undefined:runtimeId(sessionId)?sessionId:session,sessions};
 }
+function turnActive(session:ChiefSession|undefined):session is ChiefSession {
+  return !!session&&!session.terminal&&!session.waiting&&session.active.size>0;
+}
 export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number,options?:{awaitingDelivery?:boolean;waitingForInput?:boolean}):{working:boolean;reconnecting:boolean;label:string} {
   const denied=[401,403,404].includes(contact.accessStatus??0);
   const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
-  const activeTurn=!denied&&!options?.waitingForInput&&!!session&&!session.terminal&&!session.waiting&&session.active.size>0;
+  const activeTurn=!denied&&!options?.waitingForInput&&turnActive(session);
   const streaming=activeTurn&&[...session.active].every(turnId=>session.streaming.has(turnId));
   const reconnecting=activeTurn&&contact.down&&(contact.receivedAt===null||now-contact.receivedAt>=THREAD_ACTIVITY_FRESHNESS_MS);
   const awaiting=!denied&&!reconnecting&&!streaming&&Boolean(options?.awaitingDelivery);
   return {working:(activeTurn&&!reconnecting&&!streaming)||awaiting,reconnecting,label:activeTurn?session?.stage||AGENT_WORKING_LABEL:AGENT_WORKING_LABEL};
+}
+/** Whether an ask still runs, so that it can be stopped: from its delivery until its turn has
+ * ended. `working` above is only the working label, which hides while the answer's text streams. */
+export function chiefResponseRunning(observation:ChiefResponseObservation,contact:ChiefResponseContact,options?:{awaitingDelivery?:boolean;waitingForInput?:boolean}):boolean {
+  if([401,403,404].includes(contact.accessStatus??0))return false;
+  const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
+  return (!options?.waitingForInput&&turnActive(session))||Boolean(options?.awaitingDelivery);
 }
 
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */

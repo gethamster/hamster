@@ -19,6 +19,7 @@ let streamRes = null;
 let pendingInputs = [];
 let access = 'owner';
 let failNextInput = false;
+let cancellations = 0;
 let nextMessageError = null;
 const sentMessages = [];
 const submittedInputs = [];
@@ -66,6 +67,10 @@ const server = await createServer({
           streamRes = res;
           res.write('\n');
           return;
+        }
+        if (path === '/api/v1/conversations/conv-1/cancellation' && req.method === 'POST') {
+          cancellations++;
+          return json(res, { ok: true });
         }
         if (path === '/api/v1/intelligence/presentation') {
           return json(res, { inputs: pendingInputs, records: [] });
@@ -191,7 +196,7 @@ try {
   await page.getByText('Checking', { exact: false }).waitFor();
   await waitFor(async () => (await page.locator(ownMark).count()) === 0);
   assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator hides once response text starts streaming');
-  assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).isDisabled(), true, 'Send stays disabled while response text is streaming');
+  assert.equal(await stopBtn.isEnabled({ timeout: 5000 }), true, 'Stop work stays while response text is streaming');
   emit({ type: 'action.started', meta: { id: 'e9b', at: now }, data: { sequence: 1, stepIndex: 1, turnId: 'turn_1' } });
   await page.locator(ownActivity).getByText('Working on it…', { exact: true }).waitFor();
   assert.equal(await page.locator(ownMark).count(), 1, 'Working indicator resumes if Chief runs a tool call after streaming text');
@@ -204,6 +209,24 @@ try {
   await page.getByText('All clear.', { exact: true }).waitFor();
   await waitFor(async () => (await page.locator(ownMark).count()) === 0);
   assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator clears after turn.completed');
+  assert.equal(await stopBtn.count(), 0, 'Stop work goes once the turn has ended');
+
+  // 4b. A long answer is stopped in the middle: Stop is there while its text streams, the text
+  //     written so far stays, and the conversation says that it was stopped.
+  emit({ type: 'turn.started', meta: { id: 's1', at: now }, data: { sequence: 2, turnId: 'turn_long' } });
+  emit({ type: 'message.appended', meta: { id: 's2', at: now }, data: { sequence: 2, stepIndex: 0, turnId: 'turn_long', messageDelta: 'The first part of a long answer' } });
+  await page.getByText('The first part of a long answer', { exact: true }).waitFor();
+  assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator stays hidden while the long answer streams');
+  if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-writing.png` });
+  await stopBtn.click({ timeout: 5000 });
+  await waitFor(() => cancellations === 1);
+  assert.equal(await stopBtn.count(), 1, 'Stop work stays until the turn has ended');
+  emit({ type: 'turn.cancelled', meta: { id: 's3', at: now }, data: { sequence: 2, turnId: 'turn_long' } });
+  await page.getByText('Stopped', { exact: true }).waitFor();
+  assert.equal(await page.getByText('The first part of a long answer', { exact: true }).count(), 1, 'The text written before Stop stays');
+  await waitFor(async () => (await stopBtn.count()) === 0);
+  await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
+  if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-stopped.png` });
 
   // 5. >1 simultaneous freeform inputs fall back to inline inputs.
   pendingInputs = [
@@ -276,7 +299,7 @@ try {
   emit({ type: 'turn.started', meta: { id: 'e14', at: now }, data: { sequence: 4, turnId: 'turn_4' } });
   emit({ type: 'message.received', meta: { id: 'e15', at: now }, data: { sequence: 4, turnId: 'turn_4', message: 'Long task' } });
   emit({ type: 'turn.cancelled', meta: { id: 'e16', at: now }, data: { sequence: 4, turnId: 'turn_4' } });
-  await page.getByRole('status').filter({ hasText: 'Stopped' }).waitFor();
+  await waitFor(async () => (await page.getByRole('status').filter({ hasText: 'Stopped' }).count()) === 2);
 
   emit({ type: 'turn.started', meta: { id: 'e17', at: now }, data: { sequence: 5, turnId: 'turn_5' } });
   emit({ type: 'message.received', meta: { id: 'e18', at: now }, data: { sequence: 5, turnId: 'turn_5', message: 'Empty reply task' } });

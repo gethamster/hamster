@@ -1,4 +1,4 @@
-import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
+import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, STOPPED_TURN, observeChiefResponse, chiefResponsePresentation, chiefResponseRunning, type ChiefResponseContact, type PendingMessage, type EarlyCard, type PlacedCard, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount } from "./agent-events";
 import { agentDeliveryError, agentResponseError, latestTurnFailure } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useCallback,useEffect,useRef,useState } from "react";
@@ -279,9 +279,11 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const freeformInputs=pendingInputs.filter(isFreeformInput);
   const unifiedAnswerInput=!activeQuestionSet&&conversationId&&freeformInputs.length===1?freeformInputs[0]:null;
   const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
-  const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0});
-  // A running ask: Chief is working on it or waits for an answer. Stop is offered for it.
-  const askRunning=!!conversationId&&!sessionEnded&&(ownStatus.working||pendingInputs.length>0);
+  const ownWait={awaitingDelivery:waitingForDelivery,waitingForInput:pendingInputs.length>0};
+  const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),ownWait);
+  // A running ask: Chief is working on it, writes its answer or waits for one. Stop is offered for
+  // it, except once its reads stopped (`stalled`): Send is free again then.
+  const askRunning=!!conversationId&&!sessionEnded&&((!stalled&&chiefResponseRunning(ownResponse.current,ownContact.current,ownWait))||pendingInputs.length>0);
   const canStopAsk=(!postsToSlack&&!participant)||said.at(-1)?.own||pendingInputs.some(input=>input.respondentId===session.user.id)
     ||session.organizations.some(org=>org.id===orgId&&org.canManageOrganization);
   function ownResponseWaiting():boolean {
