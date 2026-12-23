@@ -204,8 +204,9 @@ separate.
   `create threads/<threadId>/participants?key=<key>&repository=<fullName>&branch=<branch>`
   with one line on what this session works on as body. Use the `fullName` that
   `read source` gives for this checkout's remote (for example, `acme/storefront`), not its
-  `repositoryId`; that ID is for raising a change. `<branch>` is the branch checked out
-  here. Record the thread's link in the
+  `repositoryId`; that ID is for raising a change. Leave `repository` out when no
+  repository listed there matches this checkout, or when the name is over 200 bytes; never
+  shorten it. `<branch>` is the branch checked out here. Record the thread's link in the
   work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
 - **Only a Closed thread matches** (`newWork` is `new_thread_follows_from`): do not
