@@ -61,9 +61,30 @@ fn is_access(row: &Row) -> bool {
     row.key.starts_with("i:") && row.primary == Some(Primary::Link(super::data::GIVE_ACCESS))
 }
 
+fn option(row: &Row, text: &str, verb: &str) -> Value {
+    json!({"text":plain(text),"value":cut(&format!("{verb}:{}", row.key), 150)})
+}
+
+/// The menu where there is no button beside it. View opens what Decide, Review and Reply open;
+/// this adds the buttons it does not cover.
+fn full_menu(row: &Row) -> Value {
+    let mut menu = menu(row);
+    if let Some(options) = menu["options"].as_array_mut() {
+        match row.primary {
+            Some(Primary::GotIt) => options.insert(1, option(row, label(row), "ack")),
+            Some(Primary::Link(_)) => {
+                options[0] = option(row, label(row), "open");
+                options[0]["url"] = json!(row.url);
+            }
+            _ => {}
+        }
+    }
+    menu
+}
+
 /// View first, then what the row allows. Slack shows at most five options.
 pub(super) fn menu(row: &Row) -> Value {
-    let option = |text: &str, verb: &str| json!({"text":plain(text),"value":cut(&format!("{verb}:{}", row.key), 150)});
+    let option = |text: &str, verb: &str| option(row, text, verb);
     let mut options = vec![option("View", "view")];
     if is_access(row) {
         options.push(option("Reply", "reply"));
@@ -123,6 +144,7 @@ fn item(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Item {
         byline: meta(row, now),
         button: Some(button(row, project)),
         menu: menu(row),
+        full_menu: full_menu(row),
     }
 }
 
@@ -179,9 +201,11 @@ pub(super) fn list(
         }
         let items: Vec<Item> = members.iter().map(|r| item(r, now, project)).collect();
         let fold = !expanded && !folded.is_empty();
-        // A divider and the header come with at least one whole row, or with the fold line.
+        // The header, and a divider between groups, come with at least one whole row, or with
+        // the fold line, which kept two blocks for them.
+        let frame = 1 + usize::from(blocks.len() > 1);
         let mut left = Room {
-            blocks: room.blocks.saturating_sub(if fold { 0 } else { 2 }),
+            blocks: (room.blocks + if fold { 2 } else { 0 }).saturating_sub(frame),
             ..room
         };
         let (rows, shown) = layouts(&items, &mut left);
@@ -250,7 +274,7 @@ mod tests {
 
     const ROOM: Room = Room {
         blocks: 100,
-        chars: 97_000,
+        bytes: super::super::blocks::VIEW_BYTES,
     };
 
     fn texts(blocks: &[Value]) -> String {
@@ -423,9 +447,47 @@ mod tests {
     }
 
     #[test]
+    fn an_older_slack_app_reaches_every_button_from_the_menu() {
+        use super::super::inbox::opens_form;
+        let mut rows = sample();
+        rows.push(at(Kind::Question, "q:1", 2, Primary::Link("Answer")));
+        let give = super::super::data::GIVE_ACCESS;
+        rows.push(at(Kind::Message, "i:d", 2, Primary::Link(give)));
+        for row in &rows {
+            let item = item(row, Utc::now(), Uuid::nil());
+            let (blocks, _) = layouts(&[item], &mut Room { ..ROOM });
+            let fallback = blocks[0]["fallback"].as_array().unwrap();
+            assert_eq!(fallback.len(), 1, "{}", row.key);
+            assert_eq!(fallback[0]["text"], drawn(&blocks)[0]["text"]);
+            let options = fallback[0]["accessory"]["options"].as_array().unwrap();
+            assert!(options.len() <= 5, "{}", row.key);
+            let has = |verb: &str| {
+                let value = format!("{verb}:{}", row.key);
+                options.iter().find(|o| o["value"] == value.as_str())
+            };
+            for kept in menu(row)["options"].as_array().unwrap() {
+                let link = matches!(row.primary, Some(Primary::Link(_)));
+                assert!(options.contains(kept) || (link && kept["text"]["text"] == "View"));
+            }
+            match row.primary {
+                Some(Primary::GotIt) => assert_eq!(has("ack").unwrap()["text"]["text"], "Got it"),
+                Some(Primary::Link(label)) => {
+                    assert_eq!(options[0]["text"]["text"], label);
+                    assert_eq!(options[0]["url"], row.url.as_str());
+                    assert!(has("view").is_none());
+                }
+                _ => {
+                    let click = json!({"actions":[{"selected_option":has("view").unwrap()}]});
+                    assert!(opens_form(ROW, &click), "{}", row.key);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_full_list_still_offers_older_messages_and_counts_every_item() {
-        let room = |chars| Room { blocks: 95, chars };
-        for (reviews, space) in (30..=60).map(|n| (n, ROOM.chars)).chain([(10, 4_000)]) {
+        let room = |bytes| Room { blocks: 95, bytes };
+        for (reviews, space) in (30..=60).map(|n| (n, ROOM.bytes)).chain([(10, 4_000)]) {
             let mut rows: Vec<Row> = (0..reviews)
                 .map(|i| at(Kind::Change, &format!("c:{i}"), i, Primary::Review))
                 .collect();
@@ -479,7 +541,7 @@ mod tests {
         assert!(texts(&blocks).contains("more not shown"));
         // Slack also refuses a view that is too long: whole rows go before that.
         let room = Room {
-            chars: 20_000,
+            bytes: 20_000,
             ..ROOM
         };
         let blocks = list(&rows, true, Utc::now(), Uuid::nil(), "none", false, room);

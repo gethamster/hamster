@@ -25,12 +25,17 @@ pub(super) const MOST: usize = 24;
 pub(super) const TEAM: usize = 5;
 
 /// Space left on Home. Slack allows 100 blocks, and its docs count those inside a layout
-/// block. `chars` stays under the 100,000 its block checker takes; a Home itself may be 250 KB.
+/// block.
 #[derive(Clone, Copy)]
 pub(super) struct Room {
     pub(super) blocks: usize,
-    pub(super) chars: usize,
+    pub(super) bytes: usize,
 }
+
+/// Slack refuses a Home of more than 250 KB.
+pub(super) const VIEW_BYTES: usize = 250_000;
+/// The most characters Slack takes in one text.
+const TEXT: usize = 3000;
 
 /// One item on a list: its title and byline, with its button and menu beside them.
 pub(super) struct Item {
@@ -38,13 +43,26 @@ pub(super) struct Item {
     pub(super) byline: String,
     pub(super) button: Option<Value>,
     pub(super) menu: Value,
+    /// The menu where there is no button beside it: it also does what the button does.
+    pub(super) full_menu: Value,
+}
+
+/// Title and byline in one text. A byline too long for Slack goes whole, then the title, so no
+/// link is cut.
+fn text(item: &Item) -> Value {
+    [item.byline.as_str(), "…"]
+        .iter()
+        .map(|byline| mrkdwn(&format!("{}\n{byline}", item.title)))
+        .find(|t| t["text"].as_str().unwrap_or("").chars().count() <= TEXT)
+        .unwrap_or_else(|| mrkdwn("…"))
 }
 
 /// Rows Slack takes in one layout block.
 const LAYOUT_ROWS: usize = 5;
 
 /// The items as rows of one `layout` block, the only block that holds two controls beside
-/// text. A Slack app too old for it shows `fallback`: each item as two rows, one control each.
+/// text. On a phone or in a narrow window Slack puts the controls under the text. A Slack app
+/// too old for layout blocks shows `fallback`: each item's text with one menu.
 fn layout(items: &[Item]) -> Value {
     let rows: Vec<Value> = items
         .iter()
@@ -52,20 +70,14 @@ fn layout(items: &[Item]) -> Value {
             let controls: Vec<&Value> = item.button.iter().chain([&item.menu]).collect();
             // `standard`, not `wide`: in a narrow window `wide` pushes the menu under the button.
             json!({"items":[
-                {"width":"standard","block":{"type":"section",
-                    "text":mrkdwn(&format!("{}\n{}", item.title, item.byline))}},
+                {"width":"standard","block":{"type":"section","text":text(item)}},
                 {"width":"narrow","horizontal_alignment":"end",
                     "block":{"type":"actions","elements":controls}}]})
         })
         .collect();
     let fallback: Vec<Value> = items
         .iter()
-        .flat_map(|item| {
-            let first = item.button.as_ref().map(|button| (&item.title, button));
-            first.into_iter().chain([(&item.byline, &item.menu)]).map(
-                |(text, control)| json!({"type":"section","text":mrkdwn(text),"accessory":control}),
-            )
-        })
+        .map(|item| json!({"type":"section","text":text(item),"accessory":item.full_menu}))
         .collect();
     // Slack requires a label and shows it to nobody.
     json!({"type":"layout","label":"Items","rows":rows,"fallback":fallback})
@@ -80,7 +92,7 @@ pub(super) fn layouts(items: &[Item], room: &mut Room) -> (Vec<Value>, usize) {
             let block = layout(&group[..n]);
             let left = Room {
                 blocks: room.blocks.checked_sub(1 + 2 * n)?,
-                chars: room.chars.checked_sub(block.to_string().len())?,
+                bytes: room.bytes.checked_sub(block.to_string().len())?,
             };
             Some((block, left, n))
         });
@@ -304,11 +316,18 @@ fn meta(row: &Row, tab: Tab, now: chrono::DateTime<chrono::Utc>) -> String {
 }
 
 fn item(row: &Row, tab: Tab, now: chrono::DateTime<chrono::Utc>) -> Item {
+    let mut full_menu = overflow(row);
+    if row.primary == Some(Primary::Review) {
+        let view = json!({"text":plain("View"),"value":cut(&format!("view:{}", row.key), 150)});
+        let options = full_menu["options"].as_array_mut();
+        options.into_iter().for_each(|o| o.insert(0, view.clone()));
+    }
     Item {
         title: format!("*{}*", escape(&cut(&row.title, 220))),
         byline: meta(row, tab, now),
         button: primary(row),
         menu: overflow(row),
+        full_menu,
     }
 }
 
@@ -456,7 +475,7 @@ mod tests {
 
     const ROOM: Room = Room {
         blocks: 100,
-        chars: 97_000,
+        bytes: VIEW_BYTES,
     };
 
     #[test]
@@ -533,9 +552,9 @@ mod tests {
         let full = layouts(&[item(&rows(1)[0], Tab::Building, now)], &mut ROOM.clone());
         let one = full.0[0].to_string().len();
         // Room for seven rows in two layout blocks, the closing line and one block to spare;
-        // then blocks to spare and characters for three rows.
-        for (blocks, chars, want) in [(2 + 7 * 2 + 2, 97_000, 7), (90, 3 * one, 3)] {
-            let room = Room { blocks, chars };
+        // then blocks to spare and bytes for three rows.
+        for (blocks, bytes, want) in [(2 + 7 * 2 + 2, VIEW_BYTES, 7), (90, 3 * one, 3)] {
+            let room = Room { blocks, bytes };
             let tight = list(&rows(30), true, &art, now, Tab::Building, true, room);
             let shown = drawn(&tight);
             let rows: Vec<_> = shown.iter().filter(|b| b["type"] == "actions").collect();
@@ -551,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn a_row_holds_its_text_button_and_menu_and_older_slack_apps_get_them_as_two_rows() {
+    fn a_row_holds_its_text_button_and_menu_and_older_slack_apps_get_one_menu() {
         let now = chrono::Utc::now();
         let mut r = rows(1).remove(0);
         r.evidence = 2;
@@ -573,14 +592,15 @@ mod tests {
         assert_eq!(controls[0]["action_id"], REVIEW);
         assert_eq!(controls[0]["style"], "primary");
         assert_eq!(controls[1]["action_id"], ROW);
-        // The fallback says the same and keeps both controls, one to a section.
+        // The fallback says the same. Its menu opens what the button opens, then the rest.
         let fallback = block["fallback"].as_array().unwrap();
-        assert_eq!(fallback.len(), 2);
-        assert!(fallback.iter().all(|b| b["type"] == "section"));
-        assert_eq!(fallback[0]["text"]["text"], title);
-        assert_eq!(fallback[1]["text"]["text"], meta);
-        assert_eq!(fallback[0]["accessory"], controls[0]);
-        assert_eq!(fallback[1]["accessory"], controls[1]);
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0]["type"], "section");
+        assert_eq!(fallback[0]["text"], row[0]["block"]["text"]);
+        let options = fallback[0]["accessory"]["options"].as_array().unwrap();
+        assert_eq!(options[0]["text"]["text"], "View");
+        assert_eq!(options[0]["value"], "view:t:0");
+        assert_eq!(options[1..], *controls[1]["options"].as_array().unwrap());
         let labels: Vec<_> = controls[1]["options"]
             .as_array()
             .unwrap()
@@ -600,6 +620,28 @@ mod tests {
         assert_eq!(button["action_id"], OPEN);
         assert_eq!(button["url"], "https://h.test/t");
         assert!(link.menu.to_string().contains("Close thread"));
+    }
+
+    #[test]
+    fn a_text_too_long_for_slack_loses_its_byline_and_no_link_is_cut() {
+        let mut item = item(&rows(1)[0], Tab::Building, chrono::Utc::now());
+        let link = |n: usize| format!("*<https://h.test/{}|Title>*", "a".repeat(n));
+        for (title, byline, want) in [
+            (link(9), "Max  ·  7 min".to_owned(), None),
+            (link(9), "é".repeat(2990), Some(format!("{}\n…", link(9)))),
+            (link(3000), "Max".to_owned(), Some("…".to_owned())),
+        ] {
+            (item.title, item.byline) = (title, byline);
+            let want = want.unwrap_or_else(|| format!("{}\n{}", item.title, item.byline));
+            let block = layout(std::slice::from_ref(&item));
+            let cells = &block["rows"][0]["items"];
+            assert_eq!(cells[0]["block"]["text"]["text"], want.as_str());
+            assert_eq!(block["fallback"][0]["text"]["text"], want.as_str());
+            assert_eq!(
+                cells[1]["block"]["elements"],
+                json!([item.button, item.menu])
+            );
+        }
     }
 
     #[test]

@@ -747,9 +747,29 @@ struct Page<'a> {
     now: chrono::DateTime<chrono::Utc>,
 }
 
+/// Home within the size Slack takes: whole rows go until it fits.
+fn compose(page: &Page<'_>) -> Value {
+    let mut allowed = blocks::VIEW_BYTES;
+    loop {
+        let view = compose_within(page, allowed);
+        let over = view.to_string().len().saturating_sub(blocks::VIEW_BYTES);
+        if over == 0 {
+            return view;
+        }
+        let all = view["blocks"].as_array().into_iter().flatten();
+        let layouts = all.filter(|b| b["type"] == "layout");
+        let rows: usize = layouts.map(|b| b.to_string().len()).sum();
+        if rows == 0 {
+            return refused_view(&view);
+        }
+        // Less than these rows took, so at least one of them goes.
+        allowed = rows.saturating_sub(over);
+    }
+}
+
 /// Home in Block Kit: the pulse band, the tab bar, one scope line, the rows, then the ask box,
 /// the team board and one footer line with the direct-message setting.
-fn compose(page: &Page<'_>) -> Value {
+fn compose_within(page: &Page<'_>, bytes: usize) -> Value {
     let Page {
         project,
         projects,
@@ -786,11 +806,10 @@ fn compose(page: &Page<'_>) -> Value {
     let footer = footer(page.profile);
     let ask = blocks::ask(&project.name, page.question);
     let team = blocks::team_board(&snapshot.team, page.art);
-    // Leave room for the fixed blocks around the list, and some for its headings.
-    let fixed = json!([&blocks, &ask, &team, &footer]).to_string().len();
+    // Leave room for the fixed blocks around the list.
     let room = blocks::Room {
         blocks: 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + 1),
-        chars: 97_000usize.saturating_sub(fixed),
+        bytes,
     };
     if tab == Tab::Needs {
         blocks.extend(needs::list(
@@ -1347,7 +1366,7 @@ mod tests {
                 let used = blocks::drawn(all).len() + layouts;
                 assert!(used <= 100, "{tab:?} {expanded}: {used}");
                 let text = view.to_string();
-                assert!(text.len() < 100_000, "{tab:?} {expanded}: {}", text.len());
+                assert!(text.len() <= blocks::VIEW_BYTES, "{tab:?} {expanded}");
                 assert!(!text.contains("Updated "), "no time in the footer");
                 assert_eq!(crate::chat::slack::markdown::find_quote_indent(&view), None);
                 assert!(!text.contains("Chief"), "{tab:?}");

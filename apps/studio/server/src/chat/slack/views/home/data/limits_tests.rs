@@ -21,7 +21,7 @@ fn breaches(view: &Value) -> Vec<String> {
     if view["private_metadata"].as_str().unwrap_or("").len() > 3000 {
         out.push("private_metadata > 3000".into());
     }
-    if len(&json!(view.to_string())) > 100_000 {
+    if view.to_string().len() > blocks::VIEW_BYTES {
         out.push(format!("view too large: {}", view.to_string().len()));
     }
     let mut ids = HashSet::new();
@@ -219,7 +219,12 @@ fn mixed(n: usize, recorded: bool) -> Vec<Row> {
     rows
 }
 
-fn home(needs: Vec<Row>, expanded: bool) -> Value {
+/// The pulse picture, with `pad` more bytes in its description.
+fn pulse(pad: usize) -> Option<Value> {
+    Some(json!({"type":"image","slack_file":{"id":"FP"},"alt_text":"p".repeat(1 + pad)}))
+}
+
+fn home(needs: Vec<Row>, expanded: bool, pulse: Option<Value>) -> Value {
     let projects: Vec<_> = (0..8)
         .map(|i| project_routing::ProjectCandidate {
             id: Uuid::new_v4(),
@@ -248,7 +253,7 @@ fn home(needs: Vec<Row>, expanded: bool) -> Value {
         tab: super::super::Tab::Needs,
         expanded,
         question: None,
-        pulse: None,
+        pulse,
         art: &blocks::Art::default(),
         now: Utc::now(),
     })
@@ -263,10 +268,17 @@ async fn needs_you_meets_slacks_limits_with_and_without_an_author() {
             let mut rows = mixed(n, recorded);
             rows.truncate(n);
             let sent = RefCell::new(Value::Null);
-            send_with(Uuid::nil(), "U1", home(rows, false), None, true, |body| {
-                sent.replace(body["view"].clone());
-                ready(Ok(json!({"ok":true,"view":{"hash":"H"}})))
-            })
+            send_with(
+                Uuid::nil(),
+                "U1",
+                home(rows, false, None),
+                None,
+                true,
+                |body| {
+                    sent.replace(body["view"].clone());
+                    ready(Ok(json!({"ok":true,"view":{"hash":"H"}})))
+                },
+            )
             .await
             .unwrap();
             let found = breaches(&sent.borrow());
@@ -275,9 +287,113 @@ async fn needs_you_meets_slacks_limits_with_and_without_an_author() {
     }
 }
 
+/// `n` messages a member can reply to, each with `words` and on a thread titled `thread`.
+fn messages(n: usize, words: &str, thread: &str) -> Vec<Row> {
+    let origin = "https://foundry.example.com";
+    (0..n)
+        .map(|_| {
+            let id = Uuid::new_v4();
+            let read = json!({"messageId": id, "thread": {"threadId": id}});
+            let url = summary_open(origin, &[read]);
+            let mut r = Row::new(format!("i:{id}"), Kind::Message, words, url);
+            r.on = Some((thread.into(), links::thread(origin, &id.to_string())));
+            r.primary = Some(Primary::Reply);
+            r.at = Some(Utc::now());
+            r.person = Some(Person {
+                id: None,
+                name: "Ava Stone".into(),
+            });
+            r
+        })
+        .collect()
+}
+
+fn replies(view: &Value) -> usize {
+    let shown = blocks::drawn(view["blocks"].as_array().unwrap());
+    let reply = |b: &&&Value| b["elements"][0]["text"]["text"] == "Reply";
+    shown.iter().filter(reply).count()
+}
+
+#[test]
+fn a_full_list_uses_every_block_slack_allows() {
+    // The second case fits its last row only because the first group draws no divider.
+    for (n, pulse, left) in [(45, None, 4), (42, pulse(0), 1)] {
+        for expanded in [false, true] {
+            let view = home(messages(n, "Short", "Thread"), expanded, pulse.clone());
+            assert_eq!(replies(&view), 41, "{n}");
+            assert!(view.to_string().contains(&format!("{left} more not shown")));
+            assert_eq!(breaches(&view), Vec::<String>::new());
+        }
+    }
+}
+
+#[tokio::test]
+async fn forty_long_messages_all_show() {
+    for expanded in [false, true] {
+        let view = home(
+            messages(40, &"語".repeat(95), &"題".repeat(70)),
+            expanded,
+            None,
+        );
+        let sent = RefCell::new(Value::Null);
+        send_with(Uuid::nil(), "U1", view, None, true, |body| {
+            sent.replace(body["view"].clone());
+            ready(Ok(json!({"ok":true,"view":{"hash":"H"}})))
+        })
+        .await
+        .unwrap();
+        let sent = sent.into_inner();
+        assert_eq!(replies(&sent), 40);
+        let bytes = sent.to_string().len();
+        assert!((97_001..=250_000).contains(&bytes), "{bytes}");
+        assert_eq!(breaches(&sent), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_home_over_250_kb_drops_whole_rows() {
+    let mut rows = messages(44, &"語".repeat(95), &"題".repeat(70));
+    rows[40..].iter_mut().for_each(|r| r.older = true);
+    let padded = |pad| home(rows.clone(), false, pulse(pad));
+    let spare = 250_000 - padded(0).to_string().len();
+    let full = padded(spare);
+    assert_eq!((full.to_string().len(), replies(&full)), (250_000, 40));
+    let trimmed = padded(spare + 1);
+    assert!(trimmed.to_string().len() <= 250_000);
+    let left = 40 - replies(&trimmed);
+    assert!((1..5).contains(&left), "{left}");
+    let words = trimmed.to_string();
+    assert!(words.contains(&format!("{left} more not shown")));
+    assert!(words.contains("4 older than 14 days") && words.contains(blocks::MORE));
+    // With no room for any row, Home says so instead of being refused.
+    let refused = padded(250_000).to_string();
+    assert!(refused.contains("Slack can't show this list") && refused.len() < 250_000);
+}
+
+#[test]
+fn a_very_long_stored_name_does_not_cost_the_list() {
+    let mut rows = messages(1, &"&".repeat(120), "Thread");
+    rows[0].person.as_mut().unwrap().name = "N".repeat(2_500);
+    let view = home(rows, false, None);
+    assert_eq!(breaches(&view), Vec::<String>::new());
+    let text = drawn_text(&view);
+    assert!(
+        text.starts_with("“&amp;") && text.ends_with("”\n…"),
+        "{text}"
+    );
+}
+
+fn drawn_text(view: &Value) -> String {
+    let layout = view["blocks"].as_array().unwrap();
+    let layout = layout.iter().find(|b| b["type"] == "layout").unwrap();
+    let text = &layout["rows"][0]["items"][0]["block"]["text"]["text"];
+    assert_eq!(*text, layout["fallback"][0]["text"]["text"]);
+    text.as_str().unwrap().to_owned()
+}
+
 #[tokio::test]
 async fn a_refused_home_says_so_and_keeps_the_tabs() {
-    let view = home(mixed(6, true), false);
+    let view = home(mixed(6, true), false, None);
     let shown = RefCell::new(Value::Null);
     let hash = send_with(Uuid::nil(), "U1", view.clone(), None, true, |body| {
         let sent = &body["view"];
