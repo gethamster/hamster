@@ -97,11 +97,12 @@ enum Ended {
 async fn release(tx: &mut Transaction<'_, Postgres>, run: Uuid, ended: Ended) -> AppResult<()> {
     let judged = i64::from(ended == Ended::Judged);
     let unanswered = i64::from(ended == Ended::Unanswered);
-    let tried: Vec<i64> = sqlx::query_scalar("UPDATE vocabulary_evidence SET attempts=attempts+$2,unanswered=unanswered+$4,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'expired' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' RETURNING attempts+unanswered")
+    let tried: Vec<(i64, Uuid)> = sqlx::query_as("UPDATE vocabulary_evidence SET attempts=attempts+$2,unanswered=unanswered+$4,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'expired' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' RETURNING attempts+unanswered,project_id")
         .bind(run).bind(judged).bind(MAX_ATTEMPTS).bind(unanswered).fetch_all(&mut **tx).await?;
-    let set_aside = tried.iter().filter(|&&n| n >= MAX_ATTEMPTS).count();
-    if ended == Ended::Unanswered && set_aside > 0 {
+    let set_aside = tried.iter().filter(|(n, _)| *n >= MAX_ATTEMPTS).count();
+    if let (Ended::Unanswered, 1.., Some(&(_, project))) = (ended, set_aside, tried.first()) {
         tracing::warn!(%run, set_aside, "Evidence is set aside after runs that gave no answer; its text is kept");
+        evidence::drop_over_limit(tx, project, &aside()).await?;
     }
     Ok(())
 }
@@ -113,11 +114,24 @@ pub(super) fn ready() -> String {
     format!("state='pending' AND excerpt IS NOT NULL AND attempts+unanswered<{MAX_ATTEMPTS}")
 }
 
+/// Evidence set aside after runs that gave no answer.
+pub(super) fn aside() -> String {
+    format!("state='pending' AND excerpt IS NOT NULL AND attempts+unanswered>={MAX_ATTEMPTS}")
+}
+
 /// Evidence still waiting from before runs without an answer were counted apart carries them as
-/// attempts; the run records say which they were. Counts each row once.
+/// attempts; the run records say which they were. The migration that added the count orders this
+/// once per installation. Evidence a live run holds is corrected too: that run is not among the
+/// counted ones, and its end adds to whichever count is right.
 pub async fn separate_unanswered(state: &AppState) -> AppResult<u64> {
-    Ok(sqlx::query("UPDATE vocabulary_evidence e SET unanswered=LEAST(e.attempts,runs.n),attempts=e.attempts-LEAST(e.attempts,runs.n) FROM (SELECT item AS id,count(*) AS n FROM vocabulary_runs r,unnest(r.evidence_ids) AS item WHERE r.state IN ('failed','expired') GROUP BY item) runs WHERE runs.id=e.id AND e.attempts>0 AND e.unanswered=0 AND e.state IN ('pending','claimed','held')")
-        .execute(&state.pool).await?.rows_affected())
+    let mut tx = state.pool.begin().await?;
+    let Some(before) = crate::evidence_support::take_recount(&mut tx, "vocabulary").await? else {
+        return Ok(0);
+    };
+    let rows = sqlx::query("UPDATE vocabulary_evidence e SET unanswered=e.unanswered+LEAST(e.attempts,runs.n),attempts=e.attempts-LEAST(e.attempts,runs.n) FROM (SELECT item AS id,count(*) AS n FROM vocabulary_runs r,unnest(r.evidence_ids) AS item WHERE r.state IN ('failed','expired') AND r.updated_at<=$1 GROUP BY item) runs WHERE runs.id=e.id AND e.attempts>0 AND e.state IN ('pending','claimed','held')")
+        .bind(before).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    Ok(rows)
 }
 
 pub async fn expire_leases(state: &AppState) -> AppResult<u64> {
@@ -1232,8 +1246,13 @@ pub async fn status(state: &AppState, project: Uuid) -> AppResult<Value> {
         .bind(project).fetch_optional(&state.pool).await?;
     let counts: Vec<(String, i64)> = sqlx::query_as("SELECT state,count(*) FROM vocabulary_evidence WHERE project_id=$1 GROUP BY state ORDER BY state")
         .bind(project).fetch_all(&state.pool).await?;
-    let set_aside: i64 = sqlx::query_scalar("SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND attempts+unanswered>=$2")
-        .bind(project).bind(MAX_ATTEMPTS).fetch_one(&state.pool).await?;
+    let set_aside: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {}",
+        aside()
+    ))
+    .bind(project)
+    .fetch_one(&state.pool)
+    .await?;
     let runs: Vec<Value> = sqlx::query("SELECT id,mode,state,created_at,error,outcome->'summary' AS summary FROM vocabulary_runs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 10")
         .bind(project).fetch_all(&state.pool).await?
         .iter().map(|r| json!({"runId":r.get::<Uuid,_>("id"),"mode":r.get::<String,_>("mode"),"state":r.get::<String,_>("state"),

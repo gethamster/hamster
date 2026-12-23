@@ -1832,6 +1832,15 @@ CREATE TABLE public.email_confirmations (
 );
 
 --
+-- Name: evidence_recounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.evidence_recounts (
+    kind text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: external_decision_challenges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6139,6 +6148,13 @@ ALTER TABLE ONLY public.email_confirmations
 
 ALTER TABLE ONLY public.email_confirmations
     ADD CONSTRAINT email_confirmations_pkey PRIMARY KEY (id);
+
+--
+-- Name: evidence_recounts evidence_recounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.evidence_recounts
+    ADD CONSTRAINT evidence_recounts_pkey PRIMARY KEY (kind);
 
 --
 -- Name: external_decision_challenges external_decision_challenges_org_id_project_id_requester_ac_key; Type: CONSTRAINT; Schema: public; Owner: -

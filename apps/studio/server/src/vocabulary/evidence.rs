@@ -12,7 +12,8 @@ use uuid::Uuid;
 
 /// Characters retained from one message.
 pub const EXCERPT: usize = 2_000;
-/// Pending evidence per project; older items beyond this are dropped and counted.
+/// Evidence per project that waits for a run, and as much again set aside; older items beyond
+/// this are dropped, counted and logged.
 pub const PENDING_LIMIT: i64 = 500;
 /// Unprocessed evidence expires after this many days.
 pub const RETENTION_DAYS: i32 = 30;
@@ -185,14 +186,24 @@ pub async fn record_tx(
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(source.as_str()).bind(reference)
         .bind(source.private()).bind(author).bind(&excerpt).bind(support::digest(&excerpt))
         .bind(RETENTION_DAYS).execute(&mut **tx).await?;
-    // Over the cap, agent-written items go first, then the code's, and people's own words last.
     // What is set aside takes no room from what waits.
-    let ready = super::dreaming::ready();
-    let dropped = sqlx::query(&format!("UPDATE vocabulary_evidence SET state='expired',excerpt=NULL WHERE id IN (SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND {ready} ORDER BY CASE {WRITTEN_SQL} WHEN 'person' THEN 0 WHEN 'code' THEN 1 ELSE 2 END,captured_at DESC,id OFFSET $2)"))
+    drop_over_limit(tx, project, &super::dreaming::ready()).await
+}
+
+/// Keeps `PENDING_LIMIT` of the project's evidence that `which` selects: agent-written items go
+/// first, then the code's, and people's own words last, each oldest first. The text of what goes
+/// is deleted, counted in the project's status and logged.
+pub(super) async fn drop_over_limit(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project: Uuid,
+    which: &str,
+) -> AppResult<()> {
+    let dropped = sqlx::query(&format!("UPDATE vocabulary_evidence SET state='expired',excerpt=NULL WHERE id IN (SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND {which} ORDER BY CASE {WRITTEN_SQL} WHEN 'person' THEN 0 WHEN 'code' THEN 1 ELSE 2 END,captured_at DESC,id OFFSET $2)"))
         .bind(project).bind(PENDING_LIMIT).execute(&mut **tx).await?.rows_affected();
     if dropped > 0 {
         sqlx::query("UPDATE vocabulary_settings SET dropped=dropped+$2,updated_at=now() WHERE project_id=$1")
             .bind(project).bind(dropped as i64).execute(&mut **tx).await?;
+        tracing::warn!(%project, dropped, limit = PENDING_LIMIT, "Vocabulary evidence over the limit was dropped");
     }
     Ok(())
 }

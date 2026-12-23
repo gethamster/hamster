@@ -99,6 +99,7 @@ const TICK: std::time::Duration = std::time::Duration::from_secs(10);
 /// The background loop every Studio entrypoint runs: one `tick` every `TICK`. A failed step is
 /// logged and retried; claims are leased, so concurrent replicas never run one owner twice.
 pub async fn run(state: AppState) {
+    // Once per installation: a start that finds no order for it reads one empty table.
     for separated in [
         separate_unanswered(&state).await,
         crate::vocabulary::dreaming::separate_unanswered(&state).await,
@@ -106,7 +107,9 @@ pub async fn run(state: AppState) {
         match separated {
             Ok(0) => {}
             Ok(rows) => tracing::info!(rows, "Counted earlier runs without an answer apart"),
-            Err(error) => tracing::warn!(%error, "Counting earlier runs without an answer pending"),
+            Err(error) => {
+                tracing::warn!(%error, "Counting earlier runs without an answer waits for the next start")
+            }
         }
     }
     loop {
@@ -153,6 +156,12 @@ async fn release(tx: &mut Transaction<'_, Postgres>, run: Uuid, ended: Ended) ->
     let set_aside = tried.iter().filter(|&&n| n >= MAX_ATTEMPTS).count();
     if ended == Ended::Unanswered && set_aside > 0 {
         tracing::warn!(%run, set_aside, "Evidence is set aside after runs that gave no answer; its text is kept");
+        let scope = sqlx::query("SELECT org_id,owner_id FROM memory_dream_runs WHERE id=$1")
+            .bind(run)
+            .fetch_one(&mut **tx)
+            .await?;
+        super::evidence::drop_over_limit(tx, scope.get("org_id"), scope.get("owner_id"), &aside())
+            .await?;
     }
     Ok(())
 }
@@ -164,11 +173,24 @@ pub(super) fn ready() -> String {
     format!("state='pending' AND attempts+unanswered<{MAX_ATTEMPTS}")
 }
 
+/// Evidence set aside after runs that gave no answer.
+pub(super) fn aside() -> String {
+    format!("state='pending' AND attempts+unanswered>={MAX_ATTEMPTS}")
+}
+
 /// Evidence still waiting from before runs without an answer were counted apart carries them as
-/// attempts; the run records say which they were. Counts each row once.
+/// attempts; the run records say which they were. The migration that added the count orders this
+/// once per installation. Evidence a live run holds is corrected too: that run is not among the
+/// counted ones, and its end adds to whichever count is right.
 pub async fn separate_unanswered(state: &AppState) -> AppResult<u64> {
-    Ok(sqlx::query("UPDATE memory_evidence e SET unanswered=LEAST(e.attempts,runs.n),attempts=e.attempts-LEAST(e.attempts,runs.n) FROM (SELECT item AS id,count(*) AS n FROM memory_dream_runs r,unnest(r.evidence_ids) AS item WHERE r.state IN ('failed','expired') GROUP BY item) runs WHERE runs.id=e.id AND e.attempts>0 AND e.unanswered=0 AND e.state IN ('pending','claimed')")
-        .execute(&state.pool).await?.rows_affected())
+    let mut tx = state.pool.begin().await?;
+    let Some(before) = crate::evidence_support::take_recount(&mut tx, "memory").await? else {
+        return Ok(0);
+    };
+    let rows = sqlx::query("UPDATE memory_evidence e SET unanswered=e.unanswered+LEAST(e.attempts,runs.n),attempts=e.attempts-LEAST(e.attempts,runs.n) FROM (SELECT item AS id,count(*) AS n FROM memory_dream_runs r,unnest(r.evidence_ids) AS item WHERE r.state IN ('failed','expired') AND r.updated_at<=$1 GROUP BY item) runs WHERE runs.id=e.id AND e.attempts>0 AND e.state IN ('pending','claimed')")
+        .bind(before).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    Ok(rows)
 }
 
 /// A run whose lease lapsed yields: its evidence returns to the queue and its late
@@ -426,8 +448,14 @@ async fn status(tx: &mut Transaction<'_, Postgres>, scope: Scope) -> AppResult<V
         .bind(scope.org).bind(scope.owner).fetch_optional(&mut **tx).await?;
     let counts: Vec<(String, i64)> = sqlx::query_as("SELECT state,count(*) FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 GROUP BY state ORDER BY state")
         .bind(scope.org).bind(scope.owner).fetch_all(&mut **tx).await?;
-    let set_aside: i64 = sqlx::query_scalar("SELECT count(*) FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND state='pending' AND attempts+unanswered>=$3")
-        .bind(scope.org).bind(scope.owner).bind(MAX_ATTEMPTS).fetch_one(&mut **tx).await?;
+    let set_aside: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {}",
+        aside()
+    ))
+    .bind(scope.org)
+    .bind(scope.owner)
+    .fetch_one(&mut **tx)
+    .await?;
     let runs: Vec<Value> = sqlx::query("SELECT id,state,created_at,updated_at,error,outcome->'summary' AS summary FROM memory_dream_runs WHERE org_id=$1 AND owner_id=$2 ORDER BY created_at DESC LIMIT 10")
         .bind(scope.org).bind(scope.owner).fetch_all(&mut **tx).await?
         .iter().map(|r| json!({"runId":r.get::<Uuid,_>("id"),"state":r.get::<String,_>("state"),

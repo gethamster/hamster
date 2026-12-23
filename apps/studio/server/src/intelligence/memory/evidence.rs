@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 /// Characters retained from one message.
 pub const EXCERPT: usize = 2_000;
-/// Pending evidence per owner; older pending items beyond this are dropped and counted.
+/// Evidence per owner that waits for a run, and as much again set aside; older items beyond this
+/// are dropped, counted and logged.
 pub const PENDING_LIMIT: i64 = 200;
 /// Unprocessed evidence expires after this many days.
 pub const RETENTION_DAYS: i64 = 14;
@@ -60,14 +61,26 @@ async fn try_capture(
         .bind(&excerpt).bind(super::document::digest(&excerpt)).bind(RETENTION_DAYS as i32)
         .execute(&mut *tx).await?;
     // What is set aside takes no room from what waits.
-    let ready = super::dreaming::ready();
-    let dropped = sqlx::query(&format!("UPDATE memory_evidence SET state='dropped',excerpt=NULL WHERE id IN (SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at DESC,id OFFSET $3)"))
-        .bind(org).bind(owner).bind(PENDING_LIMIT).execute(&mut *tx).await?.rows_affected();
+    drop_over_limit(&mut tx, org, owner, &super::dreaming::ready()).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Keeps the newest `PENDING_LIMIT` of the owner's evidence that `which` selects. The text of the
+/// rest is deleted, counted in the owner's status and logged.
+pub(super) async fn drop_over_limit(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    owner: Uuid,
+    which: &str,
+) -> AppResult<()> {
+    let dropped = sqlx::query(&format!("UPDATE memory_evidence SET state='dropped',excerpt=NULL WHERE id IN (SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {which} ORDER BY captured_at DESC,id OFFSET $3)"))
+        .bind(org).bind(owner).bind(PENDING_LIMIT).execute(&mut **tx).await?.rows_affected();
     if dropped > 0 {
         sqlx::query("UPDATE memory_dream_owners SET dropped=dropped+$3,updated_at=now() WHERE org_id=$1 AND owner_id=$2")
-            .bind(org).bind(owner).bind(dropped as i64).execute(&mut *tx).await?;
+            .bind(org).bind(owner).bind(dropped as i64).execute(&mut **tx).await?;
+        tracing::warn!(%owner, dropped, limit = PENDING_LIMIT, "The oldest memory evidence over the limit was dropped");
     }
-    tx.commit().await?;
     Ok(())
 }
 
