@@ -115,7 +115,7 @@ pub(crate) async fn authorize_source_service(
     headers: &HeaderMap,
     preparation: bool,
 ) -> AppResult<ServiceScope> {
-    let mut scope = service_scope(&state.pool, tenant, backend).await?;
+    let mut scope = service_scope(&mut *state.pool.acquire().await?, tenant, backend).await?;
     let supplied = headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
@@ -139,17 +139,17 @@ pub(crate) async fn authorize_source_service(
 
 /// The Studio project a Releases scope names. It checks no credential.
 pub(crate) async fn service_scope(
-    pool: &sqlx::PgPool,
+    db: &mut sqlx::PgConnection,
     tenant: &str,
     backend: &str,
 ) -> AppResult<ServiceScope> {
     let mapped: Option<ServiceScope> = sqlx::query_as("SELECT owner.id AS project,owner.org_id AS org,s.credentials_project_id AS credentials_project,s.repository_id,false AS preparation FROM source_release_scopes s JOIN projects owner ON owner.id=s.project_id AND owner.archived_at IS NULL JOIN projects credentials ON credentials.id=s.credentials_project_id AND credentials.org_id=owner.org_id WHERE s.backend_tenant_id=$1 AND s.backend_project_id=$2")
-        .bind(tenant).bind(backend).fetch_optional(pool).await?;
+        .bind(tenant).bind(backend).fetch_optional(&mut *db).await?;
     if let Some(scope) = mapped {
         Ok(scope)
     } else {
         let rows: Vec<ServiceScope> = sqlx::query_as("SELECT id AS project,org_id AS org,id AS credentials_project,NULL::text AS repository_id,false AS preparation FROM projects WHERE archived_at IS NULL AND ((backend_tenant_id=$1 AND backend_project_id=$2) OR (org_id::text=$1 AND id::text=$2 AND backend_project_id IS NULL)) LIMIT 2")
-            .bind(tenant).bind(backend).fetch_all(pool).await?;
+            .bind(tenant).bind(backend).fetch_all(&mut *db).await?;
         let [scope] = <[ServiceScope; 1]>::try_from(rows).map_err(|_| AppError::Unauthorized)?;
         Ok(scope)
     }
@@ -207,7 +207,7 @@ pub(super) async fn approval(
 /// A mirrored or imported revision can be on the release branch without a
 /// reviewed Our Git submission. Only the latter may run on a registered Mac.
 pub(crate) async fn accepted(
-    pool: &sqlx::PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     project: Uuid,
     credentials_project: Uuid,
     repository: &str,
@@ -232,6 +232,6 @@ pub(crate) async fn accepted(
     .bind(commit)
     .bind(tree)
     .bind(registered)
-    .fetch_one(pool)
+    .fetch_one(db)
     .await?)
 }

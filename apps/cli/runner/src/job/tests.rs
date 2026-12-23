@@ -172,6 +172,42 @@ fn the_build_folder_path_stays_short() {
 }
 
 #[test]
+fn only_a_real_process_group_is_stopped() {
+    for damaged in [
+        "",
+        "0",
+        "1",
+        "-1",
+        "-7",
+        "1.5",
+        "x",
+        "2147483649",
+        "4294967295",
+        "4294967297",
+    ] {
+        assert!(
+            !damaged.parse().is_ok_and(stoppable),
+            "{damaged:?} must stop nothing"
+        );
+    }
+    assert!(stoppable(std::process::id()));
+}
+
+#[test]
+fn a_leftover_that_cannot_be_stopped_keeps_the_mac_out_and_is_named() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = root.path().join("w");
+    fs::create_dir(&work)?;
+    let log = File::create_new(work.join("build.log"))?;
+    log.lock()?;
+    let refused = Place::claim(root.path()).err().unwrap().to_string();
+    assert!(refused.contains("w/build.log open"), "{refused}");
+    drop(log);
+    assert!(Place::claim(root.path()).is_ok());
+    Ok(())
+}
+
+#[test]
 fn a_new_attempt_stops_and_removes_what_a_crash_left() -> Result<()> {
     let root = tempfile::tempdir()?;
     let folder = root.path().join("runner");

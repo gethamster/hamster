@@ -60,7 +60,15 @@ impl Worker {
             until: None,
         };
         self.thread = Some(thread::spawn(move || {
-            if session.run(id).is_err() {
+            // Before asking for work: a lost build may be handed out again.
+            let place = match Place::claim(&folder(id)) {
+                Ok(place) => place,
+                Err(error) => {
+                    eprintln!("This Mac takes no build now. {error:#}");
+                    return;
+                }
+            };
+            if session.run(id, &place).is_err() {
                 eprintln!(
                     "The Mac stopped this build. Check the connection and the build details."
                 );
@@ -146,9 +154,7 @@ impl Session {
         Ok(())
     }
 
-    fn run(mut self, id: Uuid) -> Result<()> {
-        // Before asking for work: a lost build may be handed out again.
-        let place = Place::claim(&folder(id))?;
+    fn run(mut self, id: Uuid, place: &Place) -> Result<()> {
         let next = self.call(json!({"type":"next"}))?;
         if next.is_null() {
             return Ok(());
@@ -427,12 +433,13 @@ impl Place {
                 if path.extension().is_none_or(|kind| kind != "log") {
                     continue;
                 }
-                let log = File::open(path)?;
+                let log = File::open(&path)?;
                 let started = Instant::now();
                 while log.try_lock().is_err() {
                     ensure!(
                         started.elapsed() < Duration::from_secs(10),
-                        "An earlier build still runs on this Mac."
+                        "A process of an earlier build does not end. End the process that has {} open.",
+                        path.display()
                     );
                     if let Ok(group) = group.parse() {
                         stop(group);
@@ -466,7 +473,16 @@ fn clear(work: &Path) -> Result<()> {
     Ok(())
 }
 
+/// To kill, group 0 is the runner's own group, and 1 is every process of the user. A number
+/// above the range of a process number can wrap to either.
+fn stoppable(group: u32) -> bool {
+    i32::try_from(group).is_ok_and(|group| group > 1)
+}
+
 fn stop(group: u32) {
+    if !stoppable(group) {
+        return;
+    }
     let _ = Command::new("/bin/kill")
         .args(["-KILL", "--", &format!("-{group}")])
         .stdout(Stdio::null())

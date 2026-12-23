@@ -127,6 +127,19 @@ async fn postgres_registered_dispatch() -> anyhow::Result<()> {
         assert_eq!(candidates(&pool,"instance",project).await?[0]["free_slots"],1);
         let restore=||sqlx::query("WITH h AS (UPDATE build_runner_handouts SET given=1) UPDATE build_runner_jobs SET executor=$1").bind(executor).execute(&pool);
         restore().await?;
+        // The build of an archived project ends at once, and one whose stored job cannot be read.
+        let damage=|sql:&'static str|sqlx::query(sql).execute(&pool);
+        for (broken,repaired) in [
+            ("UPDATE projects SET archived_at=now()","UPDATE projects SET archived_at=NULL"),
+            ("UPDATE build_runner_jobs SET job=job||'{\"payload\":\"{}\"}',signing_key=job->>'payload'||'|'||signing_key",
+             "UPDATE build_runner_jobs SET signing_key=split_part(signing_key,'|',2),job=job||jsonb_build_object('payload',split_part(signing_key,'|',1))"),
+        ] {
+            damage(broken).await?;
+            assert!(next(Uuid::new_v4()).await?.0.is_null(),"{broken}");
+            damage(repaired).await?;
+            assert_eq!(send(json!({"type":"poll"})).await?.0["lost"],true,"{broken}");
+            restore().await?;
+        }
         // A commit that lost its approval is not handed out again: the build ends at once.
         let approve=|state:&'static str|sqlx::query("UPDATE source_merged_revisions SET approval_reference=$1")
             .bind(format!("our_git:{state}")).execute(&pool);
