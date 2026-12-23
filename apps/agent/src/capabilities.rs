@@ -1177,7 +1177,7 @@ pub(crate) fn tool_catalog(
         "vocabulary_dream_propose",
         "vocabulary.dream_propose",
         Orientation,
-        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
+        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. Name every existing term by its id from the snapshot. System verifies the whole batch and applies it automatically, or rejects it with reasons."
     );
     tool!(
         crate::vocabulary::Correction,

@@ -470,7 +470,7 @@ pub fn phrase_in_tokens(hay: &[String], name: &str) -> bool {
     !needle.is_empty() && hay.windows(needle.len()).any(|w| w == needle.as_slice())
 }
 
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     !tokens(a).is_empty() && tokens(a) == tokens(b)
 }
 
