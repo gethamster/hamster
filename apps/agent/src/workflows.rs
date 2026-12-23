@@ -832,7 +832,7 @@ pub struct ProjectsSearch {
     /// Search words (up to 200 characters): the topic of the question. A thread or change hit needs one of them, and hits holding more rank first.
     #[serde(default)]
     pub query: String,
-    /// Optional: only threads and changes changed at or after this date (`YYYY-MM-DD`, counted from when that day begins anywhere) or RFC 3339 time, for questions about a time window such as "shipped in the last five days". Knowledge is matched by words only.
+    /// Optional: of the threads and changes that match, only those changed at or after this date (`YYYY-MM-DD`, counted from when that day begins anywhere) or RFC 3339 time. Knowledge is matched by words only. For everything since a date, whatever its topic, use `recent_work`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<String>,
     /// Optional subset of `knowledge`, `thread`, and `change` (Built-in Git changes only; use `source_changes_list` with `projectId` for GitHub pull requests). Defaults to all three.
@@ -845,6 +845,37 @@ pub struct ProjectsSearch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub standing: Option<String>,
     /// Optional project IDs to narrow the search. Omit to search every allowed project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_ids: Option<Vec<String>>,
+    /// Maximum hits to return (1 to 25, default 10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum RecentKind {
+    Thread,
+    Change,
+}
+
+// Studio lists by date when `projects.search` has a date and no words. That is its own tool
+// because words became required in `search`: Particle-1 then stopped sending a date at all, and
+// guessed words such as "shipped release merge" that few titles hold. Letting `search` take an
+// empty query brought back searches with neither.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecentWork {
+    #[serde(skip_deserializing)]
+    #[schemars(skip)]
+    query: &'static str,
+    /// The first day to list, `YYYY-MM-DD` (counted from when that day begins anywhere), or an RFC 3339 time.
+    pub since: String,
+    /// `thread`, `change`, or both; omit for both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<RecentKind>>,
+    /// Project IDs to narrow the list; omit for every project this conversation can search.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_ids: Option<Vec<String>>,
     /// Maximum hits to return (1 to 25, default 10).
@@ -866,6 +897,23 @@ pub struct ProjectsRead {
 #[cfg(test)]
 mod search_query_tests {
     use super::*;
+
+    /// A list by date needs only the date, and reaches Studio as a search without words.
+    #[test]
+    fn recent_work_lists_by_date_without_words() {
+        let schema = schemars::schema_for!(RecentWork);
+        assert_eq!(schema.as_value()["required"], json!(["since"]));
+        assert!(schema.as_value()["properties"].get("query").is_none());
+        let sent = |input| {
+            serde_json::from_value::<RecentWork>(input).map(|r| serde_json::to_value(r).unwrap())
+        };
+        assert_eq!(
+            sent(json!({"since": "2026-12-18", "kinds": ["change"], "limit": 25})).unwrap(),
+            json!({"query": "", "since": "2026-12-18", "kinds": ["change"], "limit": 25})
+        );
+        assert!(sent(json!({"kinds": ["change"]})).is_err());
+        assert!(sent(json!({"since": "2026-12-18", "query": "slack"})).is_err());
+    }
 
     #[test]
     fn both_searches_tell_the_model_the_query_is_required() {

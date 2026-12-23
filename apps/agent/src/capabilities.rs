@@ -741,6 +741,13 @@ fn native_tool_definitions(
             "Search knowledge (including decisions with types: [\"decision\"]), threads, and Built-in Git changes across every active project this conversation can search. Every call needs query: put the topic words there before any filter. A thread or change hit needs one word of the query, and hits holding more of the words rank first, so put every topic word in one query. Every hit carries its `[Project Name]` label, `project: {id, name}`, and `studioUrl`; cite each result with its `[Project Name]` label. Note: `kind: \"change\"` covers Built-in Git changes only — for GitHub pull requests, call `source_changes_list` with `projectId`. Use `read_hit` to read a knowledge document or thread hit in full."
         );
         tool!(
+            RecentWork,
+            "recent_work",
+            "projects.search",
+            Research,
+            "List every thread and Built-in Git change that changed since a date, newest first, across every active project this conversation can search. Use it for questions about a time window that name no topic, such as what the team shipped in the last five days. A merged change is shipped work; its `mergedAt` says when. Hits look like `search` hits: cite each with its `[Project Name]` label. For GitHub pull requests, call `source_changes_list` with `projectId`."
+        );
+        tool!(
             ProjectsRead,
             "read_hit",
             "projects.read",

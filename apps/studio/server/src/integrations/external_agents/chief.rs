@@ -851,6 +851,7 @@ pub(crate) fn activity_for(tool: &str, input: Option<&Value>) -> String {
         "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
         "memory_search" | "memory_remember" | "memory_forget" => "checking team memory".into(),
         "search" => "searching your team's records".into(),
+        "recent_work" => "reading your team's recent work".into(),
         "read_hit" => "reading a thread or document".into(),
         "source_changes_list" | "source_change_get" => "checking code changes".into(),
         "research_list" => "checking your project's repositories".into(),
