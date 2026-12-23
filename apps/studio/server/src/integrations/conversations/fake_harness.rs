@@ -46,6 +46,8 @@ pub(crate) struct Harness {
     pub running_turns: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     /// Lose one accepted message response while retaining its delivery receipt.
     pub lose_next_response: Arc<AtomicBool>,
+    /// Refuse one message as an agent that is not available, without taking it.
+    pub refuse_next: Arc<AtomicBool>,
     /// Accept one message and never run it, as a session does whose run no worker claims.
     pub swallow_next: Arc<AtomicBool>,
     /// The active workspace accepts only its configured execution revision.
@@ -162,6 +164,9 @@ async fn message(
     if harness.hold_next.swap(false, Ordering::SeqCst) {
         harness.held.notify_one();
         harness.release.notified().await;
+    }
+    if harness.refuse_next.swap(false, Ordering::SeqCst) {
+        return StatusCode::BAD_GATEWAY.into_response();
     }
     if harness.ended.lock().unwrap().contains(&session) {
         return (

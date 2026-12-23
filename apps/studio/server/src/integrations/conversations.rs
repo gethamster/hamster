@@ -1732,13 +1732,15 @@ async fn send_upstream_once(
     } else {
         None
     };
+    context.extend(crate::chat::incident_thread::host_entry(state, chat.as_ref()).await?);
+    // Its last entry says that the ask follows, so nothing comes after it.
     context.extend(host_context::message(
         source_kind,
         chat_client.as_deref(),
         provenance,
         chat.as_ref(),
+        message.as_str(),
     ));
-    context.extend(crate::chat::incident_thread::host_entry(state, chat.as_ref()).await?);
     let mut body = json!({"message":message});
     if !context.is_empty() {
         body["context"] = json!(context);

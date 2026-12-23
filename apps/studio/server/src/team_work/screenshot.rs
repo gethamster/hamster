@@ -9,8 +9,9 @@
 //! with source `walkthrough`, its sandbox generation and index on the attachment, and to the
 //! thread's open Our Git change; a change raised later gets the thread's walkthrough items
 //! then (`to_change`). A later item at the same index of the same generation replaces it (a
-//! retake): the item it replaces is detached. One `thread.screenshot` audit event per item
-//! records the operation, so a retry gets the item it stored.
+//! retake): the item it replaces is detached, in the transaction that puts the new one on the
+//! thread. One `thread.screenshot` audit event per item records the operation, so a retry gets
+//! the item it stored.
 //!
 //! Before media, the audit event was the item itself and pinned the stored PNG. Reads accept
 //! both forms side by side (`items`), and `backfill` moves those items into media under their
@@ -46,6 +47,8 @@ mod backfill;
 mod items;
 pub(crate) mod jpeg;
 mod pull_request;
+#[cfg(test)]
+mod retake_tests;
 #[cfg(test)]
 mod store_tests;
 pub(crate) use backfill::backfill;
@@ -238,8 +241,9 @@ pub(super) async fn save(
         side,
         pair(binding.generation, shot.index, side, previous.as_deref()),
     );
-    // The upload runs outside the thread lock. A racing retry or a failure after it leaves an
-    // item that `discard` detaches; an upload that never finished is swept within an hour.
+    // The upload runs outside the thread lock and is attached to nothing until `record` puts it
+    // on the thread, so a racing retake never meets an item that is not recorded yet. An item
+    // `record` did not take (a racing retry, a failure or a crash before it) expires unattached.
     let size = shot.png.len();
     let created = media::create(
         state,
@@ -252,10 +256,11 @@ pub(super) async fn save(
             sha256: crate::knowledge_files::digest(&shot.png),
             caption: shot.caption.to_owned(),
             poster: None,
-            targets: vec![target.clone()],
+            targets: vec![],
         },
     )
     .await?;
+    media::with_change_thread(state, binding.actor, &created, target.clone()).await?;
     let ready = media::finish(
         state,
         created.id,
@@ -263,31 +268,27 @@ pub(super) async fn save(
         std::mem::take(&mut shot.png),
     )
     .await?;
-    let saved = record(state, context, binding, &shot, &ready).await;
-    match saved {
-        Ok((data, at, true)) => {
-            to_open_changes(state, binding.actor, binding.thread, ready.id, &target).await;
-            Ok(json!({"screenshot": item(binding.thread, data, at)}))
-        }
-        Ok((data, at, false)) => {
-            discard(state, binding.actor, ready.id).await;
-            Ok(json!({"screenshot": item(binding.thread, data, at)}))
-        }
-        Err(error) => {
-            discard(state, binding.actor, ready.id).await;
-            Err(error)
-        }
+    let (data, at, recorded) = record(state, context, binding, &shot, &ready, &target).await?;
+    if recorded {
+        to_open_changes(state, binding.actor, binding.thread, ready.id, &target).await;
     }
+    Ok(json!({"screenshot": item(binding.thread, data, at)}))
 }
 
-/// Records the operation for `ready` under the thread lock and detaches the item it replaces.
+/// Puts `ready` on the thread, records its operation and detaches the item it replaces, in one
+/// transaction under the thread lock: a failure or a crash leaves the replaced item in place.
 /// A racing retry that recorded first wins: its item is returned with `false`.
+///
+/// Everything here runs on `tx`. It holds the organization's row, so a statement on a second
+/// connection that needs that row waits for this transaction while it waits for the
+/// statement, which PostgreSQL cannot see as a deadlock.
 async fn record(
     state: &AppState,
     context: &ExecutionContext,
     binding: &minion::Binding,
     shot: &Shot<'_>,
     ready: &media::Item,
+    target: &media::Target,
 ) -> AppResult<(Value, chrono::DateTime<chrono::Utc>, bool)> {
     let mut tx = state.pool.begin().await?;
     state
@@ -300,6 +301,11 @@ async fn record(
             "execute",
         )
         .await?;
+    // A thread's resource is locked before its work (`base_conflict`), and its activity names it.
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR KEY SHARE")
+        .bind(binding.thread)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
         .bind(binding.thread)
         .fetch_one(&mut *tx)
@@ -308,6 +314,8 @@ async fn record(
         let (data, at) = replay(found, shot.index)?;
         return Ok((data, at, false));
     }
+    media::attach_in_tx(&mut tx, ready, binding.actor, target).await?;
+    crate::thread_conversation::record_media(&mut tx, ready.id).await?;
     // The record keeps the pre-media shape, stored version included, so a Studio of an
     // earlier release still reads it while releases are mixed.
     let mut data = json!({"id":ready.id,"index":shot.index,"kind":"image",
@@ -327,7 +335,8 @@ async fn record(
     .fetch_one(&mut *tx)
     .await?;
     // Still under the lock, so a later retake at this index never sees this item as current.
-    for replaced in items::placed_media(state, binding.thread)
+    let mut detached = Vec::new();
+    for replaced in items::placed_media(&mut *tx, binding.thread)
         .await?
         .into_iter()
         .filter(|placed| {
@@ -336,27 +345,14 @@ async fn record(
                 && placed.index == shot.index as i64
         })
     {
-        discard(state, binding.actor, replaced.media).await;
+        let targets = media::detach_all_in_tx(&mut tx, binding.actor, replaced.media).await?;
+        detached.push((replaced.media, targets));
     }
     tx.commit().await?;
-    Ok((data, at, true))
-}
-
-/// Detaches `media` from everything it is attached to. A failure is logged: a retake reads
-/// as the newest item at its place either way.
-async fn discard(state: &AppState, actor: Uuid, media: Uuid) {
-    let attachments = match media::attachments(state, media).await {
-        Ok(attachments) => attachments,
-        Err(error) => {
-            tracing::warn!(%media, %error, "A replaced walkthrough item could not be read");
-            return;
-        }
-    };
-    for attachment in attachments {
-        if let Err(error) = media::detach(state, actor, attachment.id).await {
-            tracing::warn!(%media, %error, "A replaced walkthrough item could not be detached");
-        }
+    for (media, targets) in detached {
+        media::after_detach(state, media, &targets);
     }
+    Ok((data, at, true))
 }
 
 /// Attaches a new item to the thread's open Our Git changes.
@@ -401,7 +397,7 @@ pub(crate) async fn to_change(
     change: media::TargetRef,
     head_sha: Option<&str>,
 ) {
-    let placed = match items::placed_media(state, thread).await {
+    let placed = match items::placed_media(&state.pool, thread).await {
         Ok(placed) => placed,
         Err(error) => {
             tracing::warn!(%thread, %error, "The thread's walkthrough could not be read for its change");
