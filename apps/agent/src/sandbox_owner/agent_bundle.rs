@@ -350,13 +350,16 @@ mod tests {
         assert!(parse_probe(b"1\nnot-a-digest\n").is_err());
     }
 
-    /// Runs [`PLACE`] on a directory that stands for the sandbox.
+    /// Runs [`PLACE`] on a directory that stands for the sandbox. The script gets it as
+    /// `$root`, so neither replacement can match inside a directory that is itself below
+    /// `/tmp/` or `/sandbox/`.
     fn place(root: &Path, digest: &str, release: &str) {
         let script = PLACE
-            .replace("/sandbox/", &format!("{}/", root.display()))
-            .replace("/tmp/", &format!("{}/", root.display()));
+            .replace("/tmp/", "$root/")
+            .replace("/sandbox/", "$root/");
         let output = std::process::Command::new("/bin/sh")
             .args(["-c", &script, "system-agent-place", digest, release])
+            .env("root", root)
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
