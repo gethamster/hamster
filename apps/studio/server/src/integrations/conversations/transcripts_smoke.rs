@@ -408,7 +408,8 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         .filter_map(|e| e["data"]["message"].as_str())
         .collect();
     assert_eq!(other_messages, [parallel, &format!("Echo: {parallel}")]);
-    // A follow-up in the same session repeats none of it, so the cached prefix holds.
+    // A follow-up in the same session repeats none of it, so the cached prefix holds. It only
+    // hears that the ask follows.
     let follow_up = "And one more thing";
     let (status, view) = command(&app, &pool, other_thread, &token, follow_up).await?;
     assert_eq!(status, StatusCode::OK, "{view}");
@@ -417,9 +418,9 @@ async fn exercise(pool: sqlx::PgPool, ended: bool) -> anyhow::Result<()> {
         (&messages[messages.len() - 2], messages.last().unwrap());
     assert!(!model_context(first_in_session).is_empty());
     assert_eq!(second_in_session["message"], follow_up);
+    assert_only_the_ask_follows(second_in_session);
     assert!(
-        second_in_session.get("context").is_none()
-            && second_in_session.get("clientContext").is_none(),
+        second_in_session.get("clientContext").is_none(),
         "{second_in_session}"
     );
     assert_no_operation_in_model_text(second_in_session);
@@ -687,6 +688,16 @@ fn model_context(body: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The delivery carries no context but the entry that says the ask follows.
+fn assert_only_the_ask_follows(body: &Value) {
+    let context = model_context(body);
+    assert_eq!(context.len(), 1, "{body}");
+    assert!(
+        context[0].contains("The next message is the ask of this turn"),
+        "{body}"
+    );
 }
 
 /// The delivery's operation identifies it to the harness only, never in the model's text.
@@ -1508,10 +1519,8 @@ async fn postgres_conversation_media_surfaces_in_host_context_across_turns_and_r
         )
         .await?;
         let turn3 = harness.messages.lock().unwrap()[2].clone();
-        assert!(
-            turn3.get("context").is_none(),
-            "unchanged digest should not resend context: {turn3}"
-        );
+        // An unchanged digest does not send the context again.
+        assert_only_the_ask_follows(&turn3);
 
         // Session rollover: replace sandbox so generation 2 starts with host_context_sha256 IS NULL.
         harness.replace_sandbox();
