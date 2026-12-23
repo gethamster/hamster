@@ -14,9 +14,9 @@ const ORDINARY: Duration = Duration::from_secs(90);
 
 struct Wait {
     since: Instant,
-    /// Whether the cluster last had no room for it. A start deadline that passes while
-    /// it has none keeps this reason.
-    room: bool,
+    /// What it last waited for. A start deadline that passes while the cluster has no
+    /// room for it keeps that reason.
+    cause: StartWait,
     /// Starts in a row that ended in a timeout or were refused after one.
     ended: u32,
 }
@@ -34,30 +34,33 @@ impl StartWaits {
         now: Instant,
     ) {
         let ended = error.downcast_ref::<StartWait>();
-        let room = match ended {
-            Some(wait) => wait.room,
-            None if backoff::awaiting_capacity(error) => true,
+        let cause = match ended {
+            Some(cause) => *cause,
+            None if backoff::awaiting_capacity(error) => StartWait::Room,
             None => return,
         };
         let wait = self.0.entry(project.to_owned()).or_insert(Wait {
             since: now,
-            room,
+            cause,
             ended: 0,
         });
-        wait.room = room;
+        wait.cause = cause;
         wait.ended += u32::from(ended.is_some());
     }
 
     /// Whether the workspace waits for room rather than for a slow start.
     pub(in crate::sandbox_owner) fn for_room(&self, project: &str) -> bool {
-        self.0.get(project).is_some_and(|wait| wait.room)
+        self.0
+            .get(project)
+            .is_some_and(|wait| wait.cause == StartWait::Room)
     }
 
     /// Why the workspace waits, for an operator's alert; empty when it does not.
     pub(in crate::sandbox_owner) fn reason(&self, project: &str) -> &'static str {
-        match self.0.get(project) {
-            Some(Wait { room: true, .. }) => ", its own sandbox waits for room",
-            Some(_) => ", its own sandbox does not start in time",
+        match self.0.get(project).map(|wait| wait.cause) {
+            Some(StartWait::Room) => ", its own sandbox waits for room",
+            Some(StartWait::Slow) => ", its own sandbox does not start in time",
+            Some(StartWait::DiskLost) => ", the volume behind its disk no longer exists",
             None => "",
         }
     }
@@ -103,7 +106,7 @@ mod tests {
         assert!(!waits.shown("p", now + ORDINARY / 2));
         assert!(waits.shown("p", now + ORDINARY));
         // Its start deadline passed while it waited: the reason stays, at once shown.
-        let ended = StartWait { room: true }.into();
+        let ended = StartWait::Room.into();
         waits.note("p", &ended, now);
         assert!(waits.shown("p", now) && waits.for_room("p"));
         assert_eq!(waits.ended("p"), 1);

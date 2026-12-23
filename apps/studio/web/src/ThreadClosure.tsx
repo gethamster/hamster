@@ -12,6 +12,7 @@ import { userMessage } from "./api-errors.mjs";
 import { toast } from "./components/ui/sonner";
 import type { ThreadStatus } from "./thread-shapes";
 import { threadUrl } from "./navigation.mjs";
+import { statusTone } from "./thread-list-presentation.mjs";
 
 type Reason = "finished" | "replaced" | "dropped";
 const REASONS: [Reason, string][] = [["finished", "Finished"], ["replaced", "Replaced by another thread"], ["dropped", "Dropped"]];
@@ -43,6 +44,7 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
   const [busy, setBusy] = useState(false);
   if (!canClose || !status) return null;
   const closed = status.key === "closed";
+  const label = closed ? status.label : "Open";
 
   async function chooseReason(next: Reason) {
     setReason(next);
@@ -96,22 +98,22 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
             className={cn("gap-1.5", size === "sm" && "h-7")}
           />
         }
-        aria-label={closed ? "Thread status: Closed" : "Thread status: Open"}
+        aria-label={`Thread status: ${label}`}
       >
         <span
           className={cn(
             "size-1.5 shrink-0 rounded-full",
-            closed ? "bg-muted-foreground/60" : "bg-success",
+            closed && statusTone(status.key, status.closed) !== "done" ? "bg-muted-foreground/60" : "bg-success",
           )}
           aria-hidden="true"
         />
-        <span>{closed ? "Closed" : "Open"}</span>
+        <span>{label}</span>
         <ChevronDown className="size-3 text-muted-foreground" aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="bottom" className="w-auto min-w-44">
         {closed ? (
           <>
-            {status.detail && (
+            {status.detail && status.detail !== status.label && (
               <>
                 <DropdownMenuGroup>
                   <DropdownMenuLabel className="truncate">{status.detail}</DropdownMenuLabel>

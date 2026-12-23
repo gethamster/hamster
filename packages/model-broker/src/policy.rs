@@ -4,6 +4,9 @@ use serde_json::Value;
 pub(crate) const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_TOKENS: u64 = 64_000;
+/// The longest a call may run. Its credit is held after the lease is checked against this,
+/// and billing frees a hold it heard nothing about after 35 minutes (`OVER_AFTER_MINUTES`
+/// in oss-dashboard's `billing/model_holds.rs`). Raise that first.
 pub(crate) const MAX_LEASE_MS: u64 = 30 * 60 * 1000;
 
 const SAFE_IMAGE_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];

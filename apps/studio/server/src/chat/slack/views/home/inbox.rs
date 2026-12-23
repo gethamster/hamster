@@ -149,20 +149,25 @@ pub(super) fn review_modal(form: Form, approve: bool, title: &str, url: &str) ->
     modal(form, heading, submit, blocks)
 }
 
-/// What the member reads after the confirm form: done, or why not, with the change's link.
+/// What the member reads after the confirm form: where the change now stands, or why not, with
+/// its link. An approval of a change in Our Git returns before the merge, and can be held.
 pub(super) fn review_outcome(
     result: &AppResult<Value>,
     approve: bool,
     url: &str,
 ) -> Option<(String, bool)> {
-    let done = if approve {
-        "Approved and merged"
-    } else {
-        "Sent back for changes"
-    };
     let verb = if approve { "merge" } else { "send back" };
     Some(match result {
-        Ok(_) => (format!("{done}: {url}"), true),
+        Ok(change) => {
+            let (said, done) = match (approve, change["state"].as_str()) {
+                (false, _) => ("Sent back for changes", true),
+                (true, Some("merged")) => ("Approved and merged", true),
+                (true, Some("approved")) => ("Approved, not merged yet", true),
+                (true, Some("held")) => ("Merge blocked", false),
+                (true, _) => ("Check change status", false),
+            };
+            (format!("{said}: {url}"), done)
+        }
         Err(AppError::Conflict(reason) | AppError::Invalid(reason)) => (
             format!("Hamster couldn't {verb} this change: {reason} Open it to see why: {url}"),
             false,
@@ -599,6 +604,33 @@ mod tests {
         assert!(
             review_outcome(&Err(AppError::from(anyhow::anyhow!("db"))), true, "u").is_none(),
             "retried, not reported"
+        );
+    }
+
+    #[test]
+    fn an_approval_says_where_the_change_stands_and_a_blocked_one_is_never_quiet() {
+        let said = |receipt: Value, approve: bool| {
+            review_outcome(&Ok(receipt), approve, "https://h/c/1").unwrap()
+        };
+        for (state, words, done) in [
+            (json!("merged"), "Approved and merged", true),
+            (json!("approved"), "Approved, not merged yet", true),
+            (json!("held"), "Merge blocked", false),
+            (json!("pending"), "Check change status", false),
+            (json!(null), "Check change status", false),
+        ] {
+            assert_eq!(
+                said(json!({"changeId": "submission:1", "state": state}), true),
+                (format!("{words}: https://h/c/1"), done)
+            );
+        }
+        assert_eq!(
+            said(json!({}), true).0,
+            "Check change status: https://h/c/1"
+        );
+        assert_eq!(
+            said(json!({"state": "rejected"}), false),
+            ("Sent back for changes: https://h/c/1".to_owned(), true)
         );
     }
 

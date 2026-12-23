@@ -734,6 +734,13 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
             "This installation's model billing refused the call.",
         )));
     }
+    if *status == 403 && class == system_model_federation::CLASS_BILLING_ENDED {
+        return Some(Attempt::Failed(person_refusal(
+            "installation_billing_ended",
+            "Billing has ended for this instance, so it cannot use hosted models. Suspend and \
+             resume the instance in the Dashboard to start billing again.",
+        )));
+    }
     if system_model_federation::long_lasting_class(class) {
         let reason = match class {
             system_model_federation::CLASS_CREDIT => "team_model_out_of_credit",
@@ -1293,6 +1300,52 @@ mod tests {
         }
     }
 
+    /// The broker's own billing refusals end the call at once, each with its own reason. A 403
+    /// from a broker that names no class, or another one, stays the plain error it was.
+    #[test]
+    fn a_billing_refusal_names_credit_or_ended_billing_and_is_not_retried() {
+        use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
+        let refused = |status, class: Value| {
+            broker_error(
+                ModelError::ApiCall {
+                    provider: "openrouter.chat".into(),
+                    status,
+                    message: "denied".into(),
+                    body: String::new(),
+                    data: Some(json!({"error":{"type":"model_broker_error","class":class}})),
+                    retryable: None,
+                },
+                true,
+            )
+        };
+        for (status, class, reason) in [
+            (402, "billing", "installation_model_billing"),
+            (403, "billing_ended", "installation_billing_ended"),
+        ] {
+            let Attempt::Failed(error) = refused(status, json!(class)) else {
+                panic!("{class} should fail at once");
+            };
+            let ModelError::AdmissionRefused { reason: named, .. } = &error else {
+                panic!("{class} should be a refusal: {error}");
+            };
+            assert_eq!(named, reason);
+            assert_ne!(
+                classify_model_call_error(&HarnessError::from(error)),
+                ModelCallErrorClass::Retry
+            );
+        }
+        for (status, class) in [
+            (403, Value::Null),
+            (403, json!("billing")),
+            (502, json!("billing_ended")),
+        ] {
+            assert!(matches!(
+                refused(status, class),
+                Attempt::Failed(ModelError::ApiCall { .. })
+            ));
+        }
+    }
+
     #[test]
     fn a_long_lasting_class_is_not_retried_and_an_old_broker_502_stays_retryable() {
         use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
@@ -1585,6 +1638,8 @@ mod tests {
             ModelCallRejected,
             ModelConfigurationInvalid,
             ModelAccessRefused,
+            ModelChoiceFailed,
+            SandboxFilesNotWritten,
         ] {
             match code {
                 SessionEffectOutcomeUnknown
@@ -1598,7 +1653,9 @@ mod tests {
                 | ModelRequestRefused
                 | ModelCallRejected
                 | ModelConfigurationInvalid
-                | ModelAccessRefused => {}
+                | ModelAccessRefused
+                | ModelChoiceFailed
+                | SandboxFilesNotWritten => {}
             }
             let row = &table["failures"][code.as_str()];
             assert!(

@@ -2,13 +2,26 @@
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
-#[derive(Clone, Deserialize, Serialize)]
+/// The instance's hourly count. Conversation calls are counted in it and never refused by it;
+/// its amounts are recorded with the window and decide nothing. The count of built-in coding
+/// uses its length.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Aggregate {
     pub max_calls: i64,
     pub max_input_bytes: i64,
     pub max_output_bytes: i64,
     pub window_seconds: i64,
+}
+impl Default for Aggregate {
+    fn default() -> Self {
+        Self {
+            max_calls: 200,
+            max_input_bytes: WINDOW_INPUT_CEILING,
+            max_output_bytes: WINDOW_OUTPUT_CEILING,
+            window_seconds: 3600,
+        }
+    }
 }
 // The built-in coding budget, used when the policy has no `coding` block. These are
 // placeholders pending a cost decision; change them only with that decision.
@@ -123,15 +136,33 @@ fn scaled(limits: &CodingLimits, calls: i64, input: i64, output: i64) -> (i64, i
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
-    pub aggregate: Aggregate,
-    pub max_calls: i32,
+    /// The input bytes and the output tokens of one call.
     pub max_input_bytes: i64,
-    pub max_output_bytes: i64,
     pub max_output_tokens: i64,
+    // The hourly amounts below limit no conversation. They stay readable, because an account
+    // site from before this still sends them, and an earlier Studio requires them.
+    #[serde(default)]
+    pub aggregate: Aggregate,
+    #[serde(default = "conversation_calls")]
+    pub max_calls: i32,
+    /// Also the output bytes of one coding call when `coding` names none.
+    #[serde(default = "coding_output_bytes")]
+    pub max_output_bytes: i64,
+    /// How long a conversation's counting window lasts.
+    #[serde(default = "conversation_seconds")]
     pub duration_seconds: i64,
     /// Optional: without it the coding budget is the built-in default ([`Coding::default`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coding: Option<Coding>,
+}
+fn conversation_calls() -> i32 {
+    20
+}
+fn coding_output_bytes() -> i64 {
+    1_048_576
+}
+fn conversation_seconds() -> i64 {
+    3600
 }
 impl Policy {
     /// The coding budget: the policy's `coding` block, or the built-in default.

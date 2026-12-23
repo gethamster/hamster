@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statusGroup, statusGroupOrder, threadListPresentation, threadRows } from './thread-list-presentation.mjs';
+import { statusGroup, statusGroupOrder, statusTone, threadListPresentation, threadRows } from './thread-list-presentation.mjs';
 const idle = { attention: { stage: 'Shape the idea', state: 'Needs you', waitingFor: null } };
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery', teamWork: idle };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
@@ -45,6 +45,16 @@ test("the server's status names the label, reason and action of a root thread", 
   const result = threadListPresentation({ ...row, state: 'Working' }, {}, { ...owner, teamWork: { attention: { status: waiting } } });
   assert.equal(result.status, 'Waiting on Bo');
   assert.equal(result.action.kind, 'nudge');
+});
+test('only a thread closed as finished has the done mark, and its reason is said once', () => {
+  const read = (reason, label, detail) => {
+    const closed = { reason, note: null };
+    const row_ = threadListPresentation(row, {}, { ...owner, teamWork: { attention: { status: { key: 'closed', label, detail, waitingOn: null, action: null, closed } } } });
+    return [row_.status, row_.detail, statusTone(row_.statusKey, row_.closed)];
+  };
+  assert.deepEqual(read('finished', 'Finished', 'Finished'), ['Finished', '', 'done']);
+  assert.deepEqual(read('replaced', 'Replaced', 'Replaced by “Next”'), ['Replaced', 'Replaced by “Next”', 'ended']);
+  assert.deepEqual(read('dropped', 'Dropped', 'Dropped: Parked'), ['Dropped', 'Dropped: Parked', 'ended']);
 });
 test('waiting context keeps every name and the full question instead of the short status detail', () => {
   const names = ['Ada Lovelace', 'Bo Tester', 'Cy Reviewer', 'Dee Owner'];

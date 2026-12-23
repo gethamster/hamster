@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub const SOURCES: &str = "signals.sources";
 pub const TRACES: &str = "signals.traces";
 pub const TRACE: &str = "signals.trace";
+pub const TRACE_ERRORS: &str = "signals.trace_errors";
 pub const METRICS: &str = "signals.metrics";
 pub const SERIES: &str = "signals.series";
 pub const ERRORS: &str = "signals.errors";
@@ -39,13 +40,14 @@ const CREDENTIAL_FIELDS: [&str; 6] = [
     "last_received_at",
 ];
 
-pub const OPERATIONS: [&str; 17] = [
+pub const OPERATIONS: [&str; 18] = [
     ISSUES,
     CREDENTIALS,
     REVOKE,
     SOURCES,
     TRACES,
     TRACE,
+    TRACE_ERRORS,
     METRICS,
     SERIES,
     ERRORS,
@@ -89,6 +91,7 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/sources", Parity::Mcp(&[SOURCES])),
     ("/traces", Parity::Mcp(&[TRACES])),
     ("/traces/{trace}", Parity::Mcp(&[TRACE])),
+    ("/traces/{trace}/errors", Parity::Mcp(&[TRACE_ERRORS])),
     ("/metrics", Parity::Mcp(&[METRICS])),
     ("/metrics/series", Parity::Mcp(&[SERIES])),
     ("/errors", Parity::Mcp(&[ERRORS, ERROR])),
@@ -189,11 +192,15 @@ pub(super) async fn execute(
         Ok::<_, AppError>(json!({ "items": items }))
     };
     match operation {
-        SOURCES => sources(state, grant).await,
+        SOURCES => sources(state, grant, args["repository"].as_str()).await,
         TRACES => browse(Browse::Traces).await,
         TRACE => {
             let trace = args["traceId"].as_str().unwrap_or_default();
             browse(Browse::Trace(trace)).await
+        }
+        TRACE_ERRORS => {
+            let trace = args["traceId"].as_str().unwrap_or_default();
+            browse(Browse::TraceErrors(trace)).await
         }
         METRICS => browse(Browse::Metrics).await,
         SERIES => browse(Browse::MetricSeries).await,
@@ -339,8 +346,13 @@ fn not_set_up(state: &AppState, project: Uuid) -> AppError {
 }
 
 /// The setup receipt, with the shared setup guide merged in. Signals down still answers,
-/// with state `unreachable`, instead of failing before the guide is built.
-pub(crate) async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value> {
+/// with state `unreachable`, instead of failing before the guide is built. `repository` is the
+/// one the person said their app runs from.
+pub(crate) async fn sources(
+    state: &AppState,
+    grant: &Grant,
+    repository: Option<&str>,
+) -> AppResult<Value> {
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     let origin = state.config.origin();
     let fetched = match require_signals(state, grant).await {
@@ -380,7 +392,9 @@ pub(crate) async fn sources(state: &AppState, grant: &Grant) -> AppResult<Value>
             (receipt, KnownCredentials::Unreachable)
         }
     };
-    let guide = telemetry::setup_guide_with(state, actor, &[actor], org, project, known).await?;
+    let guide =
+        telemetry::setup_guide_with(state, actor, &[actor], org, project, known, repository)
+            .await?;
     Ok(merge_guide(receipt, &guide))
 }
 
@@ -396,6 +410,7 @@ fn merge_guide(mut receipt: Value, guide: &Value) -> Value {
         "whoCanAdd",
         "offerThread",
         "threadBrief",
+        "chooseRepository",
         "summary",
         "answer",
         "steps",
@@ -465,8 +480,9 @@ mod tests {
             grpc_endpoint: "https://foundry.tryhamster.com".into(),
             can_add,
             who_can_add: vec!["Maya Lee".into()],
-            offer_thread: true,
-            repository: Some("gethamster/foundry".into()),
+            repository: crate::telemetry::RepositoryChoice::One(
+                crate::telemetry::Repository::new("gethamster/foundry".into(), false),
+            ),
             audience_can_read: true,
             incident_dms: vec![],
             incident_channel: None,
@@ -793,9 +809,10 @@ mod tests {
                 .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
             crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
             for (label, role, may_read, may_manage) in [
-                ("viewer", "Viewer", true, false),
-                ("contributor", "Contributor", true, false),
-                ("administrator", "Admin", true, true),
+                ("no access", None, false, false),
+                ("viewer", Some("Viewer"), true, false),
+                ("contributor", Some("Contributor"), true, false),
+                ("administrator", Some("Admin"), true, true),
             ] {
                 let actor = Uuid::new_v4();
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
@@ -806,7 +823,7 @@ mod tests {
                 let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
                     .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
                     .bind(actor).bind(role).execute(&pool).await?;
-                assert_eq!(inserted.rows_affected(), 1, "{label}");
+                assert_eq!(inserted.rows_affected(), u64::from(role.is_some()), "{label}");
                 let grant = crate::agent_access::Grant {
                     id: Uuid::new_v4(), actor_id: actor, ..owner.clone()
                 };
@@ -829,6 +846,7 @@ mod tests {
                     (super::SOURCES, json!({}), false),
                     (super::TRACES, json!({"scope":"product","environment":"permissions"}), false),
                     (super::TRACE, json!({"traceId":trace_id,"scope":"product","environment":"permissions"}), false),
+                    (super::TRACE_ERRORS, json!({"traceId":trace_id,"scope":"product","environment":"permissions"}), false),
                     (super::METRICS, json!({"scope":"product","environment":"permissions"}), false),
                     (super::SERIES, json!({"name":"http.duration","type":"gauge","unit":"1","aggregation":"avg","scope":"product","environment":"permissions"}), false),
                     (super::ERRORS, json!({"scope":"product","environment":"permissions"}), false),
@@ -865,6 +883,7 @@ mod tests {
                                 assert!(result.get("token").is_none(), "{label}: {result}");
                                 assert!(!result.to_string().contains("platform-operator"), "{label}: {result}");
                             }
+                            super::SOURCES => assert_eq!(result?["state"], "platform_source", "{label}"),
                             super::SUGGESTIONS => {
                                 let result = result?;
                                 let items = result["items"].as_array().expect("suggestions list");

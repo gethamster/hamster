@@ -38,6 +38,9 @@ pub const CLASS_MODEL_NOT_FOUND: &str = "model_not_found";
 pub const CLASS_OTHER: &str = "other";
 /// The broker's own billing refusal, never a provider class.
 pub const CLASS_BILLING: &str = "billing";
+/// The broker's own refusal, a 403, because billing has ended for the instance: adding credit
+/// changes nothing.
+pub const CLASS_BILLING_ENDED: &str = "billing_ended";
 
 /// Long-lasting classes are not retried. Brief ones retry as a provider error does today.
 pub fn long_lasting_class(class: &str) -> bool {

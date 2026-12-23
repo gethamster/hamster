@@ -6,7 +6,7 @@
 //!   terminal) + optional project/waiting/starter metadata (`context` block with a single `mrkdwn`
 //!   element in Slack, avoiding inline `image` elements that Slack vertically misaligns).
 
-use crate::{AppState, chat::thread_list};
+use crate::{AppState, chat::thread_list, team_work::status::CloseReason};
 use axum::{
     Router,
     extract::Path,
@@ -31,7 +31,8 @@ pub(crate) enum ThreadCardState {
     Failed,
     Done,
     Stopped,
-    Closed,
+    /// Closed, with why when a person closed the thread.
+    Closed(Option<CloseReason>),
 }
 
 /// Visual emphasis for line 2's state label.
@@ -50,7 +51,7 @@ pub(crate) enum StateEmphasis {
 /// - `InProgress`: neutral `--muted-foreground` (`#74716E`) for active work in progress.
 /// - `Waiting`: `--info` (`oklch(0.55 0.2 255)` / `#006DE2`) for work a person still has to move.
 /// - `Attention`: `--warning` (`oklch(0.75 0.18 55)` / `#FF8918`) for stuck/failed/blocked work.
-/// - `Done`: `--success` (`oklch(0.62 0.19 145)` / `#11A22F`) for work that landed.
+/// - `Done`: `--success` (`oklch(0.62 0.19 145)` / `#11A22F`) for work that landed or was finished.
 /// - `Ended`: `--muted-foreground` (`#74716E`) for work that stopped or closed without landing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StateTone {
@@ -100,7 +101,7 @@ pub(crate) struct StateDescriptor {
 impl ThreadCardState {
     /// Every canonical thread card state, useful for exhaustive tests and asset verification.
     #[cfg(test)]
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Working,
         Self::InReview,
         Self::ChangeReady,
@@ -110,7 +111,10 @@ impl ThreadCardState {
         Self::Failed,
         Self::Done,
         Self::Stopped,
-        Self::Closed,
+        Self::Closed(None),
+        Self::Closed(Some(CloseReason::Finished)),
+        Self::Closed(Some(CloseReason::Replaced)),
+        Self::Closed(Some(CloseReason::Dropped)),
     ];
 
     /// Resolves the canonical card state from a thread's `phase` and live [`thread_list::ParentMeta`].
@@ -124,7 +128,7 @@ impl ThreadCardState {
             .is_some_and(|name| !name.trim().is_empty());
 
         if meta.closed || phase == "closed" {
-            Self::Closed
+            Self::Closed(meta.closed_as)
         } else if phase == "released" || meta.done {
             Self::Done
         } else if has_waiting || change == Some("question") {
@@ -217,13 +221,22 @@ impl ThreadCardState {
                 tone: StateTone::Ended,
                 emoji: StateTone::Ended.dot_emoji(),
             },
-            Self::Closed => StateDescriptor {
-                state: self,
-                label: "Closed",
-                emphasis: StateEmphasis::Muted,
-                tone: StateTone::Ended,
-                emoji: StateTone::Ended.dot_emoji(),
-            },
+            Self::Closed(reason) => {
+                let tone = match reason {
+                    Some(CloseReason::Finished) => StateTone::Done,
+                    _ => StateTone::Ended,
+                };
+                StateDescriptor {
+                    state: self,
+                    label: match reason {
+                        Some(reason) => reason.label(),
+                        None => "Closed",
+                    },
+                    emphasis: StateEmphasis::Muted,
+                    tone,
+                    emoji: tone.dot_emoji(),
+                }
+            }
         }
     }
 
@@ -240,7 +253,7 @@ impl ThreadCardState {
             "failed" => Some(Self::Failed),
             "done" => Some(Self::Done),
             "stopped" => Some(Self::Stopped),
-            "closed" => Some(Self::Closed),
+            "closed" => Some(Self::Closed(None)),
             _ => None,
         }
     }
@@ -260,7 +273,7 @@ impl ThreadCardState {
             Self::Failed => include_bytes!("thread_card/icons/failed.png"),
             Self::Done => include_bytes!("thread_card/icons/done.png"),
             Self::Stopped => include_bytes!("thread_card/icons/stopped.png"),
-            Self::Closed => include_bytes!("thread_card/icons/closed.png"),
+            Self::Closed(_) => include_bytes!("thread_card/icons/closed.png"),
         }
     }
 }
@@ -600,7 +613,7 @@ mod tests {
         for muted in [
             ThreadCardState::Done,
             ThreadCardState::Stopped,
-            ThreadCardState::Closed,
+            ThreadCardState::Closed(None),
         ] {
             assert_eq!(
                 muted.descriptor().emphasis,
@@ -635,7 +648,7 @@ mod tests {
         }
         assert_eq!(ThreadCardState::Done.descriptor().tone, StateTone::Done);
         assert_eq!(ThreadCardState::Done.descriptor().emoji, "🟢");
-        for ended in [ThreadCardState::Stopped, ThreadCardState::Closed] {
+        for ended in [ThreadCardState::Stopped, ThreadCardState::Closed(None)] {
             assert_eq!(ended.descriptor().tone, StateTone::Ended);
             assert_eq!(ended.descriptor().emoji, "⚪");
         }
@@ -777,6 +790,23 @@ mod tests {
     }
 
     #[test]
+    fn each_close_reason_reads_in_its_own_words_and_only_finished_has_the_done_mark() {
+        for (reason, line) in [
+            ("finished", "🟢 Finished"),
+            ("replaced", "⚪ Replaced"),
+            ("dropped", "⚪ Dropped"),
+        ] {
+            let meta = thread_list::ParentMeta {
+                closed: true,
+                closed_as: Some(CloseReason::parse(reason)),
+                ..Default::default()
+            };
+            let card = ThreadCard::from_thread("Emit change events", "closed", "", &meta);
+            assert_eq!(card.slack_blocks()[1]["elements"][0]["text"], line);
+        }
+    }
+
+    #[test]
     fn render_hash_changes_across_states_and_differs_from_legacy_mrkdwn_hash() {
         let url = "https://foundry.tryhamster.com/#thread=1";
         let meta = thread_list::ParentMeta {
@@ -812,7 +842,7 @@ mod tests {
         };
         assert_eq!(
             ThreadCardState::resolve("closed", &closed),
-            ThreadCardState::Closed
+            ThreadCardState::Closed(None)
         );
 
         let paused = thread_list::ParentMeta {
@@ -869,7 +899,7 @@ mod tests {
         };
         assert_eq!(
             ThreadCardState::resolve("closed", &closed),
-            ThreadCardState::Closed
+            ThreadCardState::Closed(None)
         );
     }
 
@@ -930,7 +960,7 @@ mod tests {
             ("failed", ThreadCardState::Failed),
             ("done", ThreadCardState::Done),
             ("stopped", ThreadCardState::Stopped),
-            ("closed", ThreadCardState::Closed),
+            ("closed", ThreadCardState::Closed(None)),
         ] {
             let response = app
                 .clone()

@@ -785,6 +785,17 @@ async fn run_one(state: &AppState, grant: &agent_access::Grant) -> AppResult<()>
             )),
         };
     crate::platform_telemetry::result("discovery", ADVANCE_OPERATION, started.elapsed(), &result);
+    if result.is_err() {
+        // Tried again when its lease ends. Until its conversation exists it must not hold the
+        // project's other jobs: a Signals outage would stop feedback, which needs no Signals.
+        sqlx::query(
+            "UPDATE signals_discovery_jobs SET grant_id=NULL
+             WHERE id=$1 AND state='pending' AND conversation_id IS NULL",
+        )
+        .bind(job.id)
+        .execute(&state.pool)
+        .await?;
+    }
     result
 }
 
@@ -828,19 +839,56 @@ async fn advance(state: &AppState, grant: &agent_access::Grant, job: &Job) -> Ap
         .authz
         .check(grant.actor_id, grant.org_id, grant.project_id, "execute")
         .await?;
-    let result = if job.state == "thread_pending" {
-        match record_incident(&state, grant, job).await {
+    let result = match handed_off(&state, job).await? {
+        false => {
+            tracing::info!(job = %job.id, project = %job.project_id,
+                "Signals Discovery skips an application incident outside production");
+            // The incident stays in Signals. What Chief already said about it is kept.
+            sqlx::query(
+                "UPDATE signals_discovery_jobs SET state=COALESCE(analysis_outcome,'failed'),analysis_input=NULL
+                 WHERE id=$1 AND state IN ('pending','thread_pending')",
+            )
+            .bind(job.id)
+            .execute(&state.pool)
+            .await?;
+            Ok(())
+        }
+        true if job.state == "thread_pending" => match record_incident(&state, grant, job).await {
             Ok(Some(notice)) => {
                 tell_member(&state, grant, notice);
                 Ok(())
             }
             other => other.map(|_| ()),
-        }
-    } else {
-        analyze(&state, grant, job).await
+        },
+        true => analyze(&state, grant, job).await,
     };
     guard.commit().await?;
     result
+}
+
+/// Whether the hand-off takes this job. An application's incident is handed off only while its
+/// environment is production, by the rule incident alerts use, read from Signals right before
+/// the analysis is sent and again before a thread or work starts. An installation's incident
+/// and a job that is no incident always are. One Signals cannot show is tried again until
+/// [`MAX_JOB_AGE`], and never sent to analysis unchecked.
+async fn handed_off(state: &AppState, job: &Job) -> AppResult<bool> {
+    let analyzed = job.state == "thread_pending";
+    if job.incident_id.is_none()
+        || job.reference["fleet"].is_object()
+        || (!analyzed && job.dispatched_at.is_some())
+    {
+        return Ok(true);
+    }
+    match incident_record(state, job).await {
+        Ok(incident) => Ok(incident["scope"] != "product"
+            || crate::chat::incident_notice::production_environment(
+                incident["environment"].as_str().unwrap_or_default(),
+            )),
+        Err(AppError::NotFound) => Ok(false),
+        // `record_incident` ends an analyzed one and tells the member it timed out.
+        Err(_) if job.created_at + MAX_JOB_AGE <= Utc::now() => Ok(analyzed),
+        Err(error) => Err(error),
+    }
 }
 
 /// Tells the hand-off member, through their agent connections' webhooks in the hand-off's
