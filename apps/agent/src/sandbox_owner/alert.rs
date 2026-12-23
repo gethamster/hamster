@@ -12,6 +12,9 @@
 //! span that is not an HTTP request. So each alert is sent twice: the span, for its
 //! trace, and an ERROR log that opens the incident (1 Dec 2026: a held image update's
 //! span reached Signals and no incident ever opened).
+//!
+//! A state nobody has to act on is a notice: one WARN log without `health.status`, which
+//! Signals stores and opens nothing from.
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -54,23 +57,41 @@ impl Alerts {
     /// Sends the alert without waiting for it. A failed send is logged; the caller has
     /// journaled the alert already.
     pub(super) fn send(&self, code: &str, subject: &str, message: &str) {
+        self.alert(code, subject, message, None);
+    }
+
+    /// An alert about `count` things. Hosted removes the message, which names projects,
+    /// and keeps the count.
+    pub(super) fn send_count(&self, code: &str, subject: &str, message: &str, count: usize) {
+        self.alert(code, subject, message, Some(count));
+    }
+
+    fn alert(&self, code: &str, subject: &str, message: &str, count: Option<usize>) {
+        let at = std::time::SystemTime::now();
+        self.post(vec![
+            ("/v1/traces", span(code, subject, message, at)),
+            (
+                "/v1/logs",
+                log(Level::Failed, code, subject, message, count, at),
+            ),
+        ]);
+    }
+
+    /// Records `count` things nobody has to act on. It opens no incident.
+    pub(super) fn notice(&self, code: &str, subject: &str, message: &str, count: usize) {
+        let at = std::time::SystemTime::now();
+        let record = log(Level::Notice, code, subject, message, Some(count), at);
+        self.post(vec![("/v1/logs", record)]);
+    }
+
+    fn post(&self, sends: Vec<(&'static str, Value)>) {
         let Some((endpoint, token)) = self.target.clone() else {
             return;
         };
-        let at = std::time::SystemTime::now();
-        let sends = [
-            (
-                format!("{endpoint}/v1/traces"),
-                span(code, subject, message, at),
-            ),
-            (
-                format!("{endpoint}/v1/logs"),
-                log(code, subject, message, at),
-            ),
-        ];
         let http = self.http.clone();
         tokio::spawn(async move {
-            for (url, payload) in sends {
+            for (path, payload) in sends {
+                let url = format!("{endpoint}{path}");
                 let sent = http
                     .post(&url)
                     .bearer_auth(&token)
@@ -117,22 +138,49 @@ fn bounded(message: &str) -> String {
         .collect()
 }
 
-/// One ERROR log record for the alert, marked `health.status=failed` so Signals opens
-/// an incident at once. `exception.type` names the alert, which keeps each kind apart.
-fn log(code: &str, subject: &str, message: &str, at: std::time::SystemTime) -> Value {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    /// Signals opens an incident at once.
+    Failed,
+    /// Signals stores it and opens nothing.
+    Notice,
+}
+
+/// One log record: for an alert an ERROR marked `health.status=failed`, so that Signals
+/// opens an incident at once, and for a notice a WARN without it. `exception.type` names
+/// the kind, which keeps each apart.
+fn log(
+    level: Level,
+    code: &str,
+    subject: &str,
+    message: &str,
+    count: Option<usize>,
+    at: std::time::SystemTime,
+) -> Value {
     let nanos = nanos(at);
+    let (number, severity, health) = match level {
+        Level::Failed => (17, "ERROR", Some(attribute("health.status", "failed"))),
+        Level::Notice => (13, "WARN", None),
+    };
+    // OTLP JSON writes a whole number as a decimal string.
+    let count = count
+        .map(|count| json!({"key": "affected.count", "value": {"intValue": count.to_string()}}));
+    let attributes: Vec<Value> = health
+        .into_iter()
+        .chain([
+            attribute("error.code", code),
+            attribute("exception.type", code),
+            attribute("owner.subject", subject),
+        ])
+        .chain(count)
+        .collect();
     json!({"resourceLogs": [{
         "resource": resource(revision()),
         "scopeLogs": [{"scope": {"name": "hamster.sandbox.owner"}, "logRecords": [{
             "timeUnixNano": nanos, "observedTimeUnixNano": nanos,
-            "severityNumber": 17, "severityText": "ERROR",
+            "severityNumber": number, "severityText": severity,
             "body": {"stringValue": bounded(message)},
-            "attributes": [
-                attribute("health.status", "failed"),
-                attribute("error.code", code),
-                attribute("exception.type", code),
-                attribute("owner.subject", subject),
-            ],
+            "attributes": attributes,
         }]}],
     }]})
 }
@@ -196,9 +244,11 @@ mod tests {
     #[test]
     fn an_alert_is_an_error_log_signals_opens_an_incident_from_at_once() {
         let payload = log(
+            Level::Failed,
             "workspace_image_update_held",
             "workspace:p",
             &format!("line\n{}", "x".repeat(4000)),
+            None,
             std::time::UNIX_EPOCH,
         );
         let record = &payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
@@ -231,6 +281,31 @@ mod tests {
         let known = resource(Some("abc"));
         assert_eq!(known["attributes"][1], attribute("source.revision", "abc"));
         assert_eq!(resource(None)["attributes"].as_array().unwrap().len(), 1);
+    }
+
+    /// The hosted forwarder accepts exactly these shapes (`oss-sre` telemetry-forwarder).
+    #[test]
+    fn a_notice_opens_no_incident_and_both_kinds_carry_their_count() {
+        let record = |level| {
+            let at = std::time::UNIX_EPOCH;
+            let payload = log(level, "kind", "installation", "401 disks", Some(401), at);
+            payload["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone()
+        };
+        let common = [
+            attribute("error.code", "kind"),
+            attribute("exception.type", "kind"),
+            attribute("owner.subject", "installation"),
+            json!({"key": "affected.count", "value": {"intValue": "401"}}),
+        ];
+        let notice = record(Level::Notice);
+        assert_eq!(notice["severityText"], "WARN");
+        assert_eq!(notice["severityNumber"], 13);
+        assert_eq!(notice["attributes"], json!(common));
+        let alert = record(Level::Failed);
+        assert_eq!(alert["severityText"], "ERROR");
+        let mut attributes = vec![attribute("health.status", "failed")];
+        attributes.extend(common);
+        assert_eq!(alert["attributes"], json!(attributes));
     }
 
     #[tokio::test]

@@ -222,21 +222,42 @@ pub(crate) fn unread(setup: &Setup) -> (String, Vec<Value>) {
     );
     let blocks = vec![
         json!({"type":"section","text":{"type":"mrkdwn","text":cut(&text, 2900)}}),
-        json!({"type":"actions","block_id":"telemetry_setup_watch","elements":[
+        json!({"type":"actions","block_id":BLOCK,"elements":[
             button("Check again", CHECK, &setup.id.to_string())]}),
     ];
     (text, blocks)
 }
 
-/// The likely causes, and Check again and Revoke token for an admin.
+/// The buttons under a message of the watcher.
+pub(super) const BLOCK: &str = "telemetry_setup_watch";
+
+/// [`timed_out`] once a thread exists, with `line` about it. Built anew: Slack refuses the
+/// blocks of this message as it sends them back with a click.
+pub(super) fn with_thread(setup: &Setup, link: &str, line: &str) -> (String, Vec<Value>) {
+    let (text, mut blocks) = timed_out(setup, link);
+    let line = crate::chat::slack::markdown::gfm_to_slack_mrkdwn_untrusted(line);
+    blocks.push(json!({"type":"section","text":{"type":"mrkdwn","text":cut(&line, 2900)}}));
+    (format!("{text}\n{line}"), blocks)
+}
+
+/// The likely causes, and Check again, Open a thread when none exists, and Revoke token.
 pub(crate) fn timed_out(setup: &Setup, link: &str) -> (String, Vec<Value>) {
     let place = match (&setup.host_page, &setup.host) {
         (Some((label, url)), _) => format!("<{url}|{label}>"),
         (None, Some(host)) => host.clone(),
         (None, None) => "the place your app runs".into(),
     };
+    let causes = if setup.offers_thread() {
+        format!(
+            "the token is not set in {place}, the app does not read the OTEL_* variables, or the repository has no OpenTelemetry code for this app. Press Open a thread to have the code checked and extended."
+        )
+    } else {
+        format!(
+            "the token is not set in {place}, the thread's change is not merged and deployed yet, or the app does not read the OTEL_* variables."
+        )
+    };
     let text = format!(
-        "No telemetry from *{}* in {TIMEOUT_HOURS} hours. Likely causes: the token is not set in {place}, the thread's change is not merged and deployed yet, or the app does not read the OTEL_* variables. <{link}|Settings → Telemetry> shows Last received.",
+        "No telemetry from *{}* in {TIMEOUT_HOURS} hours. Likely causes: {causes} <{link}|Settings → Telemetry> shows Last received.",
         escaped(&setup.name)
     );
     let value = setup.id.to_string();
@@ -248,10 +269,14 @@ pub(crate) fn timed_out(setup: &Setup, link: &str) -> (String, Vec<Value>) {
         "confirm": plain("Revoke token"),
         "deny": plain("Cancel"),
     });
+    let mut buttons = vec![button("Check again", CHECK, &value)];
+    if setup.offers_thread() {
+        buttons.push(button("Open a thread", OPEN_THREAD, &value));
+    }
+    buttons.push(revoke);
     let blocks = vec![
         json!({"type":"section","text":{"type":"mrkdwn","text":cut(&text, 2900)}}),
-        json!({"type":"actions","block_id":"telemetry_setup_watch","elements":[
-            button("Check again", CHECK, &value), revoke]}),
+        json!({"type":"actions","block_id":BLOCK,"elements":buttons}),
     ];
     (text, blocks)
 }
@@ -290,6 +315,9 @@ pub(super) async fn check(
                 == 1;
             first_batch(&setup.name, &at, &link)
         }
+        Ok(Reading::Waiting) if setup.offers_thread() => format!(
+            "Still nothing from *{name}*. The repository may have no OpenTelemetry code for this app. <{link}|Settings → Telemetry> shows Last received."
+        ),
         Ok(Reading::Waiting) => format!(
             "Still nothing from *{name}*. <{link}|Settings → Telemetry> shows Last received."
         ),

@@ -139,7 +139,10 @@ async fn a_workspace_the_cluster_lost_or_whose_disk_is_gone_is_replaced() {
             .unwrap();
         *h.placement.trouble.lock().unwrap() = Some(trouble);
         if trouble == placement::Trouble::DiskLost {
-            assert!(attempt(&mut h, &lost_workspace()).await.is_some());
+            // It is not a slow start, so people are not told it is one.
+            let (class, retry_at) = attempt(&mut h, &lost_workspace()).await.unwrap();
+            assert_eq!(class, "startup_failed");
+            assert!(retry_at.is_some());
             assert_kept(&h, &key);
             refused_for(&mut h, &key, 4);
             // The provider refuses to stop a sandbox that waits to be placed.
@@ -235,6 +238,15 @@ fn journal(h: &Harness) -> Vec<Value> {
         .collect()
 }
 
+/// The value of the attribute `key` of a log record; null when it has none.
+fn alert_value(record: &Value, key: &str) -> Value {
+    let attributes = record["attributes"].as_array().cloned().unwrap_or_default();
+    attributes
+        .into_iter()
+        .find(|attribute| attribute["key"] == key)
+        .map_or(Value::Null, |attribute| attribute["value"].clone())
+}
+
 /// The error codes of the alerts the receiver got as log records.
 async fn alerted(signals: &MockServer) -> Vec<String> {
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -247,8 +259,10 @@ async fn alerted(signals: &MockServer) -> Vec<String> {
         .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
         .map(|log| {
             let record = &log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
-            let code = &record["attributes"][1]["value"]["stringValue"];
-            code.as_str().unwrap().to_owned()
+            alert_value(record, "error.code")["stringValue"]
+                .as_str()
+                .unwrap()
+                .to_owned()
         })
         .collect()
 }
@@ -325,7 +339,7 @@ async fn alert_texts(signals: &MockServer, code: &str) -> Vec<String> {
         .iter()
         .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
         .map(|log| log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
-        .filter(|record| record["attributes"][1]["value"]["stringValue"] == code)
+        .filter(|record| alert_value(record, "error.code")["stringValue"] == code)
         .map(|record| record["body"]["stringValue"].as_str().unwrap().to_owned())
         .collect()
 }
@@ -358,6 +372,27 @@ async fn hundreds_of_old_records_make_one_summary_and_disks_that_exist_are_named
     assert!(unchecked[0].starts_with("400 replaced"), "{unchecked:?}");
     let kept = alert_texts(&signals, "workspace_disk_uncopied").await;
     assert_eq!(kept.len(), 1, "{kept:?}");
+    // Only the disks a person must decide about open an incident.
+    let requests = signals.received_requests().await.unwrap();
+    for (code, health, count) in [
+        ("workspace_disk_unchecked", json!(null), "400"),
+        (
+            "workspace_disk_uncopied",
+            json!({"stringValue":"failed"}),
+            "4",
+        ),
+    ] {
+        let sent = requests
+            .iter()
+            .filter_map(|request| serde_json::from_slice::<Value>(&request.body).ok())
+            .map(|log| log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
+            .find(|record| alert_value(record, "error.code")["stringValue"] == code)
+            .unwrap();
+        assert_eq!(alert_value(&sent, "health.status"), health, "{code}");
+        assert_eq!(alert_value(&sent, "affected.count")["intValue"], count);
+    }
+    let spans = requests.iter().filter(|r| r.url.path() == "/v1/traces");
+    assert_eq!(spans.count(), 1);
     assert!(kept[0].starts_with("4 disk(s)"), "{kept:?}");
     for name in there.iter().map(String::as_str).chain(["tw-project1"]) {
         assert!(kept[0].contains(name), "{kept:?}");
@@ -483,4 +518,230 @@ async fn a_disk_whose_mark_is_not_saved_is_reported_later() {
     sweep(&mut h, &work).await;
     sweep(&mut h, &work).await;
     assert_eq!(alerted(&signals).await, ["workspace_disk_uncopied"]);
+}
+
+fn events<'a>(journal: &'a [Value], name: &str) -> Vec<&'a Value> {
+    journal
+        .iter()
+        .filter(|event| event["event"] == name)
+        .collect()
+}
+
+/// Only a sandbox this owner created and never began to boot holds nobody's files.
+#[tokio::test]
+async fn only_a_predecessor_no_agent_started_in_is_deleted_uncopied() {
+    for (never_started, digest, generation, recorded, deleted) in [
+        (true, None, None, false, true),
+        // A record of an earlier owner does not say it, even with no generation.
+        (false, None, None, false, false),
+        // Doubt keeps it: an agent was delivered to it, or a boot of it began.
+        (true, Some("a".repeat(64)), None, false, false),
+        (true, None, Some(3), false, false),
+        (true, None, None, true, false),
+    ] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let key = retained_workspace_predecessor(&mut h);
+        h.owner
+            .store
+            .update(&key, |mut record| {
+                let mut old: Record = serde_json::from_value(record.replaced[0].clone()).unwrap();
+                old.never_started = never_started;
+                old.agent_digest = digest.clone();
+                old.generation = generation;
+                record.replaced = vec![serde_json::to_value(old).unwrap()];
+                record
+            })
+            .unwrap();
+        let mut work = active_workspace();
+        work["sandboxId"] = json!(if recorded {
+            SANDBOX
+        } else {
+            "successor-sandbox"
+        });
+        sweep(&mut h, &work).await;
+        let gone = h
+            .placement
+            .calls()
+            .contains(&"delete tw-project1".to_owned());
+        assert_eq!(
+            gone, deleted,
+            "never started {never_started}, digest {digest:?}, generation {generation:?}, recorded {recorded}"
+        );
+        assert_eq!(
+            h.owner.store.get(&key).unwrap().replaced.is_empty(),
+            deleted
+        );
+    }
+}
+
+/// The mark ends before the first boot file is uploaded, whatever becomes of the boot.
+#[tokio::test]
+async fn a_new_workspace_is_marked_never_started_until_its_boot_begins() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::Gone);
+    for _ in 0..2 {
+        let _ = attempt(&mut h, &lost_workspace()).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    *h.placement.trouble.lock().unwrap() = None;
+    let created = h.owner.store.get(&key).unwrap().clone();
+    assert_eq!(created.name, "tw-project1-4");
+    assert!(created.never_started);
+    assert!(created.replaced[0]["neverStarted"].is_null());
+    std::fs::write(h.owner.config.root.join("execution.json"), b"{}").unwrap();
+    Mock::given(method("POST"))
+        .and(path(LIFECYCLE))
+        .and(body_partial_json(json!({"action":"workspace_activate"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "bindingId":BINDING_4,"key":concat!("test-generation-", "key-with-at-least-32-bytes"),
+            "systemPrincipal":{"issuer":"https://issuer.example","subject":"system"},
+            "agentPrincipal":{"issuer":"https://issuer.example","subject":"agent"}
+        })))
+        .mount(&h.system)
+        .await;
+    *h.placement.exec_unauthenticated.lock().unwrap() = false;
+    let sandbox = created.sandbox_id.unwrap();
+    let _ = h.owner.boot_workspace("project-1", &sandbox, 4).await;
+    let booted = h.owner.store.get(&key).unwrap();
+    assert_eq!(booted.generation, Some(4));
+    assert!(!booted.never_started);
+}
+
+/// A cause that breaks every new sandbox after its agent started (a bad workspace image)
+/// left a disk every 15 minutes, for good.
+#[tokio::test]
+async fn a_workspace_that_fails_again_waits_longer_and_is_reported_once() {
+    let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
+    let signals = alert_receiver(&mut h).await;
+    let key = standard_workspace(&mut h);
+    *h.placement.start_fails.lock().unwrap() = true;
+    let mut replacements = 0;
+    // Minutes since the last takeover, and whether the workspace is replaced then.
+    for (minutes, replaced) in [(0, true), (16, false), (31, true), (59, false), (61, true)] {
+        h.owner
+            .store
+            .update(&key, |mut record| {
+                // Its agent started, and then the sandbox failed.
+                record.generation = Some(3);
+                record.never_started = false;
+                if let Some(takeovers) = &mut record.takeovers {
+                    takeovers.last = super::workspace::image::now() - minutes * 60;
+                }
+                record
+            })
+            .unwrap();
+        let current = h.owner.store.get(&key).unwrap().clone();
+        let sandbox = current.sandbox_id.clone().unwrap();
+        h.placement
+            .set(&current.name, &sandbox, Phase::Failed)
+            .unwrap();
+        // Losses counted against it do not get around the pause.
+        h.owner
+            .counted_losses
+            .insert(key.clone(), (sandbox, REPLACE_AFTER_LOSSES));
+        refused_for(&mut h, &key, 16);
+        for _ in 0..3 {
+            let _ = attempt(&mut h, &lost_workspace()).await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            if h.owner.store.get(&key).unwrap().name != current.name {
+                break;
+            }
+        }
+        let name = h.owner.store.get(&key).unwrap().name.clone();
+        assert_eq!(name != current.name, replaced, "after {minutes} minutes");
+        if replaced {
+            replacements += 1;
+            // The predecessor's stop runs off the loop; then the successor is created.
+            for _ in 0..3 {
+                if h.owner.store.get(&key).unwrap().sandbox_id.is_some() {
+                    break;
+                }
+                let _ = attempt(&mut h, &lost_workspace()).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+    assert_eq!(replacements, 3);
+    let alerts = alerted(&signals).await;
+    let count = |code: &str| alerts.iter().filter(|alert| *alert == code).count();
+    assert_eq!(count("workspace_replaced_empty"), 3);
+    assert_eq!(count("workspace_replaced_repeatedly"), 1);
+    let calls = h.placement.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("delete")));
+}
+
+/// Unmarked, a new agent that does not start would cost the workspace its files.
+#[tokio::test]
+async fn an_agent_update_waits_until_its_mark_is_saved() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("workspace_lost", 200)]).await;
+    let key = serving_workspace(&mut h);
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            binding_id: Some(uuid::Uuid::new_v4().to_string()),
+            agent_digest: Some("a".repeat(64)),
+            agent_behind_since: Some(super::workspace::image::now()),
+            ..record
+        })
+        .unwrap();
+    h.owner.config.sandbox_agent =
+        Some(super::agent_bundle::SandboxAgent::fixture(&"b".repeat(64)));
+    let work = active_workspace();
+    h.owner.converge(&work).await.unwrap();
+    h.owner.activity[&key].idle_for(300);
+    let blocked = h.owner.config.root.join("owner-state.tmp");
+    std::fs::create_dir(&blocked).unwrap();
+    h.owner.converge(&work).await.unwrap();
+    assert!(h.sent("workspace_lost").await.is_empty());
+    assert!(!h.owner.store.get(&key).unwrap().agent_update);
+    assert_eq!(events(&journal(&h), "agent_upgrade_deferred").len(), 1);
+    std::fs::remove_dir(&blocked).unwrap();
+    h.owner.converge(&work).await.unwrap();
+    assert_eq!(h.sent("workspace_lost").await.len(), 1);
+    assert!(h.owner.store.get(&key).unwrap().agent_update);
+    // Nothing was lost, and the journal does not say so.
+    let journal = journal(&h);
+    let restarting = events(&journal, "workspace_restarting");
+    assert_eq!(restarting.len(), 1);
+    assert_eq!(restarting[0]["level"], "info");
+    assert_eq!(restarting[0]["filesKept"], true);
+    assert!(events(&journal, "workspace_lost").is_empty());
+}
+
+/// A sandbox stopped by someone else did fail its people.
+#[tokio::test]
+async fn an_unplanned_end_is_still_recorded_as_a_loss() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("workspace_lost", 200)]).await;
+    serving_workspace(&mut h);
+    h.owner.converge(&active_workspace()).await.unwrap();
+    let journal = journal(&h);
+    assert_eq!(events(&journal, "workspace_lost").len(), 1);
+    assert!(events(&journal, "workspace_restarting").is_empty());
+}
+
+#[tokio::test]
+async fn an_alert_for_a_new_agent_that_does_not_serve_says_what_to_do() {
+    for (agent_update, told) in [(true, true), (false, false)] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+        let signals = alert_receiver(&mut h).await;
+        let key = standard_workspace(&mut h);
+        h.owner
+            .store
+            .update(&key, |record| Record {
+                agent_update,
+                ..record
+            })
+            .unwrap();
+        let since = Instant::now() - Duration::from_secs(11 * 60);
+        h.owner.ready_watch.observe(&key, "run", "lost", since);
+        h.owner.watch_workspace_ready(&key, &lost_workspace());
+        assert_eq!(alerted(&signals).await, ["workspace_not_ready"]);
+        let text = alert_texts(&signals, "workspace_not_ready").await.remove(0);
+        assert_eq!(
+            text.contains("until you install an agent release that starts"),
+            told,
+            "{text}"
+        );
+    }
 }

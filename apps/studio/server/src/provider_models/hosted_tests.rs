@@ -629,8 +629,7 @@ async fn postgres_cancelled_openrouter_call_leaves_room_for_the_next_call() -> a
 
 // #443's incident for a personal OpenRouter call: a call that was claimed and then
 // reported cancelled keeps its reservation until its deadline, and the next calls in the
-// same conversation are still admitted. Run where the Vertex rule binds (100 tokens) and
-// where a third of the window binds (50 tokens).
+// same conversation are admitted with the same reservation, past the hourly 64 KiB.
 async fn cancelled_openrouter_call(pool: sqlx::PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
     let mut cfg = crate::model_access::smoke::config();
@@ -643,15 +642,8 @@ async fn cancelled_openrouter_call(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
     let (provider, _) = personal_openrouter(&pool, registry_tenant, actor).await?;
-    // (requested tokens, each of the first two reservations, the third reservation)
-    for (tokens, each, third) in [
-        // The Vertex rule (16 KiB + 100 x 64 = 22,784) is more than a third of the 64 KiB
-        // window (21,845), so each call reserves the Vertex rule and two fit in full.
-        (100, 22_784, 65_536 - 2 * 22_784),
-        // A third of the window (21,845) is between the Vertex rule (19,584) and the
-        // framed need (16 KiB + 50 x 1024 = 67,584), so three calls fit in full.
-        (50, 21_845, 21_845),
-    ] {
+    // What each call's tokens can produce: 16 KiB and 1,024 bytes a token.
+    for (tokens, each) in [(100, 118_784), (50, 67_584)] {
         let scope = conversation(&state, actor, org).await?;
         sqlx::query("UPDATE agent_conversations SET thread_id=NULL WHERE id=$1")
             .bind(serde_json::from_value::<Uuid>(
@@ -677,14 +669,8 @@ async fn cancelled_openrouter_call(pool: sqlx::PgPool) -> anyhow::Result<()> {
             axum::http::StatusCode::OK
         );
         let (_, _, second) = reserve_and_claim(&state, &pool, &scope, tokens).await?;
-        // The cancelled call still holds its whole reservation, not the 1,000 bytes it
-        // relayed, so the third call gets only what the first two left.
         let (_, _, last) = reserve_and_claim(&state, &pool, &scope, tokens).await?;
-        assert_eq!(
-            [first, second, last],
-            [each, each, third],
-            "{tokens} tokens"
-        );
+        assert_eq!([first, second, last], [each, each, each], "{tokens} tokens");
     }
     Ok(())
 }
@@ -777,8 +763,7 @@ async fn postgres_direct_admission_counts_a_window_as_the_hosted_path_does() -> 
 }
 
 // One conversation window, two admissions: four hosted calls that the broker settled
-// `failed` with no output byte use none of its four calls, so a direct-provider call is
-// still admitted, and both paths then count the same one call.
+// `failed` with no output byte count nothing, and both paths then count the same one call.
 async fn direct_after_free_failures(pool: sqlx::PgPool) -> anyhow::Result<()> {
     studio_db::migrate(&pool).await?;
     let cfg = crate::model_access::smoke::config();

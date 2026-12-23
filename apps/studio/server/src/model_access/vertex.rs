@@ -4,7 +4,6 @@ use crate::{
     AppState,
     error::{AppError, AppResult},
 };
-use chrono::DateTime;
 #[cfg(test)]
 use chrono::Utc;
 use serde_json::{Value, json};

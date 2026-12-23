@@ -7943,6 +7943,9 @@ async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
 #[path = "workspace/image_tests.rs"]
 mod workspace_image_tests;
 
+#[path = "workspace/running_commands_tests.rs"]
+mod running_commands_tests;
+
 /// The docker gate in the sandbox only words the refusal; something in the sandbox can call
 /// the request wrapper past it. That request must not move the sandbox either.
 #[tokio::test]

@@ -259,6 +259,7 @@ pub(crate) async fn settle(
         project,
         false,
         asker,
+        result["telemetrySetup"]["repository"].as_str(),
     )
     .await?;
     result["result"]["text"] = guide["answer"].clone();
