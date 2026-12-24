@@ -983,8 +983,8 @@ pub const VIA_STUDIO: &str = "studio";
 ///   working the thread: a local session of theirs joined it, or the comment is on a change they
 ///   raised (the worker that owns the change).
 /// - **Which connection.** The local session that
-///   joined the thread (its newest join) while it is live: not revoked, not expired, and
-///   listening for `thread.activity` with its last delivery accepted (a closed terminal's
+///   joined the thread (its newest join) while it is live: not revoked, not expired, its home
+///   project not archived, and listening for `thread.activity` with its last delivery accepted (a closed terminal's
 ///   receiver that fails is not live). Otherwise every other live connection of the member (their
 ///   coordinator), which routes it to the right worker. Once one of their agents picked it up,
 ///   it goes nowhere else.
@@ -1000,7 +1000,7 @@ pub fn own_comment_sql() -> &'static str {
             OR (e.subject_kind='change' AND EXISTS(SELECT 1 FROM source_submissions r WHERE 'submission:'||r.id::text=e.subject_id AND r.requested_by=$4))) \
         AND (SELECT CASE WHEN live.id IS NULL THEN true ELSE live.id=$9 END FROM (SELECT (SELECT c.id FROM agent_connections c \
                 WHERE c.id::text=(SELECT j.data->>'connection' FROM audit_events j WHERE j.org_id=e.org_id AND j.resource_id=t.thread AND j.action='local_session' AND j.actor_id=$4 ORDER BY j.id DESC LIMIT 1) \
-                AND c.actor_id=$4 AND c.revoked_at IS NULL AND c.expires_at>now() \
+                AND c.actor_id=$4 AND c.revoked_at IS NULL AND c.expires_at>now() AND EXISTS(SELECT 1 FROM projects home WHERE home.id=c.project_id AND home.archived_at IS NULL) \
                 AND EXISTS(SELECT 1 FROM mcp_event_subscriptions s WHERE s.grant_id=c.id AND s.event='thread.activity' AND (s.expires_at IS NULL OR s.expires_at>now()) AND s.last_delivery_error IS NULL)) AS id) live))"
 }
 

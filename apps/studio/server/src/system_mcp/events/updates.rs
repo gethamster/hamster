@@ -302,7 +302,7 @@ async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult
     let rows: Vec<DestinationRow> = sqlx::query_as(&format!(
         "SELECT s.grant_id,c.label,c.client_id,s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
-         WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
+         WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND EXISTS(SELECT 1 FROM projects home WHERE home.id=c.project_id AND home.archived_at IS NULL) \
          AND c.client_id NOT IN ($4,$5) AND s.event=$3 AND {} AND (s.expires_at IS NULL OR s.expires_at>now()) \
          ORDER BY s.last_delivery_at DESC NULLS LAST,s.created_at",
         super::chat::DELIVERS.as_str()
@@ -529,7 +529,7 @@ async fn send_tests(
     let webhooks: Vec<WebhookRow> = sqlx::query_as(
         "SELECT DISTINCT ON (s.grant_id) s.id,s.grant_id,s.url,s.auth_header,s.auth_header_sealed,s.secret,s.secret_sealed FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
-         WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
+         WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND EXISTS(SELECT 1 FROM projects home WHERE home.id=c.project_id AND home.archived_at IS NULL) \
          AND s.origin='studio' AND s.event=$3 ORDER BY s.grant_id,s.updated_at DESC",
     )
     .bind(member)

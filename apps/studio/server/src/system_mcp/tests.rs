@@ -7650,15 +7650,19 @@ async fn postgres_archiving_a_project_keeps_its_work_and_one_project_live() -> a
 
         // A connection whose home project is archived keeps its webhook for the restore, and loses it once revoked.
         sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','http://127.0.0.1:1/hook',$3,'studio')")
-            .bind(owner.id).bind(events::THREAD_UPDATED).bind(format!("whsec_{}", "A".repeat(44))).execute(&pool).await?;
+            .bind(owner.id).bind(events::MESSAGE_UPDATED).bind(format!("whsec_{}", "A".repeat(44))).execute(&pool).await?;
         studio_core::column_seal::backfill(&pool, None).await?;
+        let reach = || { let (pool, owner) = (pool.clone(), owner.clone()); async move { crate::team_messages::message_delivery(&pool, &owner).await } };
+        assert_eq!(reach().await?["member"], "receiving");
         let swept = || { let (state, pool) = (state.clone(), pool.clone()); async move {
             events::tests::sweep_and_settle(&state).await?;
             anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_event_subscriptions WHERE id='sub_00000000000000000000000000000001'").fetch_one(&pool).await?)
         } };
         assert_eq!(archive(home, &cookie, true).await?.0.as_u16(), 200);
         assert_eq!(swept().await?, 1);
+        assert_eq!(reach().await?["member"], "none", "a waiting webhook is nobody's way to be reached");
         assert_eq!(archive(home, &cookie, false).await?.0.as_u16(), 200);
+        assert_eq!(reach().await?["member"], "receiving");
         sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(owner.id).execute(&pool).await?;
         assert_eq!(swept().await?, 0);
         Ok(())
