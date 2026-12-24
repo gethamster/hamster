@@ -3982,9 +3982,7 @@ async fn answer_waiting_ask(
             .execute(&state.pool)
             .await?;
             // Questions shown as text have their record too, which now says who answered.
-            if let Err(error) =
-                super::prompts::answered_outside_slack(state, invocation).await
-            {
+            if let Err(error) = super::prompts::answered_outside_slack(state, invocation).await {
                 tracing::warn!(conversation=%invocation, %error, "answered Slack questions not settled");
             }
             wake_answers();
