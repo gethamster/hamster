@@ -230,9 +230,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting a lost environment (old 409 keeps park).",
+      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting a lost environment (old 409 keeps park); 14 waits for a machine (old 400).",
       "provider": "studio",
-      "serves": {"min": 1, "max": 13},
+      "serves": {"min": 1, "max": 14},
       "consumers": {
         "agent": {"speaks": 1}
       }

@@ -21,6 +21,20 @@ fn on_its_way(phase: &str) -> bool {
     matches!(phase, "Provisioning" | "Starting" | "Stopping")
 }
 
+/// How often Studio hears that a thread's sandbox still waits for a machine. Studio stops
+/// saying so when it hears nothing for 150 seconds (`team_work::machine_wait`).
+const REPORT_EVERY: Duration = Duration::from_secs(60);
+
+/// What waits for the machine, so that Studio promises no files that are not there: the
+/// target of a move, the sandbox with the thread's files, or one that holds none yet.
+fn what_waits(record: Option<&Record>) -> &'static str {
+    match record {
+        Some(record) if record.promotion.is_some() => "move",
+        Some(record) if holds_files(record) => "kept",
+        _ => "new",
+    }
+}
+
 impl Owner {
     /// The wait to report for a thread's sandbox that only waits to start; `None` when
     /// what the provider says of it is not a wait. A lost disk is one until it was seen
@@ -128,5 +142,32 @@ impl Owner {
             "cause": format!("{cause:?}"), "waitedSeconds": waited.as_secs()}),
         );
         self.alerts.send("thread_waits_to_start", thread, &message);
+    }
+
+    /// Tells Studio that a thread that is to start waits for a free machine, so that people
+    /// read why nothing happens, and when it no longer does. A boot ends the wait in Studio
+    /// too. An older Studio refuses the report (400) and keeps the text of an ordinary start.
+    pub(in crate::sandbox_owner) async fn report_machine_wait(
+        &mut self,
+        thread: &str,
+        work: &Value,
+    ) {
+        let phase = work["phase"].as_str();
+        if work["want"] != "run" || !matches!(phase, Some("requested" | "suspended" | "lost")) {
+            return;
+        }
+        let now = Instant::now();
+        let Some(waits) = self.start_waits.machine_report(thread, now, REPORT_EVERY) else {
+            return;
+        };
+        let waits = waits.then(|| what_waits(self.store.records.get(thread)));
+        let body = json!({"action": "machine_wait", "threadId": thread,
+            "phase": phase, "generation": work["generation"], "waits": waits});
+        if let Err(error) = self.api(body).await {
+            tracing::debug!(
+                subject = thread,
+                "Studio did not record a wait for a machine: {error:#}"
+            );
+        }
     }
 }

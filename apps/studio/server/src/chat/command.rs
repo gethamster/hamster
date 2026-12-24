@@ -232,7 +232,9 @@ pub(crate) async fn run(
         return project(state, install, user, name.as_deref()).await;
     }
     if provider.private_conversation(conversation) {
-        return Ok("Commands work in channels. In a direct message I answer every message.".into());
+        return Ok(
+            "That command works in channels. In a direct message I answer every message.".into(),
+        );
     }
     match command {
         Command::Ambient(mode) => {
