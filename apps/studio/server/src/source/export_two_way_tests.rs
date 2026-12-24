@@ -580,6 +580,87 @@ async fn two_way_fast_forward_pull_back_closes_the_mirrored_change_and_does_not_
     .await
 }
 
+/// A repository with no merge recorded in Hamster is copied once, and again once after a direct
+/// push. A recorded merge is due at once, without the periodic check.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn a_push_without_a_recorded_merge_is_copied_once() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("export_copied_once", |pool| async move {
+        let env = start_env().await?;
+        let (state, org, project, owner) = setup_member(&pool).await?;
+        let our_bare = init_bare_repo(&env.git_root, "ours/app.git");
+        let remote_bare = init_bare_repo(&env.git_root, "remote/app.git");
+        let work = env._tmp.path().join("work");
+        std::fs::create_dir_all(&work)?;
+        run_git(&work, &["init", "-b", "main"]);
+        let push = |content: &str| {
+            let tip = commit_file(&work, "README.md", content, content);
+            run_git(
+                &work,
+                &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+            );
+            tip
+        };
+        let copied = || run_git(&remote_bare, &["rev-parse", "refs/heads/main"]);
+        let wake = Notify::new();
+
+        let first = push("first");
+        let repo_id = insert_repo(
+            &pool,
+            org,
+            project,
+            owner,
+            "ours/app",
+            &format!("{}/ours/app.git", env.origin),
+            &format!("{}/remote/app.git", env.origin),
+            SyncMode::MirrorOnly,
+        )
+        .await?;
+        export::reconcile(&state).await?;
+        assert_eq!(copied(), first);
+        assert!(
+            export::claim_base(&state).await?.is_none(),
+            "the first copy is not due again"
+        );
+
+        // Nobody recorded a merge for this push: the periodic check finds it.
+        let direct = push("direct");
+        assert_eq!(export::check_out_of_band_pushes(&state, &wake).await?, 1);
+        export::reconcile(&state).await?;
+        assert_eq!(copied(), direct);
+        assert!(
+            export::claim_base(&state).await?.is_none(),
+            "a direct push is copied once"
+        );
+        assert_eq!(export::check_out_of_band_pushes(&state, &wake).await?, 0);
+
+        // A merge in Hamster needs no periodic check.
+        let merged = push("merged");
+        revisions::record(
+            &pool,
+            project,
+            &revisions::Observation {
+                provider: Provider::OurGit,
+                repository_id: repo_id.to_string(),
+                branch_ref: "refs/heads/main".into(),
+                commit_sha: merged.clone(),
+                tree_sha: run_git(&work, &["rev-parse", "HEAD^{tree}"]),
+                approval_reference: format!("our_git:{}", Uuid::new_v4()),
+                merged_at: Utc::now(),
+            },
+        )
+        .await?;
+        export::reconcile(&state).await?;
+        assert_eq!(copied(), merged);
+        assert!(
+            export::claim_base(&state).await?.is_none(),
+            "a merge is copied once"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// Test 2 (Spec §8.2): Layer B squash merge closes only its own change, plus negative variants.
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
