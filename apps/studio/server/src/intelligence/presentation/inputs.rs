@@ -1547,6 +1547,8 @@ pub(crate) use routed::{
 /// Ordinary questions return a person's answer, not an artifact approval or grant.
 /// Recheck the owning session and current policy; the caller still checks the
 /// exact target, source versions, audience, respondent and comment permission.
+/// Anyone who may comment on a thread answers there as themselves, so their own
+/// context names them and not the person who started the conversation.
 async fn current_question_review(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
@@ -1564,8 +1566,14 @@ async fn current_question_review(
     {
         return Ok(false);
     }
+    let own_context = context.initiating_actor_id == context.actor_id;
+    let starter = if conversation.thread.is_some() && own_context {
+        conversation.creator
+    } else {
+        context.initiating_actor_id
+    };
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN organizations o ON o.id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.harness_session_id=$4 AND c.application_id='system-agent' AND c.application_revision IS NOT DISTINCT FROM $5 AND o.auth_revision=$6 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
-        .bind(conversation.id).bind(context.organization_id).bind(context.initiating_actor_id)
+        .bind(conversation.id).bind(context.organization_id).bind(starter)
         .bind(&conversation.session).bind(&conversation.application_revision)
         .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }
