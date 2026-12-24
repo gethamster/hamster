@@ -137,9 +137,9 @@ pub(super) fn review_modal(form: Form, approve: bool, title: &str, url: &str) ->
         )
     } else {
         (
-            "Request changes",
-            "Request changes",
-            "This sends the change back to its author for changes.",
+            "Reject change",
+            "Reject",
+            "This closes the change without merging it.",
         )
     };
     let blocks = vec![
@@ -156,11 +156,11 @@ pub(super) fn review_outcome(
     approve: bool,
     url: &str,
 ) -> Option<(String, bool)> {
-    let verb = if approve { "merge" } else { "send back" };
+    let verb = if approve { "merge" } else { "reject" };
     Some(match result {
         Ok(change) => {
             let (said, done) = match (approve, change["state"].as_str()) {
-                (false, _) => ("Sent back for changes", true),
+                (false, _) => ("Rejected", true),
                 (true, Some("merged")) => ("Approved and merged", true),
                 (true, Some("approved")) => ("Approved, not merged yet", true),
                 (true, Some("held")) => ("Merge blocked", false),
@@ -600,7 +600,7 @@ mod tests {
             "{said}"
         );
         let (said, done) = review_outcome(&Ok(json!({})), false, "https://h/c/1").unwrap();
-        assert!(done && said.starts_with("Sent back for changes"));
+        assert!(done && said.starts_with("Rejected"));
         assert!(
             review_outcome(&Err(AppError::from(anyhow::anyhow!("db"))), true, "u").is_none(),
             "retried, not reported"
@@ -630,8 +630,44 @@ mod tests {
         );
         assert_eq!(
             said(json!({"state": "rejected"}), false),
-            ("Sent back for changes: https://h/c/1".to_owned(), true)
+            ("Rejected: https://h/c/1".to_owned(), true)
         );
+    }
+
+    #[test]
+    fn a_reject_says_reject_in_its_form_and_its_refusals() {
+        let review = Form {
+            user: "U1".into(),
+            connection: Uuid::nil(),
+            request: Request::ReviewChange {
+                project: Uuid::nil(),
+                change: "submission:1".into(),
+                head: "abc".into(),
+                approve: false,
+            },
+        };
+        let view = review_modal(review, false, "Greet the reviewer", "https://h/c/1").unwrap();
+        assert_eq!(view["title"]["text"], "Reject change");
+        assert_eq!(view["submit"]["text"], "Reject");
+        assert_eq!(
+            view["blocks"][1]["elements"][0]["text"],
+            "This closes the change without merging it."
+        );
+        for (error, expected) in [
+            (
+                AppError::Conflict("A newer commit was pushed.".into()),
+                "Hamster couldn't reject this change: A newer commit was pushed. Open it to see why: https://h/c/1",
+            ),
+            (
+                AppError::Forbidden,
+                "Hamster couldn't reject this change. Check your access: https://h/c/1",
+            ),
+        ] {
+            assert_eq!(
+                review_outcome(&Err(error), false, "https://h/c/1").unwrap(),
+                (expected.to_owned(), false)
+            );
+        }
     }
 
     #[test]
