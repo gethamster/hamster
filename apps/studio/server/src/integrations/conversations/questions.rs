@@ -166,6 +166,29 @@ pub(crate) async fn end_unsent(
     Ok(())
 }
 
+/// Ends the questions of `session` whose recorded answer was refused, with those asked together
+/// with them. An earlier Studio left them neither open nor ended, so nobody saw that they waited.
+/// A teammate's refused private answer changes nothing for the person who asked.
+pub(crate) async fn end_refused(pool: &PgPool, conversation: Uuid, session: &str) -> AppResult<()> {
+    // The refused batches are collected once: a cached plan would look for them again for each
+    // open question of a long conversation.
+    sqlx::query("WITH refused AS MATERIALIZED (
+           SELECT DISTINCT r.input_event_id FROM intelligence_native_inputs r JOIN backend_operations o ON o.org_id=r.org_id AND o.actor_id=r.replied_by AND o.operation_id=r.reply_operation_id
+           WHERE r.conversation_id=$1 AND r.session_id=$2 AND r.state='pending'
+             AND NOT coalesce(r.native_request->'action'->'input' ? 'teammateRouteId',false)
+             AND o.action='agent_input' AND o.state='rejected' AND o.updated_at<=now()-interval '30 seconds')
+         INSERT INTO conversation_question_endings(conversation_id,input_request_id,reason)
+         SELECT i.conversation_id,i.input_request_id,$3 FROM intelligence_native_inputs i JOIN refused USING (input_event_id)
+         WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.native_request->>'kind'='question'
+         ON CONFLICT DO NOTHING")
+        .bind(conversation)
+        .bind(session)
+        .bind(Ending::AnswerNotSent.code())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// SQL: the native input `i` belongs to a question the person dismissed or replied past.
 pub(crate) const DISMISSED: &str = "EXISTS(SELECT 1 FROM conversation_question_dismissals d WHERE d.conversation_id=i.conversation_id AND d.input_request_id=i.input_request_id)";
 
