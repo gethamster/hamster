@@ -896,7 +896,10 @@ async fn check(
     }
     if request.approve {
         if !ready(&detail) {
-            return Err(AppError::Conflict("Review the current change.".into()));
+            let blocker = words(&detail["checksWait"]["message"]);
+            return Err(AppError::Conflict(
+                blocker.unwrap_or("Review the current change.").into(),
+            ));
         }
         if detail["canApprove"] != true {
             return Err(AppError::Forbidden);

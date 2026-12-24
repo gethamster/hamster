@@ -867,6 +867,32 @@ pub(crate) async fn add_source_changes(
     {
         refresh_attention(state, actor, org, thread, status).await;
     }
+    name_checks(state, actor, org, thread, status).await;
+}
+
+/// Says which checks the thread's change waits for, in place of an ask to review it. The stored
+/// attention can't know: only GitHub has the checks, and they were just read with the changes.
+async fn name_checks(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid, status: &mut Value) {
+    if status[CHANGE_UNAVAILABLE] == true || !attention::asks_for_review(&status["attention"]) {
+        return;
+    }
+    let changes = status["sourceChanges"].as_array().cloned();
+    let changes = changes.unwrap_or_default();
+    if changes
+        .iter()
+        .all(|change| !change["checksWait"].is_object())
+    {
+        return;
+    }
+    let raisers = attention::raisers(&state.pool, &[thread]).await;
+    if let Some(mut attention) = attention::checks_wait(&changes, &raisers, actor) {
+        attention["key"] = json!(crate::workspace::state_key(
+            attention["stage"].as_str().unwrap_or_default(),
+            attention["state"].as_str().unwrap_or_default(),
+        ));
+        status::add_one(state, actor, org, thread, &mut attention).await;
+        status["attention"] = attention;
+    }
 }
 
 async fn refresh_attention(

@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod accepted;
 pub(crate) mod cache;
+mod checks_wait;
 pub(crate) mod external;
 mod github;
 mod verdict_list;
@@ -27,6 +28,7 @@ mod verdict_list;
 pub(crate) mod verdict_refresh;
 mod verdict_sources;
 pub(crate) mod verdict_usage;
+pub(crate) use checks_wait::read_listed as read_listed_checks;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
@@ -176,6 +178,9 @@ pub(super) struct Change {
     /// detail, for a change that takes media.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     evidence_check: Option<Value>,
+    /// What an open GitHub change waits for when only its checks stop the merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checks_wait: Option<checks_wait::ChecksWait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -240,7 +245,10 @@ impl Permissions {
         }
     }
 
-    fn apply(self, change: Change) -> Change {
+    fn apply(self, mut change: Change) -> Change {
+        if let Some(wait) = &mut change.checks_wait {
+            wait.can_approve &= self.merge && !self.archived;
+        }
         if self.archived {
             return Change {
                 can_review: false,
@@ -2110,6 +2118,9 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     if let Some(url) = change.url {
         out["url"] = json!(url);
     }
+    if let Some(wait) = change.checks_wait {
+        out["checksWait"] = json!(wait);
+    }
     // The evidence check is recomputed from what the change holds on every read, so each
     // thread event carries the current head's check. `headSha` only records the head it was read at.
     if let Some(check) = change.evidence_check {
@@ -2761,6 +2772,7 @@ mod tests {
             can_reject: false,
             checks: Vec::new(),
             evidence_check: None,
+            checks_wait: None,
             files: None,
             diff: None,
         };
@@ -2834,6 +2846,7 @@ mod tests {
             can_reject: false,
             checks: Vec::new(),
             evidence_check: None,
+            checks_wait: None,
             files: Some(files.clone()),
             diff: Some("secret patch".into()),
         };
@@ -2868,6 +2881,24 @@ mod tests {
             (&github["canReview"], &github["canApprove"]),
             (&json!(true), &json!(true))
         );
+        // Only a member who can merge is told that they can once the checks pass.
+        for (permissions, able) in [
+            (merge_github, true),
+            (read_only_github, false),
+            (
+                Permissions {
+                    archived: true,
+                    ..merge_github
+                },
+                false,
+            ),
+        ] {
+            let mut waits = change("github");
+            waits.checks_wait = checks_wait::of(&[json!({"name":"ci","state":"failed"})]);
+            let waits = summary(permissions.apply(waits), permissions, "Shop");
+            assert_eq!(waits["checksWait"]["canApprove"], able);
+            assert_eq!(waits["checksWait"]["label"], "Checks failed");
+        }
         assert_eq!(github["files"].as_array().unwrap().len(), LISTED_FILES);
         assert_eq!(
             github["files"][0],

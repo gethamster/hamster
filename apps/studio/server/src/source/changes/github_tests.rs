@@ -1615,6 +1615,44 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
             "{comment_err:?}"
         );
 
+        // A failed check stops the merge, and the thread says which one instead of asking for a
+        // review; the raiser is asked, and approval is refused with the same words.
+        super::super::cache::invalidate_project(project);
+        fixture.lock().unwrap().checks_passed = false;
+        let failed = super::super::change_as_member(&state, &admin_grant, "github:9:7").await?;
+        assert_eq!(failed["canApprove"], false);
+        assert_eq!(failed["checksWait"]["label"], "Checks failed");
+        assert_eq!(failed["blockers"][0], failed["checksWait"]["message"]);
+        let mut status = crate::team_work::status(&state, admin, org, local_thread).await?;
+        crate::team_work::add_source_changes(&state, admin, org, project, local_thread, &mut status)
+            .await;
+        assert_eq!(status["attention"]["stage"], "Checks failed", "{status}");
+        assert_eq!(status["attention"]["waitingFor"]["kind"], "change_checks");
+        assert_eq!(status["attention"]["waitingFor"]["actorIds"], json!([admin]));
+        assert_eq!(status["attention"]["status"]["detail"], failed["blockers"][0]);
+        let mut listed =
+            super::super::changes_as_member(&state, &admin_grant, &[], None, None).await?;
+        super::super::read_listed_checks(&state, &admin_grant, &mut listed).await;
+        assert_eq!(listed["changes"][0]["canApprove"], false, "{listed}");
+        assert_eq!(listed["changes"][0]["checksWait"]["label"], "Checks failed");
+        let refused = super::super::approve_as_member(
+            &state,
+            &admin_grant,
+            "github:9:7",
+            head_a.clone(),
+            Some("b".repeat(40)),
+            None,
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(&refused, Err(AppError::Conflict(message)) if message.starts_with("Checks failed: test.")),
+            "{refused:?}"
+        );
+        assert_eq!(fixture.lock().unwrap().merges, 0);
+        fixture.lock().unwrap().checks_passed = true;
+        super::super::cache::invalidate_project(project);
+
         // 8. Push-after-review: fixture moves PR to head B -> approve at head A is refused as stale.
         fixture.lock().unwrap().head = head_b.clone();
         let stale_err = super::super::approve_as_member(

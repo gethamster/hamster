@@ -300,6 +300,24 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       }
     } finally { if (alive.current) { setBusy(false); setRejecting(false); } }
   }
+  // The review stays on the revision it opened, but its checks move on: read them again until they pass, so the
+  // button turns on by itself. A newer revision is offered above, never swapped in.
+  const checksWaiting = active && !busy && !!detail?.checksWait;
+  useEffect(() => {
+    if (!checksWaiting || !selected) return;
+    let stopped = false;
+    const timer = setInterval(() => {
+      if (document.hidden) return;
+      loadChange(orgId, projectId, selected).then(value => {
+        const shown = frozen.current;
+        if (stopped || !shown || shown.id !== value.id || shown.headSha !== value.headSha || shown.baseSha !== value.baseSha) return;
+        frozen.current = value;
+        setDetail(value);
+        queryClient.setQueryData(detailKey, value);
+      }).catch(() => { /* The next read tries again. */ });
+    }, 15_000);
+    return () => { stopped = true; clearInterval(timer); };
+  }, [checksWaiting, orgId, projectId, selected, detailKey, queryClient]);
   const close = () => { setRejecting(false); navigateReleases(projectId, { change: null, file: null, imported: false }); };
   const updated = detail && changes.find(item => item.id === detail.id);
   const ordinaryChecks = detail?.checks.filter(c => !c.reportOnly) ?? [];
@@ -308,6 +326,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   const media = detail && mediaTarget && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId}
     target={mediaTarget} headSha={detail.headSha} onAdded={() => setDetailCycle(value => value + 1)}
     onScreenshots={verdict ? setScreenshots : undefined} />;
+  // The list does not read checks: the open review's row says what the review says.
+  const listed = detail?.checksWait && updated?.headSha === detail.headSha
+    ? changes.map(item => item.id === detail.id ? { ...item, checksWait: detail.checksWait } : item) : changes;
   const baseChanged = !!updated && updated.baseSha !== detail?.baseSha;
   const newerRevision = updated && (updated.headSha !== detail?.headSha || baseChanged);
   const stale = !!(detail?.latestChangeId || (updated && updated.headSha !== detail?.headSha));
@@ -338,7 +359,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {acceptable && section === 'overview' && <p className="text-sm text-muted-foreground">{detail.state === 'held'
           ? `Accept this change and ${PRODUCT_NAME} brings its thread up to date with ${detail.baseBranch}, then returns it for approval. Someone with Merge Git approves and merges it.`
           : 'Accept submits this exact revision for approval. Someone with Merge Git approves and merges it.'}</p>}
-        {detail.blockers.map((blocker, i) => <ReleaseNotice key={i} role="status" tone="destructive">{blocker}</ReleaseNotice>)}
+        {detail.blockers.map((blocker, i) => <ReleaseNotice key={i} role="status" tone={blocker === detail.checksWait?.message && detail.checksWait.state === 'pending' ? 'default' : 'destructive'}>{blocker}</ReleaseNotice>)}
         {(() => { const note = mergeNote(detail); return note && !(note.conflict && detail.blockers.length) ? <p role="status" className={note.conflict ? 'text-sm text-destructive' : 'text-sm text-muted-foreground'}>{note.text}</p> : null; })()}
         {detail.state === 'rejected' && <p role="status" className="text-sm text-muted-foreground">Rejected.</p>}
         <div className="grid gap-4 [&[hidden]]:hidden" hidden={section !== 'overview'}>
@@ -372,7 +393,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
           : detailError || loadError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => { if (loadError) void refresh(true); setDetailCycle(value => value + 1); }}>Try again</Button>}>{detailError || loadError}</ReleaseNotice> : <LoadingPulse label="Loading review…" />}</>
       : null, reviewHost)}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <ChangeCollection changes={changes} loading={loading} hideLoadingIndicator={reviewLoading} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected} onPrefetch={prefetchChange}
+      <ChangeCollection changes={listed} loading={loading} hideLoadingIndicator={reviewLoading} error={!!loadError} projectId={projectId} orgId={orgId} selectedId={selected} onPrefetch={prefetchChange}
         actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
     </div>
   </div>;

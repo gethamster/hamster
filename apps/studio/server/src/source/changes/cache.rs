@@ -685,6 +685,7 @@ pub(super) struct GithubPrDetails {
     pub(super) files: Vec<serde_json::Value>,
     pub(super) checks: Vec<serde_json::Value>,
     pub(super) blockers: Vec<String>,
+    pub(super) checks_wait: Option<super::checks_wait::ChecksWait>,
     pub(super) blocks_approval: bool,
 }
 
@@ -983,6 +984,7 @@ mod tests {
             can_reject: false,
             checks: Vec::new(),
             evidence_check: None,
+            checks_wait: None,
             files: None,
             diff: None,
         }
@@ -1753,6 +1755,7 @@ mod tests {
             base_branch: "main".into(),
         };
         let sample = |file: &str, ok: bool| GithubPrDetails {
+            checks_wait: None,
             files: vec![json!({"path": file})],
             checks: vec![json!({"name": "ci", "state": if ok { "passed" } else { "pending" }})],
             blockers: if ok {

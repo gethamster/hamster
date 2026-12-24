@@ -110,7 +110,7 @@ function ChangeTable({ changes, onOpen, selectedId, onPrefetchEnter, onPrefetchL
             <ChangeIcon change={change} notice={notice} /><TableTitleText>{named.title}</TableTitleText>
           </TableTitle>
         </TableCell>
-        <TableCell><ChangeStatus state={change.state} /></TableCell>
+        <TableCell><ChangeStatus change={change} /></TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;
@@ -140,7 +140,7 @@ function ChangeBoard({ changes, onOpen, onPrefetchEnter, onPrefetchLeave }: {
           <ItemContent className="min-w-0 gap-1">
             <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>
           </ItemContent>
-          <div className="basis-full pl-7.5"><ChangeStatus state={change.state} /></div>
+          <div className="basis-full pl-7.5"><ChangeStatus change={change} /></div>
         </Item>;
       })}
     </section>)}

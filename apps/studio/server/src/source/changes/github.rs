@@ -1,5 +1,5 @@
 use super::{
-    AppError, AppResult, ApprovalInput, Change,
+    AppError, AppResult, ApprovalInput, Change, checks_wait,
     external::{self, Adopt, Host, Verified},
     stale,
 };
@@ -136,6 +136,7 @@ fn unavailable_stub(
         can_reject: false,
         checks: Vec::new(),
         evidence_check: None,
+        checks_wait: None,
         files: None,
         diff: None,
     }
@@ -938,6 +939,7 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         merge: None,
         checks: Vec::new(),
         evidence_check: None,
+        checks_wait: None,
         files: None,
         diff: None,
     }
@@ -1795,13 +1797,17 @@ async fn fetch_pr_details(
             "GitHub check results are unavailable.".into(),
         )),
     };
-    let (checks, degraded) = match check_result {
-        Ok(projected) => (projected, false),
+    let (checks, checks_wait, degraded) = match check_result {
+        Ok(projected) => {
+            let wait = checks_wait::of(&projected);
+            (projected, wait, false)
+        }
         Err(_) => {
             blocks_approval = true;
             blockers.push("GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.".into());
             (
                 vec![json!({"name":"GitHub checks","state":"pending"})],
+                None,
                 true,
             )
         }
@@ -1819,6 +1825,7 @@ async fn fetch_pr_details(
             files,
             checks,
             blockers,
+            checks_wait,
             blocks_approval,
         },
         degraded,
@@ -1829,6 +1836,15 @@ fn apply_pr_details(change: &mut Change, details: super::cache::GithubPrDetails)
     change.files = Some(details.files);
     change.checks = details.checks;
     change.blockers.extend(details.blockers);
+    // The checks come last, so a more specific blocker leads. A closed or merged change waits for none.
+    if let Some(wait) = details
+        .checks_wait
+        .filter(|_| matches!(change.state.as_str(), "pending" | "draft"))
+    {
+        let only = change.blockers.is_empty();
+        change.blockers.push(wait.message.clone());
+        change.checks_wait = (only && change.can_approve).then_some(wait);
+    }
     if details.blocks_approval {
         change.can_approve = false;
     }
@@ -1934,12 +1950,31 @@ fn evaluate_checks(
             } else {
                 "failed"
             };
-            json!({"name":check["name"],"state":state})
+            let mut projected = json!({"name":check["name"],"state":state});
+            if state == "failed"
+                && let Some(reason) = checks_wait::run_reason(check)
+            {
+                projected["reason"] = json!(reason);
+            }
+            projected
         })
         .collect::<Vec<_>>();
-    projected.extend(commit_statuses.iter().map(|status|json!({"name":status["context"],"state":match status["state"].as_str(){Some("success")=>"passed",Some("failure"|"error")=>"failed",_=>"pending"}})));
+    projected.extend(commit_statuses.iter().map(|status| {
+        let state = match status["state"].as_str() {
+            Some("success") => "passed",
+            Some("failure" | "error") => "failed",
+            _ => "pending",
+        };
+        let mut projected = json!({"name":status["context"],"state":state});
+        if state == "failed"
+            && let Some(reason) = checks_wait::status_reason(status)
+        {
+            projected["reason"] = json!(reason);
+        }
+        projected
+    }));
     if projected.iter().any(|check| check["state"] != "passed") {
-        blockers.push("Wait for the current revision's checks to pass.".into());
+        // Named by `checks_wait`, after every more specific blocker.
         *blocks_approval = true;
     }
     if checks["total_count"].as_u64().unwrap_or(0) > 100
@@ -2551,6 +2586,81 @@ mod tests {
         let mut other = row;
         other["base"]["repo"]["id"] = json!(10);
         assert!(!valid_pr(&other, &repo));
+    }
+
+    #[test]
+    fn checks_block_after_every_more_specific_blocker_and_only_an_open_change() {
+        let repo = Repository {
+            binder: crate::github::authority::BinderRow {
+                repository_id: 9,
+                installation_id: 1,
+                full_name: "owner/repo".into(),
+                added_by: None,
+                github_user_id: None,
+                login: None,
+            },
+            branch: "main".into(),
+        };
+        // As GitHub answered for a blocked Vercel deployment.
+        let checks = json!({"total_count":1,"check_runs":[{"name":"Vercel Preview Comments","status":"completed","conclusion":"success","output":{"title":"No unresolved feedback"}}]});
+        let statuses = json!({"total_count":1,"statuses":[{"context":"Vercel – noodler","state":"failure","description":"Deployment was blocked"}]});
+        let read = |row: Value, write: bool, files: usize| {
+            let files = vec![json!({"path":"a"}); files];
+            let (mut blockers, mut blocks_approval) = (Vec::new(), false);
+            let checks = evaluate_checks(
+                &files,
+                &checks,
+                &statuses,
+                &mut blockers,
+                &mut blocks_approval,
+            )
+            .unwrap();
+            assert!(blocks_approval, "a failed check still blocks approval");
+            let checks_wait = checks_wait::of(&checks);
+            let mut change = project(&row, &repo, write);
+            apply_pr_details(
+                &mut change,
+                super::super::cache::GithubPrDetails {
+                    files,
+                    checks,
+                    blockers,
+                    checks_wait,
+                    blocks_approval,
+                },
+            );
+            assert!(!change.can_approve);
+            change
+        };
+        let row = |extra: Value| {
+            let mut row = json!({"number":7,"head":{"sha":"a".repeat(40),"ref":"change"},"base":{"repo":{"id":9},"ref":"main"},"state":"open","draft":false,"mergeable":true});
+            for (key, value) in extra.as_object().unwrap() {
+                row[key] = value.clone();
+            }
+            row
+        };
+        const FAILED: &str = "Checks failed: Vercel – noodler (Deployment was blocked). The change can merge after all checks pass.";
+        let failed = read(row(json!({})), true, 1);
+        assert_eq!(failed.blockers, [FAILED]);
+        assert!(failed.checks_wait.unwrap().can_approve);
+        for (change, first) in [
+            (read(row(json!({"draft":true})), true, 1), "still a draft"),
+            (
+                read(row(json!({"mergeable":false})), true, 1),
+                "merge conflict",
+            ),
+            (read(row(json!({})), false, 1), "GitHub App needs"),
+            (read(row(json!({})), true, 100), "review limit"),
+        ] {
+            assert!(change.blockers[0].contains(first), "{:?}", change.blockers);
+            assert_eq!(change.blockers.last().unwrap(), FAILED);
+            assert!(
+                change.checks_wait.is_none(),
+                "{first}: more than checks stop it"
+            );
+        }
+        // Nothing waits on the checks of a change that already merged.
+        let merged = read(row(json!({"state":"closed","merged":true})), true, 1);
+        assert!(merged.blockers.is_empty() && merged.checks_wait.is_none());
     }
 
     #[test]

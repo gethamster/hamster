@@ -31,6 +31,9 @@ pub(super) struct Outside {
     pub(super) asked: Asked,
 }
 
+/// The stage of a thread whose change awaits approval.
+const REVIEW_STAGE: &str = "Review the change";
+
 /// How long after its last entry a thread with no delegated work still reads as in progress.
 const ACTIVE_WITHIN: &str = "7 days";
 
@@ -185,11 +188,76 @@ pub(super) fn open_change(
         action(
             viewer,
             reviewers,
-            "Review the change",
-            "Review the change",
+            REVIEW_STAGE,
+            REVIEW_STAGE,
             json!({"kind":"change_review","message":"A change raised on this thread waits for a person with Merge Git to approve and merge it."}),
         )
     })
+}
+
+/// What a thread waits for when checks alone stop every change on it that awaits approval, from
+/// the changes as just read from GitHub (`changes`): nobody is asked to review a merge that
+/// can't happen yet. A failed check asks who raised the change (`raisers`, by change id); one
+/// still running asks nobody. None when a change can be approved now, or waits for more.
+pub(crate) fn checks_wait(
+    changes: &[Value],
+    raisers: &std::collections::HashMap<String, Uuid>,
+    viewer: Uuid,
+) -> Option<Value> {
+    let open: Vec<&Value> = changes.iter().filter(|c| c["state"] == "pending").collect();
+    if open.is_empty() || open.iter().any(|c| !c["checksWait"].is_object()) {
+        return None;
+    }
+    let failed: Vec<&Value> = open
+        .iter()
+        .copied()
+        .filter(|c| c["checksWait"]["state"] == "failed")
+        .collect();
+    let lead = if failed.is_empty() { &open } else { &failed };
+    let mut messages: Vec<&str> = Vec::new();
+    for message in lead
+        .iter()
+        .filter_map(|c| c["checksWait"]["message"].as_str())
+    {
+        if !messages.contains(&message) {
+            messages.push(message);
+        }
+    }
+    let label = lead[0]["checksWait"]["label"].as_str()?;
+    let waiting = json!({"kind":"change_checks","message":messages.join(" ")});
+    let asked: Vec<Uuid> = failed
+        .iter()
+        .filter_map(|c| raisers.get(c["id"].as_str()?).copied())
+        .collect();
+    Some(if asked.is_empty() {
+        progress(label, waiting)
+    } else {
+        action(viewer, &asked, label, label, waiting)
+    })
+}
+
+/// Who raised each external change on `threads`, by the change's id.
+pub(crate) async fn raisers(
+    pool: &sqlx::PgPool,
+    threads: &[Uuid],
+) -> std::collections::HashMap<String, Uuid> {
+    sqlx::query_as::<_, (String, Uuid)>(
+        "SELECT provider||':'||external_repository_id||':'||external_change_id,raised_by FROM thread_external_changes WHERE thread_id=ANY($1)",
+    )
+    .bind(threads)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, "Who raised a thread's changes could not be read");
+        Vec::new()
+    })
+    .into_iter()
+    .collect()
+}
+
+/// Whether an attention asks for a change's review, so its checks can say more.
+pub(crate) fn asks_for_review(attention: &Value) -> bool {
+    attention["waitingFor"]["kind"] == "change_review" && attention["stage"] == REVIEW_STAGE
 }
 
 /// The attention of a thread whose only work is outside, or none when it has none to show.
@@ -317,6 +385,55 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(derive_outside(&open, viewer).unwrap()["state"], "Needs you");
+    }
+
+    #[test]
+    fn checks_that_stop_the_merge_replace_the_ask_for_a_review() {
+        let (raiser, merger) = (Uuid::new_v4(), Uuid::new_v4());
+        let raisers = std::collections::HashMap::from([("github:9:7".to_owned(), raiser)]);
+        let change =
+            |state: &str, wait: Value| json!({"id":"github:9:7","state":state,"checksWait":wait});
+        let failed =
+            json!({"state":"failed","label":"Checks failed","message":"Checks failed: ci."});
+        let pending =
+            json!({"state":"pending","label":"Waiting for ci","message":"Waiting for ci."});
+        let read = |changes: &[Value], viewer| checks_wait(changes, &raisers, viewer);
+
+        // A failed check asks who raised the change, and never someone who can merge it.
+        let mine = read(&[change("pending", failed.clone())], raiser).unwrap();
+        assert_eq!(
+            (&mine["stage"], &mine["state"]),
+            (&json!("Checks failed"), &json!("Needs you"))
+        );
+        let theirs = read(&[change("pending", failed.clone())], merger).unwrap();
+        assert_eq!(theirs["state"], "Working");
+        assert_eq!(theirs["waitingFor"]["actorIds"], json!([raiser]));
+        // Without a known raiser nobody is asked; an empty list would ask everyone.
+        let unknown = checks_wait(
+            &[change("pending", failed.clone())],
+            &Default::default(),
+            merger,
+        );
+        assert_eq!(unknown.unwrap()["state"], "Working");
+        // A running check asks nobody, and a failed one leads.
+        let runs = read(&[change("pending", pending.clone())], raiser).unwrap();
+        assert_eq!(
+            (&runs["stage"], &runs["state"]),
+            (&json!("Waiting for ci"), &json!("Working"))
+        );
+        assert_eq!(runs["waitingFor"]["actionRequired"], false);
+        let both = read(
+            &[
+                change("pending", pending),
+                change("pending", failed.clone()),
+            ],
+            merger,
+        );
+        assert_eq!(both.unwrap()["waitingFor"]["message"], "Checks failed: ci.");
+        // One change that can merge now keeps the ask for its review.
+        let ready = [change("pending", failed), change("pending", Value::Null)];
+        assert_eq!(read(&ready, merger), None);
+        assert_eq!(read(&[change("merged", Value::Null)], merger), None);
     }
 
     #[test]

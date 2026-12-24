@@ -1689,8 +1689,10 @@ pub(super) const DISCOVERY_UNTRUSTED: [&str; 5] = [
     "answeredRequests",
     "question",
 ];
-pub(super) const THREAD_UNTRUSTED: [&str; 22] = [
+pub(super) const THREAD_UNTRUSTED: [&str; 23] = [
     "title",
+    // What it waits for: a question's own words, or a check's name and reason on GitHub.
+    "attention",
     // The owner's list of remaining work and the names of who claimed what.
     "moreComing",
     // Members' names and words on the thread's conversation.
@@ -1826,6 +1828,10 @@ pub fn thread_next_step(status: &Value) -> String {
         Some("pending") if change["canApprove"] == true => with_links(format!(
             "The change is awaiting your approval — approve and merge it with {}, or in {PRODUCT_NAME}: {review}",
             act("approval")
+        )),
+        Some("pending") if change["checksWait"]["canApprove"] == true => with_links(format!(
+            "{} {review}",
+            link(&change["checksWait"]["message"]).unwrap_or_default()
         )),
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
@@ -2302,6 +2308,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
             "author",
             "blockers",
             "checks",
+            "checksWait",
             "verdict",
             "files",
             "diff",

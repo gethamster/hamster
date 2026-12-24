@@ -124,6 +124,7 @@ fn detail(wf: &Value) -> Option<String> {
         )),
         "knowledge_acceptance" => text("Proposed knowledge waits for a decision"),
         "change_review" => text("A change waits for review"),
+        "change_checks" => wf["message"].as_str().map(str::to_owned),
         "change_held" => text("A change conflicts with its base branch"),
         "change_merging" => text("A change is merging"),
         "coding_subscription" => text("A coding subscription must be connected"),

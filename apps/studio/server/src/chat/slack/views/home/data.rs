@@ -481,6 +481,46 @@ fn closed(thread: &Value) -> bool {
     thread["teamWork"]["attention"]["status"]["key"] == "closed"
 }
 
+/// Says which checks a thread's changes wait for, where the stored attention asks for a review.
+async fn name_checks(
+    state: &AppState,
+    grant: &Grant,
+    changes: &Value,
+    threads: &mut [Value],
+    personal: &mut [Value],
+) {
+    let mut by_thread: HashMap<Uuid, Vec<Value>> = HashMap::new();
+    for change in changes["changes"].as_array().into_iter().flatten() {
+        if let Some(thread) = uuid(&change["threadId"]) {
+            by_thread.entry(thread).or_default().push(change.clone());
+        }
+    }
+    by_thread.retain(|_, changes| changes.iter().any(|c| c["checksWait"].is_object()));
+    if by_thread.is_empty() {
+        return;
+    }
+    let ids: Vec<Uuid> = by_thread.keys().copied().collect();
+    let raisers = crate::team_work::attention::raisers(&state.pool, &ids).await;
+    for thread in threads.iter_mut().chain(personal) {
+        let Some(changes) = uuid(&thread["id"]).and_then(|id| by_thread.get(&id)) else {
+            continue;
+        };
+        let attention = &thread["teamWork"]["attention"];
+        if closed(thread) || !crate::team_work::attention::asks_for_review(attention) {
+            continue;
+        }
+        if let Some(named) =
+            crate::team_work::attention::checks_wait(changes, &raisers, grant.actor_id)
+        {
+            for field in ["stage", "state"] {
+                thread[field] = named[field].clone();
+                thread["teamWork"]["attention"][field] = named[field].clone();
+            }
+            thread["teamWork"]["attention"]["waitingFor"] = named["waitingFor"].clone();
+        }
+    }
+}
+
 /// Work under way: a running or queued delivery, or a thread in its build or review steps.
 fn in_flight(thread: &Value) -> bool {
     if closed(thread) || thread["state"] == "Done" {
@@ -508,7 +548,9 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
     );
     let stage_words = word(&thread["stage"]).unwrap_or("Open");
     let (stage, stalled) = stage_of(stage_words, word(&thread["state"]).unwrap_or(""));
-    row.stage = Some(stage);
+    // A change its checks stop is still in review.
+    let checks = thread["teamWork"]["attention"]["waitingFor"]["kind"] == "change_checks";
+    row.stage = Some(if checks { 2 } else { stage });
     row.stalled = stalled;
     row.thread = Some(id);
     row.person = owner(thread);
@@ -548,21 +590,21 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         ),
         hydrate_threads(state, grant),
         async {
-            Ok(
-                crate::source::changes_as_member(state, grant, &[], Some(40), None)
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::info!(%error, "Slack Home shows no changes");
-                        json!({"changes":[]})
-                    }),
-            )
+            let mut changes = crate::source::changes_as_member(state, grant, &[], Some(40), None)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::info!(%error, "Slack Home shows no changes");
+                    json!({"changes":[]})
+                });
+            crate::source::read_listed_checks(state, grant, &mut changes).await;
+            Ok(changes)
         },
         merges(state, grant),
         mentions(&state.pool, origin, grant),
         messages(&state.pool, origin, grant),
     )?;
-    let threads = hydrated.project;
-    let personal = hydrated.personal;
+    let (mut threads, mut personal) = (hydrated.project, hydrated.personal);
+    name_checks(state, grant, &changes, &mut threads, &mut personal).await;
     let all_threads: Vec<Uuid> = threads
         .iter()
         .chain(&personal)

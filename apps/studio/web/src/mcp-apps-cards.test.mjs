@@ -651,6 +651,19 @@ test("a GitHub pull request starts awaiting approval: Approve and merge for an a
   assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Hamster"]]);
 });
 
+test("a GitHub change its checks stop names them in its pill and note, with no Approve", () => {
+  const wait = (state, label, message) => ({ state, label, detail: "", message, canApprove: true });
+  const card = (checksWait, extra = {}) => delivered(change("pending", { provider: "github", canApprove: false, checksWait, blockers: [checksWait.message], ...extra }));
+  const failed = card(wait("failed", "Checks failed", "Checks failed: ci. The change can merge after all checks pass."));
+  assert.equal(failed.change.label, "Checks failed");
+  assert.equal(changeStep(failed.change).note, "Checks failed: ci. The change can merge after all checks pass.");
+  assert.ok(!plan(failed).some(label => label.includes("Approve")));
+  assert.equal(card(wait("pending", "Waiting for ci", "Waiting for ci.")).change.label, "Waiting for ci");
+  // Someone who can't merge still reads what they are missing.
+  const reader = card(wait("failed", "Checks failed", "Checks failed: ci."), { access: { review: false, approve: false } });
+  assert.match(changeStep(reader.change).note, /needs merge access/);
+});
+
 test("without a change, a delivered thread keeps its pull request and preview; a change link must be Studio's own", () => {
   assert.deepEqual(plan(delivered(null, { pullRequest: "https://github.com/acme/app/pull/92" })), ["*Open pull request", "Open preview"]);
   assert.equal(delivered({ id: "x", state: "unknown" }).change, null);
