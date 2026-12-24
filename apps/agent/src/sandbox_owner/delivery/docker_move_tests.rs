@@ -650,6 +650,65 @@ async fn a_move_whose_machine_came_at_the_last_moment_is_not_cut_off() {
     assert_eq!(authority(&h).runtime, Runtime::Docker);
 }
 
+/// Studio pauses a thread while its files are copied to the new sandbox. The pause waits for
+/// the copy: it would stop one side of it and delete the other. Then the new sandbox goes, and
+/// the thread keeps the one that has its files.
+#[tokio::test]
+async fn a_pause_waits_for_the_copy_of_a_move() {
+    let (mut h, target) = move_that_waits(false).await;
+    for action in ["acknowledge", "stopped"] {
+        h.system.register(lifecycle(action, 200)).await;
+    }
+    h.placement.unschedulable_starts.lock().unwrap().clear();
+    h.placement.set(TARGET, &target, Phase::Ready).unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    h.placement
+        .transfer_gates
+        .lock()
+        .unwrap()
+        .insert(NAME.into(), gate.clone());
+    h.owner.converge(&desired("run", "lost")).await.unwrap();
+    let copy = format!("transfer {NAME} {TARGET}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.placement.calls().contains(&copy) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the copy is under way");
+
+    let ends = |calls: Vec<String>| -> Vec<String> {
+        let end = |call: &String| call.starts_with("stop ") || call.starts_with("delete ");
+        calls.into_iter().filter(end).collect()
+    };
+    let moving = intent(&h);
+    for phase in ["quiesced", "suspending"] {
+        h.owner.converge(&desired("stop", phase)).await.unwrap();
+        assert!(h.owner.promotions.contains_key(THREAD), "{phase}");
+        assert_eq!(ends(h.placement.calls()), Vec::<String>::new(), "{phase}");
+        assert_eq!(intent(&h), moving, "{phase}");
+    }
+    assert!(h.sent("acknowledge").await.is_empty());
+    assert!(h.sent("stopped").await.is_empty());
+
+    gate.notify_one();
+    let pause = desired("stop", "quiesced");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.sent("stopped").await.is_empty() {
+            let _ = h.owner.converge(&pause).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the pause ends after the copy");
+    assert_eq!(
+        ends(h.placement.calls()),
+        [format!("delete {TARGET}"), format!("stop {NAME}")]
+    );
+    let record = h.owner.store.get(THREAD).unwrap();
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+}
+
 #[test]
 fn a_name_past_the_provider_bound_parks_instead_of_looping() {
     let error = cleanup::next_name("tm-75660cb6abdd-999", 4).unwrap_err();

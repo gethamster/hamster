@@ -326,8 +326,8 @@ pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> 
                     }
                     continue;
                 }
-                return Err(slack_rate_limited("a command answer", &sent)
-                    .unwrap_or_else(|| slack_refused("a command answer", status)));
+                return Err(slack_rate_limited("a private reply", &sent)
+                    .unwrap_or_else(|| slack_refused("a private reply", status)));
             }
             Err(error) => {
                 if attempt + 1 < RESPOND_MAX_ATTEMPTS {
@@ -3124,7 +3124,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn respond_fails_fast_on_400_404_and_410_expired_response_url() {
+    async fn respond_fails_fast_on_a_redirect_400_404_and_410_expired_response_url() {
         use axum::{Router, http::StatusCode, http::Uri, response::IntoResponse};
         use std::sync::{
             Arc,
@@ -3141,6 +3141,7 @@ mod tests {
                     "/400" => (StatusCode::BAD_REQUEST, "invalid").into_response(),
                     "/404" => (StatusCode::NOT_FOUND, "not found").into_response(),
                     "/410" => (StatusCode::GONE, "expired_url").into_response(),
+                    "/307" => axum::response::Redirect::temporary("/elsewhere").into_response(),
                     other => panic!("unexpected path: {other}"),
                 }
             }
@@ -3151,7 +3152,12 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        for (code, path) in [("400", "/400"), ("404", "/404"), ("410", "/410")] {
+        for (code, path) in [
+            ("307", "/307"),
+            ("400", "/400"),
+            ("404", "/404"),
+            ("410", "/410"),
+        ] {
             hits.store(0, Ordering::SeqCst);
             let err = respond(
                 &format!("{base_url}{path}"),
@@ -3162,7 +3168,7 @@ mod tests {
             assert_eq!(
                 hits.load(Ordering::SeqCst),
                 1,
-                "HTTP {code} must fail fast without retrying"
+                "HTTP {code} must fail fast without retrying or following"
             );
             assert!(err.to_string().contains(code), "{err}");
         }

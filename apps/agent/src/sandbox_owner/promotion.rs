@@ -123,7 +123,7 @@ pub(super) fn definitions_snapshot(operation: &str) -> String {
 
 /// OpenShell's `REQUEST_OUTCOME_UNCERTAIN`: it admitted this request identity earlier
 /// and never confirmed its result, and it refuses every replay of it.
-fn admitted_without_outcome(error: &anyhow::Error) -> bool {
+pub(super) fn admitted_without_outcome(error: &anyhow::Error) -> bool {
     super::refused_replay(error)
         && format!("{error:#}")
             .contains("request is admitted but has no confirmed replayable success")

@@ -9,6 +9,25 @@ use tokio::task::JoinHandle;
 /// lookup each time. A Podman sandbox that ignores SIGTERM takes 45 to 90 seconds.
 const DELETION_POLL: Duration = Duration::from_secs(10);
 
+/// The code of an explicit RPC rejection: only that is an acknowledged failure of a deletion.
+/// Connection, TLS, timeout and unavailable errors have none and keep the same mutation
+/// identity.
+pub(super) fn refusal(error: &anyhow::Error) -> Option<tonic::Code> {
+    let code = error.downcast_ref::<tonic::Status>()?.code();
+    matches!(
+        code,
+        tonic::Code::FailedPrecondition
+            | tonic::Code::InvalidArgument
+            | tonic::Code::PermissionDenied
+            | tonic::Code::Unauthenticated
+            | tonic::Code::NotFound
+            | tonic::Code::AlreadyExists
+            | tonic::Code::Unimplemented
+            | tonic::Code::OutOfRange
+    )
+    .then_some(code)
+}
+
 pub(super) struct Pending {
     attempt: PendingDeletion,
     pub task: JoinHandle<Result<()>>,
@@ -691,6 +710,7 @@ impl Owner {
                     sandbox_id: id.into(),
                     request_id: uuid::Uuid::new_v4().to_string(),
                     acknowledged: false,
+                    retires: false,
                 },
             };
             self.store.update(key, |r| Record {
@@ -739,26 +759,10 @@ impl Owner {
         };
         self.deletions.remove(key);
         let result = result.context("cleanup task failed")?;
-        // Only explicit RPC rejections are acknowledged failures. Connection, TLS,
-        // timeout and unavailable errors keep the same mutation identity.
-        let acknowledged = result.is_ok()
-            || result
-                .as_ref()
-                .err()
-                .and_then(|error| error.downcast_ref::<tonic::Status>())
-                .is_some_and(|status| {
-                    matches!(
-                        status.code(),
-                        tonic::Code::FailedPrecondition
-                            | tonic::Code::InvalidArgument
-                            | tonic::Code::PermissionDenied
-                            | tonic::Code::Unauthenticated
-                            | tonic::Code::NotFound
-                            | tonic::Code::AlreadyExists
-                            | tonic::Code::Unimplemented
-                            | tonic::Code::OutOfRange
-                    )
-                });
+        let acknowledged = match &result {
+            Ok(()) => true,
+            Err(error) => refusal(error).is_some(),
+        };
         if acknowledged {
             self.store.update(key, |r| Record {
                 pending_deletion: Some(PendingDeletion {
