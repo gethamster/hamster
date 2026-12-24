@@ -255,6 +255,11 @@ async fn admit(
     // A body this cannot read is refused by the check below, which logs why.
     let bytes =
         policy::place_safety_identifier(route, endpoint_capable, bytes.clone()).unwrap_or(bytes);
+    let bytes = if endpoint_capable && route == "openai.responses" {
+        crate::earlier_items::complete(bytes.clone()).unwrap_or(bytes)
+    } else {
+        bytes
+    };
     let (request, web_search) = match model {
         Some(model) => crate::google::inspect(model, &bytes).map(|request| (request, false)),
         None => policy::inspect_web(route, &bytes),

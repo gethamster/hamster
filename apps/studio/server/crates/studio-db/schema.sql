@@ -8554,6 +8554,12 @@ CREATE INDEX chat_unfurls_dirty_idx ON public.chat_unfurls USING btree (dirty_at
 CREATE INDEX chat_unfurls_expires_idx ON public.chat_unfurls USING btree (expires_at);
 
 --
+-- Name: conversation_events_naming; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX conversation_events_naming ON public.conversation_events USING btree (conversation_id) WHERE ((event ->> 'type'::text) = ANY (ARRAY['turn.completed'::text, 'input.requested'::text]));
+
+--
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
 --
 

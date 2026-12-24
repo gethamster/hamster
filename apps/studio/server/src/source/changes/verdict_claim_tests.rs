@@ -1,0 +1,130 @@
+//! Two claims of a sandbox at once are given one Verdict check, never one each.
+use super::super::super::verdict_refresh;
+use super::Fixture;
+use crate::intelligence::ExecutionContext;
+use serde_json::json;
+use std::time::Duration;
+use uuid::Uuid;
+
+/// The advisory lock the first claim waits for once it has chosen its check.
+const CHOSEN: i64 = 7_300_221;
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_two_claims_at_once_are_given_one_verdict_check() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_two_claims", two_claims).await
+}
+
+async fn two_claims(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    // SAFETY: the test runs alone.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(64));
+    }
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, head) = fixture.thread("claims.md").await?;
+    let changes = [
+        fixture.submit(thread, &head, "pending").await?,
+        fixture.submit(thread, &head, "pending").await?,
+    ];
+    fixture.frozen(thread, &"a".repeat(64)).await?;
+    for change in changes {
+        let mut tx = pool.begin().await?;
+        anyhow::ensure!(verdict_refresh::queue_current(&mut tx, change, false).await?);
+        tx.commit().await?;
+    }
+    let binding = Uuid::new_v4();
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'refresh','http://127.0.0.1:1/')")
+        .bind(binding).bind(thread).bind(thread.to_string()).execute(&pool).await?;
+    let (conversation, grant): (Uuid, Uuid) =
+        sqlx::query_as("SELECT conversation_id,grant_id FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+    sqlx::query("UPDATE agent_connections SET token_hash=$2 WHERE id=$1")
+        .bind(grant)
+        .bind(grant.to_string())
+        .execute(&pool)
+        .await?;
+    let context = ExecutionContext {
+        conversation_id: Some(conversation),
+        external_grant_id: Some(grant),
+        ..crate::intelligence::browser_context(
+            &fixture.state,
+            fixture.actor,
+            fixture.org,
+            Some(thread),
+        )
+        .await?
+    };
+
+    // The first claim stops with its check chosen and not committed, so the second is sure to
+    // arrive in between.
+    sqlx::query(&format!(
+        "CREATE FUNCTION hold_claim() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN PERFORM pg_advisory_xact_lock({CHOSEN}); RETURN NEW; END $$"
+    ))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        "CREATE TRIGGER hold_claim BEFORE UPDATE ON verdict_refresh_jobs FOR EACH ROW \
+         WHEN (NEW.running_head IS NOT NULL) EXECUTE FUNCTION hold_claim()",
+    )
+    .execute(&pool)
+    .await?;
+    let mut held = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(CHOSEN)
+        .execute(&mut *held)
+        .await?;
+    let claim = || {
+        let (state, context) = (fixture.state.clone(), context.clone());
+        tokio::spawn(async move {
+            crate::team_work::native(
+                &state,
+                &context,
+                "team.verdict_refresh.claim",
+                json!({"_minionBinding":binding}),
+            )
+            .await
+        })
+    };
+    let first = claim();
+    waiting(&pool, 1).await?;
+    let second = claim();
+    waiting(&pool, 2).await?;
+    held.commit().await?;
+
+    let first = first.await??;
+    let second = second.await??;
+    assert!(first["job"]["attemptId"].is_string(), "{first}");
+    assert!(first["job"]["replay"].is_null(), "{first}");
+    assert_eq!(second["job"]["replay"], true, "{second}");
+    for field in ["submissionId", "attemptId", "head", "freeze"] {
+        assert_eq!(second["job"][field], first["job"][field], "{field}");
+    }
+    let running: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM verdict_refresh_jobs WHERE running_binding IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(running, 1, "the other check waits for the next claim");
+    fixture.server.abort();
+    Ok(())
+}
+
+/// Until `sessions` of this database wait for a lock.
+async fn waiting(pool: &sqlx::PgPool, sessions: i64) -> anyhow::Result<()> {
+    for _ in 0..500 {
+        let now: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname=current_database() AND wait_event_type='Lock'",
+        )
+        .fetch_one(pool)
+        .await?;
+        if now >= sessions {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    anyhow::bail!("{sessions} claims never waited at once")
+}

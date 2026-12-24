@@ -137,6 +137,15 @@ impl Clients {
             .is_some())
     }
 
+    /// Whether the public telemetry address (`STUDIO_SIGNALS_URL`) feeds the Signals this
+    /// project uses. A token one Signals issues is unknown to another.
+    pub(crate) fn takes_public_telemetry(&self, project: &str, tenant: &str) -> AppResult<bool> {
+        match self.private_signals(self.signals_grant(project, tenant)?) {
+            Some(connection) => Ok(self.signals.as_ref() == Some(&base(&connection.url)?)),
+            None => Ok(true),
+        }
+    }
+
     pub(crate) fn product_telemetry(&self, project: &str, tenant: &str) -> AppResult<bool> {
         Ok(!self.uses_private_signals(project, tenant)?)
     }
@@ -477,7 +486,7 @@ impl Clients {
         method: reqwest::Method,
         body: Option<&Value>,
     ) -> AppResult<Value> {
-        if signals_telemetry_off() || self.uses_private_signals(project, tenant)? {
+        if signals_telemetry_off() {
             return Err(AppError::NotFound);
         }
         let (base, token) = self.signals_connection(project, tenant, SignalsAccess::Operator)?;

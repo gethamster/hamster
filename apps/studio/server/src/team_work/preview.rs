@@ -213,14 +213,32 @@ macro_rules! retained_from {
 }
 pub(super) const RETAINED_FROM: &str = retained_from!();
 
+/// Why a completed thread's suspended environment can no longer be woken (`lost_reason`): its
+/// owner offered another sandbox for the wake. It does so only once the provider confirmed the
+/// recorded one is gone, or after deleting it because it never started again.
+macro_rules! sandbox_gone {
+    () => {
+        "wake offered a different sandbox"
+    };
+}
+pub(super) const SANDBOX_GONE: &str = sandbox_gone!();
+/// The sandbox of environment `e` is known to be gone, so no wake can land. A wake that only
+/// takes long, such as one queued for a running slot (`capacity::admit`), never counts as this:
+/// its sandbox may hold files nobody saved.
+pub(super) const GONE: &str = concat!(
+    "(e.phase='lost' OR e.lost_reason IS NOT DISTINCT FROM '",
+    sandbox_gone!(),
+    "')"
+);
+
 /// A completed or failed thread is retained for 14 days from the later of its last
 /// preview use and its completion (`RETAINED_FROM`), as Hamster Studio keeps a
 /// delivered sandbox until it has been idle 14 days. A completed thread never opened
 /// is kept 14 days from completion; one with neither, such as a failed thread never
 /// opened, is not retained. While retained its previews open and a link wakes it; a
-/// completed thread keeps its stopped sandbox for that. A completed thread's sandbox
-/// cannot be created again, so a wake still pending after 15 minutes ends retention,
-/// for a failed thread too; so does the end of its starter's grant. A new thread
+/// completed thread keeps its stopped sandbox for that, however long the wake waits. Its
+/// sandbox cannot be created again, so retention ends once it is known to be gone
+/// (`SANDBOX_GONE`); so does it with the end of its starter's grant. A new thread
 /// short of a kept sandbox ends the oldest completed thread's retention early
 /// (`capacity::admit`).
 /// `e` is the thread's environment and `w` its work. The grant clause repeats the
@@ -231,7 +249,9 @@ pub(super) const RETAINED_FROM: &str = retained_from!();
 pub(super) const RETAINED: &str = concat!(
     "(",
     retained_from!(),
-    ">now()-interval '14 days' AND (e.wake_requested_at IS NULL OR e.wake_requested_at>now()-interval '15 minutes') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND (c.expires_at>now() OR c.client_id='studio-web') AND c.token_hash IS NOT NULL AND u.active))"
+    ">now()-interval '14 days' AND NOT (w.state='completed' AND e.lost_reason IS NOT DISTINCT FROM '",
+    sandbox_gone!(),
+    "') AND EXISTS(SELECT 1 FROM team_delivery_bindings r WHERE r.thread_id=e.thread_id AND cardinality(r.preview_ports)>0) AND EXISTS(SELECT 1 FROM team_work g JOIN agent_connections c ON c.id=g.grant_id JOIN users u ON u.id=c.actor_id WHERE g.thread_id=e.thread_id AND c.revoked_at IS NULL AND (c.expires_at>now() OR c.client_id='studio-web') AND c.token_hash IS NOT NULL AND u.active))"
 );
 
 /// Which of a thread's previews open: those of the latest generation that declared

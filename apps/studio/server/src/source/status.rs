@@ -21,6 +21,7 @@ pub(super) async fn get(
     let mut tx = state.pool.begin().await?;
     state
         .authz
+        .sharing_revision()
         .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     let project_exists: Option<Uuid> =
@@ -53,13 +54,15 @@ pub(super) async fn get(
         "exportAvailable":crate::variables::secret_store::available(),
     });
     // Export targets name every repository of the project, so only an administrator reads them.
-    if state
+    // Asked on this transaction: a second connection could wait for one that never comes free.
+    match state
         .authz
-        .permissions(user.user_id, org, org, &["manage_org"])
-        .await?
-        .allows("manage_org")
+        .check_read_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .await
     {
-        result["exports"] = json!(super::export::targets(&mut tx, project).await?);
+        Ok(()) => result["exports"] = json!(super::export::targets(&mut tx, project).await?),
+        Err(AppError::Forbidden) => {}
+        Err(error) => return Err(error),
     }
     if !selected.is_empty() {
         let mut repositories = Vec::with_capacity(selected.len());

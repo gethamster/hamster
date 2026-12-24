@@ -508,6 +508,89 @@ async fn an_older_agents_safety_identifier_never_refuses_the_call() {
     }
 }
 
+/// A conversation of three messages, with a tool call in the second and reasoning before it, as
+/// the agent sends it with the fourth. OpenAI reads it as it is.
+const EARLIER_ITEMS: &str = r#"[{"role":"user","content":[{"type":"input_text","text":"one"}]},{"role":"assistant","content":[{"type":"output_text","text":"first"}]},{"role":"user","content":[{"type":"input_text","text":"two"}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"I need"},{"type":"summary_text","text":"the time"}],"encrypted_content":""},{"type":"function_call","call_id":"c1","name":"clock","arguments":"{\"z\":1, \"a\":2}"},{"type":"function_call_output","call_id":"c1","output":"noon"},{"role":"assistant","content":[{"type":"output_text","text":"noon"}],"phase":"final_answer"},{"role":"user","content":[{"type":"input_text","text":"three"}]}]"#;
+
+/// The rules by which llama.cpp's `server-chat.cpp` takes an input item. It refuses the whole
+/// call for one item it cannot name.
+fn llama_cpp_takes(item: &serde_json::Value) -> bool {
+    let text = |value: &serde_json::Value| value["text"].is_string();
+    match (item["role"].as_str(), item["type"].as_str()) {
+        (Some("user" | "system" | "developer"), _) => {
+            item["content"].is_string() || item["content"].is_array()
+        }
+        (Some("assistant"), Some("message")) => item["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().all(text)),
+        (None, Some("function_call")) => ["arguments", "call_id", "name"]
+            .iter()
+            .all(|name| item[*name].is_string()),
+        (None, Some("function_call_output")) => item["call_id"].is_string(),
+        (None, Some("reasoning")) => {
+            item["summary"].is_array()
+                && item["content"].as_array().is_some_and(|c| !c.is_empty())
+                && text(&item["content"][0])
+        }
+        _ => false,
+    }
+}
+
+/// A conversation goes on after its first message on a server that only speaks OpenAI's API:
+/// each earlier item says what it is. OpenAI itself gets the same request as before.
+#[tokio::test]
+async fn a_compatible_server_can_read_every_earlier_item() {
+    for endpoint in [true, false] {
+        let mut f = Fixture::new().await;
+        only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+        let mut lease = f.lease();
+        // Studio's claim takes the size of the body the broker sends.
+        lease["max_input_bytes"] = json!(4096);
+        let mut request = f.request();
+        if endpoint {
+            lease["provider_credential"] = json!("endpoint-only-key");
+            lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+            request
+                .headers_mut()
+                .insert("x-model-endpoint-capable", "1".parse().unwrap());
+        }
+        let wrote = format!(
+            r#"{{ "store":false,"stream":true,"max_output_tokens":12,"tools":[{{"type":"function","name":"clock","parameters":{{"z":1,"a":2}}}}],"input":{EARLIER_ITEMS},"model":"gpt-test"}}"#
+        );
+        *request.body_mut() = Body::from(wrote.clone());
+        f.claim(lease).await;
+        f.completion().await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(TERMINAL, "text/event-stream"))
+            .mount(&f.upstream)
+            .await;
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        let sent = f.upstream.received_requests().await.unwrap()[0]
+            .body
+            .clone();
+        let sent = String::from_utf8(sent).unwrap();
+        if !endpoint {
+            assert_eq!(sent, wrote);
+            continue;
+        }
+        assert!(sent.contains(r#"{"z":1,"a":2}"#), "{sent}");
+        let body: serde_json::Value = serde_json::from_str(&sent).unwrap();
+        let items = body["input"].as_array().unwrap();
+        for item in items {
+            assert!(llama_cpp_takes(item), "{item}");
+        }
+        let mut expected: serde_json::Value = serde_json::from_str(EARLIER_ITEMS).unwrap();
+        expected[1]["type"] = json!("message");
+        expected[6]["type"] = json!("message");
+        expected[3] = json!({"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"I need\nthe time"}]});
+        assert_eq!(body["input"], expected);
+    }
+}
+
 /// An ordinary OpenAI or OpenRouter connection gets the very bytes the agent wrote: the
 /// broker rewrites a body only to place an identifier that would refuse the call.
 #[tokio::test]

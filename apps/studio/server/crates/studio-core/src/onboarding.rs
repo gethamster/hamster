@@ -363,7 +363,9 @@ pub async fn middleware(mut request: Request, next: Next) -> Response {
         user_id = tracing::field::Empty,
         org_id = tracing::field::Empty,
     );
-    let mut response = scope(ctx, next.run(request).instrument(span)).await;
+    let part = crate::db_pool::request_part(method.as_str(), &path);
+    let work = crate::db_pool::part(part, next.run(request).instrument(span));
+    let mut response = scope(ctx, work).await;
 
     if should_set_cookie {
         let cookie_value = build_set_cookie(&onboarding_session_id, host.as_deref(), is_https);

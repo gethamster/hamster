@@ -60,7 +60,7 @@ pub(crate) async fn guard_read(
     resource: Uuid,
     audience: bool,
 ) -> AppResult<()> {
-    let authz = state.authz.for_callback_reads();
+    let authz = state.authz.sharing_revision();
     guard_with_authz(&authz, tx, ctx, resource, "read", audience).await
 }
 
@@ -117,40 +117,56 @@ pub(crate) async fn accessible(
     let denied:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM unnest($3::uuid[]) actor WHERE NOT authz_permission_valid($1,actor,$2,'read',false,ARRAY[]::uuid[]))").bind(ctx.organization_id).bind(resource).bind(&ctx.audience).fetch_one(&mut *tx).await?;
     Ok(!denied)
 }
-/// Those of `resources` for which [`accessible`] says yes, in two queries however many there are.
+/// Most resources one policy query takes (`filter_visible_in_tx` refuses more).
+const POLICY_BATCH: usize = 500;
+
+/// Compiling the permission query costs far more than running it: with JIT, rechecking a
+/// conversation of 5,000 records took about 1.5 seconds instead of under half a second.
+async fn without_jit(tx: &mut PgConnection) -> AppResult<()> {
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
+    Ok(())
+}
+/// Those of `resources` for which [`accessible`] says yes, in two queries per
+/// [`POLICY_BATCH`] of them.
 pub(crate) async fn accessible_among(
     state: &AppState,
     tx: &mut PgConnection,
     ctx: &ExecutionContext,
     resources: &[Uuid],
 ) -> AppResult<HashSet<Uuid>> {
+    let mut among = HashSet::new();
     if resources.is_empty() {
-        return Ok(HashSet::new());
+        return Ok(among);
     }
-    let visible = state
-        .authz
-        .filter_visible_in_tx(
-            tx,
-            ctx.actor_id,
-            ctx.organization_id,
-            resources.to_vec(),
-            "read",
+    without_jit(tx).await?;
+    for chunk in resources.chunks(POLICY_BATCH) {
+        let visible = state
+            .authz
+            .filter_visible_in_tx(
+                tx,
+                ctx.actor_id,
+                ctx.organization_id,
+                chunk.to_vec(),
+                "read",
+            )
+            .await?;
+        if visible.is_empty() || ctx.audience.is_empty() {
+            among.extend(visible);
+            continue;
+        }
+        let permitted: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT p.id FROM (SELECT DISTINCT id FROM unnest($3::uuid[]) id) actor \
+             CROSS JOIN LATERAL authz_permitted_resources($1,actor.id,$2::uuid[],'read') p(id) \
+             GROUP BY p.id HAVING count(*)=(SELECT count(DISTINCT id) FROM unnest($3::uuid[]) id)",
         )
+        .bind(ctx.organization_id)
+        .bind(&visible)
+        .bind(&ctx.audience)
+        .fetch_all(&mut *tx)
         .await?;
-    if visible.is_empty() || ctx.audience.is_empty() {
-        return Ok(visible.into_iter().collect());
+        among.extend(permitted);
     }
-    let permitted: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT p.id FROM (SELECT DISTINCT id FROM unnest($3::uuid[]) id) actor \
-         CROSS JOIN LATERAL authz_permitted_resources($1,actor.id,$2::uuid[],'read') p(id) \
-         GROUP BY p.id HAVING count(*)=(SELECT count(DISTINCT id) FROM unnest($3::uuid[]) id)",
-    )
-    .bind(ctx.organization_id)
-    .bind(&visible)
-    .bind(&ctx.audience)
-    .fetch_all(&mut *tx)
-    .await?;
-    Ok(permitted.into_iter().collect())
+    Ok(among)
 }
 /// Set-based equivalent of [`accessible`] for a slice of resources: evaluates
 /// `authz_permitted_resources` once per actor instead of once per `(actor, resource)`.
@@ -169,7 +185,8 @@ pub(crate) async fn all_accessible(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
-    for chunk in unique.chunks(500) {
+    without_jit(tx).await?;
+    for chunk in unique.chunks(POLICY_BATCH) {
         let visible = state
             .authz
             .filter_visible_in_tx(

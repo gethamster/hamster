@@ -11,7 +11,7 @@ async fn attempt(h: &mut Harness, work: &Value) -> Option<(&'static str, Option<
     }
     let (want, phase, generation) = (&work["want"], &work["phase"], &work["generation"]);
     let failure = h.owner.settled(THREAD, want, phase, generation, result);
-    let state = format!("{phase}:{generation}");
+    let state = park_state(want, phase, generation);
     assert!(
         !h.owner.backoff.parked(THREAD, &state),
         "a wait never parks"

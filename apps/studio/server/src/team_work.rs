@@ -2223,7 +2223,8 @@ pub(crate) async fn native(
     if operation == "team.verdict_refresh.claim" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         // Only the current sandbox generation and the member's live execute right can
-        // claim a pending review belonging to this thread.
+        // claim a pending review belonging to this thread. The check is exclusive, so two
+        // claims for one sandbox run one after the other and the second is given the same job.
         let mut tx = state.pool.begin().await?;
         state
             .authz

@@ -9,7 +9,7 @@ use sqlx::Row;
 use uuid::Uuid;
 mod retained;
 
-/// Most records in one result, and in a conversation a member can start afresh.
+/// Most records in one result. A conversation has no limit of its own: see [`capture`].
 const SOURCE_LIMIT: usize = 250;
 
 /// Record IDs a result names, the way a context source is captured from it.
@@ -97,35 +97,24 @@ pub async fn capture(
                 return Err(AppError::Forbidden);
             }
         }
-        sqlx::query("INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(conversation_id,source_id) DO UPDATE SET source_version=excluded.source_version,actor_id=excluded.actor_id,policy_revision=excluded.policy_revision,observed_at=now()").bind(context.organization_id).bind(conversation).bind(resource).bind(row.get::<i64,_>("version")).bind(context.actor_id).bind(context.policy_revision).execute(&mut *tx).await?;
     }
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM intelligence_context_sources WHERE conversation_id=$1",
-    )
-    .bind(conversation)
-    .fetch_one(&mut *tx)
-    .await?;
-    // A delivery has one conversation for the life of its thread. Its scope and
-    // successive knowledge search pages can exceed one page together. Keep every
-    // source for revalidation, including after the sandbox is replaced. Check the
-    // owning work only on overflow, never a thread id supplied in a tool result.
-    if count > SOURCE_LIMIT as i64
-        && !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM team_work WHERE conversation_id=$1 AND org_id=$2
-             AND thread_id=$3 AND actor_id=$4 AND grant_id=$5)",
-        )
-        .bind(conversation)
+    // The conversation keeps every record it has read, however many: `revalidate` checks each
+    // one again on every call, so a person who loses access to an old record loses the
+    // conversation that quotes it. Forgetting the oldest would drop that check, and refusing
+    // the call left a long conversation with no working tool.
+    let (recorded, versions): (Vec<Uuid>, Vec<i64>) = rows
+        .iter()
+        .map(|row| (row.get::<Uuid, _>("id"), row.get::<i64, _>("version")))
+        .unzip();
+    sqlx::query("INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) SELECT $1,$2,s.id,s.version,$5,$6 FROM unnest($3::uuid[],$4::bigint[]) AS s(id,version) ON CONFLICT(conversation_id,source_id) DO UPDATE SET source_version=excluded.source_version,actor_id=excluded.actor_id,policy_revision=excluded.policy_revision,observed_at=now()")
         .bind(context.organization_id)
-        .bind(context.resource_id)
+        .bind(conversation)
+        .bind(&recorded)
+        .bind(&versions)
         .bind(context.actor_id)
-        .bind(context.external_grant_id)
-        .fetch_one(&mut *tx)
-        .await?
-    {
-        return Err(AppError::Invalid(format!(
-            "This conversation now cites {count} records. One conversation can cite at most {SOURCE_LIMIT}. Start a new conversation to continue."
-        )));
-    }
+        .bind(context.policy_revision)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(())
 }
