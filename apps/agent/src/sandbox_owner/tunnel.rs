@@ -197,7 +197,7 @@ mod tests {
             _: &str,
             _: &str,
             _: u16,
-            _: adam::BoxStream<'static, bytes::Bytes>,
+            input: adam::BoxStream<'static, bytes::Bytes>,
         ) -> Result<Inbound> {
             if self.refuse.load(Ordering::SeqCst) {
                 return Err(crate::openshell::rpc::status_error(
@@ -207,11 +207,13 @@ mod tests {
             }
             self.open.fetch_add(1, Ordering::SeqCst);
             let guard = Guard(self.open.clone());
+            // The port takes what the client writes for as long as the stream lives: without a
+            // receiver the bridge would end the connection at the client's first write.
             Ok(Box::pin(futures::stream::unfold(
-                guard,
-                |guard| async move {
+                (input, guard),
+                |held| async move {
                     futures::future::pending::<()>().await;
-                    Some((Ok(bytes::Bytes::new()), guard))
+                    Some((Ok(bytes::Bytes::new()), held))
                 },
             )))
         }
@@ -269,20 +271,27 @@ mod tests {
         )
         .await
         .unwrap();
+        let streams = |want: usize, what: &'static str| {
+            let open = open.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while open.load(Ordering::SeqCst) != want {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect(what);
+            }
+        };
         for _ in 0..3 {
             let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local))
                 .await
                 .unwrap();
             client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+            streams(1, "the connection opened a stream").await;
             drop(client);
+            streams(0, "the closed connection released its forward stream").await;
         }
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while open.load(Ordering::SeqCst) != 0 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("every closed connection released its forward stream");
         task.abort();
     }
 

@@ -59,6 +59,10 @@ fn held(gates: &Mutex<HashMap<String, Arc<tokio::sync::Notify>>>) -> Arc<tokio::
     gate
 }
 
+fn forgotten(owner: &Owner) -> bool {
+    !owner.store.records.contains_key(THREAD)
+}
+
 /// Converges the thread as `work` says until `done`.
 async fn converge_until(h: &mut Harness, work: &Value, what: &str, done: impl Fn(&Owner) -> bool) {
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -161,30 +165,238 @@ async fn a_slow_pause_holds_up_no_other_thread() {
     assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
 }
 
-/// The sandbox that is being deleted is not started again. The thread gets a new one, and
-/// Studio, which already waits for that one, does not hear that the thread was retired.
+/// Studio keeps the deleted sandbox and its place in the budget until it hears of the end. It
+/// may want something else of the thread by then: its project was archived while it worked or
+/// slept, its wake waits for a place, or its wake was admitted.
+#[tokio::test]
+async fn a_deletion_is_reported_whatever_studio_wants_of_the_thread_by_then() {
+    for (want, phase) in [
+        ("stop", "quiesced"),
+        ("stop", "suspended"),
+        ("run", "suspended"),
+    ] {
+        let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("retired", 200)]).await;
+        let gate = held(&h.placement.delete_gates);
+        let retire = desired("retire", "active");
+        assert!(h.owner.converge(&retire).await.is_err(), "still under way");
+
+        let work = desired(want, phase);
+        assert!(h.owner.converge(&work).await.is_err(), "still under way");
+        assert!(h.sent("retired").await.is_empty(), "{want} {phase}");
+
+        gate.notify_one();
+        converge_until(&mut h, &work, "the deletion ends", forgotten).await;
+        let retired = h.sent("retired").await;
+        assert_eq!(retired.len(), 1, "{want} {phase}");
+        assert_eq!(retired[0]["sandboxId"], SANDBOX);
+        // It was neither paused nor started.
+        let calls = h.placement.calls();
+        assert_eq!(calls, [format!("delete {NAME}")], "{want} {phase}");
+    }
+}
+
+/// Studio still names the old sandbox when it wants the thread again. The owner does not start
+/// that one. Told that it is gone, Studio asks for a new one with the thread's next message
+/// (`minion::admission_ready`).
 #[tokio::test]
 async fn a_thread_wanted_again_during_its_deletion_starts_in_a_new_sandbox() {
-    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
+    let mocks = vec![lifecycle("retired", 200), lifecycle("activate", 409)];
+    let mut h = Harness::thread(Some(Phase::Stopped), mocks).await;
     let gate = held(&h.placement.delete_gates);
-    let retire = desired("retire", "active");
+    let retire = desired("retire", "suspended");
     assert!(h.owner.converge(&retire).await.is_err(), "still under way");
 
-    let mut again = desired("run", "requested");
-    again["sandboxId"] = Value::Null;
-    again["sandboxName"] = Value::Null;
+    let again = desired("run", "suspended");
     assert!(h.owner.converge(&again).await.is_err(), "still under way");
     assert_eq!(h.placement.calls(), [format!("delete {NAME}")]);
-
     gate.notify_one();
-    let placement = h.placement.clone();
+    converge_until(&mut h, &again, "the deletion ends", forgotten).await;
+    assert_eq!(h.sent("retired").await.len(), 1);
+
+    let mut anew = desired("run", "requested");
+    anew["sandboxId"] = Value::Null;
+    anew["sandboxName"] = Value::Null;
+    let _ = h.owner.converge(&anew).await;
     let create = format!("create {NAME}-4");
-    converge_until(&mut h, &again, "the thread starts again", |_| {
-        count(&placement, &create) > 0
-    })
-    .await;
-    assert!(h.sent("retired").await.is_empty());
     assert_eq!(h.placement.calls()[..2], [format!("delete {NAME}"), create]);
+}
+
+/// A thread that already waits for a new sandbox, which Studio then names no more, keeps its
+/// place in the queue: a report would withdraw its request.
+#[tokio::test]
+async fn the_end_of_an_old_sandbox_withdraws_no_request_for_a_new_one() {
+    let mocks = vec![lifecycle("retired", 200), lifecycle("activate", 409)];
+    let mut h = Harness::thread(Some(Phase::Stopped), mocks).await;
+    let gate = held(&h.placement.delete_gates);
+    let retire = desired("retire", "suspended");
+    assert!(h.owner.converge(&retire).await.is_err(), "still under way");
+
+    let mut queued = desired("stop", "requested");
+    queued["sandboxId"] = Value::Null;
+    queued["sandboxName"] = Value::Null;
+    gate.notify_one();
+    converge_until(&mut h, &queued, "the deletion ends", forgotten).await;
+    assert!(h.sent("retired").await.is_empty());
+}
+
+/// Studio restarts while the owner reports: the report is repeated, whatever Studio wants.
+#[tokio::test]
+async fn a_report_that_failed_is_repeated() {
+    let failing = lifecycle("retired", 503).up_to_n_times(1);
+    let mocks = vec![failing, lifecycle("retired", 200)];
+    let mut h = Harness::thread(Some(Phase::Stopped), mocks).await;
+    let retire = desired("retire", "suspended");
+    assert!(h.owner.converge(&retire).await.is_err(), "Studio is away");
+
+    let archived = desired("stop", "suspended");
+    converge_until(&mut h, &archived, "the report arrives", forgotten).await;
+    assert_eq!(h.sent("retired").await.len(), 2);
+}
+
+/// The deletion is written down before it begins. A new owner process goes on with it under the
+/// same request, also when Studio wants something else by then, and never starts that sandbox.
+#[tokio::test]
+async fn a_restarted_owner_goes_on_with_a_deletion_and_starts_nothing() {
+    for want in ["retire", "stop", "run"] {
+        let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("retired", 200)]).await;
+        let gate = held(&h.placement.delete_gates);
+        *h.placement.expected_delete_state.lock().unwrap() =
+            Some(h._root.path().join("owner-state.json"));
+        let retire = desired("retire", "suspended");
+        assert!(h.owner.converge(&retire).await.is_err(), "still under way");
+
+        let mut h = super::promotion_retry_tests::reopen(h);
+        let work = desired(want, "suspended");
+        assert!(h.owner.converge(&work).await.is_err(), "still under way");
+        assert!(h.sent("retired").await.is_empty(), "{want}");
+        gate.notify_one();
+        converge_until(&mut h, &work, "the deletion ends", forgotten).await;
+
+        assert_eq!(h.sent("retired").await.len(), 1, "{want}");
+        let delete = format!("delete {NAME}");
+        assert_eq!(h.placement.calls(), [delete.clone(), delete], "{want}");
+        let requests = h.placement.delete_requests.lock().unwrap();
+        assert_eq!(requests[0], requests[1], "{want}");
+    }
+}
+
+/// Access did not answer, so the sandbox may be going: the owner repeats the same request and
+/// starts nothing in between.
+#[tokio::test]
+async fn a_deletion_without_an_answer_is_repeated() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("retired", 200)]).await;
+    *h.placement.delete_transport_fails.lock().unwrap() = true;
+    let retire = desired("retire", "suspended");
+    assert!(h.owner.converge(&retire).await.is_err(), "no answer");
+    let again = desired("run", "suspended");
+    assert!(h.owner.converge(&again).await.is_err(), "no answer");
+    assert!(h.sent("retired").await.is_empty());
+
+    *h.placement.delete_transport_fails.lock().unwrap() = false;
+    converge_until(&mut h, &again, "the deletion ends", forgotten).await;
+    assert_eq!(h.sent("retired").await.len(), 1);
+    assert_eq!(count(&h.placement, &format!("delete {NAME}")), 3);
+    assert_eq!(h.placement.calls().len(), 3, "nothing was started");
+    let requests = h.placement.delete_requests.lock().unwrap();
+    assert!(requests.iter().all(|request| *request == requests[0]));
+}
+
+/// The provider refused the deletion, so the sandbox and its files are still there: what
+/// Studio wants by now decides.
+#[tokio::test]
+async fn a_refused_deletion_leaves_the_sandbox_to_what_studio_wants() {
+    let delete = format!("delete {NAME}");
+    for (want, next) in [
+        ("retire", vec![delete.clone()]),
+        ("stop", vec![]),
+        ("run", vec![format!("start {NAME}")]),
+    ] {
+        let mocks = vec![lifecycle("retired", 200), lifecycle("activate", 409)];
+        let mut h = Harness::thread(Some(Phase::Stopped), mocks).await;
+        *h.placement.delete_rejected.lock().unwrap() = true;
+        let retire = desired("retire", "suspended");
+        assert!(h.owner.converge(&retire).await.is_err(), "refused");
+        assert!(h.sent("retired").await.is_empty(), "{want}");
+        let record = h.owner.store.get(THREAD).unwrap();
+        assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX), "{want}");
+
+        *h.placement.delete_rejected.lock().unwrap() = false;
+        let _ = h.owner.converge(&desired(want, "suspended")).await;
+        let expected: Vec<String> = [delete.clone()].into_iter().chain(next).collect();
+        assert_eq!(h.placement.calls(), expected, "{want}");
+        let retired = h.sent("retired").await.len();
+        assert_eq!(retired, usize::from(want == "retire"), "{want}");
+    }
+}
+
+/// The thread's sandbox is gone and access refuses to delete an earlier one. The thread still
+/// ends for Studio, or starts in a new sandbox when it is wanted again.
+#[tokio::test]
+async fn an_earlier_sandbox_that_stays_holds_up_neither_the_report_nor_a_new_start() {
+    for want in ["stop", "run"] {
+        let mocks = vec![lifecycle("retired", 200), lifecycle("activate", 409)];
+        let mut h = Harness::thread(Some(Phase::Stopped), mocks).await;
+        h.owner
+            .store
+            .update(THREAD, |record| {
+                let earlier = Record {
+                    name: "tm-earlier".into(),
+                    sandbox_id: Some("earlier".into()),
+                    ..record.clone()
+                };
+                Record {
+                    replaced: vec![serde_json::to_value(earlier).unwrap()],
+                    ..record
+                }
+            })
+            .unwrap();
+        let work = desired(want, "suspended");
+        h.placement.limit_access(1);
+        assert!(
+            h.owner
+                .converge(&desired("retire", "suspended"))
+                .await
+                .is_err()
+        );
+        h.placement.limit_access(1);
+        assert!(h.owner.converge(&work).await.is_err(), "still refused");
+        assert!(h.sent("retired").await.is_empty(), "{want}");
+
+        *h.placement.access_window.lock().unwrap() = None;
+        let _ = h.owner.converge(&work).await;
+        let ends = usize::from(want == "stop");
+        assert_eq!(h.sent("retired").await.len(), ends, "{want}");
+        assert_eq!(count(&h.placement, "delete tm-earlier"), ends, "{want}");
+        let create = format!("create {NAME}-4");
+        assert_eq!(count(&h.placement, &create), 1 - ends, "{want}");
+        assert_eq!(count(&h.placement, &format!("start {NAME}")), 0, "{want}");
+    }
+}
+
+/// A pause the provider did not take is tried again. Studio hears of the one that succeeded, and
+/// the sandbox stays.
+#[tokio::test]
+async fn a_failed_pause_is_repeated_and_keeps_the_sandbox() {
+    let mocks = ["acknowledge", "stopped"].map(|action| lifecycle(action, 200));
+    let mut h = Harness::thread(Some(Phase::Ready), mocks.into()).await;
+    let mut failing = h.placement.stop_unavailable_once.lock().unwrap();
+    failing.insert(NAME.into());
+    drop(failing);
+    let pause = desired("stop", "quiesced");
+    assert!(h.owner.converge(&pause).await.is_err(), "not paused");
+    assert!(h.sent("stopped").await.is_empty());
+    assert!(!h.owner.ending.contains_key(THREAD));
+
+    h.owner
+        .converge(&desired("stop", "suspending"))
+        .await
+        .unwrap();
+    assert_eq!(h.sent("acknowledge").await.len(), 1);
+    assert_eq!(h.sent("stopped").await.len(), 1);
+    let stop = format!("stop {NAME}");
+    assert_eq!(h.placement.calls(), [stop.clone(), stop]);
+    let record = h.owner.store.get(THREAD).unwrap();
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
 }
 
 #[tokio::test]
@@ -200,10 +412,7 @@ async fn a_thread_that_ends_during_its_pause_is_deleted_after_it() {
     assert_eq!(h.placement.calls(), [format!("stop {NAME}")]);
 
     gate.notify_one();
-    converge_until(&mut h, &retire, "the thread is deleted", |owner| {
-        !owner.store.records.contains_key(THREAD)
-    })
-    .await;
+    converge_until(&mut h, &retire, "the thread is deleted", forgotten).await;
     assert_eq!(
         h.placement.calls(),
         [format!("stop {NAME}"), format!("delete {NAME}")]
