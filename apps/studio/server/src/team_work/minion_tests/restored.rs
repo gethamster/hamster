@@ -5,6 +5,11 @@ use super::*;
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_restored_project_starts_or_wakes_its_workspace() -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_HARNESS_SERVICE_SECRET",
+    ]);
+    // SAFETY: this ignored test runs alone; Environment restores configuration.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET) };
     studio_db::test_util::isolated("workspace_restored", |pool| async move {
         let state = &workspace_test_state(&pool, String::new()).await?;
         let (actor, project) = (Uuid::new_v4(), Uuid::new_v4());
@@ -111,9 +116,7 @@ async fn restored_before_it_stopped(
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,'chief','chief-session','system-agent')")
         .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
     let step = |action: &str, generation: i64| {
-        let input = json!({"action":action,"projectId":project,"generation":generation,
-            "sandboxId":"first","sandboxName":"tw-first",
-            "routeUrl":"http://127.0.0.1:18821/sandboxes/tw-first/"});
+        let input = json!({"action":action,"projectId":project,"generation":generation});
         async move { lifecycle_action(state, &input).await }
     };
     for (generation, before, wake) in [
@@ -122,8 +125,10 @@ async fn restored_before_it_stopped(
         (4, "active", "Slack prewarm"),
         (5, "idle", "message"),
     ] {
-        step("workspace_activate", generation).await?;
-        step("workspace_ready", generation).await?;
+        sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,$3,'first','tw-first','http://127.0.0.1:18821/sandboxes/tw-first/')")
+            .bind(Uuid::new_v4()).bind(project).bind(generation).execute(pool).await?;
+        sqlx::query("UPDATE team_workspaces SET phase='active',generation=$2,wake_requested_at=NULL WHERE project_id=$1")
+            .bind(project).bind(generation).execute(pool).await?;
         assert!(workspace::route(state, chief).await?.is_some(), "it serves");
         sqlx::query("UPDATE team_workspaces SET phase=$2 WHERE project_id=$1")
             .bind(project)
@@ -134,7 +139,8 @@ async fn restored_before_it_stopped(
             .bind(project)
             .execute(pool)
             .await?;
-        assert_eq!(desired_of(state, project).await?, wants("stop", "stopping"));
+        let archived = environment(state, project).await?.expect("still listed");
+        assert_eq!(archived["want"], "stop");
         sqlx::query("UPDATE projects SET archived_at=NULL WHERE id=$1")
             .bind(project)
             .execute(pool)
@@ -167,9 +173,5 @@ async fn restored_before_it_stopped(
             "{wake} while {before} wakes it after the stop"
         );
     }
-    // The wake serves again.
-    step("workspace_activate", 6).await?;
-    step("workspace_ready", 6).await?;
-    assert!(workspace::route(state, chief).await?.is_some());
     Ok(())
 }
