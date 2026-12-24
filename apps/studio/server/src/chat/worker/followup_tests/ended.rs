@@ -21,6 +21,8 @@ pub(super) enum Case {
     RefusedTypedChoice,
     Press,
     RefusedPress,
+    /// The agent cannot be reached for any try, so the answer a click gave stays saved.
+    SavedPress,
 }
 
 #[test]
@@ -83,6 +85,12 @@ fn postgres_a_click_the_agent_refuses_starts_no_turn() -> anyhow::Result<()> {
     shared_question(Scenario::Ended(Case::RefusedPress))
 }
 
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_a_click_whose_answer_is_saved_asks_for_no_other_click() -> anyhow::Result<()> {
+    shared_question(Scenario::Ended(Case::SavedPress))
+}
+
 /// The thread once Chief's question "Which color?" waits there: `U_OTHER` led to it, and
 /// `U_MEMBER`'s "Run a later task" waits behind it.
 pub(super) struct Asked<'a> {
@@ -121,6 +129,15 @@ impl Asked<'_> {
                 .fetch_one(self.pool)
                 .await?,
         )
+    }
+
+    /// How many answers to a question the agent took.
+    fn answers(&self) -> usize {
+        let messages = self.harness.messages.lock().unwrap();
+        messages
+            .iter()
+            .filter(|sent| sent["inputResponses"].is_array())
+            .count()
     }
 
     /// The event ran on its first try. When it did not, says why: the worker logs the error of
@@ -360,6 +377,53 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             asked.done("words").await?;
             assert_eq!(asked.senders(words).await?, [asked.member]);
             assert_eq!(asked.taken(words), 1);
+        }
+        Case::SavedPress => {
+            let refuse = || {
+                asked
+                    .harness
+                    .refuse_next
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            };
+            refuse();
+            asked.press("press").await?;
+            for _ in 1..super::super::MAX_ATTEMPTS {
+                assert_eq!(asked.event("press").await?.0, "queued");
+                sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE event_id='press'")
+                    .execute(asked.pool)
+                    .await?;
+                refuse();
+                assert!(next_action(asked.state).await?);
+            }
+            assert_eq!(asked.event("press").await?.0, "failed");
+            let said = asked.said();
+            assert!(said.contains("Your answer is saved."), "{said}");
+            assert!(!said.contains("Try clicking again"), "{said}");
+            // The card names the answer and who gave it, and has no buttons.
+            let outcome: Value = sqlx::query_scalar("SELECT detail->'outcome' FROM chat_prompts WHERE target_id=$1 AND request_id='color' AND state='answered'")
+                .bind(asked.conversation)
+                .fetch_one(asked.pool)
+                .await?;
+            assert_eq!(
+                (&outcome["answer"], &outcome["by"]),
+                (&json!("Green"), &json!("U_OTHER"))
+            );
+            // The thread itself sends the answer, once, when it is read later.
+            assert_eq!(asked.answers(), 0);
+            sqlx::query("UPDATE backend_operations SET updated_at=updated_at-interval '2 minutes' WHERE action='agent_input'")
+                .execute(asked.pool)
+                .await?;
+            for _ in 0..200 {
+                sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+                    .execute(asked.pool)
+                    .await?;
+                assert!(next_answer(asked.state).await?);
+                if asked.answers() > 0 {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            assert_eq!(asked.answers(), 1);
         }
     }
     Ok(())
