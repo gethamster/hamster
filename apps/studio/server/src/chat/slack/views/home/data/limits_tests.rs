@@ -316,11 +316,12 @@ fn replies(view: &Value) -> usize {
 
 #[test]
 fn a_full_list_uses_every_block_slack_allows() {
-    // The second case fits its last row only because the first group draws no divider.
-    for (n, pulse, left) in [(45, None, 4), (42, pulse(0), 1)] {
+    // The first case fits its last row only because the first group draws no divider.
+    for (n, pulse, fit) in [(45, None, 40), (42, pulse(0), 39)] {
         for expanded in [false, true] {
             let view = home(messages(n, "Short", "Thread"), expanded, pulse.clone());
-            assert_eq!(replies(&view), 41, "{n}");
+            assert_eq!(replies(&view), fit, "{n}");
+            let left = n - fit;
             assert!(view.to_string().contains(&format!("{left} more not shown")));
             assert_eq!(breaches(&view), Vec::<String>::new());
         }
@@ -352,15 +353,15 @@ async fn forty_long_messages_all_show() {
 
 #[test]
 fn a_home_over_250_kb_drops_whole_rows() {
-    let mut rows = messages(44, &"語".repeat(95), &"題".repeat(70));
-    rows[40..].iter_mut().for_each(|r| r.older = true);
+    let mut rows = messages(41, &"語".repeat(95), &"題".repeat(70));
+    rows[37..].iter_mut().for_each(|r| r.older = true);
     let padded = |pad| home(rows.clone(), false, pulse(pad));
     let spare = 250_000 - padded(0).to_string().len();
     let full = padded(spare);
-    assert_eq!((full.to_string().len(), replies(&full)), (250_000, 40));
+    assert_eq!((full.to_string().len(), replies(&full)), (250_000, 37));
     let trimmed = padded(spare + 1);
     assert!(trimmed.to_string().len() <= 250_000);
-    let left = 40 - replies(&trimmed);
+    let left = 37 - replies(&trimmed);
     assert!((1..5).contains(&left), "{left}");
     let words = trimmed.to_string();
     assert!(words.contains(&format!("{left} more not shown")));
@@ -385,7 +386,7 @@ fn a_very_long_stored_name_does_not_cost_the_list() {
 
 fn drawn_text(view: &Value) -> String {
     let layout = view["blocks"].as_array().unwrap();
-    let layout = layout.iter().find(|b| b["type"] == "layout").unwrap();
+    let layout = layout.iter().find(|b| b["label"] == blocks::ITEMS).unwrap();
     let text = &layout["rows"][0]["items"][0]["block"]["text"]["text"];
     assert_eq!(*text, layout["fallback"][0]["text"]["text"]);
     text.as_str().unwrap().to_owned()
