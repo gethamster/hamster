@@ -556,7 +556,7 @@ async fn postgres_an_our_git_change_offers_request_changes() -> anyhow::Result<(
         let menu = super::needs::menu(row);
         let labels: Vec<&str> = menu["options"].as_array().unwrap().iter()
             .filter_map(|o| o["text"]["text"].as_str()).collect();
-        assert_eq!(labels[3..], ["Approve & merge", "Request changes"]);
+        assert_eq!(labels[3..], ["Approve & merge", "Reject"]);
         Ok(())
     })
     .await
