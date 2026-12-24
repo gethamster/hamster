@@ -54,7 +54,9 @@ export function PeoplePickerAction({ trigger, triggerLabel, triggerIcon, compact
   const pickable = people.filter(person => !person.added);
   const activeIndex = Math.min(active, Math.max(pickable.length - 1, 0));
   async function pick(userId: string, name: string) {
-    if (picking) return;
+    // The closing menu fades out with the keyboard still in its search, where the next person is now first:
+    // it takes no further choice.
+    if (!open || picking) return;
     setPicking(userId);
     try { if (await onPick(userId, name) !== false) setOpen(false); } finally { setPicking(null); }
   }

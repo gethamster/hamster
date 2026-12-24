@@ -30,6 +30,11 @@ pub(crate) struct Harness {
     /// The signed context of each message in `messages`, in order: whose session it is
     /// (`actor_id`) and who spoke (`speaker_id`).
     pub signed: Arc<Mutex<Vec<Value>>>,
+    /// Give a session only to the member who opened it, as Adam does: anyone else's read or
+    /// message is refused.
+    pub owned: Arc<AtomicBool>,
+    /// Who opened each session (`actor_id` of the request that created it).
+    pub openers: Arc<Mutex<HashMap<String, Value>>>,
     /// Answer `/version` as an agent from before agent-harness level 8, which reports no
     /// interface levels and ignores a turn's speaker.
     pub older_agent: Arc<AtomicBool>,
@@ -145,6 +150,11 @@ async fn prewarm(
     let session = format!("session-{}", created.len() + 1);
     created.push(body);
     harness
+        .openers
+        .lock()
+        .unwrap()
+        .insert(session.clone(), signed_actor(&headers));
+    harness
         .sessions
         .lock()
         .unwrap()
@@ -158,7 +168,7 @@ async fn message(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
-    if !revision_matches(&harness, &headers) {
+    if !revision_matches(&harness, &headers) || !opened_by(&harness, &session, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if harness.hold_next.swap(false, Ordering::SeqCst) {
@@ -259,6 +269,21 @@ fn claims(headers: &HeaderMap) -> Option<Value> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(token.split('.').nth(1)?).ok()?).ok()
 }
 
+fn signed_actor(headers: &HeaderMap) -> Value {
+    claims(headers).map_or(Value::Null, |claims| claims["context"]["actor_id"].clone())
+}
+
+/// Adam's session owner check, when `owned` asks for it.
+fn opened_by(harness: &Harness, session: &str, headers: &HeaderMap) -> bool {
+    !harness.owned.load(Ordering::SeqCst)
+        || harness
+            .openers
+            .lock()
+            .unwrap()
+            .get(session)
+            .is_none_or(|opener| *opener == signed_actor(headers))
+}
+
 fn revision_matches(harness: &Harness, headers: &HeaderMap) -> bool {
     let expected = harness.required_revision.lock().unwrap();
     expected.as_ref().is_none_or(|revision| {
@@ -307,7 +332,7 @@ async fn stream(
     Query(query): Query<HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    if !revision_matches(&harness, &headers) {
+    if !revision_matches(&harness, &headers) || !opened_by(&harness, &session, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(status) = *harness.stream_status.lock().unwrap() {
