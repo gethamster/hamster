@@ -100,6 +100,13 @@ impl Harness {
         }
     }
 
+    /// The agent emits events that reach a live read in one piece.
+    pub(crate) fn emit_together(&self, session: &str, together: impl IntoIterator<Item = Value>) {
+        if let Some(events) = self.sessions.lock().unwrap().get_mut(session) {
+            events.extend(together);
+        }
+    }
+
     /// The events a session has emitted so far.
     pub(crate) fn events(&self, session: &str) -> Vec<Value> {
         self.sessions
@@ -377,8 +384,8 @@ async fn stream(
     ([("x-eve-stream-tail-index", tail.to_string())], body).into_response()
 }
 
-/// Adam's leased live read: events from `start` as they are emitted, a blank heartbeat while
-/// quiet, and the lease-ended control line when the lease runs out.
+/// Adam's leased live read: events from `start` as they are emitted, those ready together in one
+/// piece, a blank heartbeat while quiet, and the lease-ended control line when the lease runs out.
 fn live_body(harness: Harness, session: String, start: usize) -> Body {
     let opened = tokio::time::Instant::now();
     let events = futures::stream::unfold(
@@ -390,16 +397,11 @@ fn live_body(harness: Harness, session: String, start: usize) -> Body {
                     return None;
                 }
                 loop {
-                    let next = harness
-                        .sessions
-                        .lock()
-                        .unwrap()
-                        .get(&session)
-                        .and_then(|events| events.get(cursor).cloned());
-                    if let Some(event) = next {
-                        cursor += 1;
-                        let line = format!("{event}\n");
-                        return Some((Ok::<_, std::io::Error>(line), (cursor, beat, false)));
+                    let ready = harness.events(&session);
+                    if let Some(next) = ready.get(cursor..).filter(|next| !next.is_empty()) {
+                        cursor = ready.len();
+                        let lines = next.iter().map(|event| format!("{event}\n")).collect();
+                        return Some((Ok::<String, std::io::Error>(lines), (cursor, beat, false)));
                     }
                     if opened.elapsed() >= LEASE {
                         let control = "{\"$eve\":\"stream.lease-ended\",\"version\":1}\n";
