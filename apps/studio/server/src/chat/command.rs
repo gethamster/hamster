@@ -10,8 +10,8 @@
 //!
 //! - `/hamster quiet on|off`: the person's own messages stay out of ambient engagement. Mentions and
 //!   direct messages still work. It affects only the person who runs it.
-//! - `/hamster dm off|on`: whether the app sends this person questions and messages that wait
-//!   for them in a direct message (`prompts`). It works anywhere, a direct message included.
+//! - `/hamster dm off|on`: whether the app sends this person updates in a direct message
+//!   (`prompts`). It works anywhere, a direct message included.
 //! - `/hamster updates`: the person chooses Slack for all their Supabuild updates (decision
 //!   "Where should updates reach you?"): questions, decisions and teammates' messages, and a short
 //!   line for progress and results. An unlinked person gets the link first. It works anywhere.
@@ -41,7 +41,7 @@ pub(crate) const USAGE: &str = concat!(
     • `/hamster mute [channel|thread <message link>]` stops unasked replies and answers to mentions, for one day by default. Delivery updates still post. Add a length at the end, as in `/hamster mute for 1d` or `/hamster mute forever`.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
-    • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
+    • `/hamster dm off|on` sets whether I send you updates in a direct message.\n\
     • `/hamster pending` shows what waits for you.\n\
     • `/hamster project [<name>]` shows or sets your default direct-message project.\n\
     • `/hamster updates` sends all your ",
@@ -225,7 +225,13 @@ pub(crate) async fn run(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
                 Some(()) if on => dm_on_reply().into(),
-                Some(()) => concat!("I will not send you questions in a direct message. Find them in ", studio_core::product_name!(), ". Run `/hamster dm on` to start again.").into(),
+                Some(()) => {
+                    let version = sqlx::query_scalar::<_, Option<i64>>("SELECT app_version FROM chat_installs WHERE id=$1").bind(install).fetch_one(&state.pool).await;
+                    let home = matches!(version, Ok(Some(version)) if version >= super::slack::MANIFEST_VERSION_HOME);
+                    let find = if home { "Find what needs you in Slack Home and" } else { "Find what needs you" };
+                    let find = super::prompts::in_supabuild(find, state.config.origin().trim_end_matches('/'));
+                    provider.markup(&format!("I will not send you updates in a direct message. {find} Run `/hamster dm on` to start again."))
+                }
             },
         );
     }
@@ -672,7 +678,7 @@ fn ambient_status(mode: Mode) -> String {
 }
 
 fn dm_on_reply() -> &'static str {
-    "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
+    "I will send you updates in a direct message. To answer one, reply under it. Run `/hamster dm off` to stop."
 }
 
 #[cfg(test)]
@@ -777,7 +783,7 @@ mod tests {
         let reply = dm_on_reply();
         assert_eq!(
             reply,
-            "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
+            "I will send you updates in a direct message. To answer one, reply under it. Run `/hamster dm off` to stop."
         );
         assert!(!reply.contains("admin"));
     }

@@ -3374,6 +3374,41 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
     .await
 }
 
+/// The off reply names Slack Home only when the app has it. A missing version, or one that cannot
+/// be read, leaves Home out, and the switch is still saved.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_dm_off_names_slack_home_only_where_the_app_has_it() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_dm_off_home", |pool| async move {
+        use super::super::{Provider, command::run, slack::MANIFEST_VERSION_HOME};
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let link = format!("<{}|{PRODUCT_NAME}>", state.config.origin().trim_end_matches('/'));
+        let with_home = format!("I will not send you updates in a direct message. Find what needs you in Slack Home and in {link}. Run `/hamster dm on` to start again.");
+        let without = with_home.replace("in Slack Home and ", "");
+        for (version, expected) in [
+            (Some(MANIFEST_VERSION_HOME), &with_home),
+            (Some(MANIFEST_VERSION_HOME - 1), &without),
+            (None, &without),
+        ] {
+            sqlx::query("UPDATE chat_installs SET app_version=$2 WHERE id=$1")
+                .bind(install).bind(version).execute(&pool).await?;
+            let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
+            assert_eq!(&reply, expected, "{version:?}");
+        }
+        set_dm(&pool, install, "U1", true).await?;
+        sqlx::query("ALTER TABLE chat_installs RENAME COLUMN app_version TO unreadable")
+            .execute(&pool).await?;
+        let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
+        assert_eq!(reply, without, "the read failed");
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        Ok(())
+    })
+    .await
+}
+
 /// `/hamster dm off` and `dm on` submitted as a private DM with the app. The form is the one
 /// Slack posts for that conversation (`channel_name=directmessage`), including when `channel_id`
 /// is empty. That form used to be refused before the profile write. Mute there does not change it.
@@ -3391,7 +3426,9 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         link(&pool, install, "U1", &bob).await?;
         let off = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off")
             .expect("app DM dm off");
-        run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        let stopped = run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        let origin = state.config.origin().trim_end_matches('/');
+        assert_eq!(stopped, format!("I will not send you updates in a direct message. Find what needs you in <{origin}|{PRODUCT_NAME}>. Run `/hamster dm on` to start again."));
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
         let on = command(b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
             .expect("app DM dm on");

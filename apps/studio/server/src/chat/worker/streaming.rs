@@ -268,7 +268,12 @@ pub(super) async fn stop(
     match take_stream(ts) {
         Some(Closing { mode, open }) => {
             for step in open {
-                chunks.push(step.chunk(unfinished));
+                // A failure Slack has not heard of yet, shown as the live reply shows one.
+                chunks.push(step.chunk(match (step.status, mode) {
+                    ("error", Mode::Plan) => "complete",
+                    ("error", Mode::Timeline) => "error",
+                    _ => unfinished,
+                }));
             }
             match mode {
                 Mode::Plan => chunks.push(json!({"type":"plan_update","title":title})),
@@ -1129,6 +1134,9 @@ impl Draft {
             return;
         };
         let step = &mut self.steps[index];
+        if failed && step.status == "error" {
+            return;
+        }
         step.status = if failed { "error" } else { "complete" };
         step.output = if failed { None } else { steps::outcome(output) };
         step.sources.extend(found);
@@ -1196,7 +1204,7 @@ impl Draft {
             open: self
                 .steps
                 .iter()
-                .filter(|step| step.status == "in_progress")
+                .filter(|s| s.status == "in_progress" || (s.status == "error" && s.dirty))
                 .cloned()
                 .collect(),
         })
@@ -2068,8 +2076,9 @@ mod tests {
         assert_eq!(retried, [retry]);
     }
 
-    /// The closing call changes only what is still running. A finished step is never sent again:
-    /// Slack would add its line to the one it has.
+    /// The closing call changes only what is still running, and says a step failed when Slack has
+    /// not heard so yet. A step Slack already shows as ended is never sent again: Slack would add
+    /// its line to the one it has.
     #[tokio::test]
     async fn closing_a_plan_leaves_its_finished_steps_alone() {
         use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
@@ -2085,24 +2094,41 @@ mod tests {
             }
             async { Json(json!({"ok":true})) }
         });
-        let running = json!({"type":"task_update","id":"c3","status":"error",
-            "title":"Searching your team's records: shipped","output":"Didn't finish this step"});
+        let unfinished = |status: &str| {
+            json!({"type":"task_update","id":"c3","status":status,
+                "title":"Searching your team's records: shipped","output":"Didn't finish this step"})
+        };
+        let failure = [asked("c3", "shipped"), refused("c3")];
         let title = |title: &str| json!({"type":"plan_update","title":title});
         with_mock_slack_api(router, || async {
             // (the closing title and status, what happens after Slack has both results)
             for (at, status, late, expected) in [
-                ("Answer ready", "complete", None, vec![]),
-                ("Waiting for your reply", "complete", None, vec![]),
-                ("Hamster stopped", "error", None, vec![]),
+                ("Answer ready", "complete", vec![], vec![]),
+                ("Waiting for your reply", "complete", vec![], vec![]),
+                ("Hamster stopped", "error", vec![], vec![]),
                 (
                     "Hamster stopped",
                     "error",
-                    Some(asked("c3", "shipped")),
-                    vec![running],
+                    vec![asked("c3", "shipped")],
+                    vec![unfinished("error")],
+                ),
+                // A first failure in the last read, then the same with an old one repeated.
+                (
+                    "Answer ready",
+                    "complete",
+                    failure.to_vec(),
+                    vec![unfinished("complete")],
+                ),
+                (
+                    "Hamster stopped",
+                    "error",
+                    [failure.to_vec(), vec![refused("c1"), refused("c3")]].concat(),
+                    vec![unfinished("complete")],
                 ),
                 // The same results again, not yet sent when the turn ends.
-                ("Answer ready", "complete", Some(found("c2")), vec![]),
-                ("Hamster stopped", "error", Some(refused("c1")), vec![]),
+                ("Answer ready", "complete", vec![found("c2")], vec![]),
+                ("Answer ready", "complete", vec![refused("c1")], vec![]),
+                ("Hamster stopped", "error", vec![refused("c1")], vec![]),
             ] {
                 let mut draft = Draft {
                     mode: Some(Mode::Plan),
@@ -2117,7 +2143,7 @@ mod tests {
                     draft.observe(&event);
                 }
                 assert!(!json!(draft.chunks()).to_string().contains(r#""error""#));
-                if let Some(event) = late {
+                for event in late {
                     draft.observe(&event);
                 }
                 remember_stream("1800.1", draft.closing().unwrap());
@@ -2178,6 +2204,50 @@ mod tests {
             }
         })
         .await;
+    }
+
+    /// A step on its own keeps its warning, also when it fails in the turn's last read.
+    #[tokio::test]
+    async fn a_step_that_fails_in_the_last_read_keeps_its_warning_in_the_timeline() {
+        use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
+        let closings: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let log = closings.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            if uri.path() == "/chat.stopStream" {
+                let sent: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                let chunks = serde_json::from_str(&sent["chunks"]).unwrap();
+                log.lock().unwrap().push(chunks);
+            }
+            async { Json(json!({"ok":true})) }
+        });
+        with_mock_slack_api(router, || async {
+            let mut draft = Draft {
+                mode: Some(Mode::Timeline),
+                ..Draft::default()
+            };
+            draft.observe(&asked("c1", "recent"));
+            draft.chunks();
+            draft.observe(&refused("c1"));
+            remember_stream("1810.1", draft.closing().unwrap());
+            let install = test_slack_install();
+            stop(
+                &install,
+                "D_TEST",
+                "1810.0",
+                "1810.1",
+                "Answer ready",
+                "complete",
+            )
+            .await;
+        })
+        .await;
+        assert_eq!(
+            closings.lock().unwrap().pop().unwrap(),
+            json!([{"type":"task_update","id":"c1","status":"error",
+                "title":"Searching your team's records: recent","output":"Didn't finish this step"}])
+        );
     }
 
     /// Slack closes the stream itself when a person presses Stop, then refuses the closing call.
@@ -2496,35 +2566,8 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; local Slack and harness HTTP fixtures"]
     fn postgres_slack_live_answer() -> anyhow::Result<()> {
         on_large_stack(|| async {
-            let calls = Arc::new(Mutex::new(Vec::new()));
-            let log = calls.clone();
-            let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
-                let log = log.clone();
-                async move {
-                    let fields: std::collections::HashMap<String, String> =
-                        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) {
-                            map.into_iter()
-                                .map(|(k, v)| {
-                                    let s = match v {
-                                        Value::String(s) => s,
-                                        other => other.to_string(),
-                                    };
-                                    (k, s)
-                                })
-                                .collect()
-                        } else {
-                            url::form_urlencoded::parse(body.as_bytes())
-                                .into_owned()
-                                .collect()
-                        };
-                    let thread = fields.get("thread_ts").cloned();
-                    if uri.path() == "/conversations.info" {
-                        return Json(json!({"ok":true,"channel":{"id":"C_TEST","is_channel":true}}));
-                    }
-                    log.lock().unwrap().push((uri.path().to_owned(), fields));
-                    Json(json!({"ok":true,"channel":"D_TEST","ts":"1700.2","messages":[],"message":{"thread_ts":thread}}))
-                }
-            });
+            let calls = Calls::default();
+            let router = recorder(&calls);
             with_linked_member("slack_live_answer", router, move |member| {
                 exercise(member, calls)
             })
@@ -2533,6 +2576,129 @@ mod tests {
     }
 
     type Calls = Arc<Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>;
+
+    /// A local Slack that accepts every call and records it.
+    fn recorder(calls: &Calls) -> Router {
+        let log = calls.clone();
+        Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let log = log.clone();
+            async move {
+                let fields: std::collections::HashMap<String, String> =
+                    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&body) {
+                        map.into_iter()
+                            .map(|(k, v)| {
+                                let s = match v {
+                                    Value::String(s) => s,
+                                    other => other.to_string(),
+                                };
+                                (k, s)
+                            })
+                            .collect()
+                    } else {
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect()
+                    };
+                let thread = fields.get("thread_ts").cloned();
+                if uri.path() == "/conversations.info" {
+                    return Json(json!({"ok":true,"channel":{"id":"C_TEST","is_channel":true}}));
+                }
+                log.lock().unwrap().push((uri.path().to_owned(), fields));
+                Json(json!({"ok":true,"channel":"D_TEST","ts":"1700.2","messages":[],"message":{"thread_ts":thread}}))
+            }
+        })
+    }
+
+    /// The model's last read can hold both a step's failure and the end of the turn. Slack hears of
+    /// the failure once, in the closing call.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack and harness HTTP fixtures"]
+    fn postgres_a_step_that_fails_as_the_turn_ends_says_so() -> anyhow::Result<()> {
+        on_large_stack(|| async {
+            let calls = Calls::default();
+            let router = recorder(&calls);
+            with_linked_member("slack_last_read_failure", router, move |member| {
+                fail_in_the_last_read(member, calls)
+            })
+            .await
+        })
+    }
+
+    async fn fail_in_the_last_read(member: Member, calls: Calls) -> anyhow::Result<()> {
+        let (state, pool, harness) = (member.state, &member.pool, member.harness);
+        harness.scripted.store(true, Ordering::SeqCst);
+        sqlx::query("UPDATE chat_installs SET app_version=$2 WHERE id=$1")
+            .bind(member.install)
+            .bind(MANIFEST_VERSION_STREAMS)
+            .execute(pool)
+            .await?;
+        let envelope = json!({"type":"event_callback","event_id":"a","team_id":"T_TEST","event":{
+            "type":"message","channel_type":"im","channel":"D_TEST","user":"U_MEMBER",
+            "text":"What changed?","ts":"1700.1","thread_ts":"1700.1"}});
+        sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'a',$2)")
+            .bind(member.install)
+            .bind(envelope)
+            .execute(pool)
+            .await?;
+        first_time(pool, member.install, "U_MEMBER").await?;
+        process_event(&state, claim_event(pool).await?.unwrap()).await?;
+        let session: String =
+            sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations")
+                .fetch_one(pool)
+                .await?;
+        let sent = |method: &str, words: &str| {
+            let calls = calls.lock().unwrap();
+            calls
+                .iter()
+                .any(|(called, fields)| called == method && fields["chunks"].contains(words))
+        };
+        let emit = async {
+            while harness.live_reads.load(Ordering::SeqCst) == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            harness.emit_together(&session, [asked("c1", "recent"), asked("c2", "shipped")]);
+            while !sent("/chat.startStream", "shipped") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            harness.emit(&session, found("c1"));
+            while !sent("/chat.appendStream", "Found 1 result") {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            harness.emit_together(
+                &session,
+                [
+                    refused("c2"),
+                    json!({"type":"message.completed","data":{"message":"One change shipped."}}),
+                    json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+                ],
+            );
+        };
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (followed, ()) = tokio::join!(next_answer(&state), emit);
+            assert!(followed.unwrap());
+        })
+        .await?;
+        assert!(next_answer(&state).await?);
+        let calls = calls.lock().unwrap();
+        let heard: Vec<Value> = calls
+            .iter()
+            .filter(|(method, _)| method.ends_with("Stream"))
+            .flat_map(|(method, fields)| {
+                let chunks: Vec<Value> = serde_json::from_str(&fields["chunks"]).unwrap();
+                chunks.into_iter().map(move |chunk| (method, chunk))
+            })
+            .filter(|(_, chunk)| chunk["id"] == "c2")
+            .map(|(method, chunk)| json!([method, chunk["status"], chunk["output"]]))
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                json!(["/chat.startStream", "in_progress", null]),
+                json!(["/chat.stopStream", "complete", "Didn't finish this step"]),
+            ]
+        );
+        Ok(())
+    }
 
     async fn exercise(member: Member, calls: Calls) -> anyhow::Result<()> {
         let state = member.state;
