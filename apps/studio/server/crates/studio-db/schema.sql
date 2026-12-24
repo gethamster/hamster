@@ -4471,6 +4471,8 @@ CREATE TABLE public.team_delivery_environments (
     retire_reason text,
     hosted_coding boolean DEFAULT false NOT NULL,
     stop_requested_at timestamp with time zone,
+    machine_wait_at timestamp with time zone,
+    machine_wait_kind text,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -4495,6 +4497,7 @@ CREATE TABLE public.team_delivery_recoveries (
     capture_bound_seconds bigint NOT NULL,
     within_bound boolean NOT NULL,
     reconciled_at timestamp with time zone,
+    files text,
     CONSTRAINT team_delivery_recoveries_capture_bound_seconds_check CHECK ((capture_bound_seconds > 0)),
     CONSTRAINT team_delivery_recoveries_capture_window_seconds_check CHECK ((capture_window_seconds >= 0)),
     CONSTRAINT team_delivery_recoveries_check CHECK ((within_bound = ((capture_window_seconds IS NOT NULL) AND (capture_window_seconds <= capture_bound_seconds)))),

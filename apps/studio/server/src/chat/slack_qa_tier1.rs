@@ -283,9 +283,7 @@ fn invariant_3_dm_one_link_prototype_rendering_parity() {
         format!("• [Checkout flow \\[v2\\]](https://studio.example/api/v1/media/{proto_id})");
     assert_eq!(
         shared_created.text,
-        format!(
-            "\n\n**Interactive prototypes**:\n{expected_shared_bullet}"
-        )
+        format!("\n\n**Interactive prototypes**:\n{expected_shared_bullet}")
     );
     assert_eq!(
         shared_thread,

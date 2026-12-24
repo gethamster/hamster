@@ -33,11 +33,7 @@ struct Choice {
 }
 
 /// The member's Slack link in the organization's app: (install, chat user).
-async fn own_link(
-    state: &AppState,
-    org: Uuid,
-    member: Uuid,
-) -> AppResult<Option<(Uuid, String)>> {
+async fn own_link(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Option<(Uuid, String)>> {
     Ok(sqlx::query_as(
         "SELECT i.id,l.external_user_id FROM chat_installs i \
          JOIN chat_links l ON l.install_id=i.id AND l.actor_id=$2 AND l.revoked_at IS NULL \
@@ -96,12 +92,9 @@ async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
         .and_then(|i| open_in_slack_url(i.app_id.as_deref(), &i.workspace_id));
     Ok(match own_link(state, org, member).await? {
         Some(_) => {
-            let profile = crate::system_mcp::events::updates::effective_slack(
-                &state.pool,
-                org,
-                member,
-            )
-            .await?;
+            let profile =
+                crate::system_mcp::events::updates::effective_slack(&state.pool, org, member)
+                    .await?;
             json!({
                 "installed": installed,
                 "linked": true,

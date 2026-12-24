@@ -51,7 +51,10 @@ async fn bound_scope(state: &AppState, thread: Uuid) -> AppResult<Option<Value>>
 /// The instruction the local agent receives. Only this text is an instruction; the member's
 /// note is quoted after it as their words.
 fn brief(scope: Option<&Value>, note: Option<&str>) -> String {
-    let start = match scope.and_then(|s| s["title"].as_str()).filter(|t| !t.trim().is_empty()) {
+    let start = match scope
+        .and_then(|s| s["title"].as_str())
+        .filter(|t| !t.trim().is_empty())
+    {
         Some(title) => format!("start from its accepted scope “{}”", title.trim()),
         None => "start from the thread's brief and guidance".to_owned(),
     };
@@ -134,8 +137,7 @@ pub(crate) async fn native(
             .check_in_tx(&mut tx, actor, org, thread, right)
             .await?;
     }
-    let Some(receiver) = build::receiver(&mut *tx, actor, org, project, Some(thread)).await?
-    else {
+    let Some(receiver) = build::receiver(&mut *tx, actor, org, project, Some(thread)).await? else {
         tx.rollback().await?;
         return Ok(not_connected(state, thread));
     };

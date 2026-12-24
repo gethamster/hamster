@@ -46,14 +46,14 @@ mod signal_releases;
 mod trace_errors;
 pub(crate) mod trace_snapshot;
 
-#[cfg(test)]
-pub(crate) use setup_guide::{GuideFacts, Repository, SetupState, receipt as guide_receipt};
 pub(crate) use setup_guide::{
     CHECK_FIRST, KnownCredentials, RepositoryChoice, admin_names, answer_above_card,
     connected_repositories, contains_token_key, drop_thread_offer, env_block, env_lines,
     full_answer_if_short, merge_order_ask, names_with, not_configured_message, setup_guide_with,
     telemetry_link,
 };
+#[cfg(test)]
+pub(crate) use setup_guide::{GuideFacts, Repository, SetupState, receipt as guide_receipt};
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY,
@@ -405,7 +405,13 @@ async fn ingest(
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
     let forwarded_headers = [header::CONTENT_TYPE, header::RETRY_AFTER]
         .into_iter()
-        .filter_map(|key| upstream.headers().get(&key).cloned().map(|value| (key, value)))
+        .filter_map(|key| {
+            upstream
+                .headers()
+                .get(&key)
+                .cloned()
+                .map(|value| (key, value))
+        })
         .collect::<HeaderMap>();
     let mut upstream = upstream;
     let mut body = Vec::new();

@@ -276,6 +276,10 @@ export interface TeamWorkStatus {
     recoveredAt: string;
     replaces: number[];
     filesLost: boolean;
+    /** The new sandbox holds a copy of the files (a step up in size or a move to Docker). */
+    filesCopied: boolean;
+    /** Nobody knows whether the files came along; the agent looks first. */
+    filesUnknown: boolean;
     checkpointId: string | null;
     checkpointSavedAt: string | null;
     restoreLostAt: string | null;

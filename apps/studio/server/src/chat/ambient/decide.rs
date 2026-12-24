@@ -663,10 +663,7 @@ mod tests {
             no_desc.contains("team PSA") && no_desc.contains("planned maintenance"),
             "{no_desc}"
         );
-        let mode = q
-            .iter()
-            .find(|x| x.key() == "mode")
-            .expect("mode question");
+        let mode = q.iter().find(|x| x.key() == "mode").expect("mode question");
         let Question::Choice {
             instructions,
             options,

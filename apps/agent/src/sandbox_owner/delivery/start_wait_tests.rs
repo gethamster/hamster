@@ -11,7 +11,7 @@ async fn attempt(h: &mut Harness, work: &Value) -> Option<(&'static str, Option<
     }
     let (want, phase, generation) = (&work["want"], &work["phase"], &work["generation"]);
     let failure = h.owner.settled(THREAD, want, phase, generation, result);
-    let state = format!("{phase}:{generation}");
+    let state = park_state(want, phase, generation);
     assert!(
         !h.owner.backoff.parked(THREAD, &state),
         "a wait never parks"
@@ -363,6 +363,25 @@ async fn a_thread_whose_disk_or_sandbox_the_cluster_lost_is_replaced() {
     }
 }
 
+/// A sandbox whose volume the provider saw gone may start again, on whatever disk it finds.
+/// Studio must not tell the agent that its files are there, nor that they are lost, until
+/// one activation carried that.
+#[tokio::test]
+async fn a_sandbox_that_starts_again_after_its_disk_was_gone_does_not_vouch_for_its_files() {
+    for (answer, unsure) in [(409, true), (200, false)] {
+        let mut h =
+            Harness::thread(Some(Phase::Starting), vec![lifecycle("activate", answer)]).await;
+        *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::DiskLost);
+        h.owner.disk_lost.insert(THREAD.into(), an_hour_ago());
+        let _ = h.owner.converge(&desired("run", "lost")).await;
+        assert_kept(&h);
+        let activations = h.sent("activate").await;
+        assert_eq!(activations[0]["sandboxId"], SANDBOX);
+        assert_eq!(activations[0]["disk"], json!({"origin": "unknown"}));
+        assert_eq!(h.owner.store.records[THREAD].disk_unsure, unsure);
+    }
+}
+
 /// A start that was refused for an hour says nothing about the disk, which gets its own
 /// three minutes. A look that finds the disk again ends them.
 #[tokio::test]
@@ -425,4 +444,96 @@ async fn a_long_wait_for_a_machine_alerts_once() {
     // It serves again: the next wait is a new one.
     h.owner.watch_thread_wait(THREAD, &desired("run", "active"));
     assert_eq!(h.owner.start_waits.reason(THREAD), "");
+}
+
+/// People read why a start takes long. Studio hears what waits, so that it promises no
+/// files that are not there, and hears nothing about an ordinary start.
+#[tokio::test]
+async fn a_wait_for_a_machine_is_told_to_studio_with_what_waits() {
+    let answers = vec![lifecycle("machine_wait", 200)];
+    let mut h = Harness::thread(Some(Phase::Starting), answers).await;
+    let lost = desired("run", "lost");
+    *h.placement.unschedulable.lock().unwrap() = true;
+    let _ = attempt(&mut h, &lost).await;
+    h.owner.report_machine_wait(THREAD, &lost).await;
+    assert!(h.sent("machine_wait").await.is_empty(), "an ordinary start");
+
+    h.owner.start_waits.age(THREAD, Duration::from_secs(90));
+    for _ in 0..3 {
+        h.owner.report_machine_wait(THREAD, &lost).await;
+    }
+    let told = h.sent("machine_wait").await;
+    assert_eq!(told.len(), 1, "once a minute");
+    assert_eq!(
+        told[0],
+        json!({"action":"machine_wait","threadId":THREAD,"phase":"lost","generation":3,
+            "waits":"kept"})
+    );
+
+    // A machine took it, and it starts slowly there.
+    let slow = backoff::StartWait::Slow.into();
+    h.owner.start_waits.note(THREAD, &slow, Instant::now());
+    for _ in 0..2 {
+        h.owner.report_machine_wait(THREAD, &lost).await;
+    }
+    let told = h.sent("machine_wait").await;
+    assert_eq!(told.len(), 2, "its end is told once");
+    assert_eq!(told[1]["waits"], Value::Null);
+}
+
+/// The text stays while the start falls asleep, sleeps and is repeated in vain, and when
+/// the provider's deadline ends it (24 December 2026: it fell back to the text of an
+/// ordinary start, and people read that the thread was being prepared).
+#[tokio::test]
+async fn a_thread_keeps_saying_that_it_waits_while_its_start_is_repeated() {
+    let answers = vec![lifecycle("machine_wait", 200)];
+    let mut h = Harness::thread(Some(Phase::Starting), answers).await;
+    let wake = desired("run", "suspended");
+    *h.placement.unschedulable.lock().unwrap() = true;
+    let _ = attempt(&mut h, &wake).await;
+    h.owner.start_waits.age(THREAD, Duration::from_secs(90));
+    let failed = tonic::Status::internal("start sandbox failed: the cluster did not answer");
+    let failing = (Phase::Starting, failed);
+    for asleep in [false, true, true] {
+        falls_asleep(&h, asleep);
+        waited_for_an_hour(&mut h);
+        let _ = attempt(&mut h, &wake).await;
+        h.owner.report_machine_wait(THREAD, &wake).await;
+        assert_eq!(h.owner.start_waits.reason(THREAD), WAITS_FOR_ROOM);
+        // The next start fails instead of finding no machine.
+        let errors = &h.placement.start_errors;
+        errors.lock().unwrap().insert(NAME.into(), failing.clone());
+    }
+    h.placement.start_errors.lock().unwrap().clear();
+    let starts = &h.placement.unschedulable_starts;
+    starts.lock().unwrap().insert(NAME.into());
+    h.placement.stop_transition.lock().unwrap().take();
+    h.placement.set(NAME, SANDBOX, Phase::Failed).unwrap();
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::StartTimedOut);
+    let _ = attempt(&mut h, &wake).await;
+    h.owner.report_machine_wait(THREAD, &wake).await;
+    assert_eq!(h.owner.start_waits.reason(THREAD), WAITS_FOR_ROOM);
+    let told = h.sent("machine_wait").await;
+    assert_eq!(told.len(), 1, "Studio never hears that the wait ended");
+    assert_eq!(told[0]["waits"], "kept");
+    assert_kept(&h);
+}
+const WAITS_FOR_ROOM: &str = ", its own sandbox waits for room";
+
+/// A thread that is asleep, or that starts already, waits for no machine.
+#[tokio::test]
+async fn only_a_thread_that_is_to_start_is_told_as_waiting() {
+    let mut h = Harness::thread(Some(Phase::Starting), vec![]).await;
+    let full = backoff::no_capacity("lookup returned");
+    h.owner.start_waits.note(THREAD, &full, Instant::now());
+    h.owner.start_waits.age(THREAD, Duration::from_secs(90));
+    for (want, phase) in [
+        ("stop", "suspended"),
+        ("run", "starting"),
+        ("run", "active"),
+    ] {
+        let work = desired(want, phase);
+        h.owner.report_machine_wait(THREAD, &work).await;
+    }
+    assert!(h.sent("machine_wait").await.is_empty());
 }

@@ -37,6 +37,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 mod approval_wait;
 mod delegate_claim;
 pub(crate) mod delivery_gate;
+mod machine_wait;
 pub(crate) mod preview;
 pub(crate) mod project_move;
 // The held-delivery tests sit beside the move they test.
@@ -62,15 +63,18 @@ mod start_image;
 pub(crate) mod usage;
 mod validation;
 mod verdict_refresh;
+pub(crate) use verdict_refresh::check_has_no_sandbox;
 pub use verdict_refresh::settle_checks_without_sandbox;
 
-/// Wake a completed delivery only for its queued checks-only review work. It never asks for a
-/// new sandbox: Studio places none for completed work (`sandbox_access`).
+/// Wake a completed delivery only for its queued checks-only review work, in the sandbox it
+/// kept: Studio places no new one for completed work (`sandbox_access`), so a check whose
+/// sandbox is gone ends before it gets here (`check_has_no_sandbox`). The wake may wait long
+/// for a place and keeps its first time, so a newer check does not lose its turn.
 pub(crate) async fn wake_verdict_refresh(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND phase IN ('suspended','lost')")
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND phase='suspended'")
         .bind(thread).execute(&mut **tx).await?;
     Ok(())
 }
@@ -82,7 +86,8 @@ pub(crate) async fn wake_verdict_refresh(
 const SESSION_FAILED: &str = "session_failed";
 /// A note-only ask that routing's outage stopped: nothing was going to build, so the member
 /// hears that the note was not saved, not that a build or delivery failed.
-const NOTE_NOT_SAVED: &str = "Hamster could not save this note just now. Try again in a few minutes.";
+const NOTE_NOT_SAVED: &str =
+    "Hamster could not save this note just now. Try again in a few minutes.";
 
 /// What a member hears when a routing outage stops a thread that would open with no work.
 fn outage_copy(hold: Option<delivery_gate::Hold>, error: String) -> String {
