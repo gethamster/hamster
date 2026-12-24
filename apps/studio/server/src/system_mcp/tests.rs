@@ -7627,6 +7627,13 @@ async fn postgres_archiving_a_project_keeps_its_work_and_one_project_live() -> a
         let own = change("archive", home).await?;
         assert_eq!(own["error"]["code"], "invalid_input", "{own}");
         assert!(own.to_string().contains("end the connection"), "{own}");
+        // Naming another covered project in the path doesn't hide which project the connection signs in through.
+        let through = format!("projects/{spare}/{PAGE}/archive");
+        let own = agent.call("update", &through, Some(&json!({"resource": home}).to_string())).await?;
+        assert!(own.to_string().contains("end the connection"), "{own}");
+        let archived = agent.call("update", &through, Some(&json!({"resource": spare}).to_string())).await?;
+        assert_eq!(archived["receipt"]["archived"], true, "{archived}");
+        assert_eq!(change("restore", spare).await?["changed"], true);
         let refused = WebSearchAgent::new(&state, &reader).call("update", &format!("{PAGE}/archive"), Some(&json!({"resource": spare}).to_string())).await?;
         assert!(refused.get("error").is_some(), "{refused}");
         assert_eq!(live().await?, ["Events", "Spare"]);
@@ -7640,6 +7647,20 @@ async fn postgres_archiving_a_project_keeps_its_work_and_one_project_live() -> a
         assert_eq!((&restored["changed"], &restored["receipt"]), (&json!(true), &json!({"name": "Spare", "archived": false})), "{restored}");
         assert_eq!(live().await?, ["Events", "Spare"]);
         assert_eq!(kept().await?, before);
+
+        // A connection whose home project is archived keeps its webhook for the restore, and loses it once revoked.
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','http://127.0.0.1:1/hook',$3,'studio')")
+            .bind(owner.id).bind(events::THREAD_UPDATED).bind(format!("whsec_{}", "A".repeat(44))).execute(&pool).await?;
+        studio_core::column_seal::backfill(&pool, None).await?;
+        let swept = || { let (state, pool) = (state.clone(), pool.clone()); async move {
+            events::tests::sweep_and_settle(&state).await?;
+            anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_event_subscriptions WHERE id='sub_00000000000000000000000000000001'").fetch_one(&pool).await?)
+        } };
+        assert_eq!(archive(home, &cookie, true).await?.0.as_u16(), 200);
+        assert_eq!(swept().await?, 1);
+        assert_eq!(archive(home, &cookie, false).await?.0.as_u16(), 200);
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(owner.id).execute(&pool).await?;
+        assert_eq!(swept().await?, 0);
         Ok(())
     }).await
 }

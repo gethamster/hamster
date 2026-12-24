@@ -3436,13 +3436,22 @@ async fn send(
     {
         return Err(AppError::Forbidden);
     }
+    // A path can act in another project the connection covers, so `own` compares with the home
+    // project the connection signs in through.
+    let home = Grant {
+        project_id: sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
+            .bind(grant.id)
+            .fetch_one(&state.pool)
+            .await?,
+        ..grant.clone()
+    };
     let mut path = write.path.to_owned();
     let body = match write.send {
         Send::Shown { request, shown } => {
             let confirmed = body.as_deref().unwrap_or_default();
             let (read, request) =
                 still_shown(state, caller, page, write, request, shown, confirmed).await?;
-            not_own(grant, write, &read, &serde_json::Map::new())?;
+            not_own(&home, write, &read, &serde_json::Map::new())?;
             Some(request)
         }
         Send::Choice {
@@ -3455,7 +3464,7 @@ async fn send(
             let read = still_chosen(state, caller, page, write, ids, &chosen).await?;
             let mut sent = rest.clone();
             sent.insert(name.to_owned(), chosen.clone());
-            not_own(grant, write, &read, &sent)?;
+            not_own(&home, write, &read, &sent)?;
             path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
             request
                 .map(|request| with_fixed(write, rest, request))
@@ -3486,7 +3495,7 @@ async fn send(
                     .into(),
                 ));
             }
-            not_own(grant, write, &read, &fields)?;
+            not_own(&home, write, &read, &fields)?;
             if whole {
                 for name in
                     path_names(write.path).filter(|name| !matches!(*name, "org" | "project"))
