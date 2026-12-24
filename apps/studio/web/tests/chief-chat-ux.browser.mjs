@@ -20,6 +20,7 @@ let streamRes = null;
 let pendingInputs = [];
 let access = 'owner';
 let failNextInput = false;
+let refuseNextInput = null;
 let cancellations = 0;
 let nextMessageError = null;
 const sentMessages = [];
@@ -85,6 +86,12 @@ const server = await (built ? preview : createServer)({
           if (failNextInput) {
             failNextInput = false;
             return json(res, { error: 'Temporary failure.' }, 503);
+          }
+          if (refuseNextInput) {
+            const refusal = refuseNextInput;
+            refuseNextInput = null;
+            if (refusal.answered) pendingInputs = [];
+            return json(res, { error: refusal.error }, 409);
           }
           submittedInputs.push(payload);
           pendingInputs = [];
@@ -248,6 +255,33 @@ try {
   await page.getByText('Second question?', { exact: true }).waitFor();
   assert.equal(await page.getByPlaceholder('Your answer…').count(), 2, 'Multiple freeform questions fall back to inline composers');
   assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).count(), 1, 'Bottom composer stays Message Chief when multiple freeform questions are open');
+
+  // 5b. A refused answer: while the question stays open the page says why and nothing is ticked.
+  //     Once somebody answered elsewhere, the question goes and no reason stays.
+  const refusable = id => ({ id, inputEventId: `evt-${id}`, inputRequestId: `req-${id}`, kind: 'question', prompt: `Which season, ${id}?`, question: `Which season, ${id}?`, options: [{ id: 'summer', label: 'Summer' }, { id: 'winter', label: 'Winter' }], state: 'pending', canReply: true });
+  for (const answered of [false, true]) {
+    const question = refusable(answered ? 'elsewhere' : 'refused');
+    pendingInputs = [question];
+    emit({ type: 'input.requested', meta: { id: `e-${question.id}`, at: now }, data: { sequence: 2, turnId: 'turn_2', requests: [{ requestId: question.inputRequestId }] } });
+    await page.getByText(question.prompt, { exact: true }).waitFor();
+    refuseNextInput = { answered, error: 'Access changed. Answer again.' };
+    await page.getByRole('radio', { name: 'Summer' }).click();
+    await waitFor(() => refuseNextInput === null);
+    if (answered) {
+      await page.getByText(question.prompt, { exact: true }).waitFor({ state: 'detached' });
+      assert.equal(await page.getByText('Access changed. Answer again.').count(), 0, 'No reason stays for a question answered elsewhere');
+      continue;
+    }
+    await page.getByRole('alert').getByText('Access changed. Answer again.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('radio', { name: 'Summer' }).getAttribute('aria-checked'), 'false', 'A refused answer is not shown as chosen');
+    assert.equal(await page.getByRole('radio', { name: 'Winter' }).isEnabled(), true, 'The question can be answered again');
+    if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-refused.png` });
+    const before = submittedInputs.length;
+    await page.getByRole('radio', { name: 'Winter' }).click();
+    await waitFor(() => submittedInputs.length === before + 1);
+    assert.deepEqual(submittedInputs.at(-1).value, { optionId: 'winter' });
+    submittedInputs.pop();
+  }
 
   // 6. Multi-question AskQuestionsFlow: Enter on Back / Close activates the button instead of advancing/submitting,
   //    and returning via Back to an "other" step focuses the Something else textarea.
