@@ -75,6 +75,8 @@ fn named_project(text: &str) -> Option<String> {
         if !word
             .trim_matches(|c: char| !c.is_alphanumeric())
             .eq_ignore_ascii_case("project")
+            // The next word starts a new sentence, so it is not this project's name.
+            || word.contains(['.', '!', '?'])
         {
             continue;
         }
@@ -227,6 +229,24 @@ mod tests {
                 .to_string()
                 .contains("Secret")
         );
+    }
+
+    #[test]
+    fn the_sentence_after_project_is_not_its_name() {
+        for text in [
+            "What changed in this project? Titles only.",
+            "Look at this project. Titles only.",
+            "I love this project! Titles only.",
+            "What changed (in this project?) Titles only.",
+        ] {
+            assert_eq!(unknown_project(text, &readable()), None, "{text}");
+        }
+        // A name later in the message still counts, and so does one after a colon.
+        assert_eq!(
+            named_project("What changed in this project? Use the project Foundry.").as_deref(),
+            Some("Foundry")
+        );
+        assert_eq!(named_project("Project: Foundry").as_deref(), Some("Foundry"));
     }
 
     #[test]
