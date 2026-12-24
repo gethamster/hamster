@@ -382,8 +382,30 @@ fn unconnected_projects(read: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Rename beside each project, as the Projects page shows it, and Connect a repository beside
-/// each one without. The version keeps a rename from replacing a name someone else just gave.
+fn projects_where(read: &Value, archived: bool) -> Vec<Value> {
+    read["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|project| (project["archived"] == true) == archived)
+        .map(|project| project["id"].clone())
+        .collect()
+}
+
+/// Projects Archive may act on: every live one, while more than one is live.
+fn archivable_projects(read: &Value) -> Vec<Value> {
+    let live = projects_where(read, false);
+    if live.len() > 1 { live } else { Vec::new() }
+}
+
+fn archived_projects(read: &Value) -> Vec<Value> {
+    projects_where(read, true)
+}
+
+const OWN_PROJECT: &str = "This connection signs in through this project, so archiving it would end the connection. Archive it on the Projects page in Settings.";
+
+/// Rename beside each project, as the Projects page shows it, Connect a repository beside each
+/// one without, Archive beside each live one and Restore beside each archived one. The version keeps a rename from replacing a name someone else just gave.
 const PROJECT_WRITES: &[Write] = &[
     Write {
         name: "rename",
@@ -432,6 +454,43 @@ const PROJECT_WRITES: &[Write] = &[
             !unconnected_projects(read).is_empty() && !ids_in(read, "repositories").is_empty()
         },
         extra: Extra::NONE,
+    },
+    Write {
+        name: "archive",
+        router: crate::authz::router,
+        method: Method::PUT,
+        path: "/api/v1/admin/organizations/{org}/projects/{resource}/archived",
+        send: Send::Choice {
+            form: r#"{"resource":"the id of a live project in projects the person confirmed archiving, after you told them it is hidden and its running work stops, its threads, knowledge and links stay, and it can be restored; the only live project can't be archived"}"#,
+            name: "resource",
+            ids: archivable_projects,
+            request: Some(r#"{"archived":true}"#),
+        },
+        offered: |read| !archivable_projects(read).is_empty(),
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                same_id(fields.get("resource"), grant.project_id).then_some(OWN_PROJECT)
+            }),
+            receipt: &["name", "archived"],
+            ..Extra::NONE
+        },
+    },
+    Write {
+        name: "restore",
+        router: crate::authz::router,
+        method: Method::PUT,
+        path: "/api/v1/admin/organizations/{org}/projects/{resource}/archived",
+        send: Send::Choice {
+            form: r#"{"resource":"the id of a project in projects whose archived is true"}"#,
+            name: "resource",
+            ids: archived_projects,
+            request: Some(r#"{"archived":false}"#),
+        },
+        offered: |read| !archived_projects(read).is_empty(),
+        extra: Extra {
+            receipt: &["name", "archived"],
+            ..Extra::NONE
+        },
     },
 ];
 
@@ -2020,6 +2079,8 @@ pub(super) const PAGES: &[Page] = &[
         label: "Projects",
         search_words: &[
             "archived projects",
+            "archive project",
+            "restore project",
             "projects",
             "project list",
             "project repositories",
@@ -3375,13 +3436,22 @@ async fn send(
     {
         return Err(AppError::Forbidden);
     }
+    // A path can act in another project the connection covers, so `own` compares with the home
+    // project the connection signs in through.
+    let home = Grant {
+        project_id: sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
+            .bind(grant.id)
+            .fetch_one(&state.pool)
+            .await?,
+        ..grant.clone()
+    };
     let mut path = write.path.to_owned();
     let body = match write.send {
         Send::Shown { request, shown } => {
             let confirmed = body.as_deref().unwrap_or_default();
             let (read, request) =
                 still_shown(state, caller, page, write, request, shown, confirmed).await?;
-            not_own(grant, write, &read, &serde_json::Map::new())?;
+            not_own(&home, write, &read, &serde_json::Map::new())?;
             Some(request)
         }
         Send::Choice {
@@ -3394,7 +3464,7 @@ async fn send(
             let read = still_chosen(state, caller, page, write, ids, &chosen).await?;
             let mut sent = rest.clone();
             sent.insert(name.to_owned(), chosen.clone());
-            not_own(grant, write, &read, &sent)?;
+            not_own(&home, write, &read, &sent)?;
             path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
             request
                 .map(|request| with_fixed(write, rest, request))
@@ -3425,7 +3495,7 @@ async fn send(
                     .into(),
                 ));
             }
-            not_own(grant, write, &read, &fields)?;
+            not_own(&home, write, &read, &fields)?;
             if whole {
                 for name in
                     path_names(write.path).filter(|name| !matches!(*name, "org" | "project"))

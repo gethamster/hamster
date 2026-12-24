@@ -429,6 +429,17 @@ async fn connection_on<'e>(
         .ok_or(AppError::Unauthorized)
 }
 
+/// Whether an active member's unrevoked, unexpired connection has an archived home project: it can't act now, but
+/// can again once the project is restored.
+pub async fn home_archived(pool: &sqlx::PgPool, id: Uuid) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN projects p ON p.id=c.project_id WHERE c.id=$1 AND c.revoked_at IS NULL AND c.expires_at>now() AND p.archived_at IS NOT NULL AND authz_member_valid(c.org_id,c.actor_id))",
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Checks the captured member connection without synchronizing its hosted role.
 pub async fn connection_matches(
     state: &AppState,

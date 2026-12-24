@@ -619,7 +619,7 @@ pub(super) async fn received(
     callback.seen.lock().unwrap().clone()
 }
 
-pub(super) async fn sweep_and_settle(state: &AppState) -> anyhow::Result<()> {
+pub(in crate::system_mcp) async fn sweep_and_settle(state: &AppState) -> anyhow::Result<()> {
     sweep::sweep(state, &Sender::loopback()).await?;
     // A webhook takes batches: its events wait until it has had none for `QUIET`.
     tokio::time::sleep(super::batch::QUIET + std::time::Duration::from_millis(300)).await;
