@@ -194,3 +194,51 @@ async fn postgres_a_long_hold_of_the_organization_is_logged_with_its_route_and_t
     scratch.drop().await?;
     result
 }
+
+/// A read that waits its turn in the line in front of the row is seen as waiting, though the
+/// row's own lock is not what it waits for.
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_wait_in_the_line_in_front_of_the_organization_is_seen() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("organization_line", 2).await?;
+    let result = async {
+        let org = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Line','line')")
+            .bind(org)
+            .execute(&scratch.pool())
+            .await?;
+        let pool = super::super::pool_options(4)
+            .connect_with(scratch.options().application_name(APPLICATION))
+            .await?;
+        let mut watcher = scratch.pool().acquire().await?;
+        let mut change = pool.begin().await?;
+        crate::authz::lock_organization(&mut change, org).await?;
+        let reading = tokio::spawn({
+            let pool = pool.clone();
+            async move {
+                let mut tx = pool.begin().await?;
+                crate::authz::share_organization(&mut tx, org).await
+            }
+        });
+        // It waits in the line for a second at most, and at the row after that.
+        let seen = tokio::time::timeout(Duration::from_millis(900), async {
+            loop {
+                let sessions = read(&mut watcher, APPLICATION).await?;
+                let waits = |doing| sessions.iter().filter(|s| s.doing == doing).count();
+                if (waits(Doing::Holds), waits(Doing::WaitsFor)) == (1, 1) {
+                    return Ok::<_, sqlx::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        change.rollback().await?;
+        anyhow::ensure!(reading.await??.is_some(), "the read found no organization");
+        pool.close().await;
+        seen??;
+        Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    result
+}

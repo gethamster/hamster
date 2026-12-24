@@ -35,11 +35,9 @@ pub(super) async fn enqueue(
     }
     let mut tx = state.pool.begin().await?;
     // Match owning command lock order: organization, conversation, event, target.
-    let revision: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(org)
-            .fetch_one(&mut *tx)
-            .await?;
+    let revision = crate::authz::share_organization(&mut tx, org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     let row=sqlx::query("SELECT c.thread_id,c.creator_id FROM agent_conversations c WHERE c.id=$1 AND c.org_id=$2 AND c.application_id='system-agent' AND c.harness_session_id=$3 AND (c.creator_id=$4 OR EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.actor_id=$4 AND op.action='agent_message' AND op.request->>'sourceKind'='human' AND op.state IN('dispatching','complete','unknown')) OR EXISTS(SELECT 1 FROM intelligence_channel_threads t JOIN intelligence_channel_bindings b ON b.org_id=t.org_id AND b.connection_id=t.connection_id AND b.resource_id=t.resource_id WHERE t.conversation_id=c.id AND b.actor_id=$4)) FOR SHARE")
         .bind(conversation).bind(org).bind(session).bind(actor).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
     // Serialize the event identity before insert, including first creation of its immutable proof.
