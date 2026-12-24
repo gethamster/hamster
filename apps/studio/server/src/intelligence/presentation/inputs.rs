@@ -1066,7 +1066,8 @@ async fn reply_in(
     } else {
         None
     };
-    let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(input_id).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
+    // The operation keeps the connection this answer was given over, for a later send of it.
+    let frozen=sqlx::query("WITH given AS (UPDATE backend_operations SET request=jsonb_set(request,'{connection}',$6) WHERE org_id=$5 AND actor_id=$4 AND operation_id=$2) UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(input_id).bind(&input.operation_id).bind(&input.value).bind(actor).bind(conversation.org).bind(json!(state.authz.external_grant_id())).execute(&state.pool).await;
     if let Err(error) = frozen {
         let result = Err(AppError::Database(error));
         operations::finish(
@@ -1157,9 +1158,20 @@ async fn reply_in(
     result
 }
 
+#[derive(Debug)]
 struct DispatchFailure {
     error: AppError,
     pre_dispatch: bool,
+}
+
+/// Why an answer waits: a role or a share changed between its checks. The next try checks again.
+const AUTHORITY_CHANGED: &str = "The input authority changed.";
+
+/// A check before the send refused.
+impl From<AppError> for DispatchFailure {
+    fn from(error: AppError) -> Self {
+        Self::pre(error)
+    }
 }
 
 impl DispatchFailure {
@@ -1174,6 +1186,27 @@ impl DispatchFailure {
         Self {
             error,
             pre_dispatch: false,
+        }
+    }
+
+    /// Whether sending the same answer again can never work. Studio's own checks decide that,
+    /// unless the access rules changed while they ran. A refusal by the agent can pass, for
+    /// example while it restarts or changes its version, unless its session ended or it cannot
+    /// read the answer.
+    fn is_final(&self) -> bool {
+        match &self.error {
+            AppError::AgentSessionEnded | AppError::AnswerSessionEnded | AppError::Invalid(_) => {
+                true
+            }
+            AppError::Conflict(reason) if reason == AUTHORITY_CHANGED => false,
+            error if crate::intelligence::knowledge::access_rules_changed(error) => false,
+            AppError::Conflict(_)
+            | AppError::ConflictWithRecovery { .. }
+            | AppError::Unauthorized
+            | AppError::Forbidden
+            | AppError::ForbiddenBecause(_)
+            | AppError::NotFound => self.pre_dispatch,
+            _ => false,
         }
     }
 }
@@ -1236,7 +1269,7 @@ async fn dispatch_reply(
     row: &PgRow,
     operation: &str,
     response: &Value,
-) -> AppResult<Value> {
+) -> Result<Value, DispatchFailure> {
     let turn = Turn::wait(batch_key(conversation, row), Patience::READ).await?;
     dispatch_reply_with(
         state,
@@ -1249,7 +1282,6 @@ async fn dispatch_reply(
         Hold::Turn(turn),
     )
     .await
-    .map_err(|failure| failure.error)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1392,7 +1424,7 @@ async fn check_dispatch(
         .await?
         .ok_or(sqlx::Error::RowNotFound)?;
     if revision != context.policy_revision {
-        return Err(AppError::Conflict("The input authority changed.".into()));
+        return Err(AppError::Conflict(AUTHORITY_CHANGED.into()));
     }
     let session_binding: Option<String> = sqlx::query_scalar(
         "SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 FOR SHARE",

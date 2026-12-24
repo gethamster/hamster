@@ -1,6 +1,7 @@
 //! Questions Chief asked that ended before anyone answered them: the session that asked ended, or
 //! the work they were about moved on (a change was raised or merged on their thread, the thread
-//! was closed out or stopped, or what they asked about changed or is gone; see [`end_moot`]).
+//! was closed out or stopped, or what they asked about changed or is gone; see [`end_moot`]), or
+//! the answer they got can never be sent ([`end_unsent`]).
 //! Such a question no longer counts as waiting for the person. It is shown once as ended, with
 //! its reason and Dismiss, until the person dismisses it or replies in the conversation (which
 //! carries the conversation on). It is keyed by the question, not the session, so a later
@@ -26,6 +27,7 @@ pub(crate) enum Ending {
     ThreadStopped,
     SourceGone,
     AskCancelled,
+    AnswerNotSent,
 }
 
 impl Ending {
@@ -38,6 +40,7 @@ impl Ending {
             Self::ThreadStopped => "thread_stopped",
             Self::SourceGone => "source_gone",
             Self::AskCancelled => "ask_cancelled",
+            Self::AnswerNotSent => "answer_not_sent",
         }
     }
 
@@ -49,6 +52,7 @@ impl Ending {
             Some("thread_stopped") => Self::ThreadStopped,
             Some("source_gone") => Self::SourceGone,
             Some("ask_cancelled") => Self::AskCancelled,
+            Some("answer_not_sent") => Self::AnswerNotSent,
             _ => Self::SessionEnded,
         }
     }
@@ -76,6 +80,9 @@ impl Ending {
             }
             Self::AskCancelled => {
                 "This ask was stopped before the question was answered, so it can no longer be answered."
+            }
+            Self::AnswerNotSent => {
+                "The answer to this question could not be sent, so it can no longer be answered."
             }
         }
     }
@@ -140,6 +147,25 @@ pub(crate) async fn end(
         .await?;
     Ok(())
 }
+
+/// Ends the questions the agent asked together in `event`, whose answers can never be sent:
+/// they go to the agent together, and a question takes one answer. One the agent took stays.
+pub(crate) async fn end_unsent(
+    pool: &PgPool,
+    conversation: Uuid,
+    session: &str,
+    event: &str,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO conversation_question_endings(conversation_id,input_request_id,reason) SELECT conversation_id,input_request_id,$4 FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND input_event_id=$3 AND state='pending' AND native_request->>'kind'='question' ON CONFLICT DO NOTHING")
+        .bind(conversation)
+        .bind(session)
+        .bind(event)
+        .bind(Ending::AnswerNotSent.code())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// SQL: the native input `i` belongs to a question the person dismissed or replied past.
 pub(crate) const DISMISSED: &str = "EXISTS(SELECT 1 FROM conversation_question_dismissals d WHERE d.conversation_id=i.conversation_id AND d.input_request_id=i.input_request_id)";
 
