@@ -78,3 +78,29 @@ async fn open_tunnels_reopen_on_their_own_ports() {
     }
     assert_eq!(taken, 0, "of {ROUNDS} reopenings found their port taken");
 }
+
+/// A tunnel that does not end holds the owner up for a moment only. Its port then reads as
+/// taken, as any other taken port does.
+#[tokio::test]
+async fn a_port_that_never_closes_holds_the_owner_up_for_a_moment_only() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let port = h.owner.store.get(THREAD).unwrap().port;
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (listens, listening) = tokio::sync::oneshot::channel();
+    // A blocking task that has started cannot be aborted.
+    let stuck = tokio::task::spawn_blocking(move || {
+        let _listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        listens.send(()).unwrap();
+        let _ = released.recv();
+    });
+    listening.await.unwrap();
+    h.owner
+        .tunnels
+        .insert(THREAD.into(), [stuck, tokio::spawn(async {})]);
+    let error = tokio::time::timeout(Duration::from_secs(30), h.owner.forward(THREAD))
+        .await
+        .expect("the owner goes on")
+        .unwrap_err();
+    assert!(format!("{error:#}").contains(IN_USE), "{error:#}");
+    drop(release);
+}

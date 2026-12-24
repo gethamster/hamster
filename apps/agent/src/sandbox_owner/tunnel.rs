@@ -15,6 +15,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+/// The longest `close` waits for tunnels to end.
+const CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Whether the latest connection through a tunnel was declined by the gateway or
 /// Access (see `backoff::refused_by_caller`). A probe that fails while it is set
 /// learned nothing about the sandbox.
@@ -48,6 +51,14 @@ pub async fn open(
             });
         }
     }))
+}
+
+/// Ends tunnels and waits until their ports are free again: an aborted task still listens
+/// until the runtime drops it, and a tunnel reopened before that finds its port taken.
+pub async fn close(tunnels: impl IntoIterator<Item = JoinHandle<()>>) {
+    let tunnels: Vec<_> = tunnels.into_iter().collect();
+    tunnels.iter().for_each(JoinHandle::abort);
+    let _ = tokio::time::timeout(CLOSE_WITHIN, futures::future::join_all(tunnels)).await;
 }
 
 async fn bridge(
