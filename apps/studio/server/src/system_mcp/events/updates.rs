@@ -159,7 +159,12 @@ pub(crate) async fn effective_slack(
     .bind(member)
     .fetch_one(pool)
     .await?;
-    Ok(if prompts_off { "none" } else { DEFAULT_SLACK_PROFILE }.into())
+    Ok(if prompts_off {
+        "none"
+    } else {
+        DEFAULT_SLACK_PROFILE
+    }
+    .into())
 }
 
 /// A connection whose member never chose a profile keeps the reach it had before profiles:

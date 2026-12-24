@@ -1289,7 +1289,12 @@ fn encode_status_action(action: &StatusQuickAction) -> Option<EncodedStatusActio
             if cid.is_empty() || sha.is_empty() {
                 return None;
             }
-            ("approve", *row_number, title.as_str(), format!("{project_id}:{cid}:{sha}"))
+            (
+                "approve",
+                *row_number,
+                title.as_str(),
+                format!("{project_id}:{cid}:{sha}"),
+            )
         }
     };
     if row_number == 0 {
@@ -1422,7 +1427,11 @@ pub(crate) fn assistant_status_blocks(
         for (idx, row) in rows.iter().take(STATUS_TABLE_MAX_ROWS).enumerate() {
             let safe_title = {
                 let s = sanitize_table_cell(&row.title, 80);
-                if s.is_empty() { "Untitled".to_owned() } else { s }
+                if s.is_empty() {
+                    "Untitled".to_owned()
+                } else {
+                    s
+                }
             };
             let item_cell = if let Some(candidate) = row.url.as_deref() {
                 let link = CardLink {
@@ -1580,8 +1589,12 @@ pub(crate) fn update_assistant_status_blocks_after_action(
                                 }
                                 if let Some(parsed) = parse_status_select_value(opt_val) {
                                     let same_payload = match &parsed {
-                                        ParsedStatusSelectAction::AcceptDecision { value, .. }
-                                        | ParsedStatusSelectAction::ApproveChange { value, .. }
+                                        ParsedStatusSelectAction::AcceptDecision {
+                                            value, ..
+                                        }
+                                        | ParsedStatusSelectAction::ApproveChange {
+                                            value, ..
+                                        }
                                         | ParsedStatusSelectAction::ReviewDecision {
                                             value, ..
                                         } => value == acted_action_value,
@@ -1630,11 +1643,7 @@ pub(crate) fn update_assistant_status_blocks_after_action(
 
     let safe_outcome = {
         let s = sanitize_table_cell(outcome_label, 36);
-        if s.is_empty() {
-            "Done".to_owned()
-        } else {
-            s
-        }
+        if s.is_empty() { "Done".to_owned() } else { s }
     };
 
     let mut resolved_pending_row = false;
@@ -1846,10 +1855,7 @@ fn first_sentence(text: &str) -> &str {
             '<' => angle = text[at..].starts_with("<http"),
             '>' => angle = false,
             '.' | '!' | '?'
-                if label == 0
-                    && !address
-                    && !angle
-                    && next.is_none_or(char::is_whitespace) =>
+                if label == 0 && !address && !angle && next.is_none_or(char::is_whitespace) =>
             {
                 return text[..=at].trim();
             }
@@ -2542,7 +2548,8 @@ mod tests {
 
         // The Foundry reply that ended at "https://foundry.".
         let link = "[Send the Platform dashboard's errors, traces and logs to Hamster. All of them](https://foundry.tryhamster.com/projects/00000000-0000-0000-0000-000000000001/threads/00000000-0000-0000-0000-000000000002)";
-        let saved = format!("Saved to **Platform** — thread: {link}. It has not started.\n\n- one\n- two");
+        let saved =
+            format!("Saved to **Platform** — thread: {link}. It has not started.\n\n- one\n- two");
         assert_eq!(
             compact_lead_for_card(&saved, &card),
             format!("Saved to **Platform** — thread: {link}.")
@@ -2605,10 +2612,7 @@ mod tests {
         for i in 1..=105 {
             actions.push(StatusQuickAction::AcceptDecision {
                 row_number: i,
-                title: format!(
-                    "Proposal {i} {}",
-                    "very long title ".repeat(6)
-                ),
+                title: format!("Proposal {i} {}", "very long title ".repeat(6)),
                 project_id: project,
                 doc_id: Uuid::new_v4(),
                 revision: Uuid::new_v4(),
@@ -2644,7 +2648,10 @@ mod tests {
 
         // Row 0 has safe HTTP URL -> rich_text link; row 1 has javascript: -> raw_text fallback.
         assert_eq!(table_rows[1][1]["type"], "rich_text");
-        assert_eq!(table_rows[1][1]["elements"][0]["elements"][0]["type"], "link");
+        assert_eq!(
+            table_rows[1][1]["elements"][0]["elements"][0]["type"],
+            "link"
+        );
         assert_eq!(table_rows[2][1]["type"], "raw_text");
 
         // Broadcast mentions neutralized in raw_text cells.
@@ -2678,11 +2685,13 @@ mod tests {
             assert!(label.starts_with('#'), "option must include row #: {label}");
         }
         assert_eq!(els[1]["action_id"], "open_link");
-        let unique_ids: HashSet<&str> = els
-            .iter()
-            .filter_map(|e| e["action_id"].as_str())
-            .collect();
-        assert_eq!(unique_ids.len(), els.len(), "every Slack action_id must be unique");
+        let unique_ids: HashSet<&str> =
+            els.iter().filter_map(|e| e["action_id"].as_str()).collect();
+        assert_eq!(
+            unique_ids.len(),
+            els.len(),
+            "every Slack action_id must be unique"
+        );
 
         // 2. WaitingOnMe mode with N == 1 decision -> `# | Item | Type`, `[Accept #1]` + `[Open in Hamster]`.
         let one_row = vec![StatusTableRow {
@@ -2742,7 +2751,10 @@ mod tests {
             &change_action,
             Some("https://studio.example/#knowledge"),
         );
-        assert_eq!(change_blocks[2]["elements"][0]["text"]["text"], "Approve #1");
+        assert_eq!(
+            change_blocks[2]["elements"][0]["text"]["text"],
+            "Approve #1"
+        );
         assert_eq!(
             change_blocks[2]["elements"][0]["action_id"],
             super::super::slack::CHIEF_CARD_CHANGE_APPROVE_ACTION_ID
@@ -2846,7 +2858,10 @@ mod tests {
         assert_eq!(after_1[1]["rows"][2][2]["text"], "Proposal");
         assert_eq!(after_1[2]["elements"][0]["type"], "static_select");
         assert_eq!(
-            after_1[2]["elements"][0]["options"].as_array().unwrap().len(),
+            after_1[2]["elements"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len(),
             2
         );
         assert_eq!(after_1[2]["elements"][1]["action_id"], "open_link");
@@ -2880,14 +2895,9 @@ mod tests {
 
         // Step 3: Click `[Accept #3]` -> 0 actionable items remain -> only `[Open in Hamster]`.
         let val3 = format!("{project}:{d3}:{r3}");
-        let after_3 = update_assistant_status_blocks_after_action(
-            &after_2,
-            Some(3),
-            None,
-            &val3,
-            "Accepted",
-        )
-        .expect("after 3");
+        let after_3 =
+            update_assistant_status_blocks_after_action(&after_2, Some(3), None, &val3, "Accepted")
+                .expect("after 3");
         assert_eq!(after_3[0]["text"]["text"], "*Waiting on you (0)*");
         assert_eq!(after_3[1]["rows"][3][2]["text"], "Accepted");
         let final_els = after_3[2]["elements"].as_array().unwrap();
