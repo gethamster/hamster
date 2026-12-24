@@ -146,6 +146,12 @@ async fn deleted_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {
             let shown = fixture.shown(id).await?;
             assert_eq!(shown["verdict"], "unavailable", "{phase}: {shown}");
             assert_eq!(shown["summary"], NO_SANDBOX, "{phase}: {shown}");
+            assert_eq!(
+                shown["next_step"].is_string(),
+                shown["merge"]["allowed"] == false,
+                "{phase}: a blocked change names its way on: {shown}"
+            );
+            assert_eq!(shown["actions"], serde_json::json!([]), "{phase}: {shown}");
         }
 
         // The next commit on main gives the change a new head, and the same answer for it.
@@ -185,6 +191,12 @@ async fn deleted_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {
                 fixture.blocks(id, &head).await?,
                 blocked,
                 "{mode} {failure:?}"
+            );
+            let shown = fixture.shown(id).await?;
+            assert_eq!(
+                shown["next_step"].is_string(),
+                blocked && failure.is_some(),
+                "{mode} {failure:?}: {shown}"
             );
         }
     }

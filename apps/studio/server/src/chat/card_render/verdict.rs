@@ -92,7 +92,32 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
     Some((label, text.trim_end().to_owned()))
 }
 
-fn body(status: &Value, heading: &str, image: Option<&(String, String)>) -> Vec<Value> {
+/// The way on for a change whose check can never run again, with the page it names.
+fn next_step(origin: Option<&str>, status: &Value) -> Option<Value> {
+    let mut text = mrkdwn_inline(non_empty_str(&status["next_step"])?, 340);
+    let settings = non_empty_str(&status["mode"]["settings_url"]);
+    if let Some((origin, url)) = origin.zip(settings) {
+        // The projection gives a path; a reader over MCP already got the whole address.
+        let url = if url.starts_with('/') {
+            format!("{}{url}", origin.trim_end_matches('/'))
+        } else {
+            url.to_owned()
+        };
+        let label = "Verdict settings".into();
+        let link = CardLink { url, label };
+        if link.is_safe_http() {
+            text.push_str(&format!(" <{}|{}>", link.url, link.label));
+        }
+    }
+    Some(json!({"type":"section","text":mrkdwn(&text)}))
+}
+
+fn body(
+    origin: Option<&str>,
+    status: &Value,
+    heading: &str,
+    image: Option<&(String, String)>,
+) -> Vec<Value> {
     let mut first = json!({"type":"section","text":mrkdwn(heading)});
     let mut rows = Vec::new();
     let mut fields = Vec::new();
@@ -123,6 +148,7 @@ fn body(status: &Value, heading: &str, image: Option<&(String, String)>) -> Vec<
         first["fields"] = Value::Array(fields);
     }
     let mut blocks = vec![first];
+    blocks.extend(next_step(origin, status));
     if !rows.is_empty() {
         blocks.push(json!({"type":"divider"}));
         blocks.push(json!({"type":"section","text":mrkdwn(&rows.join("\n"))}));
@@ -164,7 +190,7 @@ fn body(status: &Value, heading: &str, image: Option<&(String, String)>) -> Vec<
 pub(in crate::chat) fn review_blocks(change: &Value) -> Vec<Value> {
     let status = &change["verdict"];
     heading(status)
-        .map(|(_, title)| body(status, &title, None))
+        .map(|(_, title)| body(None, status, &title, None))
         .unwrap_or_default()
 }
 
@@ -199,7 +225,7 @@ pub(in crate::chat) fn message(
     if !evidence.is_safe_http() || !thread_link.is_safe_http() {
         return None;
     }
-    let mut blocks = body(status, &heading, image);
+    let mut blocks = body(Some(origin), status, &heading, image);
     let mut primary = safe_open_button(&evidence, if retry { "try_again" } else { "evidence" });
     primary["style"] = json!("primary");
     blocks.push(
@@ -278,6 +304,46 @@ mod tests {
             format!("https://studio.example/threads/{thread}")
         );
         assert!(!serde_json::to_string(&b).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn a_check_without_a_sandbox_says_what_to_do_and_links_the_settings() {
+        let project = Uuid::new_v4();
+        let settings = format!("/#settings/projects/{project}/variables");
+        let mut detail = change(
+            json!([{"name":"Task verdict","reportOnly":true,"state":"pending",
+            "verdictStatus":"unavailable","verdictMode":"enforce","sandboxDeleted":true,
+            "refreshFailure":"The delivery sandbox was deleted, so this check cannot run again."}]),
+        );
+        detail["verdict"]["mode"]["settings_url"] = json!(settings);
+        let render = |detail: &Value| {
+            message(
+                "https://studio.example/",
+                project,
+                Uuid::new_v4(),
+                detail,
+                None,
+            )
+            .unwrap()
+            .blocks
+        };
+        let link = format!("<https://studio.example{settings}|Verdict settings>");
+        let step = render(&detail)[1]["text"]["text"].clone();
+        let step = step.as_str().unwrap();
+        assert!(
+            step.starts_with("Ask Chief to start a new thread"),
+            "{step}"
+        );
+        assert!(step.ends_with(&link), "{step}");
+
+        // An address that is already whole stays as it is.
+        detail["verdict"]["mode"]["settings_url"] =
+            json!(format!("https://studio.example{settings}"));
+        let blocks = render(&detail);
+        assert!(blocks[1]["text"]["text"].as_str().unwrap().ends_with(&link));
+        // Nothing offers a retry that cannot work.
+        let button = &blocks.last().unwrap()["elements"][0];
+        assert_eq!(button["text"]["text"], "Open evidence");
     }
 
     #[test]

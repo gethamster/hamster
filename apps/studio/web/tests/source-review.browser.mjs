@@ -372,6 +372,20 @@ try {
   await panel.getByRole('heading',{name:'Release evidence'}).waitFor();
   assert.equal(await panel.getByRole('button',{name:'Approve and merge'}).isDisabled(),true);
   assert.equal(approvals.length,approvalCount);
+  // A check that can never run again names a way on, with the page that holds the setting.
+  const sandboxDeleted = 'The delivery sandbox was deleted, so this check cannot run again.';
+  const nextStep = 'Ask Chief to start a new thread that brings this change in again. Or ask an organization admin to set VERDICT_MODE to report until this change is merged.';
+  const beforeDeleted = change;
+  change = {...change,verdict:{verdict:'unavailable',summary:sandboxDeleted,actions:[],next_step:nextStep,merge:{allowed:false}},
+    checks:[{name:'Task verdict',reportOnly:true,state:'pending',verdictMode:'enforce',verdictStatus:'unavailable',refreshFailure:sandboxDeleted}]};
+  await page.goto(evidenceLink('sandbox-deleted'));
+  await panel.getByText(sandboxDeleted,{exact:true}).waitFor();
+  await panel.getByText(nextStep).waitFor();
+  assert.equal(await panel.getByRole('link',{name:'Open Verdict settings'}).getAttribute('href'),'#settings/projects/project-1/variables');
+  assert.equal(await panel.getByRole('button',{name:'Try again'}).count(),0);
+  assert.equal(await panel.getByRole('button',{name:'Approve and merge'}).isDisabled(),true);
+  if (process.env.SANDBOX_DELETED_SHOT) await page.screenshot({path:process.env.SANDBOX_DELETED_SHOT});
+  change = beforeDeleted;
   change = {...change,verdict:{actions:['try_again']},checks:[{name:'Verdict',reportOnly:true,verdictStatus:'stale_head',previousHead:'b'.repeat(40),
     previousObligations:[{name:'Old test',state:'passed'}]}]};
   await page.goto(evidenceLink('action=refresh'));

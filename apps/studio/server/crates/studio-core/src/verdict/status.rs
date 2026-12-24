@@ -170,6 +170,11 @@ fn value(check: &Value, status: &str) -> Value {
     }
 }
 
+/// What people can do about a change that Verdict keeps from merging when its check can never
+/// run again, because its thread's sandbox is deleted. Surfaces add the link to the settings
+/// page (`mode.settings_url`).
+const NO_SANDBOX_NEXT_STEP: &str = "Ask Chief to start a new thread that brings this change in again. Or ask an organization admin to set VERDICT_MODE to report until this change is merged.";
+
 fn summary(verdict: &str, counts: &Value, running: &Value, installed: bool) -> String {
     let count = |s: &str| counts[s].as_u64().unwrap_or(0);
     let n = counts
@@ -266,7 +271,8 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         "error" | "unavailable" | "not_run" | "out_of_date" | "needs_evidence"
     );
     let editable = can_request && !retry && !matches!(verdict, "running" | "no_contract");
-    if can_request && retry && change["retryEligible"] == true {
+    let sandbox_deleted = first["sandboxDeleted"] == true;
+    if can_request && retry && !sandbox_deleted && change["retryEligible"] == true {
         actions.push("try_again".to_owned());
     }
     let mut locked = false;
@@ -436,6 +442,9 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         "run":{"commit":commit,"current_commit":change["headSha"],"ran_at":first["checkedAt"],"out_of_date":verdict=="out_of_date"},
         "mode":{"setting":if enforce{"enforce"}else{"report_only"},"settings_url":change["verdictSettingsUrl"]},
         "merge":merge,"actions":actions});
+    if can_request && enforce && sandbox_deleted {
+        status["next_step"] = json!(NO_SANDBOX_NEXT_STEP);
+    }
     if historical.is_none()
         && matches!(
             verdict,
@@ -461,6 +470,13 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
 /// Compact text fallback for clients without cards.
 pub fn text(status: &Value) -> String {
     let mut lines = vec![status["summary"].as_str().unwrap_or_default().to_owned()];
+    if let Some(step) = status["next_step"].as_str() {
+        let settings = status["mode"]["settings_url"].as_str();
+        lines.push(match settings.filter(|url| !url.is_empty()) {
+            Some(url) => format!("{step} Verdict settings: {url}"),
+            None => step.to_owned(),
+        });
+    }
     for report in status["behavior"].as_array().into_iter().flatten() {
         lines.push(format!(
             "Behavior: {} changed, {} unchanged, {} unresolved.",

@@ -91,6 +91,8 @@ export type ReleaseChange = {
   verdict?: {
     verdict?: string;
     summary?: string;
+    /** What people can do when Verdict blocks this change and its check can never run again. */
+    next_step?: string;
     actions?: string[];
     run?: { commit?: string; current_commit?: string; out_of_date?: boolean };
     contract?: { historical?: boolean };

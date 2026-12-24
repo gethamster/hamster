@@ -717,7 +717,7 @@ function verdictPanel(data, studioOrigin) {
   }
   const guidance = checkGuidance(data, !!evidence && actions.includes("try_again"));
   if (guidance) summary = [summary, guidance].filter(Boolean).join(" ");
-  if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits].filter(Boolean).join(" ");
+  if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits, text(status.next_step)].filter(Boolean).join(" ");
   return {
     state, label: fixingNow ? words.inProgress : labels[state],
     tone: state === "passed" ? "done" : fixingNow || ["not_run", "running", "out_of_date"].includes(state) ? "waiting" : "attention",

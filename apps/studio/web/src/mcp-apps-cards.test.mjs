@@ -544,6 +544,10 @@ test("Verdict uses the selected repository without granting its review step, and
   assert.equal(blocked.verdict.label, "Failed");
   assert.match(blocked.verdict.summary, /Merge waits/);
   assert.equal(blocked.verdict.mode, "Verdict is set to enforce.");
+  const ended = view({ verdict: "unavailable", summary: "The delivery sandbox was deleted, so this check cannot run again.",
+    next_step: "Ask Chief to start a new thread.", mode: { setting: "enforce" }, merge: { allowed: false }, actions: [] });
+  assert.equal(ended.verdict.summary, "The delivery sandbox was deleted, so this check cannot run again. Merge waits for the contract to pass. Ask Chief to start a new thread.");
+  assert.equal(ended.verdict.retryUrl, "");
   assert.equal(blocked.verdict.retryUrl, "");
   assert.equal(blocked.verdict.reviseUrl, "");
 });
