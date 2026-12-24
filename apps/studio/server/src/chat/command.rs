@@ -12,9 +12,9 @@
 //!   direct messages still work. It affects only the person who runs it.
 //! - `/hamster dm off|on`: whether the app sends this person updates in a direct message
 //!   (`prompts`). It works anywhere, a direct message included.
-//! - `/hamster updates`: the person chooses Slack for all their Supabuild updates (decision
-//!   "Where should updates reach you?"): questions, decisions and teammates' messages, and a short
-//!   line for progress and results. An unlinked person gets the link first. It works anywhere.
+//! - `/hamster updates`: the person chooses Slack for their Supabuild updates (decision
+//!   "Where should updates reach you?"). A saved All stays; anything else becomes Balanced, which
+//!   sends no progress or results. An unlinked person gets the link first. It works anywhere.
 //! - `/hamster project [<name>]`: shows or sets the person's default direct-message project
 //!   (`agent_connections.project_id` via `chat_links.connection_id`). It works anywhere.
 //!
@@ -44,9 +44,9 @@ pub(crate) const USAGE: &str = concat!(
     • `/hamster dm off|on` sets whether I send you updates in a direct message.\n\
     • `/hamster pending` shows what waits for you.\n\
     • `/hamster project [<name>]` shows or sets your default direct-message project.\n\
-    • `/hamster updates` sends all your ",
+    • `/hamster updates` sends your ",
     studio_core::product_name!(),
-    " updates to you here, in direct messages."
+    " updates to you in direct messages."
 );
 
 const CHANNELS_ONLY: &str =
@@ -71,7 +71,7 @@ pub(crate) enum Command {
     Dm(bool),
     /// What waits for the person who ran it.
     Pending,
-    /// `/hamster updates`: all of the person's updates as direct messages.
+    /// `/hamster updates`: the person's updates as direct messages.
     Updates,
     /// `/hamster project [<name>]`: show or change the default direct-message project.
     Project(Option<String>),
@@ -640,7 +640,7 @@ async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppR
 pub(crate) const UPDATES_ON: &str = concat!(
     "Your ",
     studio_core::product_name!(),
-    " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop."
+    " updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. Run `/hamster dm off` to stop."
 );
 
 fn channel_verb(text: &str) -> bool {
@@ -786,6 +786,20 @@ mod tests {
             "I will send you updates in a direct message. To answer one, reply under it. Run `/hamster dm off` to stop."
         );
         assert!(!reply.contains("admin"));
+    }
+
+    /// Balanced, which the command saves, sends no progress or results.
+    #[test]
+    fn updates_reply_and_help_promise_only_what_balanced_sends() {
+        assert_eq!(
+            UPDATES_ON,
+            format!(
+                "Your {PRODUCT_NAME} updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. Run `/hamster dm off` to stop."
+            )
+        );
+        assert!(USAGE.ends_with(&format!(
+            "`/hamster updates` sends your {PRODUCT_NAME} updates to you in direct messages."
+        )));
     }
 
     #[test]
