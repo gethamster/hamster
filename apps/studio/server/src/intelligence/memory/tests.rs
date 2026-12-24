@@ -531,6 +531,7 @@ async fn postgres_s3_forget_survives_restore_blocks_relearning_and_allows_rememb
         assert_eq!(receipt, json!({}), "earlier receipts lose forgotten content");
         let source: Uuid = sqlx::query_scalar("SELECT id FROM memory_evidence WHERE source_operation_id=$1").bind(&message).fetch_one(&w.state.pool).await?;
         let run = w.claim(w.alice).await?;
+        w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run})).await?;
         let relearn = w.direct(w.alice, "memory.dream_propose", json!({"runId":run,"changes":[{"action":"create","title":"Issues","body":"Tracks issues in Linear","evidence":[source]}]})).await?;
         assert_eq!(relearn["outcome"], "rejected", "{relearn}");
         // Documented limit: independent new evidence of a synonym is new learning, not erasure failure.
@@ -701,6 +702,7 @@ async fn postgres_s3_dreaming_verifies_batches_and_settles_once() -> anyhow::Res
         // A legitimate no-change outcome settles evidence too, distinct from rejection.
         w.say(w.alice, conversation, "Thanks, that's all for today.").await?;
         let run = w.claim(w.alice).await?;
+        w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run})).await?;
         let none = w.direct(w.alice, "memory.dream_propose", json!({"runId":run,"noChange":{"reason":"pleasantry only"}})).await?;
         assert_eq!(none["outcome"], "no_change");
         let status = w.browser(w.alice, "memory.dreaming", json!({"action":"status"})).await?;
@@ -892,6 +894,7 @@ async fn postgres_s3_memory_evidence_outlives_runs_that_gave_no_answer() -> anyh
             due().await?;
             let run = dreaming::claim(&w.state).await?.context("a due run")?;
             let cited: Uuid = sqlx::query_scalar("SELECT id FROM memory_evidence").fetch_one(&pool).await?;
+            w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run.id})).await?;
             let refused = w.direct(w.alice, "memory.dream_propose", json!({"runId":run.id,"changes":[{"action":"create","title":"DB","body":"Favourite database is Postgres","evidence":[cited]}]})).await?;
             assert_eq!(refused["outcome"], "rejected", "{refused}");
             let left = evidence().await?;
@@ -989,6 +992,7 @@ async fn postgres_s3_memory_set_aside_starts_no_run_and_is_bounded() -> anyhow::
         let run = dreaming::claim(&w.state).await?.context("a due run")?;
         let read: i64 = sqlx::query_scalar("SELECT cardinality(evidence_ids)::bigint FROM memory_dream_runs WHERE id=$1").bind(run.id).fetch_one(&pool).await?;
         assert_eq!(read, 1, "only what is not set aside");
+        w.direct(w.alice, "memory.dream_snapshot", json!({"runId":run.id})).await?;
         let answered = w.direct(w.alice, "memory.dream_propose", json!({"runId":run.id,"noChange":{"reason":"Nothing durable."}})).await?;
         assert_eq!(answered["outcome"], "no_change", "{answered}");
         assert_eq!(texts().await?, (0, 1));
@@ -1010,6 +1014,171 @@ async fn postgres_s3_memory_set_aside_starts_no_run_and_is_bounded() -> anyhow::
         assert_eq!((shown["setAside"].as_i64(), shown["droppedOverflow"].as_i64()), (Some(evidence::PENDING_LIMIT), Some(2)), "{shown}");
         let newest: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memory_evidence WHERE excerpt='I prefer morning calls')").fetch_one(&pool).await?;
         assert!(newest, "the newest text stays");
+        Ok(())
+    })
+    .await
+}
+
+impl World {
+    /// Saves `count` more facts of about 200 characters, numbered after the `saved` ones.
+    async fn save_facts(&self, user: Uuid, saved: usize, count: usize) -> anyhow::Result<()> {
+        let scope = store::Scope {
+            org: self.org,
+            owner: user,
+        };
+        let now = chrono::Utc::now();
+        let facts = (saved..saved + count)
+            .map(|n| {
+                store::Change::Put(document::Fact {
+                    meta: document::Meta {
+                        schema: document::SCHEMA,
+                        fact: Uuid::new_v4(),
+                        version: 1,
+                        organization: self.org,
+                        owner: user,
+                        origin: document::Origin::Inferred,
+                        protected: false,
+                        attestation: document::Attestation::Dreaming,
+                        evidence: vec![],
+                        supersedes: vec![],
+                        created: now,
+                        updated: now,
+                        valid_until: None,
+                    },
+                    title: format!("Garden bed {n}"),
+                    body: format!(
+                        "Garden bed {n}{}",
+                        " gets its water from the northern barrel.".repeat(5)
+                    ),
+                })
+            })
+            .collect();
+        let mut tx = self.state.pool.begin().await?;
+        let head = store::lock(&mut tx, scope).await?;
+        let operation = format!("test-facts-{saved}");
+        store::publish(
+            &mut tx,
+            &self.storage,
+            scope,
+            user,
+            &head,
+            &operation,
+            "test",
+            facts,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    async fn dream(&self, op: &str, args: Value) -> AppResult<Value> {
+        self.direct(self.alice, op, args).await
+    }
+    /// The run's texts the model is not given, however many facts come with them.
+    async fn not_given(&self, run: Uuid) -> anyhow::Result<Vec<Uuid>> {
+        let snapshot = self
+            .dream("memory.dream_snapshot", json!({"runId":run}))
+            .await?;
+        let given = crate::evidence_support::as_the_model_gets_it(&snapshot);
+        let texts: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM memory_evidence WHERE run_id=$1")
+            .bind(run)
+            .fetch_all(&self.state.pool)
+            .await?;
+        Ok(texts
+            .into_iter()
+            .filter(|id| !given.contains(&format!("\"evidenceId\":\"{id}\"")))
+            .collect())
+    }
+}
+
+/// However many facts a person has, a run is given every text it is to learn from: its answer
+/// deletes them all.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_of_500_facts_still_learns_from_every_text() -> anyhow::Result<()> {
+    isolated("memory_large", |w| async move {
+        let conversation = w.conversation(w.alice).await?;
+        for at in 0..5 {
+            w.say(
+                w.alice,
+                conversation,
+                &format!("I prefer short update number {at}."),
+            )
+            .await?;
+        }
+        let run = w.claim(w.alice).await?;
+        let mut first = None;
+        let mut saved = 0;
+        while first.is_none() && saved < store::MAX_FACTS as usize {
+            w.save_facts(w.alice, saved, 10).await?;
+            saved += 10;
+            first = (!w.not_given(run).await?.is_empty()).then_some(saved);
+        }
+
+        // The facts moved on under that run, so its texts go to the next one, which answers.
+        let nothing = |run: Uuid| json!({"runId":run,"noChange":{"reason":"nothing durable"}});
+        let stale = w.dream("memory.dream_propose", nothing(run)).await?;
+        assert_eq!(stale["outcome"], "stale", "{stale}");
+        let run = w.claim(w.alice).await?;
+        let unread = w.not_given(run).await?;
+        w.dream("memory.dream_propose", nothing(run)).await?;
+        let deleted: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM memory_evidence WHERE id=ANY($1) AND excerpt IS NULL",
+        )
+        .bind(&unread)
+        .fetch_one(&w.state.pool)
+        .await?;
+        assert_eq!(
+            (first, deleted),
+            (None, 0),
+            "(saved facts from which the model is not given every text, texts deleted unread)"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// An answer deletes the run's texts, so Studio takes none from a run that never got them.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_answer_without_its_snapshot_settles_no_text() -> anyhow::Result<()> {
+    isolated("memory_not_read", |w| async move {
+        let text = || async {
+            sqlx::query_as::<_, (String, bool)>(
+                "SELECT state,excerpt IS NOT NULL FROM memory_evidence",
+            )
+            .fetch_one(&w.state.pool)
+            .await
+        };
+        let conversation = w.conversation(w.alice).await?;
+        w.say(w.alice, conversation, "I prefer short updates.")
+            .await?;
+        let run = w.claim(w.alice).await?;
+        let nothing = json!({"runId":run,"noChange":{"reason":"nothing durable"}});
+
+        // It answers at once, and again after it read only some facts.
+        let skipped = w.dream("memory.dream_propose", nothing.clone()).await;
+        assert!(
+            matches!(&skipped, Err(AppError::Invalid(why)) if why.contains("memory_dream_snapshot")),
+            "{skipped:?}"
+        );
+        w.dream(
+            "memory.dream_snapshot",
+            json!({"runId":run,"facts":["Updates"]}),
+        )
+        .await?;
+        let facts_only = w.dream("memory.dream_propose", nothing.clone()).await;
+        assert!(
+            matches!(&facts_only, Err(AppError::Invalid(_))),
+            "{facts_only:?}"
+        );
+        assert_eq!(text().await?, ("claimed".into(), true));
+
+        // The refusal ends nothing: once the run reads its snapshot, its answer counts.
+        w.dream("memory.dream_snapshot", json!({"runId":run}))
+            .await?;
+        let answered = w.dream("memory.dream_propose", nothing).await?;
+        assert_eq!(answered["outcome"], "no_change", "{answered}");
+        assert_eq!(text().await?, ("settled".into(), false));
         Ok(())
     })
     .await

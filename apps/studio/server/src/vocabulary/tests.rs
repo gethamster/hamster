@@ -558,20 +558,6 @@ async fn postgres_s3_vocabulary_set_aside_starts_no_run_and_is_bounded() -> anyh
     .await
 }
 
-/// What the model gets of a tool result: all of it up to 64 KiB, else the first half of that
-/// (`bounded` in apps/agent/src/redaction.rs).
-fn as_the_model_gets_it(result: &Value) -> String {
-    let mut text = result.to_string();
-    if text.len() > 64 * 1024 {
-        let end = (0..=32 * 1024)
-            .rev()
-            .find(|at| text.is_char_boundary(*at))
-            .unwrap_or(0);
-        text.truncate(end);
-    }
-    text
-}
-
 /// In a project with 400 documents, mostly terms, a run is given every text it is to learn from,
 /// the terms those texts name, and a way to read the terms that were left out.
 #[tokio::test]
@@ -642,7 +628,7 @@ async fn postgres_s3_vocabulary_of_400_documents_still_learns_from_every_text() 
 
         let run = w.claim().await?;
         let snapshot = w.snapshot(run.id).await?;
-        let given = as_the_model_gets_it(&snapshot);
+        let given = crate::evidence_support::as_the_model_gets_it(&snapshot);
         let evidence: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE run_id=$1")
             .bind(run.id).fetch_all(&w.state.pool).await?;
         assert_eq!(evidence.len(), 10);
