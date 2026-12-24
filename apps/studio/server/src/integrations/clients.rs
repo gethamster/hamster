@@ -634,12 +634,10 @@ impl From<Transport> for AppError {
     fn from(transport: Transport) -> Self {
         AppError::Unavailable(
             match transport {
-                Transport::Unreached | Transport::Lost => {
-                    "Backend response was lost; retry with the same operation ID to reconcile."
-                }
-                Transport::Interrupted => {
-                    "Backend response was interrupted; reconcile the original operation."
-                }
+                Transport::Unreached | Transport::Lost | Transport::Interrupted => concat!(
+                    studio_core::product_name!(),
+                    " got no answer, so this may have gone through. Check before you try again."
+                ),
                 Transport::TooLarge => "Backend response exceeds the supported size.",
             }
             .into(),

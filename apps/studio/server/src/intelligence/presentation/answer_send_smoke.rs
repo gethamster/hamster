@@ -236,7 +236,10 @@ impl Asked {
     async fn refused_in(&self, state: &AppState, question: &str) -> anyhow::Result<()> {
         self.harness.refuse_next.store(true, Ordering::SeqCst);
         let given = self.answer_in(state, 0, question).await;
-        assert!(matches!(given, Err(AppError::Unavailable(_))), "{given:?}");
+        assert!(
+            matches!(&given, Err(AppError::Unavailable(said)) if said == "Your answer is saved. Chief gets it as soon as it can be reached."),
+            "{given:?}"
+        );
         assert_eq!(self.operation(question).await?.as_deref(), Some("unknown"));
         assert_eq!(self.states().await?, ["pending"]);
         Ok(())
@@ -590,8 +593,6 @@ async fn failed(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-const CHANGED: &str = "The session or authority changed.";
-
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
 async fn postgres_a_teammate_answers_in_a_thread_after_an_access_rule_changed() -> anyhow::Result<()>
@@ -642,7 +643,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
         older.policy_revision = revision;
         assert_eq!(
             input_reason(state, &older, &conversation, &row).await?,
-            Some(CHANGED)
+            Some(RULES_CHANGED)
         );
     }
 
@@ -663,7 +664,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
     outside.initiating_actor_id = outsider;
     let reason = input_reason(state, &outside, &conversation, &row).await?;
     assert!(
-        reason.is_some_and(|reason| reason != CHANGED),
+        reason.is_some_and(|reason| reason != RULES_CHANGED),
         "their access refuses them, not the policy: {reason:?}"
     );
     let refused = reply_as(
@@ -685,7 +686,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
     replaced.session = Some("session-2".into());
     assert_eq!(
         input_reason(state, &context, &replaced, &row).await?,
-        Some(CHANGED)
+        Some(CONVERSATION_MOVED_ON)
     );
     let mut conn = pool.acquire().await?;
     assert!(!current_question_review(&mut conn, &context, &replaced, &request).await?);
@@ -701,7 +702,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     assert_eq!(
         input_reason(state, &context, &conversation, &approval).await?,
-        Some(CHANGED)
+        Some(RULES_CHANGED)
     );
 
     // The teammate answers, and the answer is recorded and sent once.
@@ -744,6 +745,22 @@ async fn only(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let asked = Asked::ask(pool, &["date"]).await?;
     asked.refused("date").await?;
+    // A second answer of the same person changes nothing, and says what happens to the first.
+    let second = reply_as(
+        &asked.fixture.state,
+        asked.actor,
+        asked.conversation,
+        Reply {
+            input_request_id: "date".into(),
+            operation_id: "answer-date-again".into(),
+            value: json!({"text":"Another date"}),
+        },
+    )
+    .await;
+    assert!(
+        matches!(&second, Err(AppError::Conflict(said)) if said == "Your answer \u{201c}For the date\u{201d} is saved and on its way to Chief."),
+        "{second:?}"
+    );
     // The person may be trying again now, so a read leaves the answer alone for a while.
     asked.open().await?;
     asked.nothing_sent().await;

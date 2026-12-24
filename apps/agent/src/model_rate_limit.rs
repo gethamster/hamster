@@ -1,8 +1,9 @@
 //! How a hosted model call waits out a rate limit.
 //!
 //! The model broker answers 429 when the provider rate limited the call (its 429, or a 503
-//! with `Retry-After`), and when the team's own share of the broker is full. Nothing ran,
-//! so a new call may be sent after a wait. The wait follows the provider's guidance
+//! with `Retry-After`), when the team's own share of the broker is full, and when calls that
+//! still run hold the rest of the team's credit. Nothing ran, so a new call may be sent after
+//! a wait. The wait follows the provider's guidance
 //! (https://openrouter.ai/docs/api-reference/errors,
 //! https://openrouter.ai/docs/api-reference/limits): honour `Retry-After` when it is
 //! given (the broker passes on `Retry-After`, or the reset of a used-up `X-RateLimit-*`
@@ -37,6 +38,9 @@ pub(crate) enum Limiter {
     Provider,
     /// The team's share of the model broker: 50 calls at once, 1,000 a minute.
     Broker,
+    /// The team's credit: calls that still run hold the rest of it (the broker's 429 of class
+    /// `credit_held`).
+    Credit,
 }
 
 /// The waits of one call so far.
@@ -78,13 +82,15 @@ pub(crate) fn unit() -> f64 {
 /// The person-facing reason of a call the team's share of the model broker still turns away
 /// when the wait is used up (Studio's `ModelRefusal::TeamModelCallsFull`).
 pub(crate) const TEAM_MODEL_CALLS_FULL_REASON: &str = "team_model_calls_full";
+/// The same, for credit that running calls still hold (`ModelRefusal::InstallationCreditHeld`).
+pub(crate) const INSTALLATION_CREDIT_HELD_REASON: &str = "installation_credit_held";
 
 /// The call that is still rate limited when the wait is used up. It did not run, and the
 /// harness does not send it again: this layer already waited.
 ///
 /// It is a typed reason for the person, as decision "a failed Chief turn carries one typed
 /// failure" asks: the failed turn's `personFacingReason` names who limited the call. Studio
-/// marks both reasons retryable for the reader (a later message can succeed without anyone
+/// marks each of them retryable for the reader (a later message can succeed without anyone
 /// changing anything). For the harness it is not retryable: Adam's inner retries and the
 /// turn's reissues would each wait out the limit again, up to 120 seconds a time. A typed
 /// refusal goes to the person instead, as Studio's own admission refusals do. Before, it was
@@ -107,6 +113,10 @@ pub(crate) fn exhausted(limiter: Limiter, asked: Option<Duration>) -> ModelError
         (Limiter::Broker, _) => (
             TEAM_MODEL_CALLS_FULL_REASON,
             "Too many model calls are running for this team, so the model call did not run. Try again in a minute.".to_owned(),
+        ),
+        (Limiter::Credit, _) => (
+            INSTALLATION_CREDIT_HELD_REASON,
+            "The model calls already running hold the rest of the credit, so the model call did not run. Try again in a few minutes.".to_owned(),
         ),
     };
     // A task run has no person to tell, and Adam's session runtime hands a typed refusal in
@@ -202,6 +212,7 @@ mod tests {
                 "team_model_busy",
             ),
             (Limiter::Broker, None, TEAM_MODEL_CALLS_FULL_REASON),
+            (Limiter::Credit, None, INSTALLATION_CREDIT_HELD_REASON),
         ] {
             let error = HarnessError::from(exhausted(limiter, asked));
             let failure = describe_model_call_failure(&error);

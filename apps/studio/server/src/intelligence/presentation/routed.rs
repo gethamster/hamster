@@ -261,6 +261,13 @@ async fn finish_send(
         end_if_final(state, row, failure).await?;
     }
     let result = result.map_err(|failure| failure.error);
+    // Its Slack card then names the answer and who gave it.
+    if result.is_ok()
+        && let Err(error) =
+            crate::chat::prompts::answered_outside_slack(state, conversation.id).await
+    {
+        tracing::warn!(conversation=%conversation.id, %error, "Slack question card not updated");
+    }
     if decided {
         operations::finish(
             state,

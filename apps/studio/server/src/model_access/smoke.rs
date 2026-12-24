@@ -332,6 +332,12 @@ async fn model_refusals_answer_their_code_and_sentence() {
             "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.",
         ),
         (
+            InstallationCreditHeld,
+            "installation_credit_held",
+            true,
+            "I can't run this right now: the questions already running in your team are using the rest of your credit. Try again in a few minutes.",
+        ),
+        (
             TeamModelOutOfCredit,
             "team_model_out_of_credit",
             false,

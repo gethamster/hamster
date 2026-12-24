@@ -321,9 +321,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unpublished_route_says_nothing_was_forwarded() {
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let listen = probe.local_addr().unwrap();
-        drop(probe);
+        let port = crate::sandbox_owner::test_ports::free_port();
+        let listen = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let server = tokio::spawn(serve(listen, Routes::default(), "adam-studio".into()));
         let url = format!("http://{listen}/sandboxes/tw-0123456789ab-1/eve/v1/session");
         let response = loop {

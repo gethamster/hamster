@@ -227,6 +227,7 @@ async fn a_refused_picture_keeps_the_reply_buttons() -> anyhow::Result<()> {
 async fn a_refused_picture_in_a_streamed_reply_keeps_the_buttons() -> anyhow::Result<()> {
     let stream = streaming::Edit {
         ts: "1.5",
+        finished: None,
         conversation_url: None,
     };
     let calls = post_refusing_pictures(Some(stream), json!({"ok": true})).await?;
@@ -250,6 +251,7 @@ async fn a_refused_picture_in_a_streamed_reply_keeps_the_buttons() -> anyhow::Re
 async fn a_gone_streamed_reply_posts_without_the_refused_picture() -> anyhow::Result<()> {
     let stream = streaming::Edit {
         ts: "1.5",
+        finished: None,
         conversation_url: None,
     };
     let gone = json!({"ok": false, "error": "message_not_found"});

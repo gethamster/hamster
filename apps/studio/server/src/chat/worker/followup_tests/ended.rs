@@ -21,6 +21,8 @@ pub(super) enum Case {
     RefusedTypedChoice,
     Press,
     RefusedPress,
+    /// The agent cannot be reached for any try, so the answer a click gave stays saved.
+    SavedPress,
 }
 
 #[test]
@@ -83,6 +85,12 @@ fn postgres_a_click_the_agent_refuses_starts_no_turn() -> anyhow::Result<()> {
     shared_question(Scenario::Ended(Case::RefusedPress))
 }
 
+#[test]
+#[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+fn postgres_a_click_whose_answer_is_saved_asks_for_no_other_click() -> anyhow::Result<()> {
+    shared_question(Scenario::Ended(Case::SavedPress))
+}
+
 /// The thread once Chief's question "Which color?" waits there: `U_OTHER` led to it, and
 /// `U_MEMBER`'s "Run a later task" waits behind it.
 pub(super) struct Asked<'a> {
@@ -121,6 +129,15 @@ impl Asked<'_> {
                 .fetch_one(self.pool)
                 .await?,
         )
+    }
+
+    /// How many answers to a question the agent took.
+    fn answers(&self) -> usize {
+        let messages = self.harness.messages.lock().unwrap();
+        messages
+            .iter()
+            .filter(|sent| sent["inputResponses"].is_array())
+            .count()
     }
 
     /// The event ran on its first try. When it did not, says why: the worker logs the error of
@@ -206,11 +223,15 @@ impl Asked<'_> {
         Ok(())
     }
 
-    /// Chief's `answer` to the thread's current turn reaches Slack.
-    async fn answered(&self, answer: &str) -> anyhow::Result<()> {
-        let session: String = sqlx::query_scalar("SELECT c.harness_session_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id")
+    async fn session(&self) -> anyhow::Result<String> {
+        Ok(sqlx::query_scalar("SELECT c.harness_session_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id")
             .fetch_one(self.pool)
-            .await?;
+            .await?)
+    }
+
+    /// The agent ends the thread's current turn with `answer`.
+    async fn end_turn(&self, answer: &str) -> anyhow::Result<()> {
+        let session = self.session().await?;
         self.harness.emit(
             &session,
             json!({"type":"message.completed","data":{"message":answer}}),
@@ -219,6 +240,45 @@ impl Asked<'_> {
             &session,
             json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
         );
+        Ok(())
+    }
+
+    /// The agent ends its turn once it has the answer to its question.
+    async fn end_turn_once_answered(&self) -> anyhow::Result<()> {
+        for _ in 0..600 {
+            if self.answers() > 0 {
+                self.harness.emit(
+                    &self.session().await?,
+                    json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"color"}]}}),
+                );
+                return self.end_turn("Green it is").await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        anyhow::bail!("the agent got no answer\nsaid: {}", self.said())
+    }
+
+    /// Reads the thread as the worker does until Chief's turn is over and the answer is sent.
+    async fn read_to_the_end(&self) -> anyhow::Result<()> {
+        for _ in 0..200 {
+            sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+                .execute(self.pool)
+                .await?;
+            next_answer(self.state).await?;
+            let over: bool = sqlx::query_scalar("SELECT (SELECT bool_and(state='answered') FROM chat_asks) AND (SELECT bool_and(state='complete') FROM backend_operations WHERE action='agent_input')")
+                .fetch_one(self.pool)
+                .await?;
+            if over {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        anyhow::bail!("Chief's turn is not over\nsaid: {}", self.said())
+    }
+
+    /// Chief's `answer` to the thread's current turn reaches Slack.
+    async fn answered(&self, answer: &str) -> anyhow::Result<()> {
+        self.end_turn(answer).await?;
         sqlx::query("UPDATE chat_asks SET next_check_at=now()")
             .execute(self.pool)
             .await?;
@@ -371,6 +431,54 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             asked.done("words").await?;
             assert_eq!(asked.senders(words).await?, [asked.member]);
             assert_eq!(asked.taken(words), 1);
+        }
+        Case::SavedPress => {
+            let refuse = || {
+                asked
+                    .harness
+                    .refuse_next
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            };
+            refuse();
+            asked.press("press").await?;
+            for _ in 1..super::super::MAX_ATTEMPTS {
+                assert_eq!(asked.event("press").await?.0, "queued");
+                sqlx::query("UPDATE chat_events SET next_attempt_at=now() WHERE event_id='press'")
+                    .execute(asked.pool)
+                    .await?;
+                refuse();
+                assert!(next_action(asked.state).await?);
+            }
+            assert_eq!(asked.event("press").await?.0, "failed");
+            let said = asked.said();
+            assert!(said.contains("Your answer is saved."), "{said}");
+            assert!(!said.contains("Try clicking again"), "{said}");
+            // The card names the answer and who gave it, and has no buttons.
+            let outcome: Value = sqlx::query_scalar("SELECT detail->'outcome' FROM chat_prompts WHERE target_id=$1 AND request_id='color' AND state='answered'")
+                .bind(asked.conversation)
+                .fetch_one(asked.pool)
+                .await?;
+            assert_eq!(
+                (&outcome["answer"], &outcome["by"]),
+                (&json!("Green"), &json!("U_OTHER"))
+            );
+            // The thread itself sends the answer, once, when it is read later.
+            assert_eq!(asked.answers(), 0);
+            sqlx::query("UPDATE backend_operations SET updated_at=updated_at-interval '2 minutes' WHERE action='agent_input'")
+                .execute(asked.pool)
+                .await?;
+            // A read follows Chief's new turn until it ends, so the agent ends it meanwhile.
+            tokio::try_join!(asked.read_to_the_end(), asked.end_turn_once_answered())?;
+            assert_eq!(asked.answers(), 1);
+            // Another read of the thread sends nothing more.
+            sqlx::query("UPDATE backend_operations SET updated_at=updated_at-interval '2 minutes' WHERE action='agent_input'")
+                .execute(asked.pool)
+                .await?;
+            sqlx::query("UPDATE chat_asks SET state='working',next_check_at=now()")
+                .execute(asked.pool)
+                .await?;
+            asked.read_to_the_end().await?;
+            assert_eq!(asked.answers(), 1);
         }
     }
     Ok(())

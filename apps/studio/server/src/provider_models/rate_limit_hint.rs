@@ -158,6 +158,7 @@ mod tests {
             Some(LINK_TEXT)
         );
         assert_eq!(link_text(&failed("team_model_calls_full")), None);
+        assert_eq!(link_text(&failed("installation_credit_held")), None);
         for (code, words) in [
             (
                 "conversation_too_long",

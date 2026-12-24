@@ -131,6 +131,23 @@ fn delivery_has_no_walkthrough_or_preview_step() {
 }
 
 #[test]
+fn a_blocked_question_is_about_the_work_and_asks_nothing_the_thread_has() {
+    // Foundry, 17 December 2026, thread 76462f95: started from a Slack conversation, the
+    // session asked its owner which "original Slack conversation" to use, with a sandbox file
+    // path in the background shown to him.
+    let guide = flat("delivery/session.md");
+    for needle in [
+        "never a path in this sandbox, an id or a detail of it",
+        "System returns a question that names one for you to write again",
+        "Never ask for what the thread already has",
+        "the conversation it started from",
+        "make test data of your own",
+    ] {
+        assert!(guide.contains(needle), "{needle}");
+    }
+}
+
+#[test]
 fn delivery_never_asks_members_about_missing_platform_capabilities() {
     // Staging, 16 November 2026, thread 0373500b: asked to start a live preview, the minion
     // asked the member "can the platform start the preview for port 8000?" and the thread

@@ -832,8 +832,8 @@ pub async fn execute(
                 .await?
             } else {
                 Elsewhere {
-                    files: Vec::new(),
                     missing: absent,
+                    ..Elsewhere::default()
                 }
             };
             let mut result = json!({"baseRevision":copy.revision,"sharedRevision":shared_revision,"requiresReconciliation":shared_revision!=copy.revision.as_deref(),"files":files,"sandboxId":sandbox_id(sandbox.as_ref())});

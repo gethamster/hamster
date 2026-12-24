@@ -127,7 +127,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let sent = sent.to_string();
     assert!(
         sent.contains("This conversation continues after its earlier agent session ended")
-            && sent.contains("User: Plan the launch."),
+            && sent.contains("User: Plan the launch.")
+            // Without the question, Chief cannot know what "Friday" answers and asks again.
+            && sent.contains("Assistant asked: When should we launch?"),
         "{sent}"
     );
     let ended: Option<String> = sqlx::query_scalar(

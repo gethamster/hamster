@@ -1646,6 +1646,10 @@ fn failed_message(failure: &AppError) -> String {
         }
         AppError::NotFound => "That item is no longer available.".to_owned(),
         refused if !retryable(refused) => refused.to_string(),
+        // A typed answer that waits for the agent must not be sent again.
+        AppError::Unavailable(reason) if reason == crate::intelligence::presentation::SAVED => {
+            reason.clone()
+        }
         _ => format!("{PRODUCT_NAME} could not take this message. Send it again in a few minutes."),
     }
 }
@@ -4613,7 +4617,13 @@ fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
         let reason = error["message"].as_str().unwrap_or("It stopped.");
         let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
         if !streamed {
-            text.push_str(" Reply in this thread to continue it.");
+            // An answer to a session that ended carries on as a message by itself, so the step
+            // must not ask for another reply.
+            text.push_str(if error["reason"] == "session_ended" {
+                " A message in this thread carries it on."
+            } else {
+                " Reply in this thread to continue it."
+            });
         }
         return text;
     };
@@ -7026,7 +7036,10 @@ async fn post_ask(
             }));
         }
         // Chief's steps stay above the answer that replaces the streamed text.
-        let steps = streaming::cards(install, conversation, thread, edit.ts).await;
+        let mut steps = streaming::cards(install, conversation, thread, edit.ts).await;
+        if let Some(title) = edit.finished {
+            streaming::close_cards(&mut steps, title);
+        }
         blocks.splice(0..0, steps);
         if let Some(url) = &edit.conversation_url {
             let link_block = json!({"type":"context","elements":[
@@ -7253,6 +7266,7 @@ impl Ask {
                 install,
                 stream.as_deref().map(|ts| streaming::Edit {
                     ts,
+                    finished: (to == "answered").then_some("Answer ready"),
                     conversation_url: (!overflow.is_empty()
                         || continuation_media.is_some_and(|m| {
                             !m.text.is_empty()
@@ -7873,6 +7887,11 @@ pub(in crate::chat) mod tests {
         assert_eq!(
             super::failed_ask(&liveness, false, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
+        );
+        let ended = serde_json::json!({"reason":"session_ended","message":"Chief's session ended before it answered."});
+        assert_eq!(
+            super::failed_ask(&ended, false, false),
+            "Hamster could not finish this ask. Chief's session ended before it answered. A message in this thread carries it on."
         );
     }
 
@@ -12208,6 +12227,20 @@ pub(in crate::chat) mod tests {
             })
             .await
         })
+    }
+
+    #[test]
+    fn a_saved_answer_is_not_asked_for_again() {
+        let saved = crate::intelligence::presentation::SAVED;
+        assert_eq!(
+            super::failed_message(&super::AppError::Unavailable(saved.into())),
+            saved
+        );
+        // The web app shows it as a state, not as a failure, by this code.
+        let code =
+            |reason: &str| super::AppError::Unavailable(reason.into()).answer().1["code"].clone();
+        assert_eq!(code(saved), "answer_saved");
+        assert_eq!(code("Something else."), serde_json::Value::Null);
     }
 
     #[test]

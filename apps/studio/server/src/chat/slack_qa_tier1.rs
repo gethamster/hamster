@@ -457,7 +457,7 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
     assert_eq!(live_question.children.len(), 3);
     if let CardChild::Text { content, .. } = &live_question.children[0] {
         assert!(
-            content.contains("🔵 *Question* — Waiting for your answer."),
+            content.contains("🔵 *Question* — Waiting for an answer."),
             "{content}"
         );
         assert!(

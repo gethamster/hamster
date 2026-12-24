@@ -248,6 +248,8 @@ async fn postgres_s3_vocabulary_runs_learn_apply_undo_and_hold() -> anyhow::Resu
         // A duplicate callback replays; a different proposal for the settled run conflicts.
         assert_eq!(w.propose(proposal).await?, applied);
         assert!(matches!(w.propose(json!({"runId":run.id,"noChange":{"reason":"x"}})).await, Err(AppError::Conflict(_))));
+        // So does one that names a term which is gone by now: the run did record something.
+        assert!(matches!(w.propose(json!({"runId":run.id,"operations":[{"op":"reviewed","term":"Nothing"}]})).await, Err(AppError::Conflict(_))));
 
         // The feed shows the change; Undo retires the created term and suppresses it.
         let change: Uuid = sqlx::query_scalar("SELECT id FROM vocabulary_changes WHERE project_id=$1 AND term_id=$2 AND operation='create'")
@@ -275,8 +277,12 @@ async fn postgres_s3_vocabulary_runs_learn_apply_undo_and_hold() -> anyhow::Resu
         let snapshot = w.snapshot(run.id).await?;
         let sha = snapshot["terms"].as_array().unwrap().iter().find(|t| t["id"] == json!(task)).unwrap()["expectedSha"].clone();
         let evidence = snapshot["evidence"][0]["evidenceId"].clone();
+        // An empty ID is refused by field and leaves the run open; the next try may use the name.
+        let empty = w.propose(json!({"runId":run.id,"operations":[
+            {"op":"mergeTerms","keep":"","retire":"","evidence":[evidence]}]})).await;
+        assert!(matches!(&empty, Err(AppError::Invalid(m)) if m.contains("no term in keep and retire")), "{empty:?}");
         let rewrite = w.propose(json!({"runId":run.id,"operations":[
-            {"op":"reviseTerm","target":task,"expectedSha":sha,"patch":{"definition":"Every pitch needs an owner."},"evidence":[evidence]}]})).await?;
+            {"op":"reviseTerm","target":"Task","expectedSha":sha,"patch":{"definition":"Every pitch needs an owner."},"evidence":[evidence]}]})).await?;
         assert_eq!(rewrite["reasons"][0]["code"], "human_made", "{rewrite}");
 
         // Paused projects are never claimed; private dreaming keeps its own slots.

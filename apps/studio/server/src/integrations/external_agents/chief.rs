@@ -1524,13 +1524,10 @@ async fn invocation_with(
     let parked_on_ended = requests.is_empty()
         && !asked.is_empty()
         && super::super::conversations::questions::any_ended(&state.pool, id, &asked).await?;
-    let ended_reason = ended.first().map(|q| {
-        format!(
-            "{} {}",
-            q["reason"].as_str().unwrap_or_default(),
-            q["step"].as_str().unwrap_or_default()
-        )
-    });
+    let ended_reason = ended
+        .first()
+        .and_then(|q| q["reason"].as_str())
+        .map(str::to_owned);
     if !ended.is_empty() {
         value["endedQuestions"] = json!(
             ended
@@ -1559,7 +1556,7 @@ async fn invocation_with(
         }
         _ if parked_on_ended => {
             value["status"] = json!("completed");
-            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
+            value["result"] = json!({"text": format!("Chief asked a question. {} Send a follow-up to carry on.", ended_reason.as_deref().unwrap_or("It can no longer be answered."))});
             value["published"] = json!(published(events));
         }
         ("failed", error) => {
@@ -2684,7 +2681,7 @@ mod tests {
     #[test]
     fn an_ask_whose_session_ended_after_publishing_says_not_to_ask_again() {
         // What `liveness::verdict` returns for a session that ended.
-        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended (gone) before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
+        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
         let saved = lost(
             &[
                 json!({"type":"message.received"}),

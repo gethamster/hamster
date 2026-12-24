@@ -120,9 +120,10 @@ async fn execute(
                 BillingDenied::Ended => {
                     error["class"] = crate::contract::CLASS_BILLING_ENDED.into();
                 }
-                BillingDenied::CreditHeld
-                | BillingDenied::Refused
-                | BillingDenied::Unavailable => {}
+                BillingDenied::CreditHeld => {
+                    error["class"] = crate::contract::CLASS_CREDIT_HELD.into();
+                }
+                BillingDenied::Refused | BillingDenied::Unavailable => {}
             }
             (
                 denied.status(),

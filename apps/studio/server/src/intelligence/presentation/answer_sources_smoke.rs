@@ -353,14 +353,14 @@ async fn lost(pool: sqlx::PgPool) -> anyhow::Result<()> {
             WITHDRAW,
             REJOIN,
             fixture.members[4],
-            "The audience changed.",
+            READERS_CHANGED,
         ),
         (
             "the person who answers",
             WITHDRAW,
             REJOIN,
             actor,
-            "The audience changed.",
+            READERS_CHANGED,
         ),
     ] {
         let conversation = conversations::load(state, actor, id, "comment").await?;
@@ -401,7 +401,7 @@ async fn lost(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await
         .map_err(|failure| failure.error);
         assert!(
-            matches!(&refused, Err(AppError::Conflict(reason)) if reason == "The input authority changed."),
+            matches!(&refused, Err(AppError::Conflict(reason)) if reason == AUTHORITY_CHANGED),
             "{name}: {refused:?}"
         );
         assert_eq!(delivered(), before, "{name}: nothing reached the agent");

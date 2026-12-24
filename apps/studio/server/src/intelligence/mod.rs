@@ -1363,6 +1363,12 @@ pub async fn execute(
     if capability.starts_with("workspace.action.") {
         return Err(AppError::Forbidden);
     }
+    // A project named by its name is named: the guard asks for one, and routing takes its ID.
+    let args = if capability == "team.delegate" {
+        projects::with_project_id(state, context, args).await?
+    } else {
+        args
+    };
     guard_fallback_home_write(state, context, capability, &args).await?;
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;

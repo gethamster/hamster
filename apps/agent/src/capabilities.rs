@@ -955,7 +955,7 @@ pub(crate) fn tool_catalog(
             "organization_list",
             "organization.list",
             Organization,
-            "List projects and business units in the organization that the conversation's audience can read, with optional search query and limit."
+            "List projects and business units in the organization that the conversation's audience can read, with optional search query and limit. One answer holds 10 of them, or up to 20 with `limit`. When `truncated` is true there are more: search with a query."
         );
         tool!(
             Empty,
@@ -1177,7 +1177,7 @@ pub(crate) fn tool_catalog(
         "vocabulary_dream_propose",
         "vocabulary.dream_propose",
         Orientation,
-        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
+        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. Name every existing term by its id from the snapshot. System verifies the whole batch and applies it automatically, or rejects it with reasons."
     );
     tool!(
         crate::vocabulary::Correction,

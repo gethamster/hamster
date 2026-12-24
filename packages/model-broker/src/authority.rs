@@ -96,7 +96,7 @@ pub(crate) enum BillingDenied {
     /// No credit is left: the person is told to add credit.
     NoCredit,
     /// Calls of the tenant that still run hold the credit. It comes back when they end, so
-    /// this reads as a full share.
+    /// the client waits as for a full share.
     CreditHeld,
     /// Billing has ended for the tenant: adding credit changes nothing.
     Ended,

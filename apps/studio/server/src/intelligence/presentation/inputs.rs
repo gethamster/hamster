@@ -510,6 +510,13 @@ async fn end_stale(state: &AppState, actor: Uuid, org: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+/// Why a question takes no answer now. Each says what changed since Chief asked and the one step.
+const CONVERSATION_MOVED_ON: &str =
+    "This conversation has moved on since Chief asked. Send a new message to ask again.";
+const RULES_CHANGED: &str =
+    "Access rules changed since Chief asked. Send a new message to ask again.";
+const READERS_CHANGED: &str = "The people who can read this conversation changed since Chief asked. Send a new message to ask again.";
+
 async fn input_reason(
     state: &AppState,
     context: &ExecutionContext,
@@ -540,10 +547,10 @@ async fn input_reason_in_connection(
     if conversation.session.as_deref() != Some(row.get::<String, _>("session_id").as_str())
         || conversation.thread.unwrap_or(conversation.id) != target
     {
-        return Ok(Some("The session or authority changed."));
+        return Ok(Some(CONVERSATION_MOVED_ON));
     }
     if audience.is_empty() || audience.len() > 500 {
-        return Ok(Some("The audience changed."));
+        return Ok(Some(READERS_CHANGED));
     }
     // Anyone who may send a message here may answer Chief's question. Approvals, budget
     // prompts and private teammate questions stay with the person they name.
@@ -589,7 +596,7 @@ async fn input_reason_in_connection(
                 )
                 .await?))
     {
-        return Ok(Some("The session or authority changed."));
+        return Ok(Some(RULES_CHANGED));
     }
     // Both people need the project today, the conversation's starter included: owning the
     // conversation does not show it.
@@ -625,7 +632,7 @@ async fn input_reason_in_connection(
         {
             Ok(()) => {}
             Err(AppError::Forbidden | AppError::NotFound) => {
-                return Ok(Some("The audience changed."));
+                return Ok(Some(READERS_CHANGED));
             }
             Err(e) => return Err(e),
         }
@@ -736,16 +743,30 @@ async fn typed_refusal(
     }
 }
 
+/// How a refusal starts that is about the person's own answer, which is recorded.
+pub(crate) const YOUR_ANSWER: &str = "Your answer ";
+
+/// What a person hears whose answer is recorded and could not be sent yet.
+pub(crate) use studio_core::error::ANSWER_SAVED as SAVED;
+
 /// The refusal of `actor`'s answer to a question that already has one.
 async fn already_answered(pool: &sqlx::PgPool, input: Uuid, actor: Uuid) -> AppResult<AppError> {
-    let (by, name): (Option<Uuid>, Option<String>) = sqlx::query_as(
-        "SELECT i.replied_by,NULLIF(btrim(u.name),'') FROM intelligence_native_inputs i LEFT JOIN users u ON u.id=i.replied_by WHERE i.id=$1",
+    let (by, name, waits, given): (Option<Uuid>, Option<String>, bool, Option<String>) = sqlx::query_as(
+        "SELECT i.replied_by,NULLIF(btrim(u.name),''),i.state='pending', \
+           coalesce((SELECT o->>'label' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(i.native_request->'options')='array' THEN i.native_request->'options' ELSE '[]' END) o \
+             WHERE o->>'id'=i.reply_value->>'optionId' LIMIT 1),i.reply_value->>'text') \
+         FROM intelligence_native_inputs i LEFT JOIN users u ON u.id=i.replied_by WHERE i.id=$1",
     )
     .bind(input)
     .fetch_one(pool)
     .await?;
     Ok(AppError::Conflict(if by == Some(actor) {
-        "You already answered this.".into()
+        match given {
+            Some(given) if waits => {
+                format!("{YOUR_ANSWER}\u{201c}{given}\u{201d} is saved and on its way to Chief.")
+            }
+            _ => "You already answered this.".into(),
+        }
     } else {
         format!(
             "{ANSWERED_BY}{}.",
@@ -1153,6 +1174,14 @@ async fn reply_in(
         result = Err(error);
     }
     if undecided {
+        // An agent that starts is waited for, so that reason stays.
+        result = result.map_err(|error| {
+            if crate::team_work::workspace::is_starting(&error) {
+                error
+            } else {
+                AppError::Unavailable(SAVED.into())
+            }
+        });
         // The next one who opens the conversation sends it again.
         operations::finish_as(
             state,
@@ -1188,7 +1217,8 @@ struct DispatchFailure {
 }
 
 /// Why an answer waits: a role or a share changed between its checks. The next try checks again.
-const AUTHORITY_CHANGED: &str = "The input authority changed.";
+pub(crate) const AUTHORITY_CHANGED: &str =
+    "Someone's access changed just now, so your answer was not recorded. Answer again.";
 
 /// A check before the send refused.
 impl From<AppError> for DispatchFailure {

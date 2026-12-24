@@ -82,6 +82,7 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
         .bind(ctx.organization_id).bind(query).fetch_all(&mut *tx).await?;
     let accessible = store::accessible_among(state, &mut tx, ctx, &ids).await?;
     let mut items = Vec::new();
+    let mut truncated = false;
     for id in ids {
         let visible = if accessible.contains(&id) {
             true
@@ -94,10 +95,11 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
             false
         };
         if visible {
-            items.push(project(&mut tx, ctx.organization_id, id).await?);
             if items.len() == limit {
+                truncated = true;
                 break;
             }
+            items.push(project(&mut tx, ctx.organization_id, id).await?);
         }
     }
     let scope = ctx
@@ -106,7 +108,7 @@ async fn list(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResul
         .unwrap_or(ctx.organization_id);
     store::guard_read(state, &mut tx, ctx, scope, true).await?;
     tx.commit().await?;
-    Ok(json!({"items":items}))
+    Ok(json!({"items":items,"truncated":truncated}))
 }
 
 async fn directory(state: &AppState, ctx: &ExecutionContext) -> AppResult<Value> {
