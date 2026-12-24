@@ -4,7 +4,7 @@ use super::*;
 use crate::integrations::conversations::questions;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Case {
+pub(in super::super) enum Case {
     /// The report that the ask failed arrives after a refused press, and the person presses again.
     PressedAgain,
     /// The question ended, and the conversation went on in Hamster.
