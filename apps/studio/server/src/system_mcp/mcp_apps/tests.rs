@@ -1466,9 +1466,21 @@ async fn chatgpt_state() -> anyhow::Result<AppState> {
     .await
 }
 
+/// `chatgpt_state` on a database that answers nothing, quickly.
+async fn chatgpt_state_without_database() -> anyhow::Result<AppState> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy("postgres://127.0.0.1:1/unused")?;
+    Ok(AppState {
+        authz: std::sync::Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        pool,
+        ..chatgpt_state().await?
+    })
+}
+
 #[tokio::test]
 async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
-    let state = chatgpt_state().await?;
+    let state = chatgpt_state_without_database().await?;
     let era = [("mcp-protocol-version", "2025-06-18")];
     let rpc = |grant: Grant, method: &str, params: Value| {
         let state = state.clone();
@@ -1660,13 +1672,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
 /// a retryable `unavailable`, never an unknown tool or resource.
 #[tokio::test]
 async fn a_failed_classification_is_retryable_for_cards() -> anyhow::Result<()> {
-    // A database that answers nothing, quickly.
-    let state = AppState {
-        pool: sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(std::time::Duration::from_millis(200))
-            .connect_lazy("postgres://127.0.0.1:1/unused")?,
-        ..chatgpt_state().await?
-    };
+    let state = chatgpt_state_without_database().await?;
     let grant = || grant_for(&format!("dcr_{}", "u".repeat(43)));
     let era = [("mcp-protocol-version", "2025-06-18")];
     let rpc = |method: &str, params: Value| {
