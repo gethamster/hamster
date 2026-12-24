@@ -179,8 +179,10 @@ async fn postgres_a_stream_of_shared_checks_does_not_keep_a_withdrawal_waiting()
 }
 
 /// The reads of Studio that only share the organization's row.
-const READS: [&str; 6] = [
+const READS: [&str; 8] = [
     "people.list",
+    "organization.list",
+    "guidance.list",
     "guidance.get",
     "organization.directory",
     "teammates.list",
