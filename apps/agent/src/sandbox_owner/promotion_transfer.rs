@@ -43,6 +43,8 @@ pub(super) struct Failed {
     /// Whether the next copy may go into the same target (`leaves_target_usable`),
     /// decided from the error of the step that failed and from nothing added later.
     pub(super) target_usable: bool,
+    /// Whether the target ran in this attempt, so that its wait for a node is over.
+    pub(super) target_started: bool,
     /// Whether the attempt already tried to note the failed copy.
     noted: bool,
 }
@@ -52,6 +54,7 @@ impl From<anyhow::Error> for Failed {
         Self {
             target_usable: leaves_target_usable(&error),
             error,
+            target_started: false,
             noted: false,
         }
     }
@@ -159,6 +162,7 @@ impl Transfer {
         Err(Failed {
             error: self.noted(failed.error),
             target_usable: false,
+            target_started: failed.target_started,
             noted: true,
         })
     }
@@ -185,7 +189,10 @@ impl Transfer {
     /// start: the gateway is at a limit, the sandbox is still starting (a new machine first
     /// downloads the image), its start deadline passed, or nobody could say. Nothing ran in
     /// it yet, and three failed copies would cost the thread its source, which holds the
-    /// files. A workspace's image update gives up instead and keeps its source.
+    /// files. A target the provider removed while it was starting never ran either: on a
+    /// cluster OpenShell deletes one that found no node for about five minutes. The next
+    /// attempt sees that it is gone and takes a new one. A workspace's image update gives up
+    /// instead and keeps its source.
     async fn waiting_target(&self, target_id: &str, error: anyhow::Error) -> anyhow::Error {
         if self.intent.workspace_image_revision.is_some() || super::backoff::permanent(&error) {
             return error;
@@ -201,10 +208,14 @@ impl Transfer {
         let waits = match found {
             Ok(Some(target)) if target.id == target_id => match target.phase {
                 Phase::Provisioning | Phase::Starting => target.trouble != Some(Trouble::DiskLost),
-                Phase::Failed => target.trouble == Some(Trouble::StartTimedOut),
+                Phase::Deleting => true,
+                Phase::Failed => {
+                    matches!(target.trouble, Some(Trouble::StartTimedOut | Trouble::Gone))
+                }
                 _ => false,
             },
-            Ok(_) => false,
+            Ok(None) => true,
+            Ok(Some(_)) => false,
             Err(_) => true,
         };
         if waits {
@@ -355,6 +366,7 @@ impl Transfer {
             return Err(Failed {
                 error,
                 target_usable,
+                target_started: true,
                 noted: !target_usable,
             });
         }

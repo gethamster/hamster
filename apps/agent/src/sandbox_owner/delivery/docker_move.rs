@@ -16,9 +16,10 @@ pub(in crate::sandbox_owner) const MOVE_REFUSALS: u32 = 3;
 /// replacement instead (`Owner::move_exhausted`); other moves park.
 pub(in crate::sandbox_owner) const MOVE_COPY_FAILURES: usize = 3;
 
-/// How long the target of a thread's move may wait to start before the move ends
-/// (`Owner::end_waiting_move`). A new machine takes about a minute, so a target that waits
-/// this long asks for one the cluster cannot add, such as a size no machine has.
+/// How long a thread's move may wait for a target to start before it ends
+/// (`Owner::end_waiting_move`), over all the targets it tried. A new machine takes about a
+/// minute, so a move that waits this long asks for one the cluster cannot add, such as a
+/// size no machine has.
 pub(in crate::sandbox_owner) const MOVE_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// How long the owner does not try a kind of move again after `MOVE_WAIT` ended it. What
@@ -378,17 +379,18 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether a thread's move has waited `MOVE_WAIT` for its target to start and must end.
-    /// One whose target runs by now goes on: its machine came.
+    /// Whether a thread's move has waited `MOVE_WAIT` for a target to start and must end,
+    /// however many targets waited in that time. One whose target runs by now goes on: its
+    /// machine came.
     pub(in crate::sandbox_owner) async fn move_waited_out(&self, record: &Record) -> Result<bool> {
         let Some(intent) = &record.promotion else {
             return Ok(false);
         };
         let now = workspace::image::now();
-        let over = intent.capacity_wait.as_ref().is_some_and(|wait| {
-            intent.target_id.as_ref() == Some(&wait.target_id)
-                && now.saturating_sub(wait.since) >= MOVE_WAIT.as_secs()
-        });
+        let over = intent
+            .capacity_wait
+            .as_ref()
+            .is_some_and(|wait| now.saturating_sub(wait.since) >= MOVE_WAIT.as_secs());
         if !over {
             return Ok(false);
         }
