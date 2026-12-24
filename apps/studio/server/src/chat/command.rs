@@ -209,11 +209,12 @@ pub(crate) async fn run(
 ) -> AppResult<String> {
     let command = match parse(text, conversation) {
         Ok(command) => command,
+        // No advice for a command that a direct message then refuses.
+        Err(_) if provider.private_conversation(conversation) && channel_verb(text) => {
+            return Ok(CHANNELS_ONLY.into());
+        }
         // `/hamster ambient` with no mode is how a person asks what this channel does now.
         Err(_) if ambient_query(text) => {
-            if provider.private_conversation(conversation) {
-                return Ok(CHANNELS_ONLY.into());
-            }
             let mode = channels::mode(&state.pool, install, conversation).await?;
             return Ok(ambient_status(mode));
         }
@@ -635,6 +636,11 @@ pub(crate) const UPDATES_ON: &str = concat!(
     studio_core::product_name!(),
     " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop."
 );
+
+fn channel_verb(text: &str) -> bool {
+    let verb = text.split_whitespace().next().map(str::to_lowercase);
+    verb.is_some_and(|verb| ["ambient", "mute", "unmute", "quiet"].contains(&verb.as_str()))
+}
 
 /// `/hamster ambient` and nothing else: the person wants the channel's current mode.
 fn ambient_query(text: &str) -> bool {
