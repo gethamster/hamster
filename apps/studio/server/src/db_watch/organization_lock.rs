@@ -5,7 +5,9 @@
 //!
 //! PostgreSQL shows the lock without a query on the caller's path. A transaction that locked a
 //! row of a table keeps a row-level mode on the table until it ends, and one that waits for a
-//! row also has a lock on the row's tuple. A look costs one short query.
+//! row also has a lock on the row's tuple. One that waits its turn in the line in front of the
+//! row (`authz::share_organization`) waits for the advisory lock that is the line. A look costs
+//! one short query.
 use super::{
     LOOK_EVERY,
     holders::{Hold, LEDGER, blockers, without_values},
@@ -143,11 +145,13 @@ async fn read(
          bool_or(l.locktype='tuple' OR NOT l.granted) \
          FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid \
          WHERE l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) \
-         AND l.relation=to_regclass('organizations') AND l.mode<>'AccessShareLock' \
+         AND (l.relation=to_regclass('organizations') AND l.mode<>'AccessShareLock' \
+         OR l.locktype='advisory' AND l.classid=$2::int4::oid AND l.objsubid=2) \
          AND a.application_name=$1 AND a.xact_start IS NOT NULL \
          GROUP BY a.pid,a.xact_start",
     )
     .bind(application)
+    .bind(crate::authz::ORGANIZATION_LINE)
     .fetch_all(conn)
     .await?;
     Ok(rows

@@ -178,6 +178,129 @@ async fn postgres_a_stream_of_shared_checks_does_not_keep_a_withdrawal_waiting()
     .await
 }
 
+/// Asks for the row alone, as a change does, and keeps it for no time.
+fn change(world: &std::sync::Arc<World>) -> tokio::task::JoinHandle<AppResult<()>> {
+    let world = world.clone();
+    tokio::spawn(async move {
+        let mut tx = world.state.pool.begin().await?;
+        check(&world.state.authz, &world, &mut tx).await?;
+        tx.commit().await?;
+        Ok(())
+    })
+}
+
+/// A request that shares the row may make a call that shares it on another connection. A change
+/// that waits between the two holds that call up for a moment, not for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_check_inside_another_passes_the_change_that_waits_between_them()
+-> anyhow::Result<()> {
+    on_studio_pool("access_lock_nested", 12, |world| async move {
+        let authz = world.state.authz.sharing_revision();
+        let mut outer = world.state.pool.begin().await?;
+        check(&authz, &world, &mut outer).await?;
+        let waiting = change(&world);
+        tokio::time::sleep(HELD).await;
+        let mut inner = world.state.pool.begin().await?;
+        let at = Instant::now();
+        tokio::time::timeout(Duration::from_secs(5), check(&authz, &world, &mut inner))
+            .await
+            .context("the inner check waited for its own caller")??;
+        println!(
+            "MEASURE a check inside another, with a change between them: {:?}",
+            at.elapsed()
+        );
+        anyhow::ensure!(!waiting.is_finished(), "a change passed two checks");
+        inner.commit().await?;
+        outer.commit().await?;
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .context("the change did not get its turn")???;
+        Ok(())
+    })
+    .await
+}
+
+/// A slow transaction shares the row and a change waits behind it. A request that makes several
+/// checks meanwhile is held up once, not once for each check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_change_behind_a_slow_check_holds_a_request_up_only_once() -> anyhow::Result<()>
+{
+    on_studio_pool("access_lock_slow", 12, |world| async move {
+        let authz = world.state.authz.sharing_revision();
+        let mut slow = world.state.pool.begin().await?;
+        check(&authz, &world, &mut slow).await?;
+        let waiting = change(&world);
+        tokio::time::sleep(HELD).await;
+        let at = Instant::now();
+        for _ in 0..5 {
+            let mut tx = world.state.pool.begin().await?;
+            tokio::time::timeout(Duration::from_secs(5), check(&authz, &world, &mut tx))
+                .await
+                .context("a check waited for the slow transaction")??;
+            tx.commit().await?;
+        }
+        let waited = at.elapsed();
+        println!("MEASURE five checks behind a waiting change and a slow check: {waited:?}");
+        anyhow::ensure!(
+            !waiting.is_finished(),
+            "a change passed a check in progress"
+        );
+        anyhow::ensure!(
+            waited < Duration::from_secs(2),
+            "five checks waited {waited:?}"
+        );
+        slow.commit().await?;
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .context("the change did not get its turn")???;
+        Ok(())
+    })
+    .await
+}
+
+/// A transaction that wrote before its check already holds the organization's row, by the
+/// foreign key of what it wrote. A change that waits for it must not make it wait in turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_write_before_its_check_does_not_block_a_waiting_change() -> anyhow::Result<()> {
+    on_studio_pool("access_lock_written", 12, |world| async move {
+        for authz in [
+            Authorization::clone(&world.state.authz),
+            world.state.authz.sharing_revision(),
+        ] {
+            let shared = authz.shares_revision();
+            let mut write = world.state.pool.begin().await?;
+            Authorization::audit_in_tx(
+                &mut write,
+                world.org,
+                world.owner,
+                world.project,
+                "test.written",
+                json!({}),
+            )
+            .await?;
+            let waiting = change(&world);
+            tokio::time::sleep(HELD).await;
+            anyhow::ensure!(
+                !waiting.is_finished(),
+                "the change did not wait for the write (shared: {shared})"
+            );
+            tokio::time::timeout(Duration::from_secs(5), check(&authz, &world, &mut write))
+                .await
+                .with_context(|| format!("the write waited for the change (shared: {shared})"))?
+                .with_context(|| format!("the write's check (shared: {shared})"))?;
+            write.commit().await?;
+            tokio::time::timeout(Duration::from_secs(5), waiting)
+                .await
+                .with_context(|| format!("the change got no turn (shared: {shared})"))???;
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// The reads of Studio that only share the organization's row.
 const READS: [&str; 8] = [
     "people.list",

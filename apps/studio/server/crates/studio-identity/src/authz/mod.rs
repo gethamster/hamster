@@ -9,6 +9,7 @@ mod request_cache;
 pub mod test_roles;
 mod tier_guard;
 mod tiers;
+mod turn;
 use crate::error::{AppError, AppResult};
 pub use admin::router;
 pub use admin::{
@@ -30,6 +31,7 @@ pub use tiers::{
     ADMIN_ONLY_ACTIONS, ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
     delegated_actions, tier_roles,
 };
+pub use turn::{ORGANIZATION_LINE, lock_organization, share_organization};
 /// Project scope, resource scope, approved read sources and their revisions.
 type QueryScopes = (Option<Uuid>, Option<Uuid>, Vec<Uuid>, Vec<i64>);
 
@@ -405,15 +407,12 @@ impl Authorization {
     ) -> AppResult<()> {
         invalidate_request_cache();
         // Hold the revision row until commit, making revocation and guarded mutations linearizable.
-        sqlx::query(if self.shares_revision {
-            "SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE"
+        let revision = if self.shares_revision {
+            share_organization(conn, org).await?
         } else {
-            "SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE"
-        })
-        .bind(org)
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or(AppError::Forbidden)?;
+            lock_organization(conn, org).await?
+        };
+        revision.ok_or(AppError::Forbidden)?;
         self.evaluate(conn, actor, org, resource, action, false)
             .await
     }
@@ -998,10 +997,9 @@ impl Authorization {
                 .fetch_one(&mut *conn)
                 .await?;
         let parent = parent.unwrap_or(org);
-        sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
-            .bind(org)
-            .fetch_one(&mut *conn)
-            .await?;
+        lock_organization(conn, org)
+            .await?
+            .ok_or(sqlx::Error::RowNotFound)?;
         let valid: bool = sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
             .bind(org)
             .bind(creator)

@@ -54,7 +54,7 @@ pub(crate) async fn guard(
     guard_with_authz(&state.authz, tx, ctx, resource, action, audience).await
 }
 
-/// Side-effect-free read guard: takes `FOR SHARE` on `organizations` instead of `FOR UPDATE`,
+/// Side-effect-free read guard: shares the `organizations` row instead of locking it alone,
 /// staying linearizable with revocations while letting concurrent live callbacks run in parallel.
 pub(crate) async fn guard_read(
     state: &AppState,

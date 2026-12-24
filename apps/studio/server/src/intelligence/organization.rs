@@ -235,9 +235,7 @@ async fn mutate(
     args: Value,
 ) -> AppResult<Value> {
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(ctx.organization_id)
-        .fetch_optional(&mut *tx)
+    crate::authz::lock_organization(&mut tx, ctx.organization_id)
         .await?
         .ok_or(AppError::NotFound)?;
     // This check also applies the server-mounted project and automation resource ceilings.

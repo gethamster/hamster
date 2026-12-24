@@ -123,7 +123,7 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
         let mut tx=state.pool.begin().await?;
-        let revision:i64=sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE").bind(conversation.org).fetch_one(&mut *tx).await?;
+        let revision=crate::authz::share_organization(&mut tx,conversation.org).await?.ok_or(sqlx::Error::RowNotFound)?;
         if revision!=scoped.policy_revision {return Err(AppError::Forbidden);}
         let version:i64=sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE").bind(conversation.org).bind(target).fetch_one(&mut *tx).await?;
         let (snapshot,drifted)=match super::runtime_limits::capture(state,&mut tx,&scoped,conversation,&request).await? {
@@ -1388,11 +1388,9 @@ async fn check_dispatch(
     response: &Value,
 ) -> AppResult<Checked> {
     let mut tx = state.pool.begin().await?;
-    let revision: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(conversation.org)
-            .fetch_one(&mut *tx)
-            .await?;
+    let revision = crate::authz::share_organization(&mut tx, conversation.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     if revision != context.policy_revision {
         return Err(AppError::Conflict("The input authority changed.".into()));
     }
