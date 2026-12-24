@@ -18,7 +18,8 @@ pub(crate) const NO_SANDBOX: &str =
 /// What a request to check the current head came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Queued {
-    /// The check waits for the thread's sandbox, which is awake or was asked to wake.
+    /// The check waits for the thread's sandbox, which is awake or was asked to wake. The wake
+    /// may itself wait for a place; the check then waits with it.
     Waits,
     /// The thread's sandbox is deleted: the check failed with `NO_SANDBOX`.
     NoSandbox,
@@ -53,7 +54,7 @@ mod tests {
             CREATE TABLE our_git_repositories(id uuid,full_name text);
             CREATE TABLE project_variables(project_id uuid,name text,environment text,kind text,value text);
             CREATE TABLE team_validation_runs(thread_id uuid,operation_id text,command jsonb,exit_code bigint,missing_toolchain text,environment jsonb);
-            CREATE TABLE team_delivery_environments(thread_id uuid,phase text,sandbox_id text,sandbox_name text,route_url text,retire_reason text,wake_requested_at timestamptz,updated_at timestamptz);")
+            CREATE TABLE team_delivery_environments(thread_id uuid,phase text,sandbox_id text,sandbox_name text,route_url text,retire_reason text,lost_reason text,wake_requested_at timestamptz,updated_at timestamptz);")
             .execute(&pool).await?;
         sqlx::query(include_str!(
             "../../../crates/studio-db/migrations/20261217234404_verdict_refresh_jobs.sql"
@@ -408,16 +409,7 @@ pub(super) async fn queue_current(
     .await?;
     if let Some((head, freeze, thread)) = target {
         let target = Target { head, freeze };
-        // Completed work gets no new sandbox. `requested` without one is a thread an earlier
-        // Studio asked one for (`team_work::settle_checks_without_sandbox`).
-        let deleted: Option<bool> = sqlx::query_scalar(
-            "SELECT phase='retired' OR (phase='requested' AND sandbox_id IS NULL) \
-             FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE",
-        )
-        .bind(thread)
-        .fetch_optional(&mut **tx)
-        .await?;
-        if deleted == Some(true) {
+        if crate::team_work::check_has_no_sandbox(tx, thread).await? {
             refuse(tx, submission, &target, NO_SANDBOX).await?;
             return Ok(Queued::NoSandbox);
         }

@@ -62,15 +62,18 @@ mod start_image;
 pub(crate) mod usage;
 mod validation;
 mod verdict_refresh;
+pub(crate) use verdict_refresh::check_has_no_sandbox;
 pub use verdict_refresh::settle_checks_without_sandbox;
 
-/// Wake a completed delivery only for its queued checks-only review work. It never asks for a
-/// new sandbox: Studio places none for completed work (`sandbox_access`).
+/// Wake a completed delivery only for its queued checks-only review work, in the sandbox it
+/// kept: Studio places no new one for completed work (`sandbox_access`), so a check whose
+/// sandbox is gone ends before it gets here (`check_has_no_sandbox`). The wake may wait long
+/// for a place and keeps its first time, so a newer check does not lose its turn.
 pub(crate) async fn wake_verdict_refresh(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND phase IN ('suspended','lost')")
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND phase='suspended'")
         .bind(thread).execute(&mut **tx).await?;
     Ok(())
 }

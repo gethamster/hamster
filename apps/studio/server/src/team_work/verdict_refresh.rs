@@ -4,6 +4,42 @@ use super::*;
 use crate::source::changes::verdict_refresh::{self, NO_SANDBOX, Target};
 use std::time::Duration;
 
+/// Whether completed `thread` has no sandbox left to run a check in, and so never will: it is
+/// deleted, or the owner is about to delete it (`minion::want`) because it is known to be gone
+/// (`preview::GONE`) or gave its place to a new thread (`capacity`). A stopped sandbox whose
+/// wake only waits for a place is none of these, however long it waits. `requested` without a
+/// sandbox is what an earlier Studio left behind (`settle_checks_without_sandbox`). Locks the
+/// environment, so the answer holds until the caller commits.
+pub(crate) async fn check_has_no_sandbox(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let none: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT e.phase='retired' OR (e.phase='requested' AND e.sandbox_id IS NULL) \
+         OR (e.phase IN ('suspended','lost') AND (e.retire_reason IS NOT NULL OR {})) \
+         FROM team_delivery_environments e WHERE e.thread_id=$1 FOR UPDATE",
+        preview::GONE
+    ))
+    .bind(thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(none == Some(true))
+}
+
+/// Ends each check of `threads` that still waits, because their sandbox is deleted. The caller
+/// holds their environments. Checks that already say why they failed keep their reason.
+pub(super) async fn end_waiting(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    threads: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE verdict_refresh_jobs j SET failure=$2,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=ANY($1) AND j.failure IS NULL")
+        .bind(threads)
+        .bind(NO_SANDBOX)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
 /// How long Studio waits before it tries a failed `settle` again.
 const SETTLE_RETRY: Duration = Duration::from_secs(60);
 
@@ -57,11 +93,7 @@ pub(super) async fn settle(pool: &sqlx::PgPool) -> AppResult<Vec<Uuid>> {
         .bind(&threads)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("UPDATE verdict_refresh_jobs j SET failure=$2,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=ANY($1) AND j.failure IS NULL")
-        .bind(&threads)
-        .bind(NO_SANDBOX)
-        .execute(&mut *tx)
-        .await?;
+    end_waiting(&mut tx, &threads).await?;
     tx.commit().await?;
     Ok(threads)
 }

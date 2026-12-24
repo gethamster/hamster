@@ -6,6 +6,9 @@ use crate::source::changes::verdict_refresh::{NO_SANDBOX, Queued, queue_current}
 use crate::source::changes::{
     RefreshInput, detail_serialized, refresh_verdict, verdict_blocks_merge,
 };
+use crate::team_work::minion::{idle_one, lifecycle_action};
+use crate::team_work::preview::SANDBOX_GONE;
+use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -22,6 +25,18 @@ async fn postgres_a_check_without_a_sandbox_fails_with_its_reason() -> anyhow::R
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_checks_stranded_by_an_earlier_studio_end_once() -> anyhow::Result<()> {
     studio_db::test_util::isolated("verdict_stranded", stranded).await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_check_waits_as_long_as_its_wake() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_long_wake", long_wake).await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_check_ends_when_its_wake_finds_the_sandbox_gone() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("verdict_wake_gone", wake_finds_it_gone).await
 }
 
 impl Fixture {
@@ -105,9 +120,18 @@ impl Fixture {
 async fn deleted_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let fixture = Fixture::new(pool.clone()).await?;
     let failed = Some(NO_SANDBOX.to_owned());
-    // `requested` without a sandbox is what an earlier Studio left behind.
-    for (name, phase) in [("deleted.md", "retired"), ("stranded.md", "requested")] {
-        let (thread, id, head) = fixture.review(name, phase, phase == "retired").await?;
+    // `requested` without a sandbox is what an earlier Studio left behind. The owner deletes
+    // the last three soon, whether or not a wake is asked for.
+    for (name, phase, sandbox, lost, retire) in [
+        ("deleted.md", "retired", true, None, None),
+        ("stranded.md", "requested", false, None, None),
+        ("lost.md", "lost", true, Some("sandbox deleted"), None),
+        ("gone.md", "suspended", true, Some(SANDBOX_GONE), None),
+        ("evicted.md", "suspended", true, None, Some("capacity")),
+    ] {
+        let (thread, id, head) = fixture.review(name, phase, sandbox).await?;
+        sqlx::query("UPDATE team_delivery_environments SET lost_reason=$2,retire_reason=$3 WHERE thread_id=$1")
+            .bind(thread).bind(lost).bind(retire).execute(&pool).await?;
         let before = fixture.environment(thread).await?;
         assert_eq!(fixture.queue(id).await?, Queued::NoSandbox, "{phase}");
         assert_eq!(fixture.job(id).await?, (head.clone(), failed.clone()));
@@ -169,6 +193,133 @@ async fn deleted_sandbox(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await
         .map_err(|error| anyhow::anyhow!("approve with a failed check: {error}"))?;
     assert_eq!(fixture.row(id).await?.0, "approved");
+    fixture.server.abort();
+    Ok(())
+}
+
+/// A wake may wait long for a place, and its check waits with it: it does not end as one
+/// without a sandbox, and once the sandbox runs it stays up long enough to take the check.
+async fn long_wake(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, id, head) = fixture.review("waiting.md", "suspended", true).await?;
+    assert_eq!(fixture.queue(id).await?, Queued::Waits);
+    let asked: String = sqlx::query_scalar("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '3 hours' WHERE thread_id=$1 RETURNING wake_requested_at::text")
+        .bind(thread).fetch_one(&pool).await?;
+    let waiting = ("suspended".to_owned(), Some(thread.to_string()), true);
+    // Another Studio starts, and main moves on: the check is still only waiting, and the
+    // wake keeps its turn.
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        crate::team_work::settle_checks_without_sandbox(fixture.state.clone()),
+    )
+    .await?;
+    assert_eq!(fixture.job(id).await?, (head, None));
+    let next = "b".repeat(40);
+    sqlx::query("UPDATE source_submissions SET head_sha=$2 WHERE id=$1")
+        .bind(id)
+        .bind(&next)
+        .execute(&pool)
+        .await?;
+    assert_eq!(fixture.queue(id).await?, Queued::Waits);
+    assert_eq!(fixture.job(id).await?, (next.clone(), None));
+    assert_eq!(fixture.environment(thread).await?, waiting);
+    let kept: String = sqlx::query_scalar(
+        "SELECT wake_requested_at::text FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(kept, asked, "a newer check does not lose the wake's turn");
+
+    // A place came free three hours after the check was queued. The woken sandbox has no
+    // message, so Studio asks it to stop at once; the check holds that off.
+    sqlx::query("UPDATE verdict_refresh_jobs SET updated_at=now()-interval '3 hours'")
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='starting',wake_requested_at=NULL WHERE thread_id=$1")
+        .bind(thread).execute(&pool).await?;
+    sqlx::query("UPDATE team_work SET workspace_observation=jsonb_build_object('generation',1,'draftCheckpoint',repeat('a',64)) WHERE thread_id=$1")
+        .bind(thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'refresh','http://127.0.0.1:1/')")
+        .bind(Uuid::new_v4()).bind(thread).bind(thread.to_string()).execute(&pool).await?;
+    lifecycle_action(
+        &fixture.state,
+        &json!({"action":"ready","threadId":thread,"generation":1}),
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("ready: {error}"))?;
+    let asked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM team_delivery_suspensions WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(asked, 1, "the stop is asked for");
+    let idle = || async {
+        idle_one(&fixture.state)
+            .await
+            .map_err(|error| anyhow::anyhow!("idle: {error}"))
+    };
+    idle().await?;
+    assert_eq!(
+        fixture.environment(thread).await?.0,
+        "active",
+        "the sandbox stays up for the check that waited"
+    );
+    // A check nobody takes does not hold the sandbox forever.
+    sqlx::query("UPDATE team_delivery_environments SET updated_at=now()-interval '36 minutes' WHERE thread_id=$1")
+        .bind(thread).execute(&pool).await?;
+    idle().await?;
+    assert_eq!(fixture.environment(thread).await?.0, "suspend_requested");
+    fixture.server.abort();
+    Ok(())
+}
+
+/// The check was queued while the thread kept its sandbox, and the wake found it gone: the
+/// thread is retired, and the check says why instead of reading "running".
+async fn wake_finds_it_gone(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let fixture = Fixture::new(pool.clone()).await?;
+    let (thread, id, head) = fixture.review("wake.md", "suspended", true).await?;
+    // An earlier result of the same thread, and another thread's waiting check, stay.
+    let told = fixture.submit(thread, &head, "pending").await?;
+    fixture.waiting_check(told, &head).await?;
+    sqlx::query(
+        "UPDATE verdict_refresh_jobs SET failure='An earlier reason.' WHERE submission_id=$1",
+    )
+    .bind(told)
+    .execute(&pool)
+    .await?;
+    let (_, other, other_head) = fixture.review("other.md", "suspended", true).await?;
+    for change in [id, other] {
+        assert_eq!(fixture.queue(change).await?, Queued::Waits);
+    }
+    let offered = lifecycle_action(
+        &fixture.state,
+        &json!({"action":"activate","threadId":thread,"generation":2,"sandboxId":"elsewhere",
+            "sandboxName":"tm-wake","routeUrl":"http://127.0.0.1:18816/sandboxes/tm-wake/"}),
+    )
+    .await;
+    assert!(
+        matches!(offered, Err(AppError::Conflict(_))),
+        "a completed thread never continues in another sandbox: {offered:?}"
+    );
+    assert_eq!(
+        fixture.job(id).await?.1,
+        None,
+        "the check ends with the sandbox, not before"
+    );
+    lifecycle_action(
+        &fixture.state,
+        &json!({"action":"retired","threadId":thread,"sandboxId":thread.to_string()}),
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("retired: {error}"))?;
+    assert_eq!(fixture.environment(thread).await?.0, "retired");
+    assert_eq!(fixture.job(id).await?, (head, Some(NO_SANDBOX.into())));
+    assert_eq!(
+        fixture.job(told).await?.1.as_deref(),
+        Some("An earlier reason.")
+    );
+    assert_eq!(fixture.job(other).await?, (other_head, None));
     fixture.server.abort();
     Ok(())
 }
