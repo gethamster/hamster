@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod again;
 mod ended;
 
 #[test]
@@ -330,6 +331,7 @@ enum Scenario {
     Expire,
     Ambiguous,
     Ended(ended::Case),
+    Again,
 }
 
 fn shared_question(case: Scenario) -> anyhow::Result<()> {
@@ -652,6 +654,19 @@ async fn exercise_question(
             other,
         };
         return ended::exercise(ended, asked).await;
+    }
+    if case == Scenario::Again {
+        let asked = ended::Asked {
+            state: &state,
+            pool: &pool,
+            harness: &harness,
+            posted: &posted,
+            app,
+            conversation: id,
+            member: actor,
+            other,
+        };
+        return again::exercise(asked, &session, question).await;
     }
     if case == Scenario::Repeat {
         let fresh = run(
