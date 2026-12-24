@@ -640,7 +640,7 @@ async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppR
 pub(crate) const UPDATES_ON: &str = concat!(
     "Your ",
     studio_core::product_name!(),
-    " updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. To answer one, reply under it. Run `/hamster dm off` to stop."
+    " updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. Run `/hamster dm off` to stop."
 );
 
 fn channel_verb(text: &str) -> bool {
@@ -794,7 +794,7 @@ mod tests {
         assert_eq!(
             UPDATES_ON,
             format!(
-                "Your {PRODUCT_NAME} updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. To answer one, reply under it. Run `/hamster dm off` to stop."
+                "Your {PRODUCT_NAME} updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. Run `/hamster dm off` to stop."
             )
         );
         assert!(USAGE.ends_with(&format!(
