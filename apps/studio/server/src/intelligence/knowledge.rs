@@ -60,7 +60,7 @@ pub(crate) async fn guard_read(
     resource: Uuid,
     audience: bool,
 ) -> AppResult<()> {
-    let authz = state.authz.for_callback_reads();
+    let authz = state.authz.sharing_revision();
     guard_with_authz(&authz, tx, ctx, resource, "read", audience).await
 }
 

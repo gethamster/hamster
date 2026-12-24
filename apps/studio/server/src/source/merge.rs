@@ -119,7 +119,7 @@ async fn reconcile_submission(state: &AppState, row: sqlx::postgres::PgRow) -> A
     .await?;
     let mut tx = state.pool.begin().await?;
     super::require_repository_access_in(
-        state,
+        &state.sharing_revision(),
         &mut tx,
         row.get("approved_by"),
         org,

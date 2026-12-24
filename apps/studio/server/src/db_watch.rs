@@ -7,6 +7,11 @@
 //! last statement and wait: the holder a full pool waits behind, and those waiting on its
 //! locks. A waiter also names the sessions that block it, Studio's or not (a migration, a
 //! person's `psql`), with their last statement.
+//!
+//! When no connection is free the watcher does not wait for a transaction to be long: it logs
+//! at once, and at most once in [`REPORT_EVERY`], every connection in use ([`holders`]), also
+//! one held outside a transaction. No report shows a statement's values.
+mod holders;
 use sqlx::{ConnectOptions, Connection, postgres::PgConnectOptions};
 use std::{str::FromStr, time::Duration};
 
@@ -171,8 +176,17 @@ where
     }
     Ok(value)
 }
+/// How long Postgres runs one statement of a pooled connection. A caller that gives up drops
+/// its future, but Postgres works on, and the connection is not free until it is done. Longer
+/// than any caller waits. Schema updates and startup repairs use a pool without it
+/// ([`startup_pool_options`]).
+pub const STATEMENT_LIMIT: Duration = Duration::from_secs(60);
+/// The least time between two reports of who holds the connections.
+const REPORT_EVERY: Duration = Duration::from_secs(60);
+/// How often the watcher looks whether a connection is free, which asks nothing of Postgres.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// A transaction open longer than this is logged by the watcher.
-const LONG_TRANSACTION: Duration = Duration::from_secs(10);
+pub(crate) const LONG_TRANSACTION: Duration = Duration::from_secs(10);
 const WATCH_EVERY: Duration = Duration::from_secs(5);
 /// The `application_name` Studio's pool connections carry, so the watcher finds them.
 const APPLICATION: &str = "studio";
@@ -222,8 +236,28 @@ pub fn pool_options_with(
         .idle_timeout(config.idle_timeout)
         .max_lifetime(config.max_lifetime)
         .test_before_acquire(false)
+        .after_connect(|conn, _| Box::pin(opened(conn)))
         .before_acquire(|conn, meta| Box::pin(check_before_acquire(conn, meta)))
         .after_release(|conn, _| Box::pin(outside_transaction(conn)))
+}
+
+/// Pool options for what Studio does to its database before it serves: a schema update may
+/// build an index for minutes, so no statement is cut short.
+pub fn startup_pool_options() -> sqlx::postgres::PgPoolOptions {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .acquire_timeout(ACQUIRE_TIMEOUT)
+}
+
+/// Bounds a new connection's statements ([`STATEMENT_LIMIT`]) and records who opened it.
+async fn opened(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
+    let pid: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM set_config('statement_timeout',$1,false)")
+            .bind(STATEMENT_LIMIT.as_millis().to_string())
+            .fetch_one(conn)
+            .await?;
+    holders::LEDGER.opened(pid).await;
+    Ok(())
 }
 
 /// Keeps recently-released idle connections at zero round trips on acquire, and sends a
@@ -232,6 +266,7 @@ pub async fn check_before_acquire(
     conn: &mut sqlx::PgConnection,
     meta: sqlx::pool::PoolConnectionMetadata,
 ) -> Result<bool, sqlx::Error> {
+    holders::LEDGER.acquired(meta.age);
     if meta.idle_for >= IDLE_PING_AFTER {
         conn.ping().await?;
     }
@@ -259,18 +294,19 @@ pub async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, 
         tracing::warn!(target: "studio", "Discarded a pooled connection left inside a transaction");
         return Ok(false);
     }
-    let idle: bool = conn
-        .fetch_one("SELECT now() = statement_timestamp()")
-        .await?
-        .try_get(0)?;
+    let row = conn
+        .fetch_one("SELECT now() = statement_timestamp(), pg_backend_pid()")
+        .await?;
+    let idle: bool = row.try_get(0)?;
+    holders::LEDGER.released(row.try_get(1)?);
     if !idle {
         tracing::warn!(target: "studio", "Discarded a pooled connection left inside a transaction");
     }
     Ok(idle)
 }
 
-/// Watch for long transactions until Studio stops. A failed read is logged once per outage
-/// and retried on the next tick.
+/// Watch for long transactions and for a pool without a free connection until Studio stops. A
+/// failed read is logged once per outage and retried on the next tick.
 pub fn start(options: PgConnectOptions, pool: sqlx::PgPool) {
     let application = options
         .get_application_name()
@@ -280,16 +316,39 @@ pub fn start(options: PgConnectOptions, pool: sqlx::PgPool) {
         .application_name("studio-watch")
         .disable_statement_logging();
     tokio::spawn(async move {
-        let mut connection: Option<sqlx::PgConnection> = None;
+        let mut watcher = Watcher {
+            connection: None,
+            options,
+            application,
+            pool,
+        };
         let mut failing = false;
+        let mut shortage = Shortage::default();
         let mut ticks = tokio::time::interval(WATCH_EVERY);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut looks = tokio::time::interval(LOOK_EVERY);
+        looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticks.tick().await;
-            match watch_once(&mut connection, &options, &application, &pool).await {
+            let read = tokio::select! {
+                _ = ticks.tick() => watcher.long().await,
+                _ = looks.tick() => {
+                    let full = none_free(&watcher.pool);
+                    if !shortage.due(full, false, tokio::time::Instant::now()) {
+                        continue;
+                    }
+                    watcher.shortage().await
+                }
+                () = studio_core::db_pool::shortage() => {
+                    if !shortage.due(true, true, tokio::time::Instant::now()) {
+                        continue;
+                    }
+                    watcher.shortage().await
+                }
+            };
+            match read {
                 Ok(()) => failing = false,
                 Err(error) => {
-                    connection = None;
+                    watcher.connection = None;
                     if !failing {
                         tracing::warn!(%error, "Studio cannot read its long transactions");
                     }
@@ -300,38 +359,84 @@ pub fn start(options: PgConnectOptions, pool: sqlx::PgPool) {
     });
 }
 
-async fn watch_once(
-    connection: &mut Option<sqlx::PgConnection>,
-    options: &PgConnectOptions,
-    application: &str,
-    pool: &sqlx::PgPool,
-) -> Result<(), sqlx::Error> {
-    if connection.is_none() {
-        *connection = Some(sqlx::PgConnection::connect_with(options).await?);
+/// Whether every connection the pool may open is in use.
+fn none_free(pool: &sqlx::PgPool) -> bool {
+    pool.num_idle() == 0 && pool.size() >= pool.options().get_max_connections()
+}
+
+/// When a shortage is worth a report: on the second look in a row that finds no free
+/// connection, so a burst served in between is not one, or as soon as a caller got none.
+#[derive(Default)]
+struct Shortage {
+    full: bool,
+    reported: Option<tokio::time::Instant>,
+}
+
+impl Shortage {
+    fn due(&mut self, full: bool, refused: bool, now: tokio::time::Instant) -> bool {
+        let lasting = full && (refused || self.full);
+        self.full = full;
+        let recent = self
+            .reported
+            .is_some_and(|at| now.duration_since(at) < REPORT_EVERY);
+        if !lasting || recent {
+            return false;
+        }
+        self.reported = Some(now);
+        true
     }
-    let conn = connection.as_mut().expect("connected above");
-    let long = long_transactions(conn, application, LONG_TRANSACTION).await?;
-    if !long.is_empty() {
-        tracing::warn!(
-            size = pool.size(),
-            idle = pool.num_idle(),
-            open = long.len(),
-            "Studio transactions are open longer than {} s",
-            LONG_TRANSACTION.as_secs()
-        );
+}
+
+/// The watcher's own connection, which stays open so a full database cannot refuse it.
+struct Watcher {
+    connection: Option<sqlx::PgConnection>,
+    options: PgConnectOptions,
+    application: String,
+    pool: sqlx::PgPool,
+}
+
+impl Watcher {
+    async fn connection(&mut self) -> Result<&mut sqlx::PgConnection, sqlx::Error> {
+        if self.connection.is_none() {
+            self.connection = Some(sqlx::PgConnection::connect_with(&self.options).await?);
+        }
+        Ok(self.connection.as_mut().expect("connected above"))
     }
-    for held in long {
-        tracing::warn!(
-            pid = held.pid,
-            state = held.state.as_deref().unwrap_or(""),
-            wait = held.wait.as_deref().unwrap_or(""),
-            open_secs = held.open_secs,
-            statement = held.statement.as_deref().unwrap_or(""),
-            blocked_by = held.blocked_by.as_deref().unwrap_or(""),
-            "A Studio transaction is held"
-        );
+
+    /// Logs who holds the connections of a pool that has none free.
+    async fn shortage(&mut self) -> Result<(), sqlx::Error> {
+        let application = self.application.clone();
+        let holders = holders::read(self.connection().await?, &application).await?;
+        holders::log(&self.pool, &holders);
+        Ok(())
     }
-    Ok(())
+
+    async fn long(&mut self) -> Result<(), sqlx::Error> {
+        let application = self.application.clone();
+        let long =
+            long_transactions(self.connection().await?, &application, LONG_TRANSACTION).await?;
+        if !long.is_empty() {
+            tracing::warn!(
+                size = self.pool.size(),
+                idle = self.pool.num_idle(),
+                open = long.len(),
+                "Studio transactions are open longer than {} s",
+                LONG_TRANSACTION.as_secs()
+            );
+        }
+        for held in long {
+            tracing::warn!(
+                pid = held.pid,
+                state = held.state.as_deref().unwrap_or(""),
+                wait = held.wait.as_deref().unwrap_or(""),
+                open_secs = held.open_secs,
+                statement = held.statement.as_deref().unwrap_or(""),
+                blocked_by = held.blocked_by.as_deref().unwrap_or(""),
+                "A Studio transaction is held"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// A Studio backend whose transaction has been open longer than the threshold.
@@ -341,8 +446,11 @@ pub struct Held {
     pub state: Option<String>,
     pub wait: Option<String>,
     pub open_secs: f64,
+    /// The last statement, without its values.
     pub statement: Option<String>,
+    blocking: Vec<i32>,
     /// The sessions this one waits behind: pid, application, state and last statement.
+    #[sqlx(skip)]
     pub blocked_by: Option<String>,
 }
 
@@ -355,25 +463,47 @@ pub async fn long_transactions(
     application: &str,
     older_than: Duration,
 ) -> Result<Vec<Held>, sqlx::Error> {
-    sqlx::query_as(
+    let long: Vec<Held> = sqlx::query_as(
         "SELECT a.pid,a.state,concat_ws(':',a.wait_event_type,a.wait_event) AS wait,\
-         extract(epoch FROM now()-a.xact_start)::float8 AS open_secs,left(a.query,300) AS statement,\
-         (SELECT string_agg(format('pid %s (%s, %s): %s',b.pid,b.application_name,b.state,left(b.query,300)),'; ') \
-          FROM pg_stat_activity b WHERE b.pid=ANY(pg_blocking_pids(a.pid))) AS blocked_by \
+         extract(epoch FROM now()-a.xact_start)::float8 AS open_secs,left(a.query,4000) AS statement,\
+         pg_blocking_pids(a.pid) AS blocking \
          FROM pg_stat_activity a WHERE a.datname=current_database() AND a.application_name=$1 \
          AND a.pid<>pg_backend_pid() AND a.xact_start<now()-make_interval(secs=>$2) \
          ORDER BY a.xact_start LIMIT 20",
     )
     .bind(application)
     .bind(older_than.as_secs_f64())
-    .fetch_all(conn)
-    .await
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut named = Vec::with_capacity(long.len());
+    for held in long {
+        named.push(Held {
+            statement: held.statement.as_deref().map(holders::without_values),
+            blocked_by: holders::blockers(conn, &held.blocking).await?,
+            ..held
+        });
+    }
+    Ok(named)
 }
 
 #[cfg(test)]
 mod tests {
     use sqlx::{Acquire, Executor};
     use std::{collections::HashMap, time::Duration};
+
+    #[test]
+    fn a_shortage_is_reported_at_once_and_at_most_once_a_minute() {
+        let start = tokio::time::Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let mut shortage = super::Shortage::default();
+        assert!(!shortage.due(true, false, at(0)), "one look may be a burst");
+        assert!(shortage.due(true, false, at(1)));
+        assert!(!shortage.due(true, true, at(30)), "within the minute");
+        assert!(shortage.due(true, false, at(61)), "it goes on");
+        assert!(!shortage.due(false, false, at(200)));
+        assert!(!shortage.due(true, false, at(201)));
+        assert!(shortage.due(true, true, at(202)), "a caller got none");
+    }
 
     fn lookup_from<'a>(entries: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
         let map: HashMap<&str, &str> = entries.iter().copied().collect();
@@ -946,7 +1076,8 @@ mod tests {
                 .execute("SET application_name='studio-watch-test'")
                 .await?;
             let mut held = holder.begin().await?;
-            sqlx::query("SELECT id FROM organizations FOR UPDATE /* holder */")
+            // A comment can hold a value, so the report leaves it out.
+            sqlx::query("SELECT id FROM organizations FOR UPDATE /* for person@example.com */")
                 .execute(&mut *held)
                 .await?;
             // A connection of the same name outside a transaction is not reported.
@@ -963,12 +1094,9 @@ mod tests {
                 1,
                 "only the open transaction is held: {found:?}"
             );
-            assert!(
-                found[0]
-                    .statement
-                    .as_deref()
-                    .unwrap_or("")
-                    .contains("/* holder */")
+            assert_eq!(
+                found[0].statement.as_deref(),
+                Some("SELECT id FROM organizations FOR UPDATE")
             );
             assert_eq!(found[0].state.as_deref(), Some("idle in transaction"));
             assert!(found[0].open_secs >= 1.0);
@@ -999,9 +1127,11 @@ mod tests {
                 .fetch_one(&mut *holder)
                 .await?;
             let mut held = holder.begin().await?;
-            sqlx::query("LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE /* holder */")
-                .execute(&mut *held)
-                .await?;
+            sqlx::query(
+                "LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE /* for person@example.com */",
+            )
+            .execute(&mut *held)
+            .await?;
             let mut waiter = pool.acquire().await?;
             waiter
                 .execute("SET application_name='studio-watch-test'")
@@ -1021,12 +1151,12 @@ mod tests {
                     .await?;
             assert_eq!(found.len(), 1, "only Studio's waiter is listed: {found:?}");
             assert_eq!(found[0].wait.as_deref(), Some("Lock:relation"));
-            let blocked_by = found[0].blocked_by.as_deref().unwrap_or("");
-            assert!(
-                blocked_by.contains(&format!("pid {holder_pid} (outside-holder"))
-                    && blocked_by.contains("/* holder */"),
-                "{blocked_by}"
+            // The whole line: who holds it, and what they ran, without the comment.
+            let holder = format!(
+                "pid {holder_pid} (outside-holder, idle in transaction): \
+                 LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE"
             );
+            assert_eq!(found[0].blocked_by.as_deref(), Some(holder.as_str()));
             held.rollback().await?;
             waiting.await??;
             Ok(())

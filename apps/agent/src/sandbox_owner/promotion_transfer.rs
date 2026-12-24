@@ -1,4 +1,6 @@
 //! Provider work for one durable promotion, independent of the owner loop.
+use super::backoff::StartWait;
+use super::placement::{Phase, Trouble};
 use super::promotion::{HELPER, definition_command, definitions_snapshot, transfer_recovery_error};
 use super::{Record, placement::Authority, state::Promotion};
 use crate::openshell::runtime::Runtime;
@@ -23,12 +25,13 @@ impl std::fmt::Display for SourceNotReady {
 
 /// Whether a failed attempt says nothing against its target: the source was not
 /// ready, Access refused a call because the tenant's calls for the minute were
-/// spent, or the target waits for a node (the cluster is adding one). Any other
-/// failure may have left the target in a state a second copy should not build on, so
-/// that target is discarded. The owner bounds the wait for a node
-/// (`Owner::bound_capacity_wait`).
+/// spent, or the target waits for a node (the cluster is adding one) or to start. Any
+/// other failure may have left the target in a state a second copy should not build on, so
+/// that target is discarded. The owner bounds every wait for a node
+/// (`Owner::bound_capacity_wait`, `Owner::end_waiting_move`).
 pub(super) fn leaves_target_usable(error: &anyhow::Error) -> bool {
     error.downcast_ref::<SourceNotReady>().is_some()
+        || error.downcast_ref::<StartWait>().is_some()
         || crate::openshell::rpc::rate_limited(error)
         || super::backoff::awaiting_capacity(error)
 }
@@ -178,6 +181,39 @@ impl Transfer {
         }
     }
 
+    /// Marks the failed start of a thread's target as a wait when the target only waits to
+    /// start: the gateway is at a limit, the sandbox is still starting (a new machine first
+    /// downloads the image), its start deadline passed, or nobody could say. Nothing ran in
+    /// it yet, and three failed copies would cost the thread its source, which holds the
+    /// files. A workspace's image update gives up instead and keeps its source.
+    async fn waiting_target(&self, target_id: &str, error: anyhow::Error) -> anyhow::Error {
+        if self.intent.workspace_image_revision.is_some() || super::backoff::permanent(&error) {
+            return error;
+        }
+        let error = super::backoff::limit_is_a_wait(error);
+        if leaves_target_usable(&error) {
+            return error;
+        }
+        let found = self
+            .placement
+            .sandbox(&self.target_authority, &self.intent.target_name)
+            .await;
+        let waits = match found {
+            Ok(Some(target)) if target.id == target_id => match target.phase {
+                Phase::Provisioning | Phase::Starting => target.trouble != Some(Trouble::DiskLost),
+                Phase::Failed => target.trouble == Some(Trouble::StartTimedOut),
+                _ => false,
+            },
+            Ok(_) => false,
+            Err(_) => true,
+        };
+        if waits {
+            error.context(StartWait::Slow)
+        } else {
+            error
+        }
+    }
+
     async fn attempt(&self) -> Result<(), Failed> {
         let source = &self.source;
         let intent = &self.intent;
@@ -207,13 +243,16 @@ impl Transfer {
         )
         .await
         .map_err(|error| error.context(SourceNotReady))?;
-        super::placement::start(
+        let target_started = super::placement::start(
             self.placement.as_ref(),
             target_authority,
             &intent.target_name,
             target_id,
         )
-        .await?;
+        .await;
+        if let Err(error) = target_started {
+            return Err(self.waiting_target(target_id, error).await.into());
+        }
         let definitions = definitions_snapshot(&operation);
         let transfer = async {
             if image_update {
@@ -367,6 +406,7 @@ mod tests {
         assert!(leaves_target_usable(&refused(tonic::Status::internal(
             r#"HTTP 429 Too Many Requests: {"error":{"code":"rate_limited"}}"#,
         ))));
+        assert!(leaves_target_usable(&StartWait::Slow.into()));
         for failed in [
             anyhow::anyhow!("workspace transfer verification failed"),
             anyhow::anyhow!(

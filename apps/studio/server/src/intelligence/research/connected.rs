@@ -82,7 +82,7 @@ async fn authorize(
     // Pure read authorization: take `FOR SHARE` on `organizations` so concurrent
     // research callbacks and `prepare_ms` revalidations do not serialize on the org row.
     let read_state = AppState {
-        authz: Arc::new(state.authz.for_callback_reads()),
+        authz: Arc::new(state.authz.sharing_revision()),
         ..state.clone()
     };
     require_repository_access_in(
@@ -134,7 +134,7 @@ pub(super) async fn list(
         let access_ids: Vec<Uuid> = sources.iter().map(|s| s.access_project_id).collect();
         Some(
             crate::intelligence::projects::permitted_by_all_active_members(
-                &state.pool,
+                &mut *tx,
                 ctx.organization_id,
                 &access_ids,
                 "git_read",
@@ -337,6 +337,9 @@ pub(super) async fn execute(
 }
 
 /// Tool results may be replayed later, under a different audience or repository policy.
+///
+/// `tx` holds the organization's revision row from the first check on, so everything here reads
+/// on it: a second connection could be one that waits for that row.
 pub(in super::super) async fn revalidate(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -395,7 +398,9 @@ pub(in super::super) async fn revalidate(
             }
         }
         if !unresolved.is_empty() {
-            let allowed = crate::intelligence::projects::AllowedProjects::load(state, ctx).await?;
+            let allowed =
+                crate::intelligence::projects::AllowedProjects::load_in_conn(tx, state, ctx)
+                    .await?;
             let mut candidate_sources: Vec<(AppState, ExecutionContext, Uuid, Vec<ProjectSource>)> =
                 Vec::new();
             for proj in allowed.projects() {
@@ -419,7 +424,7 @@ pub(in super::super) async fn revalidate(
                         if allowed.fallback()
                             && source.access_project_id != project
                             && !crate::intelligence::projects::permitted_by_all_active_members(
-                                &state.pool,
+                                &mut **tx,
                                 ctx.organization_id,
                                 &[source.access_project_id],
                                 "git_read",
