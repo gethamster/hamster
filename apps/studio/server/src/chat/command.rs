@@ -270,7 +270,7 @@ pub(crate) async fn run(
                 Some(d) => format!("for {}", describe(d)),
             };
             Ok(format!(
-                "Muted {what} {until}. I will not reply there. The first time someone mentions me, I tell them privately how to unmute. Delivery updates still post there, and I still answer direct messages."
+                "Muted {what} {until}. I will not reply there. The first time each person mentions me, I tell them privately how to unmute. Delivery updates still post there, and I still answer direct messages."
             ))
         }
         Command::Quiet(quiet) => {
@@ -836,7 +836,7 @@ mod tests {
             assert!(channels::muted(&pool, install, "C1", "1.1").await?);
             for kept in [
                 "Delivery updates still post",
-                "The first time someone mentions me",
+                "The first time each person mentions me",
             ] {
                 assert!(reply.contains(kept), "{reply}");
             }
