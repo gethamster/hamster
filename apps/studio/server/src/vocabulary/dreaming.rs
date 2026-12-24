@@ -1011,7 +1011,18 @@ pub async fn propose(
                 spec: &term.spec,
             })
             .collect();
-        identified = term_refs::identify(args, &terms)?;
+        // After a merge a name it used means no term any more. Say that the run ended, not that
+        // nothing was recorded.
+        identified = term_refs::identify(args, &terms).map_err(|refusal| {
+            if run.outcome.is_some() && run.state != "proposing" {
+                AppError::Conflict(format!(
+                    "This vocabulary run already ended as {}.",
+                    run.state
+                ))
+            } else {
+                refusal
+            }
+        })?;
         &identified
     } else {
         args
