@@ -1135,7 +1135,7 @@ pub(crate) fn tool_catalog(
         "memory_dream_snapshot",
         "memory.dream_snapshot",
         Orientation,
-        "Read the bounded private snapshot (facts and untrusted evidence) for the dreaming run named in this conversation's System message."
+        "Read the bounded private snapshot (facts and untrusted evidence) for the dreaming run named in this conversation's System message. With many facts, some come by title only, under moreFacts, which says how to read them."
     );
     tool!(
         crate::memory::DreamProposal,

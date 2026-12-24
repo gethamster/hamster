@@ -9,11 +9,13 @@
 use super::{
     Caller, Channel, admit,
     document::{self, Attestation, Fact, Meta, Origin},
+    run_snapshot,
     store::{self, Change, Scope},
 };
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    evidence_support::readable,
     knowledge_files::Storage,
 };
 use chrono::{NaiveDate, Utc};
@@ -26,7 +28,7 @@ use uuid::Uuid;
 pub const LEASE_SECONDS: i32 = 600;
 /// Concurrent dreaming runs across the installation.
 pub const MAX_ACTIVE: i64 = 2;
-/// Evidence items one run considers.
+/// Most evidence items one run considers: fewer when their text is long ([`readable`]).
 pub const BATCH: i64 = 20;
 /// Failed or rejected runs before evidence is marked failed rather than retried.
 pub const MAX_ATTEMPTS: i64 = 3;
@@ -248,8 +250,9 @@ pub(crate) async fn claim(state: &AppState) -> AppResult<Option<Run>> {
     sqlx::query("UPDATE memory_evidence e SET state='revoked',excerpt=NULL WHERE e.org_id=$1 AND e.owner_id=$2 AND e.state='pending' AND NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=e.conversation_id AND c.creator_id=e.owner_id AND c.org_id=e.org_id)")
         .bind(scope.org).bind(scope.owner).execute(&mut *tx).await?;
     let head = store::lock(&mut tx, scope).await?;
-    let evidence: Vec<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
+    let waiting: Vec<(Uuid, String)> = sqlx::query_as(&format!("SELECT id,COALESCE(excerpt,'') FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
         .bind(scope.org).bind(scope.owner).bind(BATCH).fetch_all(&mut *tx).await?;
+    let evidence = readable(waiting);
     if evidence.is_empty() {
         tx.commit().await?;
         return Ok(None);
@@ -488,6 +491,8 @@ struct Claimed {
     revision: Option<Uuid>,
     suppression_sequence: i64,
     evidence: Vec<Uuid>,
+    /// The run got its snapshot, and with it its texts.
+    given: bool,
     proposal: Option<String>,
     outcome: Option<Value>,
 }
@@ -498,7 +503,7 @@ async fn load_run(
     run: Uuid,
 ) -> AppResult<Claimed> {
     let scope = caller.scope();
-    let row = sqlx::query("SELECT state,lease_until>now() AS live,conversation_id,snapshot_revision,suppression_sequence,evidence_ids,proposal_sha256,outcome FROM memory_dream_runs WHERE id=$1 AND org_id=$2 AND owner_id=$3 FOR UPDATE")
+    let row = sqlx::query("SELECT state,lease_until>now() AS live,conversation_id,snapshot_revision,suppression_sequence,evidence_ids,snapshot_given_at IS NOT NULL AS given,proposal_sha256,outcome FROM memory_dream_runs WHERE id=$1 AND org_id=$2 AND owner_id=$3 FOR UPDATE")
         .bind(run).bind(scope.org).bind(scope.owner).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
     let claimed = Claimed {
         scope,
@@ -508,6 +513,7 @@ async fn load_run(
         revision: row.get("snapshot_revision"),
         suppression_sequence: row.get("suppression_sequence"),
         evidence: row.get("evidence_ids"),
+        given: row.get("given"),
         proposal: row.get("proposal_sha256"),
         outcome: row.get("outcome"),
     };
@@ -527,12 +533,15 @@ pub(crate) const DIRECT: &str = "memory.dream_direct";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunRef {
     run_id: Uuid,
+    /// Titles of facts the snapshot named without their details.
+    #[serde(default)]
+    facts: Vec<String>,
 }
 
-struct Excerpt {
-    id: Uuid,
-    text: String,
-    captured: chrono::DateTime<Utc>,
+pub(super) struct Excerpt {
+    pub(super) id: Uuid,
+    pub(super) text: String,
+    pub(super) captured: chrono::DateTime<Utc>,
 }
 
 async fn excerpts(
@@ -577,23 +586,19 @@ pub(crate) async fn snapshot(
     tx.commit().await?;
     let objects: Vec<Value> = facts.iter().map(|f| f.object.clone()).collect();
     let facts = store::read_many(storage, &objects).await?;
-    Ok(json!({
-        "runId": input.run_id,
-        "revision": run.revision,
-        "today": Utc::now().date_naive(),
-        "facts": facts.iter().map(|f| json!({"factId":f.meta.fact,"version":f.meta.version,"origin":f.meta.origin.as_str(),
-            "protected":f.meta.protected,"title":f.title,"body":f.body,"validUntil":f.meta.valid_until})).collect::<Vec<_>>(),
-        "evidence": evidence.iter().map(|e| json!({"evidenceId":e.id,"kind":"human_message","capturedAt":e.captured,"text":e.text})).collect::<Vec<_>>(),
-        "limits": {"maxChanges":MAX_CHANGES,"maxLessons":MAX_LESSONS},
-        "proposalShape": {
-            "changes":[
-                {"action":"create","title":"short label","body":"one durable fact","evidence":["evidenceId"],"validUntil":"YYYY-MM-DD (optional)","supersedes":["factId retired in this proposal (optional)"]},
-                {"action":"update","factId":"…","expectedVersion":1,"title":"…","body":"…","evidence":["evidenceId"]},
-                {"action":"retire","factId":"…","expectedVersion":1,"reason":"…","evidence":["evidenceId"]}],
-            "lessons":[{"title":"…","body":"reusable practice","appliesTo":["the work it changes (required)"],"evidence":["evidenceId"]}],
-            "noChange":{"reason":"why nothing durable was found"}
-        },
-    }))
+    if !input.facts.is_empty() {
+        return Ok(run_snapshot::details(input.run_id, &input.facts, &facts));
+    }
+    let answer = run_snapshot::render(input.run_id, run.revision, &evidence, &facts).ok_or_else(|| {
+        AppError::Conflict("The run's texts are too large for one snapshot. Stop here; they are kept, and System schedules a later run.".into())
+    })?;
+    sqlx::query(
+        "UPDATE memory_dream_runs SET snapshot_given_at=now() WHERE id=$1 AND state='proposing'",
+    )
+    .bind(input.run_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(answer)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -717,6 +722,13 @@ pub(crate) async fn propose(
             .bind(proposal.run_id).bind(&fingerprint).bind(&outcome).execute(&mut *tx).await?;
         tx.commit().await?;
         return Ok(outcome);
+    }
+    if !run.given {
+        // An answer settles the run's texts and deletes them, so it counts only once they were given.
+        return Err(AppError::Invalid(
+            "Nothing was recorded: this run did not get its texts yet. Call memory_dream_snapshot with this runId and without `facts`, read it, then answer."
+                .into(),
+        ));
     }
     let evidence = excerpts(&mut tx, run.scope, proposal.run_id).await?;
     let verified = verify(&mut tx, storage, &run, &proposal, &evidence).await?;

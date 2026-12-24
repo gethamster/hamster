@@ -5,6 +5,7 @@ pub(crate) mod document;
 pub mod dreaming;
 pub(crate) mod evidence;
 mod lessons;
+mod run_snapshot;
 pub mod store;
 #[cfg(test)]
 mod tests;
