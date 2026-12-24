@@ -5,6 +5,9 @@ use sqlx::PgPool;
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
 async fn postgres_delegated_thread_explains_its_wait() -> anyhow::Result<()> {
+    // Exercise a deployment where the starter must supply the coding subscription.
+    // SAFETY: the database runner gives this test its own process.
+    unsafe { std::env::set_var("STUDIO_HOSTED_CODING", "0") };
     let url = std::env::var("TEST_DATABASE_URL")?;
     studio_db::test_util::isolated("attention", |pool| exercise(pool, url)).await
 }
