@@ -2311,7 +2311,7 @@ async fn archived_workspace(
         .bind(project)
         .execute(pool)
         .await?;
-    assert_eq!(desired_of(state, project).await?, wants("stop", "idle"));
+    assert_eq!(desired_of(state, project).await?, wants("stop", "stopping"));
     let retained: (i64, Option<String>) =
         sqlx::query_as("SELECT generation,sandbox_id FROM team_workspaces WHERE project_id=$1")
             .bind(project)

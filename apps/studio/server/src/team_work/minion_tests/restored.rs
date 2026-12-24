@@ -70,7 +70,7 @@ async fn postgres_a_restored_project_starts_or_wakes_its_workspace() -> anyhow::
             step("workspace_activate").await,
             Err(AppError::NotFound)
         ));
-        assert_eq!(desired_of(state, project).await?, wants("stop", "idle"));
+        assert_eq!(desired_of(state, project).await?, wants("stop", "stopping"));
         let bindings: i64 =
             sqlx::query_scalar("SELECT count(*) FROM team_workspace_bindings WHERE project_id=$1")
                 .bind(project)
@@ -90,7 +90,86 @@ async fn postgres_a_restored_project_starts_or_wakes_its_workspace() -> anyhow::
             (&woken["want"], &woken["phase"], &woken["sandboxId"]),
             (&json!("run"), &json!("suspended"), &json!("first"))
         );
-        Ok(())
+        restored_before_it_stopped(state, pool, org, project, actor).await
     })
     .await
+}
+
+/// Archived and restored before its owner stopped it: a message or a prewarm records a wake,
+/// because the archive already revoked the binding that an `active` workspace needs.
+async fn restored_before_it_stopped(
+    state: &AppState,
+    pool: &PgPool,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+) -> anyhow::Result<()> {
+    use crate::team_work::workspace;
+    let chief = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3),($4,$2,$1,$1,'conversation',$3)")
+        .bind(project).bind(org).bind(actor).bind(chief).execute(pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,'chief','chief-session','system-agent')")
+        .bind(chief).bind(org).bind(project).bind(actor).execute(pool).await?;
+    let step = |action: &str, generation: i64| {
+        let input = json!({"action":action,"projectId":project,"generation":generation,
+            "sandboxId":"first","sandboxName":"tw-first",
+            "routeUrl":"http://127.0.0.1:18821/sandboxes/tw-first/"});
+        async move { lifecycle_action(state, &input).await }
+    };
+    for (generation, before, wake) in [
+        (2, "active", "message"),
+        (3, "active", "prewarm"),
+        (4, "active", "Slack prewarm"),
+        (5, "idle", "message"),
+    ] {
+        step("workspace_activate", generation).await?;
+        step("workspace_ready", generation).await?;
+        assert!(workspace::route(state, chief).await?.is_some(), "it serves");
+        sqlx::query("UPDATE team_workspaces SET phase=$2 WHERE project_id=$1")
+            .bind(project)
+            .bind(before)
+            .execute(pool)
+            .await?;
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+            .bind(project)
+            .execute(pool)
+            .await?;
+        assert_eq!(desired_of(state, project).await?, wants("stop", "stopping"));
+        sqlx::query("UPDATE projects SET archived_at=NULL WHERE id=$1")
+            .bind(project)
+            .execute(pool)
+            .await?;
+        match wake {
+            "message" => assert!(matches!(
+                workspace::route(state, chief).await,
+                Err(AppError::Unavailable(_))
+            )),
+            "prewarm" => assert!(workspace::prewarm_project(pool, project).await?),
+            _ => workspace::prewarm(state, project).await?,
+        }
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT wake_requested_at IS NOT NULL FROM team_workspaces WHERE project_id=$1",
+        )
+        .bind(project)
+        .fetch_one(pool)
+        .await?;
+        assert!(recorded, "{wake} while {before} records a wake");
+        assert_eq!(
+            desired_of(state, project).await?,
+            wants("stop", "stopping"),
+            "{wake} while {before} waits for the stop"
+        );
+        step("workspace_acknowledge", generation).await?;
+        step("workspace_stopped", generation).await?;
+        assert_eq!(
+            desired_of(state, project).await?,
+            wants("run", "suspended"),
+            "{wake} while {before} wakes it after the stop"
+        );
+    }
+    // The wake serves again.
+    step("workspace_activate", 6).await?;
+    step("workspace_ready", 6).await?;
+    assert!(workspace::route(state, chief).await?.is_some());
+    Ok(())
 }

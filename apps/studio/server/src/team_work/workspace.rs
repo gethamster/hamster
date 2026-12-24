@@ -457,8 +457,8 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
         && !matches!(action, "workspace_acknowledge" | "workspace_stopped")
     {
         // The owner created this workspace's first sandbox while the project was being
-        // archived. It never serves, but it is recorded as idle, so the owner stops it
-        // and a restore wakes it.
+        // archived. It never serves, but it is recorded as stopping, so the owner stops
+        // it and a restore wakes it.
         if action == "workspace_activate"
             && generation > row.get::<i64, _>("generation")
             && row.get::<Option<String>, _>("sandbox_id").is_none()
@@ -466,7 +466,7 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
             let name = text(input, "sandboxName", 256)?;
             let route = text(input, "routeUrl", 256)?;
             super::minion::owner_route(route, name)?;
-            sqlx::query("UPDATE team_workspaces SET phase='idle',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,start_attempt_at=NULL,start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=NULL,updated_at=now() WHERE project_id=$1")
+            sqlx::query("UPDATE team_workspaces SET phase='stopping',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,start_attempt_at=NULL,start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=NULL,updated_at=now() WHERE project_id=$1")
                 .bind(project).bind(generation).bind(text(input, "sandboxId", 256)?).bind(name).bind(route).execute(&mut *tx).await?;
             tx.commit().await?;
         }
@@ -682,10 +682,12 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
 
 /// Archive compute through the existing stop flow, retaining its files and identity.
 /// Called in the archive transaction and by desired-state reconciliation for older archives.
+/// The workspace is `stopping`, not `idle`: its binding is revoked, so a message after a quick
+/// restore must record a wake and not set it `active` with nothing to serve it.
 pub(crate) async fn archive_in_tx(tx: &mut sqlx::PgConnection, projects: &[Uuid]) -> AppResult<()> {
     sqlx::query("UPDATE team_workspace_bindings b SET state='revoked',revoked_at=now(),revoke_reason='project_archived' FROM projects p WHERE b.project_id=p.id AND p.id=ANY($1) AND p.archived_at IS NOT NULL AND b.state='active'")
         .bind(projects).execute(&mut *tx).await?;
-    sqlx::query("UPDATE team_workspaces w SET phase=CASE WHEN w.sandbox_id IS NULL THEN 'suspended' WHEN w.phase IN ('stopping','suspended') THEN w.phase ELSE 'idle' END,wake_requested_at=NULL,updated_at=now() FROM projects p WHERE w.project_id=p.id AND p.id=ANY($1) AND p.archived_at IS NOT NULL AND (w.wake_requested_at IS NOT NULL OR w.phase NOT IN ('idle','stopping','suspended') OR (w.phase='idle' AND w.sandbox_id IS NULL))")
+    sqlx::query("UPDATE team_workspaces w SET phase=CASE WHEN w.sandbox_id IS NULL THEN 'suspended' WHEN w.phase='suspended' THEN w.phase ELSE 'stopping' END,wake_requested_at=NULL,updated_at=now() FROM projects p WHERE w.project_id=p.id AND p.id=ANY($1) AND p.archived_at IS NOT NULL AND (w.wake_requested_at IS NOT NULL OR w.phase NOT IN ('stopping','suspended'))")
         .bind(projects).execute(&mut *tx).await?;
     Ok(())
 }

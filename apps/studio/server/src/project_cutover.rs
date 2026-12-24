@@ -564,7 +564,7 @@ mod tests {
             let workspace: (String, i64, String) = sqlx::query_as(
                 "SELECT phase,generation,sandbox_id FROM team_workspaces WHERE project_id=$1",
             ).bind(old_projects[0]).fetch_one(&pool).await?;
-            assert_eq!(workspace, ("idle".into(), 2, "retained-workspace".into()),
+            assert_eq!(workspace, ("stopping".into(), 2, "retained-workspace".into()),
                 "the archive requests stopping without deleting its workspace");
             let old_operation: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE resource_id=$1 AND operation_id='legacy'")
                 .bind(chief).fetch_one(&pool).await?;
