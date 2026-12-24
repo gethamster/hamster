@@ -293,7 +293,7 @@ async fn mentions(pool: &sqlx::PgPool, origin: &str, grant: &Grant) -> AppResult
             } else {
                 "looped you in"
             };
-            row.tag = Some(if mention { "mention" } else { "looped you in" });
+            row.tag = (!mention).then_some("looped you in");
             row.at = Some(entry.created_at);
             if said.is_some() {
                 row.facts
@@ -623,10 +623,6 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             row.facts.insert(0, format!("+{added} −{removed}"));
         }
         row.head = word(&change["headSha"]).map(str::to_owned);
-        row.on = t
-            .and_then(|t| word(&t["title"]))
-            .zip(thread)
-            .map(|(title, id)| (title.to_owned(), links::thread(origin, &id.to_string())));
         row.primary = Some(Primary::Review);
         covered.extend(thread);
         needs.push(row);

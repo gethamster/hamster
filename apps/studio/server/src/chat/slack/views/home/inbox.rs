@@ -54,6 +54,12 @@ fn choice(raw: &Value) -> &str {
         .unwrap_or("")
 }
 
+/// Whether a row's View has a form to open. A question has none: it is answered in Hamster.
+pub(super) fn has_form(key: &str) -> bool {
+    let forms = ["d:", "c:", "t:", "s:", "i:", "m:"];
+    forms.iter().any(|kind| key.starts_with(kind))
+}
+
 /// Whether a Home click opens a form instead of redrawing Home.
 pub(in crate::chat::slack::views) fn opens_form(action: &str, raw: &Value) -> bool {
     action == REPLY
@@ -374,6 +380,7 @@ pub(in crate::chat::slack::views) async fn form(
     let mut click = raw.clone();
     click["actions"][0]["value"] = json!(key);
     match kind {
+        _ if !has_form(key) => Ok(notice("Open this item in Hamster to see all of it.")),
         "d" => {
             click["actions"][0]["value"] = json!(format!("{project}:{rest}"));
             super::super::decision::form(
@@ -468,7 +475,7 @@ pub(in crate::chat::slack::views) async fn form(
                 )
             }
         }
-        _ => Ok(notice("Open this item in Hamster to see all of it.")),
+        _ => Err(AppError::Forbidden),
     }
 }
 

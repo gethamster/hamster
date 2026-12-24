@@ -24,6 +24,89 @@ pub(super) const MOST: usize = 24;
 /// Teammates on the team board.
 pub(super) const TEAM: usize = 5;
 
+/// Space left on Home. Slack allows 100 blocks, and its docs count those inside a layout
+/// block.
+#[derive(Clone, Copy)]
+pub(super) struct Room {
+    pub(super) blocks: usize,
+    pub(super) bytes: usize,
+}
+
+/// Slack refuses a Home of more than 250 KB.
+pub(super) const VIEW_BYTES: usize = 250_000;
+/// The most characters Slack takes in one text.
+const TEXT: usize = 3000;
+
+/// One item on a list: its title and byline, with its button and menu beside them.
+pub(super) struct Item {
+    pub(super) title: String,
+    pub(super) byline: String,
+    pub(super) button: Option<Value>,
+    pub(super) menu: Value,
+    /// The menu where there is no button beside it: it also does what the button does.
+    pub(super) full_menu: Value,
+}
+
+/// Title and byline in one text. A byline too long for Slack goes whole, then the title, so no
+/// link is cut.
+fn text(item: &Item) -> Value {
+    [item.byline.as_str(), "…"]
+        .iter()
+        .map(|byline| mrkdwn(&format!("{}\n{byline}", item.title)))
+        .find(|t| t["text"].as_str().unwrap_or("").chars().count() <= TEXT)
+        .unwrap_or_else(|| mrkdwn("…"))
+}
+
+/// Rows Slack takes in one layout block.
+const LAYOUT_ROWS: usize = 5;
+
+/// The items as rows of one `layout` block, the only block that holds two controls beside
+/// text. On a phone or in a narrow window Slack puts the controls under the text. A Slack app
+/// too old for layout blocks shows `fallback`: each item's text with one menu.
+fn layout(items: &[Item]) -> Value {
+    let rows: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            let controls: Vec<&Value> = item.button.iter().chain([&item.menu]).collect();
+            // `standard`, not `wide`: in a narrow window `wide` pushes the menu under the button.
+            json!({"items":[
+                {"width":"standard","block":{"type":"section","text":text(item)}},
+                {"width":"narrow","horizontal_alignment":"end",
+                    "block":{"type":"actions","elements":controls}}]})
+        })
+        .collect();
+    let fallback: Vec<Value> = items
+        .iter()
+        .map(|item| json!({"type":"section","text":text(item),"accessory":item.full_menu}))
+        .collect();
+    // Slack requires a label and shows it to nobody.
+    json!({"type":"layout","label":"Items","rows":rows,"fallback":fallback})
+}
+
+/// Layout blocks for the first items that fit whole, taking their space from `room`, and how
+/// many items that is.
+pub(super) fn layouts(items: &[Item], room: &mut Room) -> (Vec<Value>, usize) {
+    let (mut blocks, mut shown) = (Vec::new(), 0);
+    for group in items.chunks(LAYOUT_ROWS) {
+        let fit = (1..=group.len()).rev().find_map(|n| {
+            let block = layout(&group[..n]);
+            let left = Room {
+                blocks: room.blocks.checked_sub(1 + 2 * n)?,
+                bytes: room.bytes.checked_sub(block.to_string().len())?,
+            };
+            Some((block, left, n))
+        });
+        let Some((block, left, n)) = fit else { break };
+        blocks.push(block);
+        *room = left;
+        shown += n;
+        if n < group.len() {
+            break;
+        }
+    }
+    (blocks, shown)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Tab {
     Needs,
@@ -228,29 +311,23 @@ fn meta(row: &Row, tab: Tab, now: chrono::DateTime<chrono::Utc>) -> String {
         });
     }
     words.extend(row.facts.iter().cloned());
-    match row.evidence {
-        0 => {}
-        1 => words.push("1 image".to_owned()),
-        n => words.push(format!("{n} images")),
-    }
     let words = escape(&words.join("  ·  ")).replace("&lt;br&gt;", "");
     format!("{}   {words}", badge(row, tab))
 }
 
-/// One row in two blocks: the title with its primary button, then the badge and byline with
-/// the row's menu. A row with no primary keeps its menu on the title and a quiet byline.
-pub(super) fn row(row: &Row, tab: Tab, now: chrono::DateTime<chrono::Utc>) -> Vec<Value> {
-    let title = mrkdwn(&format!("*{}*", escape(&cut(&row.title, 220))));
-    let meta = mrkdwn(&meta(row, tab, now));
-    match primary(row) {
-        Some(button) => vec![
-            json!({"type":"section","text":title,"accessory":button}),
-            json!({"type":"section","text":meta,"accessory":overflow(row)}),
-        ],
-        None => vec![
-            json!({"type":"section","text":title,"accessory":overflow(row)}),
-            json!({"type":"context","elements":[meta]}),
-        ],
+fn item(row: &Row, tab: Tab, now: chrono::DateTime<chrono::Utc>) -> Item {
+    let mut full_menu = overflow(row);
+    if row.primary == Some(Primary::Review) {
+        let view = json!({"text":plain("View"),"value":cut(&format!("view:{}", row.key), 150)});
+        let options = full_menu["options"].as_array_mut();
+        options.into_iter().for_each(|o| o.insert(0, view.clone()));
+    }
+    Item {
+        title: format!("*{}*", escape(&cut(&row.title, 220))),
+        byline: meta(row, tab, now),
+        button: primary(row),
+        menu: overflow(row),
+        full_menu,
     }
 }
 
@@ -280,24 +357,16 @@ pub(super) fn list(
     now: chrono::DateTime<chrono::Utc>,
     tab: Tab,
     complete: bool,
-    room: usize,
+    mut room: Room,
 ) -> Vec<Value> {
     if rows.is_empty() {
         return vec![json!({"type":"context","elements":[mrkdwn(tab.empty(complete))]})];
     }
     let wanted = if expanded { MOST } else { FIRST }.min(rows.len());
-    // Whole rows only, keeping two blocks for the image line and the "Show more" or "more in
-    // Hamster" line, so a row is never cut from its button.
-    let mut blocks = Vec::new();
-    let mut shown = 0;
-    for r in rows.iter().take(wanted) {
-        let next = row(r, tab, now);
-        if shown > 0 && blocks.len() + next.len() + 2 > room {
-            break;
-        }
-        blocks.extend(next);
-        shown += 1;
-    }
+    // Keep two blocks for the image line and the "Show more" or "more in Hamster" line.
+    room.blocks = room.blocks.saturating_sub(2);
+    let items: Vec<Item> = rows[..wanted].iter().map(|r| item(r, tab, now)).collect();
+    let (mut blocks, shown) = layouts(&items, &mut room);
     blocks.extend(art.latest.as_ref().and_then(|p| latest(p, &rows[..shown])));
     let hidden = rows.len() - shown;
     if !expanded && shown == wanted && hidden > 0 {
@@ -311,6 +380,23 @@ pub(super) fn list(
         );
     }
     blocks
+}
+
+/// The blocks a Slack app that knows layout blocks draws: each row's text, then its controls.
+#[cfg(test)]
+pub(super) fn drawn(blocks: &[Value]) -> Vec<&Value> {
+    let mut all = Vec::new();
+    for block in blocks {
+        if block["type"] != "layout" {
+            all.push(block);
+            continue;
+        }
+        for row in block["rows"].as_array().into_iter().flatten() {
+            let items = row["items"].as_array().into_iter().flatten();
+            all.extend(items.map(|item| &item["block"]));
+        }
+    }
+    all
 }
 
 pub(super) const SUGGESTIONS: [&str; 3] = [
@@ -387,6 +473,11 @@ pub(super) fn team_board(team: &[Teammate], art: &Art) -> Vec<Value> {
 mod tests {
     use super::*;
 
+    const ROOM: Room = Room {
+        blocks: 100,
+        bytes: VIEW_BYTES,
+    };
+
     #[test]
     fn the_needs_tab_counts_what_the_pulse_counts_without_folded_messages() {
         let mut needs = rows(4);
@@ -422,16 +513,17 @@ mod tests {
     fn a_tab_shows_a_few_rows_then_expands_in_place_within_slacks_limit() {
         let now = chrono::Utc::now();
         let art = Art::default();
-        let collapsed = list(&rows(40), false, &art, now, Tab::Building, true, 100);
+        let collapsed = list(&rows(40), false, &art, now, Tab::Building, true, ROOM);
         let text = json!(collapsed).to_string();
-        assert_eq!(collapsed.len(), 2 * FIRST + 1, "two blocks a row");
+        assert_eq!(collapsed.len(), 2 + 1, "five rows to a layout block");
+        assert_eq!(drawn(&collapsed).len(), 2 * FIRST + 1);
         assert!(text.contains("Show 18 more"), "{text}");
         assert!(text.contains("&lt;0&gt;"), "titles are escaped");
         assert!(text.contains(":large_blue_circle: *Building*"));
         assert!(!text.contains("\"divider\""), "no divider between rows");
         assert!(!text.contains("Shape  ›"), "no four-step strip on rows");
-        let expanded = list(&rows(40), true, &art, now, Tab::Building, true, 100);
-        assert_eq!(expanded.len(), 2 * MOST + 1);
+        let expanded = list(&rows(40), true, &art, now, Tab::Building, true, ROOM);
+        assert_eq!(drawn(&expanded).len(), 2 * MOST + 1);
         assert!(json!(expanded).to_string().contains("16 more in Hamster."));
     }
 
@@ -445,11 +537,11 @@ mod tests {
             (Tab::Shipped, "Nothing merged"),
             (Tab::Mine, "no threads"),
         ] {
-            let empty = list(&[], false, &art, now, tab, true, 100);
+            let empty = list(&[], false, &art, now, tab, true, ROOM);
             assert_eq!(empty.len(), 1);
             assert!(json!(empty).to_string().contains(words), "{tab:?}");
         }
-        let partial = list(&[], false, &art, now, Tab::Needs, false, 100);
+        let partial = list(&[], false, &art, now, Tab::Needs, false, ROOM);
         assert!(json!(partial).to_string().contains("unavailable"));
     }
 
@@ -457,45 +549,59 @@ mod tests {
     fn a_tight_list_drops_whole_rows_and_keeps_each_rows_button() {
         let now = chrono::Utc::now();
         let art = Art::default();
-        // Room for three rows, the closing line and one block to spare.
-        let room = 3 * 2 + 2;
-        let tight = list(&rows(30), true, &art, now, Tab::Building, true, room);
-        assert!(tight.len() <= room, "{} > {room}", tight.len());
-        let buttons = tight
-            .iter()
-            .filter(|b| b["accessory"]["action_id"] == REVIEW)
-            .count();
-        let menus = tight
-            .iter()
-            .filter(|b| b["accessory"]["action_id"] == ROW)
-            .count();
-        assert_eq!((buttons, menus), (3, 3), "every shown row keeps both");
-        let last = tight.last().unwrap();
-        assert!(
-            json!(last).to_string().contains("27 more in Hamster."),
-            "{last}"
-        );
+        let full = layouts(&[item(&rows(1)[0], Tab::Building, now)], &mut ROOM.clone());
+        let one = full.0[0].to_string().len();
+        // Room for seven rows in two layout blocks, the closing line and one block to spare;
+        // then blocks to spare and bytes for three rows.
+        for (blocks, bytes, want) in [(2 + 7 * 2 + 2, VIEW_BYTES, 7), (90, 3 * one, 3)] {
+            let room = Room { blocks, bytes };
+            let tight = list(&rows(30), true, &art, now, Tab::Building, true, room);
+            let shown = drawn(&tight);
+            let rows: Vec<_> = shown.iter().filter(|b| b["type"] == "actions").collect();
+            assert_eq!(rows.len(), want);
+            for row in rows {
+                assert_eq!(row["elements"][0]["action_id"], REVIEW);
+                assert_eq!(row["elements"][1]["action_id"], ROW);
+            }
+            let last = json!(tight.last().unwrap()).to_string();
+            let left = format!("{} more in Hamster.", 30 - want);
+            assert!(last.contains(&left), "{last}");
+        }
     }
 
     #[test]
-    fn a_row_is_two_blocks_with_its_primary_on_the_title() {
+    fn a_row_holds_its_text_button_and_menu_and_older_slack_apps_get_one_menu() {
         let now = chrono::Utc::now();
         let mut r = rows(1).remove(0);
         r.evidence = 2;
         r.facts = vec!["checks 2/2".into()];
-        let blocks = row(&r, Tab::Building, now);
-        assert_eq!(blocks.len(), 2);
-        assert_eq!(blocks[0]["accessory"]["action_id"], REVIEW);
-        assert_eq!(blocks[0]["accessory"]["style"], "primary");
-        assert_eq!(blocks[1]["type"], "section");
-        assert_eq!(blocks[1]["accessory"]["action_id"], ROW);
-        let meta = blocks[1]["text"]["text"].as_str().unwrap();
+        let block = layout(&[item(&r, Tab::Building, now)]);
+        assert_eq!(block["rows"].as_array().unwrap().len(), 1);
+        let row = &block["rows"][0]["items"];
+        assert_eq!(row.as_array().unwrap().len(), 2);
+        let text = row[0]["block"]["text"]["text"].as_str().unwrap();
+        let (title, meta) = text.split_once('\n').unwrap();
+        assert_eq!(title, "*Build &lt;0&gt;*");
         assert!(meta.starts_with(":large_blue_circle: *Building*"), "{meta}");
         assert!(
-            meta.contains("checks 2/2") && meta.contains("2 images"),
+            meta.contains("checks 2/2") && !meta.contains("image"),
             "{meta}"
         );
-        let labels: Vec<_> = blocks[1]["accessory"]["options"]
+        let controls = &row[1]["block"]["elements"];
+        assert_eq!(controls.as_array().unwrap().len(), 2);
+        assert_eq!(controls[0]["action_id"], REVIEW);
+        assert_eq!(controls[0]["style"], "primary");
+        assert_eq!(controls[1]["action_id"], ROW);
+        // The fallback says the same. Its menu opens what the button opens, then the rest.
+        let fallback = block["fallback"].as_array().unwrap();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0]["type"], "section");
+        assert_eq!(fallback[0]["text"], row[0]["block"]["text"]);
+        let options = fallback[0]["accessory"]["options"].as_array().unwrap();
+        assert_eq!(options[0]["text"]["text"], "View");
+        assert_eq!(options[0]["value"], "view:t:0");
+        assert_eq!(options[1..], *controls[1]["options"].as_array().unwrap());
+        let labels: Vec<_> = controls[1]["options"]
             .as_array()
             .unwrap()
             .iter()
@@ -505,19 +611,38 @@ mod tests {
             labels,
             ["Open in Hamster", "Snooze 1 day", "Ask about this"]
         );
-        assert_eq!(blocks[1]["accessory"]["options"][1]["value"], "snooze:t:0");
+        assert_eq!(controls[1]["options"][1]["value"], "snooze:t:0");
 
-        // A link primary opens Hamster; a row with no primary keeps its menu on the title.
+        // A link primary opens Hamster.
         r.primary = Some(Primary::Link("Answer"));
-        let link = row(&r, Tab::Needs, now);
-        assert_eq!(link[0]["accessory"]["action_id"], OPEN);
-        assert_eq!(link[0]["accessory"]["url"], "https://h.test/t");
-        r.primary = None;
         r.closable = Some(false);
-        let quiet = row(&r, Tab::Mine, now);
-        assert_eq!(quiet[0]["accessory"]["action_id"], ROW);
-        assert_eq!(quiet[1]["type"], "context");
-        assert!(json!(quiet).to_string().contains("Close thread"));
+        let link = item(&r, Tab::Needs, now);
+        let button = link.button.unwrap();
+        assert_eq!(button["action_id"], OPEN);
+        assert_eq!(button["url"], "https://h.test/t");
+        assert!(link.menu.to_string().contains("Close thread"));
+    }
+
+    #[test]
+    fn a_text_too_long_for_slack_loses_its_byline_and_no_link_is_cut() {
+        let mut item = item(&rows(1)[0], Tab::Building, chrono::Utc::now());
+        let link = |n: usize| format!("*<https://h.test/{}|Title>*", "a".repeat(n));
+        for (title, byline, want) in [
+            (link(9), "Max  ·  7 min".to_owned(), None),
+            (link(9), "é".repeat(2990), Some(format!("{}\n…", link(9)))),
+            (link(3000), "Max".to_owned(), Some("…".to_owned())),
+        ] {
+            (item.title, item.byline) = (title, byline);
+            let want = want.unwrap_or_else(|| format!("{}\n{}", item.title, item.byline));
+            let block = layout(std::slice::from_ref(&item));
+            let cells = &block["rows"][0]["items"];
+            assert_eq!(cells[0]["block"]["text"]["text"], want.as_str());
+            assert_eq!(block["fallback"][0]["text"]["text"], want.as_str());
+            assert_eq!(
+                cells[1]["block"]["elements"],
+                json!([item.button, item.menu])
+            );
+        }
     }
 
     #[test]
@@ -555,7 +680,7 @@ mod tests {
             }),
             ..Art::default()
         };
-        let blocks = list(&shown, false, &art, now, Tab::Building, true, 100);
+        let blocks = list(&shown, false, &art, now, Tab::Building, true, ROOM);
         let images: Vec<_> = blocks
             .iter()
             .filter(|b| json!(b).to_string().contains("\"F1\""))
@@ -568,7 +693,7 @@ mod tests {
         assert!(json!(images[0]).to_string().contains("2 more in Review"));
         assert!(!blocks.iter().any(|b| b["type"] == "image"));
         // An image of a row that is not shown is not drawn.
-        let other = list(&shown[..1], false, &art, now, Tab::Building, true, 100);
+        let other = list(&shown[..1], false, &art, now, Tab::Building, true, ROOM);
         assert!(!json!(other).to_string().contains("\"F1\""));
     }
 
