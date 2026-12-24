@@ -173,5 +173,36 @@ async fn restored_before_it_stopped(
             "{wake} while {before} wakes it after the stop"
         );
     }
+    // Archived while asleep after a wake that failed: the failure belongs to that wake, so the
+    // first message after a restore records a new one. An older archive cleared only the wake.
+    for waking in [true, false] {
+        sqlx::query("UPDATE team_workspaces SET phase='suspended',wake_requested_at=CASE WHEN $2 THEN now() END,start_failure_class='capacity',start_retry_at=now()+interval '1 hour',start_attempt_at=now() WHERE project_id=$1")
+            .bind(project).bind(waking).execute(pool).await?;
+        sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
+            .bind(project)
+            .execute(pool)
+            .await?;
+        assert_eq!(
+            desired_of(state, project).await?,
+            wants("stop", "suspended")
+        );
+        sqlx::query("UPDATE projects SET archived_at=NULL WHERE id=$1")
+            .bind(project)
+            .execute(pool)
+            .await?;
+        let answer = workspace::route(state, chief)
+            .await
+            .err()
+            .map(|error| error.to_string());
+        assert_eq!(
+            answer.as_deref(),
+            Some(workspace::WAKING),
+            "a message wakes it, it isn't refused for the old failure"
+        );
+        let (recorded, clean): (bool, bool) = sqlx::query_as("SELECT wake_requested_at IS NOT NULL,start_failure_class IS NULL AND start_retry_at IS NULL AND start_attempt_at IS NULL FROM team_workspaces WHERE project_id=$1")
+            .bind(project).fetch_one(pool).await?;
+        assert!(recorded && clean);
+        assert_eq!(desired_of(state, project).await?, wants("run", "suspended"));
+    }
     Ok(())
 }

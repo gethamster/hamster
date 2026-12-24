@@ -8,7 +8,7 @@ use hmac::{Hmac, Mac};
 use studio_core::PRODUCT_NAME;
 
 const KEY_CONTEXT: &[u8] = b"system-team-workspace:v1:";
-const WAKING: &str = "The team workspace is waking; retry shortly.";
+pub(super) const WAKING: &str = "The team workspace is waking; retry shortly.";
 /// No active generation yet: the sandbox is starting, which can take minutes (the owner
 /// gives the sandbox four minutes and its agent 150 s more). A Chief pane message and a
 /// bot's new ask stay queued meanwhile; a thread message or a follow-up ask is not
@@ -684,10 +684,11 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
 /// Called in the archive transaction and by desired-state reconciliation for older archives.
 /// The workspace is `stopping`, not `idle`: its binding is revoked, so a message after a quick
 /// restore must record a wake and not set it `active` with nothing to serve it.
+/// A failed start ends with the wake it belonged to; kept, it would refuse every later message.
 pub(crate) async fn archive_in_tx(tx: &mut sqlx::PgConnection, projects: &[Uuid]) -> AppResult<()> {
     sqlx::query("UPDATE team_workspace_bindings b SET state='revoked',revoked_at=now(),revoke_reason='project_archived' FROM projects p WHERE b.project_id=p.id AND p.id=ANY($1) AND p.archived_at IS NOT NULL AND b.state='active'")
         .bind(projects).execute(&mut *tx).await?;
-    sqlx::query("UPDATE team_workspaces w SET phase=CASE WHEN w.sandbox_id IS NULL THEN 'suspended' WHEN w.phase='suspended' THEN w.phase ELSE 'stopping' END,wake_requested_at=NULL,updated_at=now() FROM projects p WHERE w.project_id=p.id AND p.id=ANY($1) AND p.archived_at IS NOT NULL AND (w.wake_requested_at IS NOT NULL OR w.phase NOT IN ('stopping','suspended'))")
+    sqlx::query("UPDATE team_workspaces w SET phase=CASE WHEN w.sandbox_id IS NULL THEN 'suspended' WHEN w.phase='suspended' THEN w.phase ELSE 'stopping' END,wake_requested_at=NULL,start_failure_class=NULL,start_retry_at=NULL,start_attempt_at=NULL,updated_at=now() FROM projects p WHERE w.project_id=p.id AND p.id=ANY($1) AND p.archived_at IS NOT NULL AND (w.wake_requested_at IS NOT NULL OR w.start_failure_class IS NOT NULL OR w.phase NOT IN ('stopping','suspended'))")
         .bind(projects).execute(&mut *tx).await?;
     Ok(())
 }
