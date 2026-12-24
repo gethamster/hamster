@@ -51,6 +51,8 @@ mod sandbox_access;
 mod state;
 mod step_timing;
 #[cfg(test)]
+mod test_ports;
+#[cfg(test)]
 mod transfer_tests;
 mod tunnel;
 mod workspace;
@@ -2697,7 +2699,7 @@ impl Owner {
     /// Opens owner-local tunnels to the agent and relay ports of one environment.
     async fn forward(&mut self, key: &str) -> Result<()> {
         if let Some(tunnels) = self.tunnels.remove(key) {
-            tunnels.iter().for_each(JoinHandle::abort);
+            tunnel::close(tunnels).await;
         }
         let record = self.store.get(key)?.clone();
         let authority = self.authority(key)?;
@@ -2730,7 +2732,7 @@ impl Owner {
         {
             Ok(relay) => relay,
             Err(error) => {
-                agent.abort();
+                tunnel::close([agent]).await;
                 return Err(error);
             }
         };
@@ -2790,12 +2792,12 @@ impl Owner {
             task.abort();
         }
         self.activity.remove(key);
-        if let Some(tunnels) = self.tunnels.remove(key) {
-            tunnels.iter().for_each(JoinHandle::abort);
-        }
         self.refused.remove(key);
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
+        }
+        if let Some(tunnels) = self.tunnels.remove(key) {
+            tunnel::close(tunnels).await;
         }
     }
 }
