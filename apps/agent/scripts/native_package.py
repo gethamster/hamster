@@ -27,6 +27,7 @@ import tarfile
 import tempfile
 
 APPLICATION = "system-agent"
+REVISION = "bin/system-agent.revision"
 VERTEX_MODELS = ("gemini-4-hydrogen", "gemini-4-carbon", "gemini-4-argon")
 SOURCE_ROOTS = ("src", "agent", "delivery", "extensions", "evals", "vendor", "sandbox")
 SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
@@ -403,6 +404,23 @@ def inventory(root):
     return result
 
 
+def package_revision(source):
+    """The line `bin/system-agent.revision` holds: the commit a running agent reports.
+
+    The agent reads it beside its executable at startup (`<executable>.revision`,
+    extensions/service-lifecycle/src/version.rs), so no build stamps the commit into the
+    binary. The sandbox bundle never carries it: that bundle's digest decides whether a
+    sandbox's agent is replaced, and a commit that changes no agent code must not."""
+    return source["gitCommit"] + ("-dirty" if source["dirty"] else "") + "\n"
+
+
+def verify_revision(root, manifest):
+    """The revision file names the manifest's commit; older packages have no such file."""
+    require(REVISION not in manifest["files"]
+            or (root / REVISION).read_text() == package_revision(manifest["source"]),
+            "Agent revision file disagrees with the package's source commit")
+
+
 def deployment_identity(source_graph_hash, binary_hash):
     return "build:" + hashlib.sha256((source_graph_hash + ":" + binary_hash).encode()).hexdigest()[:32]
 
@@ -608,6 +626,7 @@ def build(args):
         helper = stage / "bin/native_package.py"
         shutil.copyfile(pathlib.Path(__file__), helper)
         helper.chmod(0o555)
+        (stage / REVISION).write_text(package_revision({"gitCommit": commit, "dirty": dirty}))
         shutil.copyfile(root / "docs/native-package.schema.json", stage / "manifest.schema.json")
         require(binary_platform(stage / "bin/system-agent") == (platform.system(), machine),
                 "Built executable does not match the package target")
@@ -633,7 +652,7 @@ def build(args):
         (stage / "manifest.json").write_text(json.dumps(manifest, sort_keys=True, indent=2) + "\n")
         for path in stage.rglob("*"):
             if path.is_file():
-                path.chmod(0o555 if path.parent == stage / "bin" else 0o444)
+                path.chmod(0o555 if path.parent == stage / "bin" and path != stage / REVISION else 0o444)
         (stage / "manifest.json").chmod(0o444)
         verify(stage)
         archive = out / (stage.name + ".tar.gz")
@@ -677,7 +696,7 @@ def verify(root, expected_manifest=None, sandbox_executable=True):
     require(inventory(root) == manifest["files"], "Package contains missing or unlisted files")
     app = root / "app"
     sources = manifest["source"]
-    allowed = {"bin/system-agent", "bin/native_package.py", "manifest.schema.json",
+    allowed = {"bin/system-agent", REVISION, "bin/native_package.py", "manifest.schema.json",
                "sandbox/agent.tar.gz", "sandbox/agent.json"}
     if execution.get("sandboxBackend") == "ax":
         allowed.add("bin/system-ax-sandbox")
@@ -688,6 +707,7 @@ def verify(root, expected_manifest=None, sandbox_executable=True):
         require(pathlib.PurePosixPath(name).name not in (".env", "auth.json", "oauth.secret")
                 and not name.endswith((".db", ".sqlite", ".sqlite3", ".env")),
                 "Private runtime material cannot enter a package")
+    verify_revision(root, manifest)
     verify_sandbox(root, manifest, sandbox_executable)
     require(source_digest(sources["files"]) == sources["sha256"], "Authored source identity disagrees")
     require(source_files(app, generated=True) == sources["packagedFiles"], "Packaged authored snapshot disagrees")

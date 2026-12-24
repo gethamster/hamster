@@ -19,6 +19,7 @@ import { currentModel } from './verdict-model';
 import { canRequest, VerdictRequest, type VerdictRequestKind } from './VerdictRequest';
 
 const link = 'cursor-pointer text-foreground underline decoration-border underline-offset-3 hover:decoration-current max-sm:min-h-11';
+const variables = (project: string) => `#settings/projects/${encodeURIComponent(project)}/variables`;
 const sources = {
   ask: ['Comes from the request', MessageCircle], decision: ['Comes from a decision', Gavel],
   guidance: ['Comes from guidance', FileText], rule: ['Comes from a rule', Scale], knowledge: ['Comes from knowledge', BookOpen],
@@ -47,10 +48,18 @@ function ResultIcon({ label }: { label: string }) {
   return <Icon aria-hidden size={14} className={color(label)} />;
 }
 
+/** The way on when this change's check can never run again and the project requires checks. */
+function NextStep({ project, text, note }: { project: string; text: string; note?: string }) {
+  return <div className="grid max-w-prose gap-1">
+    <p className="text-sm text-foreground">{text}</p>
+    {note && <p className="text-xs text-muted-foreground">{note} <a className={`${link} whitespace-nowrap`} href={variables(project)}>Open project variables</a></p>}
+  </div>;
+}
+
 function VerdictMode({ project, enforce }: { project: string; enforce: boolean }) {
   return <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
     {enforce ? 'The contract must pass before this change can merge.' : 'Verdict checks do not block a merge.'}
-    <a className={link} href={`#settings/projects/${encodeURIComponent(project)}/variables`}>Manage in Verdict settings</a>
+    <a className={link} href={variables(project)}>Manage in Verdict settings</a>
   </p>;
 }
 
@@ -136,7 +145,8 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, b
   const propose = showBehavior && revise && change.verdict?.actions?.includes('revise_contract');
   const guidance = !stale && !history && !prompt && (label !== 'Passed' || (!baseChanged && obligations.every(c=>result(c)==='Passed')))
     ? checkGuidance(change,retry) : '';
-  const mode = <VerdictMode project={project} enforce={enforce || blocked} />;
+  const step = stale ? undefined : change.verdict?.next_step;
+  const mode = step ? <NextStep project={project} text={step} note={change.verdict?.settings_note} /> : <VerdictMode project={project} enforce={enforce || blocked} />;
   if (onOpen) return <section className="grid min-w-0 gap-3 px-2" aria-label="Verdict">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
       <span className="inline-flex items-center gap-1.5"><ResultIcon label={label} />Verdict: {label}</span>

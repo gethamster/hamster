@@ -57,27 +57,18 @@ impl Alerts {
     /// Sends the alert without waiting for it. A failed send is logged; the caller has
     /// journaled the alert already.
     pub(super) fn send(&self, code: &str, subject: &str, message: &str) {
-        self.alert(code, subject, message, None);
-    }
-
-    /// An alert about `count` things. Hosted removes the message, which names projects,
-    /// and keeps the count.
-    pub(super) fn send_count(&self, code: &str, subject: &str, message: &str, count: usize) {
-        self.alert(code, subject, message, Some(count));
-    }
-
-    fn alert(&self, code: &str, subject: &str, message: &str, count: Option<usize>) {
         let at = std::time::SystemTime::now();
         self.post(vec![
             ("/v1/traces", span(code, subject, message, at)),
             (
                 "/v1/logs",
-                log(Level::Failed, code, subject, message, count, at),
+                log(Level::Failed, code, subject, message, None, at),
             ),
         ]);
     }
 
-    /// Records `count` things nobody has to act on. It opens no incident.
+    /// Records `count` things nobody has to act on. It opens no incident. Hosted removes the
+    /// message, which names projects, and keeps the count.
     pub(super) fn notice(&self, code: &str, subject: &str, message: &str, count: usize) {
         let at = std::time::SystemTime::now();
         let record = log(Level::Notice, code, subject, message, Some(count), at);
@@ -114,7 +105,7 @@ fn attribute(key: &str, value: &str) -> Value {
 fn revision() -> Option<&'static str> {
     static REVISION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     REVISION
-        .get_or_init(|| system_service_lifecycle::version::source_commit(option_env!("GIT_SHA")))
+        .get_or_init(|| system_service_lifecycle::version::source_commit(None))
         .as_deref()
 }
 

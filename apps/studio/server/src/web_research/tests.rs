@@ -1,5 +1,13 @@
 use super::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// The one address a test answers itself, and its page, so it needs no internet access.
+static STAND_IN_PAGE: Mutex<Option<(&str, &str)>> = Mutex::new(None);
+
+pub(super) fn stand_in_page(raw: &str) -> Option<&'static str> {
+    let stand_in = *STAND_IN_PAGE.lock().unwrap();
+    stand_in.and_then(|(address, html)| (address == raw).then_some(html))
+}
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
@@ -296,6 +304,7 @@ async fn report_http(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result
         let urls: i64 = sqlx::query_scalar("SELECT count(*) FROM web_research_urls WHERE conversation_id=$1 AND url=$2 AND source='search'")
             .bind(conversation).bind(url).fetch_one(&state.pool).await?;
         assert_eq!(urls, 1);
+        *STAND_IN_PAGE.lock().unwrap() = Some((url, "<title>Example Domain</title><h1>Example Domain</h1>"));
         let response = request("web.fetch", json!({"url":url})).send().await?;
         let status = response.status();
         let page: Value = response.json().await?;
@@ -331,7 +340,7 @@ async fn report_http(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result
             .bind(conversation).fetch_one(&state.pool).await?;
         assert!(!remembered, "a refused report commits no URLs");
         println!("Authenticated HTTP report: 200; concurrent duplicate: 200; searches: 1; canonical URLs: 1; receipt round trip: {elapsed} ms");
-        println!("Public page fetch: 200, Example Domain; unrelated URL: 400; other conversation: refused; changed retry: 409; oversized/spoofed report: 400; unsigned: 401; missing turn: 403; limit: 400, no URLs committed");
+        println!("Page fetch (stand-in page): 200, Example Domain; unrelated URL: 400; other conversation: refused; changed retry: 409; oversized/spoofed report: 400; unsigned: 401; missing turn: 403; limit: 400, no URLs committed");
         anyhow::Ok(())
     }.await;
     server.abort();

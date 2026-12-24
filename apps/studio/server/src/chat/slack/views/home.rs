@@ -725,7 +725,6 @@ async fn render_view(
         pulse,
         art: &pictures,
         now: chrono::Utc::now(),
-        offset: slack.offset,
     })
 }
 
@@ -746,7 +745,6 @@ struct Page<'a> {
     pulse: Option<Value>,
     art: &'a blocks::Art,
     now: chrono::DateTime<chrono::Utc>,
-    offset: i32,
 }
 
 /// Home in Block Kit: the pulse band, the tab bar, one scope line, the rows, then the ask box,
@@ -826,9 +824,10 @@ fn footer(page: &Page<'_>) -> Value {
         option("Balanced", "balanced"),
         option("Home only", "none"),
     ];
-    let at = (page.now + chrono::Duration::seconds(i64::from(page.offset))).format("%H:%M");
+    let at = page.now.timestamp();
+    let fallback = page.now.format("%Y-%m-%d %H:%M UTC");
     json!({"type":"section","text":{"type":"mrkdwn",
-        "text":format!("*Direct messages*\nUpdated {at}  ·  redraws when your work changes")},
+        "text":format!("*Direct messages*\nUpdated <!date^{at}^{{time}}|{fallback}>  ·  redraws when your work changes")},
         "accessory":select(PROFILE,levels,Some(page.profile))})
 }
 
@@ -1314,7 +1313,6 @@ mod tests {
             pulse: Some(json!({"type":"image","slack_file":{"id":"FP"},"alt_text":"pulse"})),
             art,
             now: chrono::Utc::now(),
-            offset: 0,
         }
     }
 
@@ -1386,6 +1384,19 @@ mod tests {
         assert_eq!(metadata["tab"], "shipped");
         assert_eq!(metadata["expanded"], true);
         assert_eq!(metadata["project"], json!(projects[0].id));
+    }
+
+    #[test]
+    fn the_footer_time_is_left_to_each_readers_slack() {
+        let snapshot = model::Snapshot::default();
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        let mut home = page(&snapshot, &projects, &art, Tab::Needs, false);
+        home.now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        assert_eq!(
+            compose(&home)["blocks"].as_array().unwrap().last().unwrap()["text"]["text"],
+            "*Direct messages*\nUpdated <!date^1700000000^{time}|2023-11-14 22:13 UTC>  ·  redraws when your work changes"
+        );
     }
 
     #[test]
@@ -1602,21 +1613,27 @@ mod tests {
             .contains("Personal work")
         );
         assert!(!other.to_string().contains("Use a private dashboard"));
-        let key = home["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|b| {
-                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
-                found.push(b["accessory"].clone());
-                found
-            })
-            .find(|e| e["action_id"] == REVIEW)
-            .and_then(|e| e["value"].as_str().map(str::to_owned))
-            .expect("owner's decision row");
-        // Home's own Review is read-only and ends in Open in Hamster.
-        let raw =
-            json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":REVIEW,"value":key}]});
+        // Needs you now opens the decision form directly, with the project in the value.
+        let decide = super::super::REVIEW;
+        let decision_key = |view: &Value| {
+            view["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|b| &b["accessory"])
+                .find(|e| e["action_id"] == decide)
+                .and_then(|e| e["value"].as_str())
+                .unwrap_or_else(|| panic!("owner's decision row: {view}"))
+                .to_owned()
+        };
+        let key = decision_key(&home);
+        let prefix = format!("{}:{doc}:", owner.project_id);
+        let revision = key
+            .strip_prefix(&prefix)
+            .expect("owner's project and proposal");
+        // The separate Home review action remains read-only.
+        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":REVIEW,
+            "value":format!("d:{doc}:{revision}")}]});
         let read_only = load(&state, &install, "U1", REVIEW, &raw).await?;
         assert!(
             read_only.to_string().contains("Use a private dashboard"),
@@ -1626,16 +1643,12 @@ mod tests {
             read_only.to_string().contains("Open in Hamster") && read_only.get("submit").is_none()
         );
         assert!(load(&state, &install, "U2", REVIEW, &raw).await.is_err());
-        // The decision card's form (from a direct message) still decides.
-        let parts: Vec<&str> = key.split(':').collect();
-        let decide = super::super::REVIEW;
-        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":decide,
-            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let raw =
+            json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":decide,"value":key}]});
         let mut view = load(&state, &install, "U1", decide, &raw).await?;
         assert!(view.to_string().contains("Use a private dashboard"));
         assert!(load(&state, &install, "U2", decide, &raw).await.is_err());
         let prompt = Uuid::new_v4();
-        let revision = parts[2];
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,conversation_id,message_ts)
                          VALUES($1,$2,'U1','proposal',$3,$4,'D1','1.0')")
             .bind(prompt).bind(install.id).bind(doc).bind(revision).execute(&pool).await?;
@@ -1679,22 +1692,10 @@ mod tests {
             "A stale form cannot reject the revision that replaced it"
         );
         let current = build(&state, &install, "U1", &event).await?;
-        let key = current["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|b| {
-                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
-                found.push(b["accessory"].clone());
-                found
-            })
-            .filter(|e| e["action_id"] == REVIEW)
-            .filter_map(|e| e["value"].as_str().map(str::to_owned))
-            .find(|key| key.starts_with("d:"))
-            .unwrap_or_else(|| panic!("new decision: {current}"));
-        let parts: Vec<&str> = key.split(':').collect();
-        let raw = json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,
-            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let key = decision_key(&current);
+        assert!(key.starts_with(&prefix));
+        let raw =
+            json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,"value":key}]});
         let mut revised = load(&state, &install, "U1", decide, &raw).await?;
         assert!(
             revised.to_string().contains("Use a private dashboard"),

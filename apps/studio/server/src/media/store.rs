@@ -287,6 +287,7 @@ pub(crate) async fn finish(
         None => None,
     };
     let mut tx = state.pool.begin().await?;
+    access::lock_organization(&mut tx, &[media]).await?;
     // Lock separately so the next statement sees attachments committed while this one waits.
     sqlx::query("SELECT id FROM media WHERE id=$1 FOR UPDATE")
         .bind(media)

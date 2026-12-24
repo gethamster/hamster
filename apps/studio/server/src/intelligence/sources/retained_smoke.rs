@@ -1,5 +1,6 @@
 //! Isolated owning Pg + mocked native history; no model/provider or Run effects.
 use super::*;
+use crate::intelligence::projects_smoke::create_project;
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -37,6 +38,16 @@ async fn postgres_retained_derived_history_preserves_acl_and_strict_freshness() 
     scratch.drop().await?;
     result
 }
+async fn readable(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    ctx: &ExecutionContext,
+    resource: Uuid,
+) -> AppResult<bool> {
+    Ok(retained::readable_among(state, conn, ctx, &[resource])
+        .await?
+        .contains(&resource))
+}
 async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<StatusCode> {
     let now = chrono::Utc::now().timestamp();
     let id = ctx.conversation_id.unwrap();
@@ -67,12 +78,164 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
         )
         .await?;
     let status = response.status();
+    let body = to_bytes(response.into_body(), 1024 * 1024).await?;
     if status == StatusCode::OK {
-        let value: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await?)?;
+        let value: Value = serde_json::from_slice(&body)?;
         assert_eq!(value["conversationId"], id.to_string());
+    } else {
+        let refusal = String::from_utf8_lossy(&body).to_lowercase();
+        assert!(!refusal.contains("synthetic"), "a refusal shows: {refusal}");
     }
     Ok(status)
+}
+
+/// The repositories a conversation has read are checked last, after its records. Chief still
+/// gets nothing when only that check fails. This conversation belongs to no project, so no
+/// repository can be open to it; `history_smoke` loses one that was open.
+async fn a_lost_repository_closes_the_conversation(
+    state: &AppState,
+    ctx: &ExecutionContext,
+) -> anyhow::Result<()> {
+    let (org, reader) = (ctx.organization_id, ctx.actor_id);
+    let closed = create_project(&state.pool, org, reader, "Closed", "closed", true, false).await?;
+    assert!(
+        matches!(
+            state.authz.check(reader, org, closed, "read").await,
+            Err(AppError::Forbidden)
+        ),
+        "the reader can open the closed project"
+    );
+    let repository = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO intelligence_repository_sources(conversation_id,repository_id,provider,access_project_id) VALUES($1,$2,'our_git',$3)")
+        .bind(ctx.conversation_id).bind(&repository).bind(closed)
+        .execute(&state.pool).await?;
+    assert_eq!(callback(state, ctx).await?, StatusCode::FORBIDDEN);
+    sqlx::query("DELETE FROM intelligence_repository_sources WHERE repository_id=$1")
+        .bind(&repository)
+        .execute(&state.pool)
+        .await?;
+    for sql in [
+        "DELETE FROM resources WHERE id=$1",
+        "DELETE FROM projects WHERE id=$1",
+    ] {
+        sqlx::query(sql).bind(closed).execute(&state.pool).await?;
+    }
+    assert_eq!(callback(state, ctx).await?, StatusCode::OK);
+    Ok(())
+}
+fn cited(ids: &[Uuid]) -> Value {
+    json!({"results": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()})
+}
+
+/// A conversation that read more than 250 records once lost every tool. It keeps working, and
+/// every record it read, the oldest included, still closes it when access is lost.
+async fn long_conversation_keeps_working(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    parent: Uuid,
+) -> anyhow::Result<()> {
+    const SIZES: [usize; 4] = [250, 500, 1000, 5000];
+    let pool = &state.pool;
+    let conversation = ctx.conversation_id.unwrap();
+    let median = |mut taken: Vec<std::time::Duration>| {
+        taken.sort();
+        taken[taken.len() / 2]
+    };
+    let mut read: Vec<Uuid> = Vec::new();
+    for size in SIZES {
+        while read.len() < size {
+            let page: Vec<Uuid> = sqlx::query_scalar(
+                "INSERT INTO resources(id,org_id,parent_id,kind,creator_id)
+                 SELECT gen_random_uuid(),$1,$2,'document',$3 FROM generate_series(1,250) RETURNING id",
+            )
+            .bind(ctx.organization_id)
+            .bind(parent)
+            .bind(ctx.actor_id)
+            .fetch_all(pool)
+            .await?;
+            capture(state, ctx, &cited(&page)).await?;
+            read.extend(page);
+        }
+        // A database in use has statistics, which change the plans.
+        sqlx::query("ANALYZE").execute(pool).await?;
+        let (mut record, mut recheck) = (Vec::new(), Vec::new());
+        for _ in 0..9 {
+            let started = std::time::Instant::now();
+            capture(state, ctx, &cited(&read[..20])).await?;
+            record.push(started.elapsed());
+            let started = std::time::Instant::now();
+            revalidate(state, ctx).await?;
+            recheck.push(started.elapsed());
+        }
+        let mut tx = pool.begin().await?;
+        let started = std::time::Instant::now();
+        super::super::presentation::capture_source_snapshot(state, &mut tx, ctx, &json!({}))
+            .await?;
+        let freeze = started.elapsed();
+        tx.rollback().await?;
+        eprintln!(
+            "MEASURE {size} records: recheck {:?}, record 20 {:?}, freeze for a question {freeze:?}",
+            median(recheck),
+            median(record),
+        );
+    }
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM intelligence_context_sources WHERE conversation_id=$1 AND source_id=ANY($2)",
+    )
+    .bind(conversation)
+    .bind(&read)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(kept as usize, read.len(), "no record is forgotten");
+    assert_eq!(callback(state, ctx).await?, StatusCode::OK);
+
+    // A question or approval freezes them all, and refuses once one of them moved.
+    let mut tx = pool.begin().await?;
+    let snapshot =
+        super::super::presentation::capture_source_snapshot(state, &mut tx, ctx, &json!({}))
+            .await?;
+    assert!(snapshot.as_array().unwrap().len() >= read.len());
+    assert!(super::super::presentation::snapshot_valid(state, &mut tx, ctx, &snapshot).await?);
+    sqlx::query("UPDATE resources SET version=version+1 WHERE id=$1")
+        .bind(read[0])
+        .execute(&mut *tx)
+        .await?;
+    assert!(!super::super::presentation::snapshot_valid(state, &mut tx, ctx, &snapshot).await?);
+    assert!(super::super::presentation::snapshot_readable(state, &mut tx, ctx, &snapshot).await?);
+    tx.rollback().await?;
+
+    let (role, deny) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Oldest record denial',ARRAY['read'])")
+        .bind(role).bind(ctx.organization_id).execute(pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$3,'user',$4,$5,'deny',false,'manual')")
+        .bind(deny).bind(ctx.organization_id).bind(read[0]).bind(ctx.actor_id).bind(role).execute(pool).await?;
+    assert_eq!(
+        callback(state, ctx).await?,
+        StatusCode::FORBIDDEN,
+        "losing the oldest record still closes the conversation"
+    );
+    let mut tx = pool.begin().await?;
+    assert!(!super::super::presentation::snapshot_valid(state, &mut tx, ctx, &snapshot).await?);
+    assert!(!super::super::presentation::snapshot_readable(state, &mut tx, ctx, &snapshot).await?);
+    tx.rollback().await?;
+
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(deny)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "DELETE FROM intelligence_context_sources WHERE conversation_id=$1 AND source_id=ANY($2)",
+    )
+    .bind(conversation)
+    .bind(&read)
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM resources WHERE id=ANY($1)")
+        .bind(&read)
+        .execute(pool)
+        .await?;
+    assert_eq!(callback(state, ctx).await?, StatusCode::OK);
+    Ok(())
 }
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = Environment(
@@ -207,6 +370,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     capture(&state, &ctx, &goal).await?;
     crate::integrations::conversations::history_as(&state, actor, conversation).await?;
     assert_eq!(callback(&state, &ctx).await?, StatusCode::OK);
+    a_lost_repository_closes_the_conversation(&state, &ctx).await?;
+    long_conversation_keeps_working(&state, &ctx, work).await?;
     super::super::workspace::execute(
         &state,
         &ctx,
@@ -289,7 +454,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(newer).bind(work).bind(ancestor).execute(&pool).await?;
     let mut proof = pool.begin().await?;
     assert!(
-        !retained::readable(&state, &mut proof, &ctx, newer).await?,
+        !readable(&state, &mut proof, &ctx, newer).await?,
         "diamond cannot hide future provenance"
     );
     proof.commit().await?;
@@ -299,7 +464,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let mut proof = pool.begin().await?;
     assert!(
-        retained::readable(&state, &mut proof, &ctx, newer).await?,
+        readable(&state, &mut proof, &ctx, newer).await?,
         "legitimate shared ancestor stays readable"
     );
     proof.commit().await?;
@@ -310,7 +475,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     let mut proof = pool.begin().await?;
     assert!(
-        !retained::readable(&state, &mut proof, &ctx, newer).await?,
+        !readable(&state, &mut proof, &ctx, newer).await?,
         "provenance cycle is refused"
     );
     proof.commit().await?;

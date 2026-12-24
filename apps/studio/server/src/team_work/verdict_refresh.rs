@@ -1,6 +1,102 @@
-//! Bound-sandbox completion of one checks-only review attempt.
+//! Bound-sandbox completion of one checks-only review attempt, and the end of checks whose
+//! sandbox is deleted.
 use super::*;
-use crate::source::changes::verdict_refresh::{self, Target};
+use crate::source::changes::verdict_refresh::{self, NO_SANDBOX, Target};
+use std::time::Duration;
+
+/// Whether completed `thread` has no sandbox left to run a check in, and so never will: it is
+/// deleted, or the owner is about to delete it (`minion::want`) because it is known to be gone
+/// (`preview::GONE`) or gave its place to a new thread (`capacity`). A stopped sandbox whose
+/// wake only waits for a place is none of these, however long it waits. `requested` without a
+/// sandbox is what an earlier Studio left behind (`settle_checks_without_sandbox`). Locks the
+/// environment, so the answer holds until the caller commits.
+pub(crate) async fn check_has_no_sandbox(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let none: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT e.phase='retired' OR (e.phase='requested' AND e.sandbox_id IS NULL) \
+         OR (e.phase IN ('suspended','lost') AND (e.retire_reason IS NOT NULL OR {})) \
+         FROM team_delivery_environments e WHERE e.thread_id=$1 FOR UPDATE",
+        preview::GONE
+    ))
+    .bind(thread)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(none == Some(true))
+}
+
+/// Ends each check of `threads` that still waits, because their sandbox is deleted. The caller
+/// holds their environments. Checks that already say why they failed keep their reason.
+pub(super) async fn end_waiting(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    threads: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE verdict_refresh_jobs j SET failure=$2,updated_at=now() FROM source_submissions s WHERE s.id=j.submission_id AND s.thread_id=ANY($1) AND j.failure IS NULL")
+        .bind(threads)
+        .bind(NO_SANDBOX)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+/// How long Studio waits before it tries a failed `settle` again.
+const SETTLE_RETRY: Duration = Duration::from_secs(60);
+
+/// Ends the checks that waited for a sandbox Studio never allows. Before a queued check looked
+/// for its sandbox (`verdict_refresh::queue_current`), it asked for a new one when the old one
+/// was deleted. Studio places none for completed work, so the thread stayed `requested` and its
+/// check read "running" for ever. Studio runs this once after each start; a start that finds
+/// none changes nothing. It is no migration, because the release build refuses one that
+/// rewrites rows.
+pub async fn settle_checks_without_sandbox(state: AppState) {
+    loop {
+        match settle(&state.pool).await {
+            Ok(threads) => {
+                if !threads.is_empty() {
+                    tracing::info!(?threads, "Ended Verdict checks whose sandbox was deleted");
+                }
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Ending Verdict checks whose sandbox was deleted pending");
+                tokio::time::sleep(SETTLE_RETRY).await;
+            }
+        }
+    }
+}
+
+/// One pass, and the threads it changed. It takes a thread only when all three hold:
+///
+/// - its work is `completed`: work about to get a sandbox is `queued` before its environment
+///   asks for one (`place_in_tx`, `base_conflict`), and only `completed` work is refused here;
+/// - its environment is `requested`: a start under way is `starting`, a kept one `suspended`;
+/// - its environment names no sandbox, so nothing is left to stop or delete.
+///
+/// Both rows are locked and read again under the lock, so work that starts again at the same
+/// moment is left alone. If it starts right after, its delivery asks for a sandbox anew
+/// (`minion::admission_ready`). Of the thread's checks only those without a result end.
+pub(super) async fn settle(pool: &sqlx::PgPool) -> AppResult<Vec<Uuid>> {
+    let mut tx = pool.begin().await?;
+    let threads: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT e.thread_id FROM team_delivery_environments e \
+         JOIN team_work w ON w.thread_id=e.thread_id \
+         WHERE w.state='completed' AND e.phase='requested' AND e.sandbox_id IS NULL \
+         ORDER BY e.thread_id FOR UPDATE OF w,e",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if threads.is_empty() {
+        return Ok(threads);
+    }
+    sqlx::query("UPDATE team_delivery_environments SET phase='retired',updated_at=now() WHERE thread_id=ANY($1)")
+        .bind(&threads)
+        .execute(&mut *tx)
+        .await?;
+    end_waiting(&mut tx, &threads).await?;
+    tx.commit().await?;
+    Ok(threads)
+}
 
 pub(super) async fn complete(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,

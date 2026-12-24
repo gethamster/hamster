@@ -595,16 +595,20 @@ pub(crate) fn share_nudge_text(caption: &str) -> String {
 
 /// The Slack user, in `install`, who created prototype `media`: only its creator may share it
 /// (`share_link::create`), so only they get the share nudge, as the `Build prototype` modal
-/// offers sharing only to them.
+/// offers sharing only to them. `None` when they turned direct messages off or chose Home only:
+/// the reply's own button still offers the link.
 pub(crate) async fn prototype_creator(
     pool: &sqlx::PgPool,
     install: Uuid,
     media: Uuid,
 ) -> sqlx::Result<Option<String>> {
-    sqlx::query_scalar(
+    sqlx::query_scalar(&format!(
         "SELECT l.external_user_id FROM media m JOIN chat_links l ON l.actor_id=m.uploader_id \
-         WHERE m.id=$2 AND l.install_id=$1 AND l.revoked_at IS NULL",
-    )
+         JOIN chat_installs i ON i.id=l.install_id \
+         WHERE m.id=$2 AND l.install_id=$1 AND l.revoked_at IS NULL AND {} AND {}",
+        super::prompts::REACHES,
+        super::prompts::SLACK_OPTED_IN
+    ))
     .bind(install)
     .bind(media)
     .fetch_optional(pool)
@@ -1020,6 +1024,17 @@ mod tests {
                 .bind(creator.actor_id).fetch_optional(&pool).await?;
             assert_eq!(super::creator_name(&pool, media).await?, named);
             assert_ne!(creator.actor_id, asker.actor_id);
+            // `/hamster dm off` stops it, and `dm on` brings it back.
+            crate::chat::prompts::set_dm(&pool, install, "UDANA", false).await?;
+            assert_eq!(super::prototype_creator(&pool, install, media).await?, None, "dm off");
+            crate::chat::prompts::set_dm(&pool, install, "UDANA", true).await?;
+            assert_eq!(super::prototype_creator(&pool, install, media).await?.as_deref(), Some("UDANA"));
+            // A saved Home only stops it too.
+            sqlx::query("UPDATE member_notification_profiles SET profile='none' WHERE member_id=$1 AND target='slack'")
+                .bind(creator.actor_id).execute(&pool).await?;
+            assert_eq!(super::prototype_creator(&pool, install, media).await?, None, "Home only");
+            sqlx::query("UPDATE member_notification_profiles SET profile='balanced' WHERE member_id=$1 AND target='slack'")
+                .bind(creator.actor_id).execute(&pool).await?;
             // A creator with no active Slack link here gets none.
             sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE external_user_id='UDANA'").execute(&pool).await?;
             assert_eq!(super::prototype_creator(&pool, install, media).await?, None);

@@ -370,7 +370,8 @@ async fn postgres_automatic_operations_project_retires_with_its_history() -> any
         assert!(workspace::route(&state, conversation).await.is_err());
         owner(&state, retired, "workspace_acknowledge", 1).await?;
         owner(&state, retired, "workspace_stopped", 1).await?;
-        assert_eq!(desired_of(&state, retired).await?, None);
+        // The owner must still keep a retained sandbox stopped after suspension.
+        assert_eq!(desired_of(&state, retired).await?, wants("stop", "suspended"));
         Ok(())
     }).await
 }
