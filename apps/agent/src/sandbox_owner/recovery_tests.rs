@@ -370,6 +370,7 @@ impl Placement for Scripted {
                 phase: *phase,
                 unschedulable: *self.unschedulable.lock().unwrap(),
                 asleep: *phase == Phase::Starting && *self.asleep.lock().unwrap(),
+                coming_up: false,
                 trouble: *self.trouble.lock().unwrap(),
             }))
     }
@@ -640,6 +641,7 @@ impl Placement for Scripted {
             phase,
             unschedulable: false,
             asleep: false,
+            coming_up: false,
             trouble: None,
         })
     }
