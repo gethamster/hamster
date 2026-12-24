@@ -101,6 +101,15 @@ pub(super) async fn once(asked: ended::Asked<'_>, session: &str) -> anyhow::Resu
             2,
         ),
     ];
+    // Recorded as Studio's read records it, whoever may answer it.
+    let record = async |request: &Value, event: &str| {
+        sqlx::query("INSERT INTO intelligence_native_inputs(id,org_id,conversation_id,session_id,input_request_id,respondent_id,target_id,target_version,audience,policy_revision,native_request,source_snapshot,input_event_id,delivery_ids) SELECT gen_random_uuid(),org_id,conversation_id,session_id,$2->>'requestId',respondent_id,target_id,target_version,audience,policy_revision,$2,source_snapshot,$3,delivery_ids FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='color'")
+            .bind(asked.conversation)
+            .bind(request)
+            .bind(event)
+            .execute(asked.pool)
+            .await
+    };
     let mut before = "color";
     for (name, kind, (tool, input), options, more, version, expected) in cases {
         sqlx::query("UPDATE chat_installs SET app_version=$1")
@@ -108,13 +117,7 @@ pub(super) async fn once(asked: ended::Asked<'_>, session: &str) -> anyhow::Resu
             .execute(asked.pool)
             .await?;
         let request = json!({"requestId":name,"kind":kind,"prompt":format!("About {name}? {more}"),"allowFreeform":kind=="question","options":options,"action":{"kind":"tool-call","toolName":tool,"callId":name,"input":input}});
-        // Recorded as Studio's read records it, whoever may answer it.
-        sqlx::query("INSERT INTO intelligence_native_inputs(id,org_id,conversation_id,session_id,input_request_id,respondent_id,target_id,target_version,audience,policy_revision,native_request,source_snapshot,input_event_id,delivery_ids) SELECT gen_random_uuid(),org_id,conversation_id,session_id,$2,respondent_id,target_id,target_version,audience,policy_revision,$3,source_snapshot,$2,delivery_ids FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id='color'")
-            .bind(asked.conversation)
-            .bind(name)
-            .bind(&request)
-            .execute(asked.pool)
-            .await?;
+        record(&request, name).await?;
         asked.harness.emit(
             session,
             json!({"type":"input.resolved","data":{"resolutions":[{"requestId":before,"outcome":"ignored"}]}}),
@@ -124,16 +127,7 @@ pub(super) async fn once(asked: ended::Asked<'_>, session: &str) -> anyhow::Resu
             json!({"type":"input.requested","meta":{"id":name,"deliveryIds":[]},"data":{"requests":[request]}}),
         );
         asked.posted.lock().unwrap().clear();
-        let posts = || {
-            let posted = asked.posted.lock().unwrap();
-            let words = format!("About {name}?");
-            posted
-                .iter()
-                .filter(|fields| {
-                    !fields.contains_key("edited") && format!("{fields:?}").contains(&words)
-                })
-                .count()
-        };
+        let posts = || asked.posts(&format!("About {name}?"));
         read().await?;
         assert_eq!(read().await?, "waiting", "{name}: {}", asked.said());
         if name == "no-record" {
@@ -151,6 +145,71 @@ pub(super) async fn once(asked: ended::Asked<'_>, session: &str) -> anyhow::Resu
         assert_eq!(posts(), expected, "{name}: {}", asked.said());
         before = name;
     }
+
+    // Two questions on one card, which Slack shows, and then two on a card it refuses. Chief's
+    // words before them are posted once too.
+    sqlx::query("UPDATE chat_installs SET app_version=17")
+        .execute(asked.pool)
+        .await?;
+    let mut before = vec![before.to_owned()];
+    for (name, more, expected) in [("set", "", 1), ("refused-set", REFUSED_CARD, 2)] {
+        let names = [format!("{name}-one"), format!("{name}-two")];
+        let requests: Vec<Value> = names.iter().map(|id| json!({"requestId":id,"kind":"question","prompt":format!("About {id}? {more}"),"allowFreeform":true,"options":choices,"action":{"kind":"tool-call","toolName":ask,"callId":id,"input":{}}})).collect();
+        for request in &requests {
+            record(request, name).await?;
+        }
+        let resolutions: Vec<Value> = before
+            .iter()
+            .map(|id| json!({"requestId":id,"outcome":"ignored"}))
+            .collect();
+        asked.harness.emit(
+            session,
+            json!({"type":"input.resolved","data":{"resolutions":resolutions}}),
+        );
+        let preface = format!("Two things about {name}.");
+        asked.harness.emit(
+            session,
+            json!({"type":"message.completed","data":{"message":preface}}),
+        );
+        asked.harness.emit(
+            session,
+            json!({"type":"input.requested","meta":{"id":name,"deliveryIds":[]},"data":{"requests":requests}}),
+        );
+        asked.posted.lock().unwrap().clear();
+        read().await?;
+        for _ in 0..4 {
+            assert_eq!(read().await?, "waiting", "{name}: {}", asked.said());
+        }
+        for words in names.iter().map(|id| format!("About {id}?")) {
+            assert_eq!(asked.posts(&words), expected, "{words} {}", asked.said());
+        }
+        assert_eq!(asked.posts(&preface), 1, "{}", asked.said());
+        // Each question has one record, for the message where it can be answered.
+        let shown = if expected == 1 { "cardTs" } else { "textTs" };
+        let rows: Vec<(String, bool, i64)> = sqlx::query_as("SELECT message_ts,state='open' AND detail ? $2 AND (detail ? 'cardTs')<>(detail ? 'textTs'),count(*) OVER (PARTITION BY request_id) FROM chat_prompts WHERE target_id=$1 AND request_id=ANY($3)")
+            .bind(asked.conversation)
+            .bind(shown)
+            .bind(&names[..])
+            .fetch_all(asked.pool)
+            .await?;
+        assert_eq!(rows, vec![("1700.1".to_owned(), true, 1); 2], "{name}");
+        before = names.to_vec();
+    }
+
+    // Words in the thread answer the questions it shows as text.
+    asked.mention("typed", "U_MEMBER", "yes").await?;
+    asked.done("typed").await?;
+    let answered: Vec<(String, String)> = sqlx::query_as("SELECT state,detail->'outcome'->>'by' FROM chat_prompts WHERE target_id=$1 AND request_id=ANY($2)")
+        .bind(asked.conversation)
+        .bind(&before)
+        .fetch_all(asked.pool)
+        .await?;
+    assert_eq!(
+        answered,
+        vec![("answered".to_owned(), "U_MEMBER".to_owned()); 2],
+        "{}",
+        asked.said()
+    );
     Ok(())
 }
 
@@ -164,15 +223,7 @@ pub(super) async fn exercise(
         .execute(asked.pool)
         .await?;
     asked.posted.lock().unwrap().clear();
-    let posts = |words: &str| {
-        let posted = asked.posted.lock().unwrap();
-        posted
-            .iter()
-            .filter(|fields| {
-                !fields.contains_key("edited") && format!("{fields:?}").contains(words)
-            })
-            .count()
-    };
+    let posts = |words: &str| asked.posts(words);
     let read = async || -> anyhow::Result<String> {
         sqlx::query("UPDATE chat_asks SET next_check_at=now()")
             .execute(asked.pool)
