@@ -174,6 +174,11 @@ const SOMETIMES: &[(&str, &str, &str)] = &[
         "noChange",
         "noChange with a reason, or operations",
     ),
+    (
+        "vocabulary_dream_snapshot",
+        "terms",
+        "Only when the snapshot has `moreTerms`",
+    ),
 ];
 
 /// One tool on one surface: where it is offered, its name, description and input schema.
