@@ -18,6 +18,7 @@ const session = {
 let deliveryId = '';
 let streamRes = null;
 let pendingInputs = [];
+let endedQuestions = [];
 let access = 'owner';
 let failNextInput = false;
 let refuseNextInput = null;
@@ -90,7 +91,8 @@ const server = await (built ? preview : createServer)({
           if (refuseNextInput) {
             const refusal = refuseNextInput;
             refuseNextInput = null;
-            if (refusal.answered) pendingInputs = [];
+            if (refusal.answered || refusal.ended) pendingInputs = [];
+            if (refusal.ended) endedQuestions = refusal.ended;
             return json(res, { error: refusal.error }, 409);
           }
           submittedInputs.push(payload);
@@ -98,7 +100,7 @@ const server = await (built ? preview : createServer)({
           return json(res, { ok: true });
         }
         if (path.endsWith('/outbound-connections')) return json(res, { requests: [] });
-        if (path.endsWith('/ended-questions')) return json(res, { questions: [] });
+        if (path.endsWith('/ended-questions')) return json(res, { endedQuestions });
         return json(res, {});
       });
     },
@@ -429,6 +431,33 @@ try {
   assert.equal(submittedInputs.at(-1).inputRequestId, 'color');
   assert.equal(submittedInputs.at(-1).value.optionId, 'green');
   await shared.close();
+
+  // A question that ended leaves the page, and the page says so at once, not only after a reload:
+  // when the person's own answer finds it ended, and when the news comes by itself.
+  access = 'owner';
+  for (const pressed of [true, false]) {
+    const question = refusable(pressed ? 'pressed' : 'news');
+    const ended = [{ requestId: question.inputRequestId, prompt: question.prompt, question: question.prompt, reason: 'This conversation ended, so this question can no longer be answered.', step: 'Reply below to carry on, or dismiss it.' }];
+    pendingInputs = [question];
+    endedQuestions = [];
+    const asked = await browser.newPage();
+    asked.on('pageerror', error => errors.push(error.message));
+    await asked.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
+    const summer = asked.getByRole('radio', { name: 'Summer' });
+    await summer.waitFor();
+    if (pressed) {
+      refuseNextInput = { ended, error: 'The session or authority changed.' };
+      await summer.click();
+    } else {
+      pendingInputs = [];
+      endedQuestions = ended;
+      emit({ type: 'input.resolved', meta: { id: 'news', at: now }, data: { sequence: 2, turnId: 'turn_9', resolutions: [{ requestId: question.inputRequestId, reason: 'cancelled' }] } });
+    }
+    await asked.getByRole('status').filter({ hasText: `Chief asked: ${question.prompt}` }).getByText('Reply below to carry on').waitFor({ timeout: 5000 });
+    assert.equal(await summer.count(), 0, 'An ended question takes no answer');
+    if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await asked.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-ended-${question.id}.png` });
+    await asked.close();
+  }
 
   assert.deepEqual(errors, []);
   console.log('PASS Chief working indicator persists across unnamed session.started/turn.started, pauses on input.requested, and unifies single freeform answers into the bottom composer');
