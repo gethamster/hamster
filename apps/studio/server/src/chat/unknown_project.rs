@@ -76,7 +76,9 @@ fn named_project(text: &str) -> Option<String> {
             .trim_matches(|c: char| !c.is_alphanumeric())
             .eq_ignore_ascii_case("project")
             // The next word starts a new sentence, so it is not this project's name.
-            || word.contains(['.', '!', '?'])
+            || word
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .contains(['.', '!', '?'])
         {
             continue;
         }
@@ -246,10 +248,14 @@ mod tests {
             named_project("What changed in this project? Use the project Foundry.").as_deref(),
             Some("Foundry")
         );
-        assert_eq!(
-            named_project("Project: Foundry").as_deref(),
-            Some("Foundry")
-        );
+        for text in [
+            "Project: Foundry",
+            "!Project Foundry",
+            "...Project: Foundry",
+            "(project Foundry)",
+        ] {
+            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text}");
+        }
     }
 
     #[test]
