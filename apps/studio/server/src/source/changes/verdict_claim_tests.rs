@@ -29,7 +29,8 @@ async fn two_claims(pool: sqlx::PgPool) -> anyhow::Result<()> {
     fixture.frozen(thread, &"a".repeat(64)).await?;
     for change in changes {
         let mut tx = pool.begin().await?;
-        anyhow::ensure!(verdict_refresh::queue_current(&mut tx, change, false).await?);
+        let queued = verdict_refresh::queue_current(&mut tx, change, false).await?;
+        anyhow::ensure!(queued == verdict_refresh::Queued::Waits);
         tx.commit().await?;
     }
     let binding = Uuid::new_v4();
