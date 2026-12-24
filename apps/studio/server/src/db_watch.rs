@@ -11,7 +11,11 @@
 //! When no connection is free the watcher does not wait for a transaction to be long: it logs
 //! at once, and at most once in [`REPORT_EVERY`], every connection in use ([`holders`]), also
 //! one held outside a transaction. No report shows a statement's values.
+//!
+//! The organization's row is looked at as often ([`organization_lock`]): a transaction that
+//! holds it, or waits for it, longer than two seconds is named with its route or job and trace.
 mod holders;
+mod organization_lock;
 use sqlx::{ConnectOptions, Connection, postgres::PgConnectOptions};
 use std::{str::FromStr, time::Duration};
 
@@ -183,7 +187,8 @@ where
 pub const STATEMENT_LIMIT: Duration = Duration::from_secs(60);
 /// The least time between two reports of who holds the connections.
 const REPORT_EVERY: Duration = Duration::from_secs(60);
-/// How often the watcher looks whether a connection is free, which asks nothing of Postgres.
+/// How often the watcher looks whether a connection is free, which asks nothing of Postgres,
+/// and who is at the organization's row, which is one short query.
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// A transaction open longer than this is logged by the watcher.
 pub(crate) const LONG_TRANSACTION: Duration = Duration::from_secs(10);
@@ -324,13 +329,17 @@ pub fn start(options: PgConnectOptions, pool: sqlx::PgPool) {
         };
         let mut failing = false;
         let mut shortage = Shortage::default();
+        let mut at_the_lock = organization_lock::Watch::default();
         let mut ticks = tokio::time::interval(WATCH_EVERY);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut looks = tokio::time::interval(LOOK_EVERY);
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut locks = tokio::time::interval(LOOK_EVERY);
+        locks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let read = tokio::select! {
                 _ = ticks.tick() => watcher.long().await,
+                _ = locks.tick() => watcher.organization(&mut at_the_lock).await,
                 _ = looks.tick() => {
                     let full = none_free(&watcher.pool);
                     if !shortage.due(full, false, tokio::time::Instant::now()) {
@@ -350,7 +359,7 @@ pub fn start(options: PgConnectOptions, pool: sqlx::PgPool) {
                 Err(error) => {
                     watcher.connection = None;
                     if !failing {
-                        tracing::warn!(%error, "Studio cannot read its long transactions");
+                        tracing::warn!(%error, "Studio cannot read its long transactions and locks");
                     }
                     failing = true;
                 }
@@ -411,6 +420,15 @@ impl Watcher {
         Ok(())
     }
 
+    /// Logs who is long at the organization's row.
+    async fn organization(
+        &mut self,
+        watch: &mut organization_lock::Watch,
+    ) -> Result<(), sqlx::Error> {
+        let application = self.application.clone();
+        watch.look(self.connection().await?, &application).await
+    }
+
     async fn long(&mut self) -> Result<(), sqlx::Error> {
         let application = self.application.clone();
         let long =
@@ -425,8 +443,11 @@ impl Watcher {
             );
         }
         for held in long {
+            let hold = holders::LEDGER.hold(held.pid);
             tracing::warn!(
                 pid = held.pid,
+                part = hold.as_ref().map_or("unknown", |hold| &*hold.part),
+                trace = hold.as_ref().map_or("", holders::Hold::trace),
                 state = held.state.as_deref().unwrap_or(""),
                 wait = held.wait.as_deref().unwrap_or(""),
                 open_secs = held.open_secs,

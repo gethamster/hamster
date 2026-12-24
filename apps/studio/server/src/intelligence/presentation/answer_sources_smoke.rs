@@ -15,8 +15,8 @@ const MEMBERS: usize = 7;
 pub(super) struct Fixture {
     pub(super) state: AppState,
     pub(super) org: Uuid,
-    project: Uuid,
-    founder: Uuid,
+    pub(super) project: Uuid,
+    pub(super) founder: Uuid,
     /// The starter first.
     pub(super) members: Vec<Uuid>,
     pub(super) thread: Uuid,
@@ -101,7 +101,7 @@ impl Fixture {
         })
     }
 
-    async fn plain(&self) -> anyhow::Result<Uuid> {
+    pub(super) async fn plain(&self) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
             .bind(id).bind(self.org).bind(self.project).bind(self.founder)
@@ -109,7 +109,7 @@ impl Fixture {
         Ok(id)
     }
 
-    async fn derived(&self, from: Uuid) -> anyhow::Result<Uuid> {
+    pub(super) async fn derived(&self, from: Uuid) -> anyhow::Result<Uuid> {
         let id = Uuid::new_v4();
         sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'knowledge',$4)")
             .bind(id).bind(self.org).bind(self.project).bind(self.founder)
@@ -120,20 +120,21 @@ impl Fixture {
     }
 
     /// Changes one record, or changes it back.
-    async fn set(&self, sql: &str, id: Uuid) -> anyhow::Result<()> {
+    pub(super) async fn set(&self, sql: &str, id: Uuid) -> anyhow::Result<()> {
         let changed = sqlx::query(sql).bind(id).execute(&self.state.pool).await?;
         anyhow::ensure!(changed.rows_affected() == 1, "{sql}");
         Ok(())
     }
 
-    async fn context(&self) -> AppResult<ExecutionContext> {
+    pub(super) async fn context(&self) -> AppResult<ExecutionContext> {
         browser_context(&self.state, self.members[0], self.org, Some(self.thread)).await
     }
 }
 
-const HIDE: &str = "UPDATE resources SET private=true WHERE id=$1";
+pub(super) const HIDE: &str = "UPDATE resources SET private=true WHERE id=$1";
 const SHOW: &str = "UPDATE resources SET private=false WHERE id=$1";
-const DELETE: &str = "UPDATE intelligence_records SET tombstoned_at=now() WHERE resource_id=$1";
+pub(super) const DELETE: &str =
+    "UPDATE intelligence_records SET tombstoned_at=now() WHERE resource_id=$1";
 const RESTORE: &str = "UPDATE intelligence_records SET tombstoned_at=NULL WHERE resource_id=$1";
 pub(super) const WITHDRAW: &str = "UPDATE memberships SET active=false WHERE user_id=$1";
 const REJOIN: &str = "UPDATE memberships SET active=true WHERE user_id=$1";
@@ -528,7 +529,7 @@ async fn timed(
 
 /// The policy checks this connection has counted. It may still show those of an earlier
 /// transaction, until it hands them to the server's statistics, so only a difference counts.
-async fn policy_checks(conn: &mut sqlx::PgConnection) -> anyhow::Result<i64> {
+pub(super) async fn policy_checks(conn: &mut sqlx::PgConnection) -> anyhow::Result<i64> {
     Ok(sqlx::query_scalar("SELECT COALESCE(sum(calls),0)::bigint FROM pg_stat_xact_user_functions WHERE funcname IN ('authz_permission_valid','authz_permitted_resources')")
         .fetch_one(conn)
         .await?)

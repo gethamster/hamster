@@ -222,11 +222,11 @@ by `sandboxes/environments/Dockerfile` and carry no agent (see delivery above). 
 assertion valid for the current generation. The owner deletes a replaced workspace
 environment once its successor serves only when the successor holds a verified copy
 of its files; any other replaced workspace keeps its disk, stopped. After 7 days it is
-reported once for a person to decide (`kept_disks.rs`), and still kept: in an alert that
+reported once (`kept_disks.rs`), and still kept until a person decides: in a notice that
 names it (`workspace_disk_uncopied`), or, when its sandbox is gone or could not be looked
-up, in one summary with the count (`workspace_disk_unchecked`). Its entry stays in the
-owner's record, because it names the disk. Each alert covers the installation and comes at
-most once a day; the owner's journal lists every sandbox. It retires finished threads: completed ones once their previews go
+up, in one summary with the count (`workspace_disk_unchecked`). Neither opens an incident.
+Its entry stays in the owner's record, because it names the disk. Each notice covers the
+installation and comes at most once a day; the owner's journal lists every sandbox. It retires finished threads: completed ones once their previews go
 idle, and stopped ones at once, in any phase. Where the tenant's sandbox quota
 bounds thread sandboxes, Studio hands the owner no start beyond that budget
 (`team_work::capacity`): the thread stays queued until a slot frees, and a new one

@@ -531,6 +531,11 @@ async fn serve() -> anyhow::Result<()> {
         "continuation links",
         crate::team_work::link_continuations(state.clone()),
     );
+    // Verdict checks an earlier Studio left waiting for a sandbox it never allows end once.
+    let stranded_checks = background(
+        "stranded checks",
+        crate::team_work::settle_checks_without_sandbox(state.clone()),
+    );
     // Our Git repositories created before migration 0121 get the base-branch rules
     // creation now sets; the task stops once none is left to check.
     let our_git_policies = background(
@@ -665,6 +670,7 @@ async fn serve() -> anyhow::Result<()> {
     knowledge_maintenance.abort();
     vocabulary_watch.abort();
     continuation_links.abort();
+    stranded_checks.abort();
     cut_titles.abort();
     delivered_messages.abort();
     revision_lines.abort();

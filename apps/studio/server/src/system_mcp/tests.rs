@@ -691,6 +691,9 @@ fn setup_at(label: &str, response: &Value) -> usize {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyhow::Result<()> {
+    // The offer must precede a real setup step. Hosted coding would complete setup here.
+    // SAFETY: the database runner gives this test its own process.
+    unsafe { std::env::set_var("STUDIO_HOSTED_CODING", "0") };
     studio_db::test_util::isolated("mcp_chatgpt_alert_offer", |pool| async move {
         use events::tests::{member, state_for};
         let state = state_for(pool.clone()).await?;
@@ -1074,7 +1077,7 @@ fn ontology_a_member_approves_their_own_github_code() {
 }
 
 #[tokio::test]
-#[ignore = "runs identity configuration cases in isolated child processes; no database required"]
+#[ignore = "requires TEST_DATABASE_URL; runs identity configuration cases in isolated child processes"]
 async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()
 -> anyhow::Result<()> {
     const CASE: &str = "SYSTEM_MCP_INVITATION_TEST_CASE";
@@ -1174,8 +1177,17 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         }
         return Ok(());
     };
-    let mut state = state().await?;
+    studio_db::test_util::isolated("mcp_invitation_case", |pool| invitation_case(pool, case)).await
+}
+
+/// One identity configuration of the test above, in its own process. The caller is an admin:
+/// only someone who may invite is given the steps.
+async fn invitation_case(pool: sqlx::PgPool, case: String) -> anyhow::Result<()> {
+    let mut state = events::tests::state_for(pool).await?;
+    let mut grant = events::tests::member(&state, "Owner").await?;
+    grant.client_id = "claude-code".into();
     let config = Arc::make_mut(&mut state.config);
+    config.public_origin = ORIGIN.into();
     if case == "tenant" {
         config.federation.mode = crate::auth::federation::config::Mode::Tenant;
     }
@@ -1183,7 +1195,6 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
     // A private link depends on local passwords, not federation or deployment mode.
-    let grant = grant_for("claude-code");
     if case.ends_with("_disabled") {
         let refused = call_as(
             state,
@@ -1253,6 +1264,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         error["message"].as_str().unwrap().contains("five minutes"),
         "{refused}"
     );
+    // Without a revocation guard no operation that needs one runs.
     for (verb, arguments) in [
         ("read", json!({"path":"members"})),
         (
@@ -6712,6 +6724,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             .env(CHILD, "1")
             .env("RUST_MIN_STACK", "33554432")
             .env("STUDIO_SANDBOX_ACCESS_TENANT", "project-pages-fixture")
+            // Start unconfigured (503). The test adds a URL later to exercise missing service identity (401).
+            .env_remove("STUDIO_HARNESS_URL")
             .status()?;
         anyhow::ensure!(
             status.success(),
@@ -8038,7 +8052,9 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         status.as_object_mut().unwrap().remove("provider");
         assert_eq!(value, status);
         assert_eq!(agents["value"]["install"]["workspaceName"], "Agents workspace");
-        assert_eq!(agents["value"]["install"]["projectId"], json!(owner.project_id));
+        // One workspace install can now serve several projects.
+        assert_eq!(agents["value"]["install"]["workspaceId"], "T1");
+        assert!(agents["value"]["install"].get("projectId").is_none());
         assert!(!agents.to_string().contains(TOKEN) && !agents.to_string().contains(&reference), "{agents}");
         assert_eq!(agents["url"], format!("{}/#settings/organization-agents?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
 

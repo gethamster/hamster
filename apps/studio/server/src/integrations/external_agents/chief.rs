@@ -1507,16 +1507,17 @@ async fn invocation_with(
         super::super::conversations::questions::ended(&state.pool, id, grant.actor_id).await?;
     // The turn stopped on a question that has since ended: nothing runs and nothing waits, so
     // the ask is finished; its reason says why and what to do, instead of reading as working.
+    // It is finished for everyone in the conversation, not only for the person it asked.
+    let asked: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "input.requested")
+        .filter_map(|e| e["data"]["requests"].as_array())
+        .flatten()
+        .filter_map(|r| r["requestId"].as_str())
+        .collect();
     let parked_on_ended = requests.is_empty()
-        && ended.iter().any(|q| {
-            q["ending"] != "session_ended"
-                && events.iter().any(|e| {
-                    e["type"] == "input.requested"
-                        && e["data"]["requests"]
-                            .as_array()
-                            .is_some_and(|r| r.iter().any(|r| r["requestId"] == q["requestId"]))
-                })
-        });
+        && !asked.is_empty()
+        && super::super::conversations::questions::any_ended(&state.pool, id, &asked).await?;
     let ended_reason = ended.first().map(|q| {
         format!(
             "{} {}",

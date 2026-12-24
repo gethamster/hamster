@@ -606,10 +606,13 @@ const ENDED_BACKSTOP: &str = "2 minutes";
 /// environment's ask is still deferred; promotion changes the phase.
 const ASKED: &str = "SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation";
 /// Thread environment `e`'s preview use still defers its suspension: used within
-/// `USE_WINDOW`, and the deferral under `HOLD_CEILING`.
+/// `USE_WINDOW`, and the deferral under `HOLD_CEILING`. So does a review's check that waits or
+/// runs, for 35 minutes from when it was queued or claimed, or from the sandbox's start if that
+/// is later: its wake may have waited longer than that for a place, and without this the
+/// sandbox would be stopped again before it took the check.
 fn in_use() -> String {
     format!(
-        "((COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}')) OR EXISTS(SELECT 1 FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=e.thread_id AND s.state='pending' AND j.failure IS NULL AND j.updated_at>now()-interval '35 minutes'))"
+        "((COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}')) OR EXISTS(SELECT 1 FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=e.thread_id AND s.state='pending' AND j.failure IS NULL AND GREATEST(j.updated_at,e.updated_at)>now()-interval '35 minutes'))"
     )
 }
 /// Thread environment `e` holds an asked suspension for a member's preview use.
@@ -1296,6 +1299,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 .bind(thread).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_delivery_environments SET phase='retired',route_url=NULL,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
+            // A check queued while the sandbox was there, whose wake found it gone, says so.
+            super::verdict_refresh::end_waiting(&mut tx, &[thread]).await?;
             json!({"retired":true,"threadId":thread})
         }
         "lost" => {

@@ -237,7 +237,7 @@ export const THREAD_WORDS: {
   mergingInto: (base: string) => string; mergedInto: (base: string) => string;
   submit: string; submitting: string; submitted: string; approve: string; approving: string; approved: string;
   openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openChangeInStudio: string; reviewChangeInStudio: string;
-  needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsAdmin: string; held: string;
+  needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsPullRequestMerge: string; held: string;
   showMedia: string; changes: string; earlier: string;
   askHelp: string;
   closed: { blocked: string; failed: string; merged: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string;

@@ -109,10 +109,9 @@ async fn list_records(state: &AppState, context: &ExecutionContext) -> AppResult
     let ids:Vec<Uuid>=sqlx::query_scalar("SELECT r.id FROM resources r JOIN intelligence_records k ON k.resource_id=r.id WHERE r.org_id=$1 AND r.kind IN('goal','initiative','measure') AND k.tombstoned_at IS NULL AND ($3::uuid IS NULL OR r.id=$3 OR r.parent_id=$3 OR r.data->>'goalId'=$3::text) AND authz_permission_valid(r.org_id,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY k.title,r.id LIMIT 100").bind(context.organization_id).bind(context.actor_id).bind(context.resource_id).fetch_all(&state.pool).await?;
     let mut records = vec![];
     let mut tx = state.pool.begin().await?;
-    for id in ids {
-        if knowledge::source_visible(state, &mut tx, context, id).await? {
-            records.push(knowledge::project(&mut tx, id).await?);
-        }
+    let shown = knowledge::source_visible_among(state, &mut tx, context, &ids).await?;
+    for id in ids.into_iter().filter(|id| shown.contains(id)) {
+        records.push(knowledge::project(&mut tx, id).await?);
     }
     tx.commit().await?;
     Ok(records)
