@@ -194,9 +194,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 knowledge deltas, media changes/lookup. L46 opt-in projectFiles version in context, policyRevision, opaque removal keys. L47 team.delegate gate, receipt delivery. L48 projects.read by path or without projectId. L49 setup_help repo. L50 model.selection job, budget codingModel. L51 incidents.list, .get.",
+      "summary": "Native ops through L44. L45 knowledge deltas, media changes/lookup. L46 opt-in projectFiles version in context, policyRevision, opaque removal keys. L47 team.delegate gate, receipt delivery. L48 projects.read by path or without projectId. L49 setup_help repo. L50 model.selection job, budget codingModel. L51 incidents.list, .get. L52 vocabulary.dream_snapshot terms.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 51},
+      "serves": {"min": 30, "max": 52},
       "consumers": {
         "agent": {"speaks": 40}
       }
