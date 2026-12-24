@@ -7491,6 +7491,9 @@ mod parked_report_tests;
 #[path = "delivery/start_wait_tests.rs"]
 mod start_wait_tests;
 
+#[path = "tunnel_port_tests.rs"]
+mod tunnel_port_tests;
+
 #[tokio::test]
 async fn capability_preflight_rejection_preserves_source_without_fencing() {
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
