@@ -114,12 +114,21 @@ pub(super) async fn submit_comment(
         Err(AppError::Forbidden | AppError::NotFound) => {
             "Hamster couldn't post your comment. Check your access to this thread."
         }
-        Err(AppError::Conflict(_) | AppError::ConflictWithRecovery { .. } | AppError::Invalid(_)) => {
-            "Hamster couldn't post your comment to this thread."
-        }
+        Err(
+            AppError::Conflict(_) | AppError::ConflictWithRecovery { .. } | AppError::Invalid(_),
+        ) => "Hamster couldn't post your comment to this thread.",
         Err(_) => return result.map(|_| false),
     };
-    receipt(state, install, event_id, grant, user, message, result.is_ok()).await?;
+    receipt(
+        state,
+        install,
+        event_id,
+        grant,
+        user,
+        message,
+        result.is_ok(),
+    )
+    .await?;
     Ok(true)
 }
 
@@ -144,11 +153,10 @@ pub(super) async fn close_incident_form(
     if parts.next().is_some() {
         return Err(AppError::Forbidden);
     }
-    let Some(org_id): Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
-            .bind(project)
-            .fetch_optional(&state.pool)
-            .await?
+    let Some(org_id): Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+        .bind(project)
+        .fetch_optional(&state.pool)
+        .await?
     else {
         return Err(AppError::NotFound);
     };
@@ -214,7 +222,8 @@ pub(super) async fn submit_close_incident(
 ) -> AppResult<bool> {
     let reason = word(&fields["reason"]).ok_or(AppError::Forbidden)?;
     if !worker::slack_member_proven(state, install, grant).await? {
-        let message = "Slack couldn't verify your workspace membership. Close this incident in Hamster.";
+        let message =
+            "Slack couldn't verify your workspace membership. Close this incident in Hamster.";
         receipt(state, install, event_id, grant, user, message, false).await?;
         return Ok(true);
     }
@@ -239,6 +248,15 @@ pub(super) async fn submit_close_incident(
         }
         Err(_) => return result.map(|_| false),
     };
-    receipt(state, install, event_id, grant, user, message, result.is_ok()).await?;
+    receipt(
+        state,
+        install,
+        event_id,
+        grant,
+        user,
+        message,
+        result.is_ok(),
+    )
+    .await?;
     Ok(true)
 }

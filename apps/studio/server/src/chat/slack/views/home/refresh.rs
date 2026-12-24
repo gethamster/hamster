@@ -64,13 +64,7 @@ fn remember_in(
 
 /// Records the Home just published by a user action, so a later change redraws the same project
 /// and tab with the latest view hash.
-pub(super) fn remember(
-    install: Uuid,
-    user: &str,
-    team: &str,
-    metadata: &str,
-    hash: Option<&str>,
-) {
+pub(super) fn remember(install: Uuid, user: &str, team: &str, metadata: &str, hash: Option<&str>) {
     let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
     remember_in(
         &mut seen,
