@@ -236,7 +236,10 @@ impl Asked {
     async fn refused_in(&self, state: &AppState, question: &str) -> anyhow::Result<()> {
         self.harness.refuse_next.store(true, Ordering::SeqCst);
         let given = self.answer_in(state, 0, question).await;
-        assert!(matches!(given, Err(AppError::Unavailable(_))), "{given:?}");
+        assert!(
+            matches!(&given, Err(AppError::Unavailable(said)) if said == "Your answer is saved. Chief gets it as soon as it can be reached."),
+            "{given:?}"
+        );
         assert_eq!(self.operation(question).await?.as_deref(), Some("unknown"));
         assert_eq!(self.states().await?, ["pending"]);
         Ok(())
@@ -744,6 +747,22 @@ async fn only(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let asked = Asked::ask(pool, &["date"]).await?;
     asked.refused("date").await?;
+    // A second answer of the same person changes nothing, and says what happens to the first.
+    let second = reply_as(
+        &asked.fixture.state,
+        asked.actor,
+        asked.conversation,
+        Reply {
+            input_request_id: "date".into(),
+            operation_id: "answer-date-again".into(),
+            value: json!({"text":"Another date"}),
+        },
+    )
+    .await;
+    assert!(
+        matches!(&second, Err(AppError::Conflict(said)) if said == "Your answer \u{201c}For the date\u{201d} is saved and on its way to Chief."),
+        "{second:?}"
+    );
     // The person may be trying again now, so a read leaves the answer alone for a while.
     asked.open().await?;
     asked.nothing_sent().await;

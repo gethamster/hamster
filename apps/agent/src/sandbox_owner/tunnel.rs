@@ -15,6 +15,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+/// The longest `close` waits for tunnels to end.
+const CLOSE_WITHIN: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Whether the latest connection through a tunnel was declined by the gateway or
 /// Access (see `backoff::refused_by_caller`). A probe that fails while it is set
 /// learned nothing about the sandbox.
@@ -48,6 +51,14 @@ pub async fn open(
             });
         }
     }))
+}
+
+/// Ends tunnels and waits until their ports are free again: an aborted task still listens
+/// until the runtime drops it, and a tunnel reopened before that finds its port taken.
+pub async fn close(tunnels: impl IntoIterator<Item = JoinHandle<()>>) {
+    let tunnels: Vec<_> = tunnels.into_iter().collect();
+    tunnels.iter().for_each(JoinHandle::abort);
+    let _ = tokio::time::timeout(CLOSE_WITHIN, futures::future::join_all(tunnels)).await;
 }
 
 async fn bridge(
@@ -231,9 +242,7 @@ mod tests {
     async fn closed_local_connection_releases_its_forward() {
         let placement = Arc::new(Silent::default());
         let open = placement.open.clone();
-        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let local = probe.local_addr().unwrap().port();
-        drop(probe);
+        let local = crate::sandbox_owner::test_ports::free_port();
         let task = super::open(
             placement,
             Authority::default(),
@@ -266,9 +275,7 @@ mod tests {
     async fn a_declined_connection_is_recorded_until_one_opens() {
         let placement = Arc::new(Silent::default());
         placement.refuse.store(true, Ordering::SeqCst);
-        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let local = probe.local_addr().unwrap().port();
-        drop(probe);
+        let local = crate::sandbox_owner::test_ports::free_port();
         let refused = Refused::default();
         let task = super::open(
             placement.clone(),

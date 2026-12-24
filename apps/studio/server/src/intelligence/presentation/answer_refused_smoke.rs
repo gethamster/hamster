@@ -131,7 +131,10 @@ async fn for_now(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let asked = Asked::ask(pool, &["date"]).await?;
     asked.harness.conflict_next.store(true, Ordering::SeqCst);
     let given = asked.answer(0, "date").await;
-    assert!(matches!(given, Err(AppError::Conflict(_))), "{given:?}");
+    assert!(
+        matches!(&given, Err(AppError::Unavailable(reason)) if reason == SAVED),
+        "{given:?}"
+    );
     assert!(asked.sent().is_empty(), "{:?}", asked.sent());
     assert_eq!(asked.operation("date").await?.as_deref(), Some("unknown"));
     assert!(!asked.unanswered("date").await?, "the answer is saved");
@@ -140,6 +143,35 @@ async fn for_now(pool: sqlx::PgPool) -> anyhow::Result<()> {
     asked.open().await?;
     asked.outcome("date", "complete").await?;
     assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+
+    // Slack, the page and connected agents repeat the same answer after this refusal.
+    asked.answer(0, "date").await?;
+    assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_repeating_an_answer_the_agent_refused_for_now_sends_it_once() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("answer_refused_repeated", repeated).await
+}
+
+async fn repeated(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool, &["date"]).await?;
+    asked.harness.conflict_next.store(true, Ordering::SeqCst);
+    let given = asked.answer(0, "date").await;
+    assert!(
+        matches!(&given, Err(AppError::Unavailable(reason)) if reason == SAVED),
+        "{given:?}"
+    );
+
+    asked.answer(0, "date").await?;
+    asked.answer(0, "date").await?;
+    assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+    assert_eq!(asked.operation("date").await?.as_deref(), Some("complete"));
     asked.server.abort();
     Ok(())
 }
