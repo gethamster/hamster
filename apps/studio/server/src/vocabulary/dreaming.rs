@@ -559,6 +559,8 @@ struct Run {
     conversation: Option<Uuid>,
     revision: Option<Uuid>,
     review: Vec<Uuid>,
+    /// The run was given its snapshot, and with it all its texts.
+    given: bool,
     proposal: Option<String>,
     outcome: Option<Value>,
 }
@@ -573,9 +575,9 @@ where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
     let sql = if for_update {
-        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2 FOR UPDATE"
+        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,snapshot_given_at IS NOT NULL AS given,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2 FOR UPDATE"
     } else {
-        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2"
+        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,snapshot_given_at IS NOT NULL AS given,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2"
     };
     let row = sqlx::query(sql)
         .bind(run)
@@ -591,6 +593,7 @@ where
         conversation: row.get("conversation_id"),
         revision: row.get("snapshot_revision"),
         review: row.get("review_ids"),
+        given: row.get("given"),
         proposal: row.get("proposal_sha256"),
         outcome: row.get("outcome"),
     };
@@ -949,6 +952,10 @@ pub async fn snapshot(
     .await
     .map_err(anyhow::Error::from)?;
     if let Some(answer) = answer {
+        sqlx::query("UPDATE vocabulary_runs SET snapshot_given_at=now() WHERE id=$1")
+            .bind(run_id)
+            .execute(&state.pool)
+            .await?;
         return Ok(answer);
     }
     // The run ends here, so that no answer to it can settle texts the model did not get.
@@ -1029,6 +1036,12 @@ pub async fn propose(
     let preflight_head = knowledge_files::head(state, preflight.project).await?;
     let prepared = if preflight_head != preflight.revision {
         None
+    } else if !preflight.given {
+        // An answer settles the run's texts and deletes them, so it counts only once they were given.
+        return Err(AppError::Invalid(
+            "Nothing was recorded: this run did not get its texts yet. Call vocabulary_dream_snapshot with this runId and without `terms`, read it, then answer."
+                .into(),
+        ));
     } else {
         let (context, graph) = context(state, &preflight, run_id).await?;
         let (context, proposal_back, verification) = tokio::task::spawn_blocking(move || {

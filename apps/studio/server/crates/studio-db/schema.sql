@@ -5140,6 +5140,7 @@ CREATE TABLE public.vocabulary_runs (
     error text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    snapshot_given_at timestamp with time zone,
     CONSTRAINT vocabulary_runs_mode_check CHECK ((mode = ANY (ARRAY['learn'::text, 'review'::text, 'bootstrap'::text]))),
     CONSTRAINT vocabulary_runs_state_check CHECK ((state = ANY (ARRAY['proposing'::text, 'applied'::text, 'no_change'::text, 'rejected'::text, 'stale'::text, 'expired'::text, 'failed'::text])))
 );

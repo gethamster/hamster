@@ -119,8 +119,8 @@ fn assemble(context: &RunContext, run: Uuid, revision: Option<Uuid>, lists: &Lis
     })
 }
 
-/// Every term, the ones this run needs first: those to review, those a text names or a run may
-/// rename (starter terms), those that share a word with a text, then the rest by name.
+/// Every term, the ones this run needs first: those to review, those a text names, those that share
+/// a word with a text, those a run may rename (starter terms), then the rest by name.
 fn by_need(context: &RunContext) -> Vec<(bool, &Current)> {
     let said: Vec<Vec<String>> = context.evidence.iter().map(|e| tokens(&e.text)).collect();
     let words: BTreeSet<&str> = said.iter().flatten().map(String::as_str).collect();
@@ -144,12 +144,14 @@ fn by_need(context: &RunContext) -> Vec<(bool, &Current)> {
                 .len();
             let need = if context.review.contains(&t.id) {
                 0
-            } else if named || t.spec.origin == Origin::Seed {
+            } else if named {
                 1
             } else if shared > 0 {
                 2
-            } else {
+            } else if t.spec.origin == Origin::Seed {
                 3
+            } else {
+                4
             };
             (need, Reverse(shared), t.spec.preferred.as_str(), t)
         })
@@ -157,7 +159,7 @@ fn by_need(context: &RunContext) -> Vec<(bool, &Current)> {
     ranked.sort_by(|a, b| (a.0, &a.1, a.2, a.3.id).cmp(&(b.0, &b.1, b.2, b.3.id)));
     ranked
         .into_iter()
-        .map(|(need, _, _, t)| (need < 3, t))
+        .map(|(need, _, _, t)| (need < 4, t))
         .collect()
 }
 

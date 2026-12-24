@@ -65,7 +65,8 @@ vocabulary**; evidence only dropped operations cited returns to the queue (three
 A batch is rejected whole only when its shape is wrong or nothing sound is left. A later
 run over the same evidence sees what was refused. While a full batch still waits, the
 project stays due (at most 24 runs a day). A run whose texts still do not fit one snapshot
-ends without an answer, so no text counts as read that the agent did not get.
+ends without an answer, and an answer is refused until the run was given its snapshot, so no
+text counts as read that the agent did not get.
 
 A run may relate two existing terms with `relateTerms` when one sentence of its cited
 evidence names both as separate words; `same_as_in` names a term from the snapshot's
