@@ -37,7 +37,7 @@ await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
 const row=index=>page.getByRole('button',{name:new RegExp(`^Thread ${index}\\b`)});
 try {
  const base=server.resolvedUrls.local[0];
- await page.goto(`${base}tests/thread-list.html`);
+ await page.goto(`${base}tests/thread-list.html#threads`);
  await row(0).waitFor();
  assert.match(lists[0],/limit=50/,'the first request asks for one page');
  assert.equal(await row(55).count(),0,'the first page holds 50 threads');
@@ -119,7 +119,7 @@ try {
 
  // A reload shows the tab's last first page while the first poll is still pending.
  let release;listGate=new Promise(done=>{release=done});
- await page.goto(`${base}tests/thread-list.html`);
+ await page.reload();
  await row(0).waitFor({timeout:2000});
  release();listGate=null;
  console.log('A linked thread on page 3 opened directly with no list flash; missing thread showed an error with Back to threads; reload showed the cached list before the poll answered.');
