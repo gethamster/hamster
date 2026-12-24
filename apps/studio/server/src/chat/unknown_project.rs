@@ -246,7 +246,10 @@ mod tests {
             named_project("What changed in this project? Use the project Foundry.").as_deref(),
             Some("Foundry")
         );
-        assert_eq!(named_project("Project: Foundry").as_deref(), Some("Foundry"));
+        assert_eq!(
+            named_project("Project: Foundry").as_deref(),
+            Some("Foundry")
+        );
     }
 
     #[test]
