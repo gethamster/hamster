@@ -109,6 +109,15 @@ pub struct Record {
     pub takeovers: Option<super::workspace::takeover::Takeovers>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
+    /// The sandbox whose files a move copied into this one, and compared
+    /// (`Owner::commit_promotion`). None for a sandbox that started empty; a move by an
+    /// earlier owner left only `workspaceTransferred`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<String>,
+    /// The sandbox was started again after the provider said that the volume behind its
+    /// disk was gone, so nobody knows what is on it. Cleared once Studio was told.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disk_unsure: bool,
     /// The sandbox's work asked for Docker and the sandbox could not copy itself to a
     /// Docker-capable one, so its replacement starts on Docker (`Owner::move_by_replacement`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

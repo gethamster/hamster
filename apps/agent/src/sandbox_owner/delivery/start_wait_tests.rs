@@ -363,6 +363,25 @@ async fn a_thread_whose_disk_or_sandbox_the_cluster_lost_is_replaced() {
     }
 }
 
+/// A sandbox whose volume the provider saw gone may start again, on whatever disk it finds.
+/// Studio must not tell the agent that its files are there, nor that they are lost, until
+/// one activation carried that.
+#[tokio::test]
+async fn a_sandbox_that_starts_again_after_its_disk_was_gone_does_not_vouch_for_its_files() {
+    for (answer, unsure) in [(409, true), (200, false)] {
+        let mut h =
+            Harness::thread(Some(Phase::Starting), vec![lifecycle("activate", answer)]).await;
+        *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::DiskLost);
+        h.owner.disk_lost.insert(THREAD.into(), an_hour_ago());
+        let _ = h.owner.converge(&desired("run", "lost")).await;
+        assert_kept(&h);
+        let activations = h.sent("activate").await;
+        assert_eq!(activations[0]["sandboxId"], SANDBOX);
+        assert_eq!(activations[0]["disk"], json!({"origin": "unknown"}));
+        assert_eq!(h.owner.store.records[THREAD].disk_unsure, unsure);
+    }
+}
+
 /// A start that was refused for an hour says nothing about the disk, which gets its own
 /// three minutes. A look that finds the disk again ends them.
 #[tokio::test]

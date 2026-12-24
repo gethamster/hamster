@@ -1644,6 +1644,7 @@ impl Owner {
                 | Presence::Unschedulable
                 | Presence::DiskLost
                 | Presence::Failed(_) => {
+                    let disk_gone = matches!(presence, Presence::DiskLost);
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
                     let restarted = async {
@@ -1659,6 +1660,12 @@ impl Owner {
                         Ok(()) => {
                             self.forget_refusals(thread);
                             self.close_windows(thread);
+                            if disk_gone {
+                                self.store.update(thread, |r| Record {
+                                    disk_unsure: true,
+                                    ..r
+                                })?;
+                            }
                             self.store
                                 .record(json!({"event": "restarted", "threadId": thread,
                                 "sandboxId": sandbox, "generation": generation,
