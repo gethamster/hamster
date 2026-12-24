@@ -207,6 +207,17 @@ test("optionClickBehavior submits simple single questions immediately and requir
   );
 });
 
+test("a refused answer is no longer chosen, and typed words stay", () => {
+  const q = makeQuestion({ inputRequestId: "q-r" });
+  const chosen = reduceFlowState(initialFlowState([q]), { type: "selectOption", question: q, optionId: "a" });
+  assert.equal(answerForQuestion(reduceFlowState(chosen, { type: "refused", question: q }), q), null);
+
+  const typed = reduceFlowState(chosen, { type: "setText", question: q, value: "My words" });
+  const refused = reduceFlowState(typed, { type: "refused", question: q });
+  assert.equal(refused.selected["q-r"], undefined);
+  assert.equal(refused.text["q-r"], "My words");
+});
+
 test("hydrateDraft and hydratePending preserve interacted=false and move clamps out-of-range activeIndex", () => {
   const q = makeQuestion({ inputRequestId: "q-h" });
   let state = initialFlowState([q]);

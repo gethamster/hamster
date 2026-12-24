@@ -1281,6 +1281,9 @@ pub(super) async fn check_out_of_band_pushes(state: &AppState, wake: &Notify) ->
 
 /// Claim one due base-branch export row under a 30-minute lease using
 /// `FOR UPDATE OF t SKIP LOCKED` so concurrent workers never claim the same repository.
+///
+/// A `current` target is due again only for a recorded merge it has not copied. Without one,
+/// its `revision_sha` is the tip it copied, and `check_out_of_band_pushes` finds newer pushes.
 pub(super) async fn claim_base(state: &AppState) -> AppResult<Option<sqlx::postgres::PgRow>> {
     let row = sqlx::query(
         "WITH due AS (
@@ -1299,7 +1302,9 @@ pub(super) async fn claim_base(state: &AppState) -> AppResult<Option<sqlx::postg
              ORDER BY m.observed_at DESC,m.id DESC LIMIT 1
            ) latest ON true
            WHERE (t.claimed_until IS NULL OR t.claimed_until < now())
-             AND (t.state<>'current' OR latest.commit_sha IS DISTINCT FROM t.revision_sha)
+             AND (t.state<>'current'
+                  OR (latest.commit_sha IS NOT NULL
+                      AND latest.commit_sha IS DISTINCT FROM t.revision_sha))
              AND (t.state='pending' OR t.attempted_at IS NULL
                   OR (t.state='diverged' AND latest.observed_at IS NOT NULL AND latest.observed_at > t.attempted_at)
                   OR t.attempted_at <= now() - CASE t.state

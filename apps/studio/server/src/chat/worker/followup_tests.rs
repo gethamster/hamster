@@ -7,6 +7,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod ended;
+
 #[test]
 #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
 fn postgres_slack_followup_preserves_member_and_reports_actual_refusal() -> anyhow::Result<()> {
@@ -327,6 +329,7 @@ enum Scenario {
     Mismatch,
     Expire,
     Ambiguous,
+    Ended(ended::Case),
 }
 
 fn shared_question(case: Scenario) -> anyhow::Result<()> {
@@ -637,6 +640,19 @@ async fn exercise_question(
             .iter()
             .any(|fields| format!("{fields:?}").contains("Which color?"))
     );
+    if let Scenario::Ended(ended) = case {
+        let asked = ended::Asked {
+            state: &state,
+            pool: &pool,
+            harness: &harness,
+            posted: &posted,
+            app,
+            conversation: id,
+            member: actor,
+            other,
+        };
+        return ended::exercise(ended, asked).await;
+    }
     if case == Scenario::Repeat {
         let fresh = run(
             &state,

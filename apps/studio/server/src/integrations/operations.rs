@@ -114,6 +114,22 @@ async fn begin_for(
     tx.commit().await?;
     Ok(Reservation::Held(Lease { until, was_pending }))
 }
+/// Takes over a dispatch nobody works on any more: its caller left before an outcome, or the
+/// outcome is unknown. `None` when somebody does, or when it is decided.
+pub(crate) async fn take_over(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    operation: &str,
+) -> AppResult<Option<Lease>> {
+    let until = sqlx::query_scalar("UPDATE backend_operations SET state='dispatching',lease_until=now()+interval '80 seconds',updated_at=now() WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND (state='unknown' OR (state='dispatching' AND lease_until<=now())) RETURNING lease_until")
+        .bind(org).bind(actor).bind(operation)
+        .fetch_optional(&state.pool).await?;
+    Ok(until.map(|until| Lease {
+        until,
+        was_pending: false,
+    }))
+}
 /// Reserves immutable input without claiming dispatch. The caller commits its admission.
 pub(crate) async fn reserve_in_tx(
     tx: &mut Transaction<'_, Postgres>,
@@ -161,8 +177,25 @@ pub async fn finish(
     finish_as(state, org, actor, operation, lease, status, data).await
 }
 
+/// The agent connection an answer was given over, as its `reply_in` recorded it: `Some(None)` is
+/// the web page. `None` is an answer without a record: an older Studio took it.
+pub(crate) async fn recorded_connection(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    operation: &str,
+) -> AppResult<Option<Option<Uuid>>> {
+    let recorded = sqlx::query_scalar::<_, Option<Value>>("SELECT request->'connection' FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+        .bind(org).bind(actor).bind(operation)
+        .fetch_optional(&state.pool).await?.flatten();
+    recorded
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| AppError::Internal(error.into()))
+}
+
 /// Publishes a queued dispatch outcome only while this worker owns its lease.
-pub(super) async fn finish_as(
+pub(crate) async fn finish_as(
     state: &AppState,
     org: Uuid,
     actor: Uuid,

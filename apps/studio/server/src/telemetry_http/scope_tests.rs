@@ -205,6 +205,23 @@ fn a_mixed_agent_batch_is_refused_whole_wherever_the_bad_span_sits() {
 }
 
 #[test]
+fn studios_model_call_records_name_studios_release() {
+    let resource = |revision| {
+        super::inference_request(revision, json!({"name": "gen_ai.authority.call"}))
+            ["resourceSpans"][0]["resource"]["attributes"]
+            .clone()
+    };
+    assert_eq!(
+        resource(Some("abc123")),
+        json!([
+            text("service.name", "studio"),
+            text("source.revision", "abc123")
+        ])
+    );
+    assert_eq!(resource(None), json!([text("service.name", "studio")]));
+}
+
+#[test]
 fn agent_records_name_the_agents_own_release() {
     let span = |revision: Option<&str>| {
         let attributes: Vec<_> = revision

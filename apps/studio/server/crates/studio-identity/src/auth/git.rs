@@ -699,9 +699,9 @@ async fn permitted(
     scopes: &[(Uuid, Uuid, Option<Uuid>)],
     action: &str,
 ) -> Result<bool, StatusCode> {
+    let authz = state.authz.sharing_revision();
     for &(org, resource, previous) in scopes {
-        match state
-            .authz
+        match authz
             .check_in_tx(transaction, user, org, resource, action)
             .await
         {
