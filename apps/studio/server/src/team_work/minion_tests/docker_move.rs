@@ -148,7 +148,7 @@ async fn replaced(
     lifecycle_action(
         state,
         &json!({"action":"activate","threadId":thread,"generation":2,"sandboxId":next,
-            "sandboxName":name,"routeUrl":format!("http://127.0.0.1:18853/sandboxes/{name}/")}),
+            "disk":{"origin":"empty"},"sandboxName":name,"routeUrl":format!("http://127.0.0.1:18853/sandboxes/{name}/")}),
     )
     .await?;
     Ok(thread)

@@ -4191,6 +4191,11 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
     );
     let activate = h.sent("activate").await;
     assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    // Studio hears that the files came along, so the agent is not told that they are lost.
+    assert_eq!(
+        activate[0]["disk"],
+        json!({"origin": "copied", "from": SANDBOX})
+    );
     // A step-up keeps its runtime: its start never reads as a move to Docker.
     assert_eq!(activate[0]["startImage"]["promoted"], false);
     // Large is the ceiling for now: running out of memory again moves nothing.
@@ -4765,6 +4770,7 @@ async fn a_new_sandbox_activates_with_the_start_image_access_reported() {
     let _ = h.owner.converge(&desired("run", "lost")).await;
     let activate = h.sent("activate").await;
     assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(activate[0]["disk"], json!({"origin": "empty"}));
     assert_eq!(
         activate[0]["startImage"],
         json!({"report": stale_base_report(), "promoted": false})
@@ -4852,6 +4858,10 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
     let _ = converge_complete(&mut h, &work).await;
     let activate = h.sent("activate").await;
     assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(
+        activate[0]["disk"],
+        json!({"origin": "copied", "from": SANDBOX})
+    );
     assert_eq!(
         activate[0]["startImage"],
         json!({"report": served, "promoted": true})
