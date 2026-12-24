@@ -12,7 +12,7 @@ use std::sync::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
 /// The longest `close` waits for tunnels to end.
@@ -30,7 +30,9 @@ impl Refused {
     }
 }
 
-/// Listens on `127.0.0.1:<local>` until the returned task is aborted.
+/// Listens on `127.0.0.1:<local>` until the returned task is aborted. The task owns the
+/// connections it accepted, so they end with it: a client that keeps one open for its next
+/// request would keep the stream open too, and access deletes no sandbox with an open stream.
 pub async fn open(
     placement: Arc<dyn Placement>,
     authority: Authority,
@@ -42,19 +44,32 @@ pub async fn open(
 ) -> Result<JoinHandle<()>> {
     let listener = TcpListener::bind(("127.0.0.1", local)).await?;
     Ok(tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
+        let mut connections = JoinSet::new();
+        loop {
+            let socket = tokio::select! {
+                accepted = listener.accept() => match accepted {
+                    Ok((socket, _)) => socket,
+                    Err(_) => break,
+                },
+                // One that ended is forgotten.
+                Some(_) = connections.join_next() => continue,
+            };
             let placement = placement.clone();
             let (authority, name, id) = (authority.clone(), name.clone(), id.clone());
             let refused = refused.clone();
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 let _ = bridge(placement, &authority, &name, &id, target, socket, &refused).await;
             });
         }
+        // A port that takes no more connections leaves the open ones to end by themselves.
+        drop(listener);
+        while connections.join_next().await.is_some() {}
     }))
 }
 
-/// Ends tunnels and waits until their ports are free again: an aborted task still listens
-/// until the runtime drops it, and a tunnel reopened before that finds its port taken.
+/// Ends tunnels with their connections and waits until their ports are free again: an aborted
+/// task still listens until the runtime drops it, and a tunnel reopened before that finds its
+/// port taken.
 pub async fn close(tunnels: impl IntoIterator<Item = JoinHandle<()>>) {
     let tunnels: Vec<_> = tunnels.into_iter().collect();
     tunnels.iter().for_each(JoinHandle::abort);

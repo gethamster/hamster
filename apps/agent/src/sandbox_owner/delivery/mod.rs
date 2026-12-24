@@ -6,6 +6,7 @@ pub(super) mod docker_move;
 pub(super) mod preparation;
 pub(super) mod size;
 mod start_wait;
+pub(super) mod stopping;
 mod wind_down;
 
 use super::*;
@@ -430,22 +431,24 @@ impl Owner {
         let generation = work["generation"].as_i64().context("generation")?;
         let record = self.store.get(thread)?.clone();
         let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
-        // An owner that stopped after acknowledging resumes at the stop.
-        if work["phase"] == "quiesced" {
-            self.api(
-                json!({"action": "acknowledge", "threadId": thread, "generation": generation}),
-            )
-            .await?;
-        }
-        let mut steps = step_timing::Steps::new("stop", thread);
-        self.discard_thread_promotion(thread, &record).await?;
-        self.unforward(thread).await;
-        steps.mark("discard_promotion_and_unforward");
-        let stopped = self
-            .placement
-            .stop(&self.authority(thread)?, &record.name, &sandbox)
-            .await?;
-        steps.mark("placement_stop");
+        let begin = if self.ending.contains_key(thread) {
+            None
+        } else {
+            // An owner that stopped after acknowledging resumes at the stop.
+            if work["phase"] == "quiesced" {
+                self.api(
+                    json!({"action": "acknowledge", "threadId": thread, "generation": generation}),
+                )
+                .await?;
+            }
+            let mut steps = step_timing::Steps::new("stop", thread);
+            self.discard_thread_promotion(thread, &record).await?;
+            self.unforward(thread).await;
+            steps.mark("discard_promotion_and_unforward");
+            Some(steps)
+        };
+        let paused = self.pause(thread, &record, &sandbox, begin).await?;
+        let (mut steps, stopped) = (paused.steps, paused.result?);
         anyhow::ensure!(
             stopped.id == sandbox && stopped.phase == placement::Phase::Stopped,
             "thread sandbox stop is not confirmed"
@@ -469,33 +472,32 @@ impl Owner {
     pub(super) async fn retire_thread(&mut self, work: &Value) -> Result<()> {
         let thread = text(work, "threadId")?;
         if let Some(record) = self.store.records.get(thread).cloned() {
-            self.discard_thread_promotion(thread, &record).await?;
-            self.unforward(thread).await;
-            if let (Some(sandbox), Some(authority)) = (&record.sandbox_id, &record.authority) {
-                self.placement
-                    .delete(authority, &record.name, sandbox)
-                    .await?;
+            if !self.ending.contains_key(thread) {
+                self.discard_thread_promotion(thread, &record).await?;
+                self.unforward(thread).await;
             }
-            for (deleted, retained) in record.replaced.iter().enumerate() {
-                let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
-                    continue;
-                };
-                if let (Some(id), Some(authority)) = (&previous.sandbox_id, &previous.authority)
-                    && let Err(error) = self.placement.delete(authority, &previous.name, id).await
-                {
-                    // The next try goes on from here: with more of them than the calls
-                    // access admits a minute, starting over would never finish.
-                    self.store.update(thread, |record| Record {
-                        replaced: record.replaced[deleted..].to_vec(),
-                        ..record
-                    })?;
-                    return Err(error);
-                }
+            let deleted = self.delete_sandboxes(thread, &record).await?;
+            if let Err(error) = deleted.result {
+                // The next try goes on from here: with more of them than the calls
+                // access admits a minute, starting over would never finish.
+                self.store.update(thread, |mut record| {
+                    record.replaced.retain(|old| {
+                        !old["sandboxId"]
+                            .as_str()
+                            .is_some_and(|id| deleted.earlier.iter().any(|gone| gone == id))
+                    });
+                    record
+                })?;
+                return Err(error);
             }
             self.store.remove(thread)?;
             self.store
                 .record(json!({"event": "retired", "threadId": thread,
                 "sandboxName": record.name, "sandboxId": record.sandbox_id}));
+            // Studio wanted the thread to run again meanwhile: the next pass starts it.
+            if work["want"] != "retire" {
+                return Ok(());
+            }
         }
         self.api(json!({"action": "retired", "threadId": thread,
             "sandboxId": work["sandboxId"]}))

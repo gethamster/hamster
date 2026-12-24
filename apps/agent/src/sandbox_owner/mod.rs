@@ -243,6 +243,11 @@ struct Owner {
     workspace_start_status: HashMap<String, Value>,
     /// Journaled cleanup RPCs may wait on a driver without stalling other environments.
     deletions: HashMap<String, cleanup::Pending>,
+    /// Threads whose pause or deletion the provider still carries out
+    /// (`delivery/stopping.rs`). Other environments converge meanwhile.
+    ending: HashMap<String, delivery::stopping::Ending>,
+    /// When Studio was asked for the start of each thread that `log_start` logged last.
+    starts_begun: HashMap<String, String>,
 }
 
 /// Readiness publication runs independently; local accounting and cleanup stay on
@@ -604,6 +609,8 @@ impl Owner {
             next_retained_cleanup: Instant::now(),
             workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),
+            ending: HashMap::new(),
+            starts_begun: HashMap::new(),
             config,
         })
     }
@@ -789,6 +796,7 @@ impl Owner {
                         }
                         let pending = self.promotions.contains_key(key)
                             || self.deletions.contains_key(key)
+                            || self.ending.contains_key(key)
                             || (env["kind"] == "workspace"
                                 && self.workspace_steps.contains_key(key));
                         // Studio reports the time of the person's last retry or message
@@ -835,6 +843,7 @@ impl Owner {
                         }
                         if !self.promotions.contains_key(key)
                             && !self.deletions.contains_key(key)
+                            && !self.ending.contains_key(key)
                             && (env["kind"] != "workspace"
                                 || (!self.workspace_steps.contains_key(key)
                                     && !self.replaced_stops.contains_key(key)))
@@ -1335,6 +1344,9 @@ impl Owner {
         } else {
             text(env, "threadId")?.to_owned()
         };
+        if let Some(ended) = self.settle_ending(&key, env).await {
+            return ended;
+        }
         if self.settle_promotion(env, &key).await? {
             return Ok(());
         }
@@ -1382,6 +1394,7 @@ impl Owner {
         match (want, workspace, phase) {
             (Want::Retire, false, _) => self.retire_thread(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => {
+                self.log_start(&key, env);
                 self.recover(env).await.map_err(backoff::limit_is_a_wait)
             }
             (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
@@ -2142,6 +2155,20 @@ impl Owner {
             .record(json!({"event": "start_deferred", "subject": key,
             "phase": env["phase"], "generation": env["generation"]}));
         true
+    }
+
+    /// Logs that the owner begins a thread's start and how long ago Studio was asked for it,
+    /// once for each time it was asked. An older Studio does not say when that was.
+    fn log_start(&mut self, thread: &str, env: &Value) {
+        let Some(asked) = env["requestedAt"].as_str() else {
+            return;
+        };
+        let logged = self
+            .starts_begun
+            .insert(thread.to_owned(), asked.to_owned());
+        if logged.as_deref() != Some(asked) {
+            step_timing::start_begins(thread, asked, chrono::Utc::now());
+        }
     }
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).
