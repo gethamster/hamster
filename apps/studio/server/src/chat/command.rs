@@ -218,10 +218,13 @@ pub(crate) async fn run(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
                 Some(()) if on => dm_on_reply().into(),
-                Some(()) => provider.markup(&format!(
-                    "I will not send you updates in a direct message. {} Run `/hamster dm on` to start again.",
-                    super::prompts::in_supabuild("Find what needs you on my Home tab and", state.config.origin().trim_end_matches('/'))
-                )),
+                Some(()) => {
+                    let version = sqlx::query_scalar::<_, Option<i64>>("SELECT app_version FROM chat_installs WHERE id=$1").bind(install).fetch_one(&state.pool).await;
+                    let home = matches!(version, Ok(Some(version)) if version >= super::slack::MANIFEST_VERSION_HOME);
+                    let find = if home { "Find what needs you in Slack Home and" } else { "Find what needs you" };
+                    let find = super::prompts::in_supabuild(find, state.config.origin().trim_end_matches('/'));
+                    provider.markup(&format!("I will not send you updates in a direct message. {find} Run `/hamster dm on` to start again."))
+                }
             },
         );
     }
