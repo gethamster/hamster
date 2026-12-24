@@ -14,12 +14,17 @@ const revision='22222222-2222-4222-8222-222222222222';
 const id=n=>`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`;
 const knowledge=[{id:id(1),title:'Alpha document',type:'note',standing:'reference',path:'notes/alpha.md',revision},{id:id(2),title:'Zulu decision',type:'decision',standing:'proposed',path:'decisions/zulu.md',revision}];
 const threads=[{id:'thread-a',title:'Alpha thread',creator:'Owner',creatorId:'owner',stage:'In progress',state:'Working',updatedAt:'2026-11-24T23:00:00Z'},{id:'thread-z',title:'Zulu thread',creator:'Contributor',creatorId:'contributor',stage:'Open',state:'Open',updatedAt:'2026-11-24T22:00:00Z'}].map(row=>({...row,orgId:'org',projectId:project,project:'System',version:1,phase:'discovery',revision:0,brief:row.title,summary:'',pinned:false,teamWork:{attention:{stage:row.stage,state:row.state,waitingFor:null}},records:{artifacts:[],prototypes:[]},discussions:[],lastMessage:null}));
+const conversation={id:'44444444-4444-4444-8444-444444444444',orgId:'org',projectId:project,scope:'personal',title:'Alpha conversation',startedBy:'studio',client:null,createdAt:'2026-11-24T23:00:00Z',firstAsk:'Alpha conversation',produced:[],waiting:0,endedQuestions:0,state:'active',agentSessionId:null,events:[],pendingMessages:[]};
 let empty=false;const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json)=>route.fulfill({status:200,json}).catch(()=>{});
 await page.route('**/api/**',route=>{
  const url=new URL(route.request().url()),path=url.pathname;
  if(path==='/api/v1/threads')return reply(route,empty?[]:threads);
  if(path==='/api/v1/threads/thread-a')return reply(route,{...threadSnapshot({delegated:false}),id:'thread-a',title:'Alpha thread',projectId:project});
+ if(path===`/api/v1/conversations/${conversation.id}`)return reply(route,conversation);
+ if(path===`/api/v1/conversations/${conversation.id}/stream`)return route.fulfill({status:200,contentType:'application/x-ndjson',body:''}).catch(()=>{});
+ // Setup is done, so Chief opens without its getting-started guide.
+ if(path.endsWith('/first-run'))return reply(route,{sourceConnected:true,localAgentConnected:true,codingSubscription:false,hostedCoding:true,ourGitAvailable:false,ourGitCreationAvailable:false});
  if(path==='/api/v1/projects')return reply(route,[{id:project,name:'System',orgId:'org',canReadGit:true}]);
  const document=knowledge.find(item=>path.endsWith(`/knowledge/documents/${item.id}`));
  if(document)return reply(route,{revision,head:revision,canEdit:false,canDecide:document.standing==='proposed',document:{...document,content:document.standing==='proposed'?'Use the shared work drawer on phones. Keep the list in place when opening a document.':'Shared pane geometry document.'},history:[],receipts:[],links:{outgoing:[],backlinks:[],unresolved:[]},sharedWith:[]});
@@ -40,6 +45,12 @@ const geometry=()=>page.locator('.list-panel:visible').evaluate(root=>{
  const type=el=>{const s=getComputedStyle(el);return [s.fontFamily,s.fontSize,s.fontWeight,s.lineHeight];};
  return {heading:bounds(heading),headingType:type(heading),toolbar:bounds(toolbar),table:table&&bounds(table),headers:[...(table?table.querySelectorAll('th'):[])].map(th=>({type:type(th),buttonType:th.querySelector('button')?type(th.querySelector('button')):null,height:bounds(th).height,padding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(k=>getComputedStyle(th)[k])})),rows:[...(table?table.tBodies[0].rows:[])].map(row=>bounds(row).height)};
 });
+// Chief and a thread put their title in the chat column: at the height of a list page's title, at the composer's left edge.
+const inChatColumn=async(state,y)=>{
+ const title=await page.locator('.page-header:visible h1').boundingBox(),composer=await page.locator('.reorderable-panel[data-panel-id="chat"]:visible .chat-composer').boundingBox();
+ assert.ok(Math.abs(title.y-y)<1&&Math.abs(title.x-composer.x)<1,`${state}: the title is at the page title's height and the composer's left edge: ${JSON.stringify({title,composer,y})}`);
+ return title;
+};
 const centered=async message=>{
  const text=page.getByText(message,{exact:true});await text.waitFor();
  const offset=await text.evaluate(el=>{const root=el.closest('.list-panel-items').getBoundingClientRect(),p=el.closest('[data-slot=empty]').parentElement.getBoundingClientRect(),r=el.closest('[data-slot=empty]').getBoundingClientRect();if(p.height<root.height/2)return [Infinity,Infinity];return [Math.abs(root.x+root.width/2-r.x-r.width/2),Math.abs(p.y+p.height/2-r.y-r.height/2)];});
@@ -48,14 +59,14 @@ const centered=async message=>{
 try {
  for(const width of [1100,900]){
   await page.setViewportSize({width,height:900});empty=false;
-  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();
+  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#threads`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();
   const share=await page.locator('.thread-list table').evaluate(table=>table.querySelector('tr.list-row').cells[0].getBoundingClientRect().width/table.getBoundingClientRect().width);
   assert.ok(share>=0.4,`At ${width}px the title column keeps at least 40% of the table: ${share}`);
   await shot(`threads-${width}-light`);
  }
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}])for(const dark of [false,true]){
   await page.setViewportSize(viewport);empty=false;
-  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();await theme(dark);
+  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#threads`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();await theme(dark);
   const add=page.locator('.thread-inbox .page-actions button');assert.equal(await add.locator('svg.lucide-plus').count(),1);
   assert.equal(await add.evaluate(el=>{let opacity=1;for(let node=el;node;node=node.parentElement)opacity*=Number(getComputedStyle(node).opacity);return opacity;}),1,'add remains bright at rest');
   const threadHeading=await page.locator('.thread-inbox h1').evaluate(el=>{const r=el.getBoundingClientRect();return [r.x,r.y]});
@@ -80,28 +91,33 @@ try {
   await shot(`knowledge-${viewport.width}-${dark?'dark':'light'}`);
   empty=true;
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#knowledge&project=${project}`);await centered('No knowledge here yet. Add a document to get started.');await theme(dark);await shot(`knowledge-empty-${viewport.width}-${dark?'dark':'light'}`);
-  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}`);await centered('No threads yet. Threads start when you ask Chief.');await theme(dark);await shot(`threads-empty-${viewport.width}-${dark?'dark':'light'}`);
+  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#threads`);await centered('No threads yet. Threads start when you ask Chief.');await theme(dark);await shot(`threads-empty-${viewport.width}-${dark?'dark':'light'}`);
+  // Chief opens as a blank chat: a centered start with the composer in it, and only its tools in the header.
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#system`);await page.getByRole('textbox',{name:'Message Chief'}).waitFor();await theme(dark);
-  const chiefHeader=()=>page.locator('.page-header:visible').evaluate(header=>[header.querySelector('h1'),...header.querySelectorAll('[aria-label="Chief tools"] button'),header.querySelector('.page-actions button')].map(el=>{const r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height]}));
-  const conversationHeader=await chiefHeader();
-  assert.ok(threadHeading.every((value,index)=>Math.abs(value-conversationHeader[0][index])<1),'Chief and list pages share their header inset at every width');
-  await page.getByRole('textbox',{name:'Message Chief'}).fill('');
-  const prompt=page.getByText('What’s on your mind?',{exact:true});await prompt.waitFor();
-  const promptOffset=await prompt.evaluate(el=>{const area=el.closest('.messages').getBoundingClientRect(),r=el.getBoundingClientRect();return [Math.abs(area.x+area.width/2-r.x-r.width/2),Math.abs(area.y+area.height/2-r.y-r.height/2)];});
-  assert.ok(promptOffset.every(value=>value<2),'blank conversation uses the shared centered empty state above its composer');
+  const chiefTools=()=>page.locator('.page-header:visible').evaluate(header=>[...header.querySelectorAll('button')].map(el=>{const r=el.getBoundingClientRect();return [el.getAttribute('aria-label'),r.x,r.y,r.width,r.height]}));
+  const tools=await chiefTools();assert.deepEqual(tools.map(tool=>tool[0]),['Search','New chat'],'A blank chat has only its tools in the header');
+  assert.equal(await page.getByRole('button',{name:'New chat',exact:true}).locator('svg.lucide-plus').count(),1);
+  const start=page.getByRole('heading',{name:'Start a thread',exact:true});await start.waitFor();
+  // The start block and the area around it each keep the same room at their end, so the text sits a little above the middle.
+  const startOffset=await start.evaluate(el=>{const section=el.closest('.conversation'),area=section.getBoundingClientRect(),r=el.parentElement.getBoundingClientRect();return [Math.abs(area.x+area.width/2-r.x-r.width/2),Math.abs((area.y+area.bottom-parseFloat(getComputedStyle(section).paddingBottom))/2-r.y-r.height/2)];});
+  assert.ok(startOffset.every(value=>value<2),`A blank chat centers its start above the room at its end: ${startOffset}`);
+  await shot(`chief-start-${viewport.width}-${dark?'dark':'light'}`);
+  await page.getByRole('textbox',{name:'Message Chief'}).fill('Preserve this draft across search');
+  await page.getByRole('button',{name:'Search',exact:true}).click();const search=page.getByRole('dialog');await search.getByRole('combobox').waitFor();
+  await page.keyboard.press('Escape');await search.waitFor({state:'detached'});
+  assert.deepEqual(await chiefTools(),tools,'Chief tools remain fixed when search opens and closes');assert.equal(await page.getByRole('textbox',{name:'Message Chief'}).inputValue(),'Preserve this draft across search');
+  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#system&conversation=${conversation.id}`);await page.getByRole('heading',{level:1,name:conversation.title,exact:true}).waitFor();await theme(dark);
+  await inChatColumn('Chief',threadHeading[1]);
+  assert.deepEqual(await chiefTools(),tools,'Chief tools keep their place in a conversation');
   await shot(`chief-conversation-${viewport.width}-${dark?'dark':'light'}`);
-  await page.getByRole('textbox',{name:'Message Chief'}).fill('Preserve this draft across history');
-  await page.getByRole('button',{name:'Conversation history',exact:true}).click();await centered('No conversations.');
-  assert.deepEqual(await chiefHeader(),conversationHeader,'Chief title, tools and plus remain fixed when switching to history');
-
-  assert.equal(await page.getByRole('button',{name:'New conversation',exact:true}).count(),1,'Chief history has only its header add action');assert.equal(await page.getByRole('button',{name:'New conversation',exact:true}).locator('svg.lucide-plus').count(),1);await shot(`chief-empty-${viewport.width}-${dark?'dark':'light'}`);
-  await page.getByRole('button',{name:'Conversation history',exact:true}).click();assert.deepEqual(await chiefHeader(),conversationHeader,'returning to the conversation keeps the same header');assert.equal(await page.getByRole('textbox',{name:'Message Chief'}).inputValue(),'Preserve this draft across history');
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#releases?project=${project}`);await centered('No source changes to review.');await theme(dark);await shot(`releases-empty-${viewport.width}-${dark?'dark':'light'}`);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'pages do not overflow horizontally');
  }
  // Primary headings keep their accepted anchor while secondary frames share a compact top inset.
  const paneGeometry=[];
  const settled=async()=>{await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await page.waitForFunction(()=>!document.getAnimations().some(animation=>animation instanceof CSSTransition&&animation.playState==='running'));};
+ // The page's own width: a browser with classic scrollbars keeps room for one beside it (`scrollbar-gutter`), a phone does not.
+ const pageWidth=()=>page.evaluate(()=>document.body.getBoundingClientRect().width);
  const headingPosition=()=>page.locator('.page-header:visible h1').evaluate(el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y};});
  const dockedGutters=async(secondaryId,moveLabel,name,dark)=>{
   const root=page.locator('.reorderable-panels.is-split:visible').first();
@@ -124,34 +140,37 @@ try {
   await page.setViewportSize(viewport);empty=false;
   const expected=viewport.width>700?{x:259,y:41}:{x:21,y:61};
   const anchored=async state=>{await settled();const actual=await headingPosition();assert.ok(Math.abs(actual.x-expected.x)<1&&Math.abs(actual.y-expected.y)<1,`${state}: title remains at its accepted anchor ${JSON.stringify({actual,expected})}`);if(!dark)paneGeometry.push({state,width:viewport.width,heading:actual});};
+  // A thread's title moves with its chat column when the work panel opens or closes, at the same height.
+  const threadAnchored=async state=>{await settled();const {x,y}=await inChatColumn(state,expected.y);if(!dark)paneGeometry.push({state,width:viewport.width,heading:{x,y}});};
   await page.goto(`${base}tests/thread-list.html?panes=true&layout=${++navigation}#thread=thread-a`);
   await page.getByText('Thread detail loaded',{exact:true}).waitFor();await theme(dark);await settled();
   const work=page.locator('[data-panel-id="page"]:visible');
   if(viewport.width>700){
-   await work.waitFor();await anchored('thread-open');
+   await work.waitFor();await threadAnchored('thread-open');
    const workTop=await work.evaluate(el=>el.getBoundingClientRect().y);assert.equal(workTop,21,'The desktop work frame uses the compact shared top inset');
    if(!dark)paneGeometry.push({state:'thread-work-frame',width:viewport.width,top:workTop});
    await shot(`pane-thread-open-${viewport.width}-${dark?'dark':'light'}`);
    await dockedGutters('page','Move Artifacts pane','thread',dark);
    await work.getByRole('button',{name:'Close page',exact:true}).click();
   }
-  await page.getByRole('button',{name:'Open work panel',exact:true}).waitFor();await anchored('thread-closed');
+  await page.getByRole('button',{name:'Open work panel',exact:true}).waitFor();await threadAnchored('thread-closed');
   await shot(`pane-thread-closed-${viewport.width}-${dark?'dark':'light'}`);
   if(viewport.width<700){
    await page.getByRole('button',{name:'Open work panel',exact:true}).click();const drawer=page.getByRole('dialog',{name:'Thread work',exact:true});await drawer.waitFor();await settled();
-   const bounds=await drawer.boundingBox();assert.ok(Math.abs(bounds.x-8)<1&&Math.abs(bounds.y-48)<1&&Math.abs(bounds.width-(viewport.width-16))<1,'Both phone drawers share the inset frame below navigation');
-   await shot(`pane-thread-open-${viewport.width}-${dark?'dark':'light'}`);await drawer.getByRole('button',{name:'Close page',exact:true}).click();await drawer.waitFor({state:'hidden'});await anchored('thread-drawer-closed');
+   const bounds=await drawer.boundingBox();assert.ok(Math.abs(bounds.x-8)<1&&Math.abs(bounds.y-48)<1&&Math.abs(bounds.width-(await pageWidth()-16))<1,'The phone drawer has the inset frame below navigation');
+   const inset=await drawer.locator('.work-drawer-content').evaluate(el=>{const style=getComputedStyle(el);return [style.paddingTop,style.paddingRight,style.paddingBottom,style.paddingLeft];});assert.deepEqual(inset,['12px','12px','12px','12px'],'The shared drawer owns every inset');
+   await shot(`pane-thread-open-${viewport.width}-${dark?'dark':'light'}`);await drawer.getByRole('button',{name:'Close page',exact:true}).click();await drawer.waitFor({state:'hidden'});await threadAnchored('thread-drawer-closed');
   }
   await page.goto(`${base}tests/thread-list.html?panes=true&layout=${++navigation}#knowledge&project=${project}`);
   await page.getByRole('button',{name:'Alpha document',exact:true}).waitFor();await theme(dark);await anchored('knowledge-closed');await shot(`pane-knowledge-closed-${viewport.width}-${dark?'dark':'light'}`);
   await page.getByRole('button',{name:'Alpha document',exact:true}).click();await page.getByText('Shared pane geometry document.',{exact:true}).waitFor();await settled();
-  const documentSurface=viewport.width>700?page.locator('[data-panel-id="document"]:visible'):page.getByRole('dialog',{name:'Knowledge document',exact:true});
+  // On a phone a document opens full screen, with a way back to the list.
+  const documentSurface=page.locator(viewport.width>700?'[data-panel-id="document"]:visible':'.knowledge-fullscreen:visible');
   const documentTop=await documentSurface.evaluate(el=>el.getBoundingClientRect().y);
-  assert.equal(documentTop,viewport.width>700?21:48,'Knowledge uses the shared docked frame or inset mobile drawer');
+  assert.equal(documentTop,viewport.width>700?21:expected.y,'Knowledge uses the shared docked frame, or the page itself on a phone');
   if(viewport.width>700)await anchored('knowledge-open');else{
-   const bounds=await documentSurface.boundingBox();assert.ok(Math.abs(bounds.x-8)<1&&Math.abs(bounds.width-(viewport.width-16))<1,'Knowledge and Thread drawers share the same inset frame');
-   assert.equal(await documentSurface.getByRole('heading',{level:1}).count(),0,'Work drawers use content toolbars without an extra page heading');
-   const inset=await documentSurface.locator('.work-drawer-content').evaluate(el=>{const style=getComputedStyle(el);return [style.paddingTop,style.paddingRight,style.paddingBottom,style.paddingLeft];});assert.deepEqual(inset,['12px','12px','12px','12px'],'The shared drawer owns every inset');
+   const bounds=await documentSurface.boundingBox();assert.ok(Math.abs(bounds.x-expected.x)<1&&Math.abs(bounds.width-(await pageWidth()-2*expected.x))<1,'A phone document has the page inset on both sides');
+   assert.equal(await documentSurface.getByRole('heading',{level:1}).count(),0,'A phone document has no extra page heading');
   }
   if(!dark)paneGeometry.push({state:'knowledge-document-frame',width:viewport.width,top:documentTop});
   await shot(`pane-knowledge-open-${viewport.width}-${dark?'dark':'light'}`);
@@ -159,20 +178,18 @@ try {
   await page.getByRole('button',{name:viewport.width<700?'Back to knowledge':'Close knowledge',exact:true}).click();if(viewport.width<700){await documentSurface.waitFor({state:'hidden'});assert.equal(await page.getByRole('button',{name:'Alpha document',exact:true}).evaluate(el=>el===document.activeElement),true,'Closing Knowledge returns focus to its list row');}await anchored('knowledge-returned');
   if(viewport.width<700){
    await page.getByRole('button',{name:'Add knowledge',exact:true}).click();
-   const editorDrawer=page.getByRole('dialog',{name:'New knowledge',exact:true});await editorDrawer.waitFor();
-   await editorDrawer.getByRole('textbox',{name:'Document title',exact:true}).waitFor();
-   await page.keyboard.press('Escape');await page.locator('.work-drawer').waitFor({state:'hidden'});
-   assert.equal(await page.getByRole('button',{name:'Add knowledge',exact:true}).evaluate(el=>el===document.activeElement),true,'Cancelling a new document returns focus to Add, even after reading a document');
+   await documentSurface.getByRole('textbox',{name:'Document title',exact:true}).waitFor();
+   await page.getByRole('button',{name:'Back to knowledge',exact:true}).click();await documentSurface.waitFor({state:'hidden'});await anchored('knowledge-new-cancelled');
    await page.getByRole('button',{name:'Zulu decision',exact:true}).click();
-   const proposalDrawer=page.getByRole('dialog',{name:'Knowledge document',exact:true});await proposalDrawer.waitFor();
-   await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).getByText('Proposed',{exact:true}).waitFor();
+   await documentSurface.waitFor();
+   await documentSurface.getByRole('region',{name:'Document review',exact:true}).getByText('Proposed',{exact:true}).waitFor();
    await shot(`pane-knowledge-proposal-${viewport.width}-${dark?'dark':'light'}`);
-   const footer=await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).boundingBox();assert.ok(footer.y+footer.height<=viewport.height,'The document review footer stays inside the shared inset drawer');
-   await proposalDrawer.getByRole('button',{name:'Share',exact:true}).click();
+   const footer=await documentSurface.getByRole('region',{name:'Document review',exact:true}).boundingBox();assert.ok(footer.y+footer.height<=viewport.height,'The document review footer stays on the screen');
+   await documentSurface.getByRole('button',{name:'Share',exact:true}).click();
    const peopleSearch=page.getByRole('combobox',{name:'Search people…',exact:true});await peopleSearch.waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Search people…');await settled();
    assert.equal(await peopleSearch.evaluate(el=>el===document.activeElement),true,'Knowledge Share focuses its nested people search');
-   await page.keyboard.press('Escape');await peopleSearch.waitFor({state:'hidden'});assert.equal(await proposalDrawer.isVisible(),true,'The first Escape closes Share before the document drawer');
-   await page.keyboard.press('Escape');await proposalDrawer.waitFor({state:'hidden'});
+   await page.keyboard.press('Escape');await peopleSearch.waitFor({state:'hidden'});assert.equal(await documentSurface.isVisible(),true,'The first Escape closes Share before the document');
+   await page.keyboard.press('Escape');await documentSurface.waitFor({state:'hidden'});
    assert.equal(await page.getByRole('button',{name:'Zulu decision',exact:true}).evaluate(el=>el===document.activeElement),true,'Escape returns focus to the document row');
   }
   await page.goto(`${base}tests/thread-list.html?panes=true&layout=${++navigation}#signals&project=${project}&view=incidents`);await page.getByRole('heading',{name:'Signals',exact:true}).waitFor();await theme(dark);await anchored('signals-primary');
