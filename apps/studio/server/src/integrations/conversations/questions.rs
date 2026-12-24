@@ -170,13 +170,16 @@ pub(crate) async fn end_unsent(
 /// with them. An earlier Studio left them neither open nor ended, so nobody saw that they waited.
 /// A teammate's refused private answer changes nothing for the person who asked.
 pub(crate) async fn end_refused(pool: &PgPool, conversation: Uuid, session: &str) -> AppResult<()> {
-    sqlx::query("INSERT INTO conversation_question_endings(conversation_id,input_request_id,reason)
-         SELECT i.conversation_id,i.input_request_id,$3 FROM intelligence_native_inputs i
+    // The refused batches are collected once: a cached plan would look for them again for each
+    // open question of a long conversation.
+    sqlx::query("WITH refused AS MATERIALIZED (
+           SELECT DISTINCT r.input_event_id FROM intelligence_native_inputs r JOIN backend_operations o ON o.org_id=r.org_id AND o.actor_id=r.replied_by AND o.operation_id=r.reply_operation_id
+           WHERE r.conversation_id=$1 AND r.session_id=$2 AND r.state='pending'
+             AND NOT coalesce(r.native_request->'action'->'input' ? 'teammateRouteId',false)
+             AND o.action='agent_input' AND o.state='rejected' AND o.updated_at<=now()-interval '30 seconds')
+         INSERT INTO conversation_question_endings(conversation_id,input_request_id,reason)
+         SELECT i.conversation_id,i.input_request_id,$3 FROM intelligence_native_inputs i JOIN refused USING (input_event_id)
          WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.native_request->>'kind'='question'
-           AND EXISTS(SELECT 1 FROM intelligence_native_inputs r JOIN backend_operations o ON o.org_id=r.org_id AND o.actor_id=r.replied_by AND o.operation_id=r.reply_operation_id
-             WHERE r.conversation_id=i.conversation_id AND r.session_id=i.session_id AND r.input_event_id=i.input_event_id AND r.state='pending'
-               AND NOT coalesce(r.native_request->'action'->'input' ? 'teammateRouteId',false)
-               AND o.action='agent_input' AND o.state='rejected' AND o.updated_at<=now()-interval '30 seconds')
          ON CONFLICT DO NOTHING")
         .bind(conversation)
         .bind(session)
