@@ -1411,9 +1411,8 @@ mod tests {
         assert_eq!(metadata["project"], json!(projects[0].id));
     }
 
-    /// Slack requires each option in a menu to have its own value.
-    #[test]
-    fn no_menu_for_an_older_slack_app_repeats_a_value_on_any_tab() {
+    /// One row of every kind, on every tab.
+    fn every_kind() -> model::Snapshot {
         use charts::Kind;
         use model::{Primary, Row};
         let mut rows = Vec::new();
@@ -1425,6 +1424,8 @@ mod tests {
             ("i:1", Kind::Message, Primary::Link(data::GIVE_ACCESS)),
             ("i:2", Kind::Message, Primary::Reply),
             ("i:3", Kind::Message, Primary::GotIt),
+            ("m:1", Kind::Message, Primary::Reply),
+            ("s:1", Kind::Shipped, Primary::Review),
         ] {
             let mut row = Row::new(key.into(), kind, key, "https://h.test/t".into());
             row.primary = Some(primary);
@@ -1433,14 +1434,49 @@ mod tests {
             row.can_reject = true;
             rows.push(row);
         }
-        let snapshot = model::Snapshot {
+        model::Snapshot {
             needs: rows.clone(),
             building: rows.clone(),
             shipped: rows.clone(),
-            mine: rows.clone(),
+            mine: rows,
             complete: true,
             ..model::Snapshot::default()
-        };
+        }
+    }
+
+    #[test]
+    fn every_view_in_a_menu_has_a_form_to_open_on_any_tab() {
+        fn views(value: &Value, found: &mut Vec<String>) {
+            for option in value["options"].as_array().into_iter().flatten() {
+                if option["text"]["text"] == "View" {
+                    found.push(option["value"].as_str().unwrap().to_owned());
+                }
+            }
+            match value {
+                Value::Array(items) => items.iter().for_each(|v| views(v, found)),
+                Value::Object(fields) => fields.values().for_each(|v| views(v, found)),
+                _ => {}
+            }
+        }
+        let snapshot = every_kind();
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        for tab in Tab::ALL {
+            let mut found = Vec::new();
+            let view = compose(&page(&snapshot, &projects, &art, tab, true));
+            views(&view["blocks"], &mut found);
+            assert!(!found.is_empty(), "{tab:?}");
+            for value in found {
+                let key = value.strip_prefix("view:").unwrap();
+                assert!(inbox::has_form(key), "{tab:?}: {value} opens no form");
+            }
+        }
+    }
+
+    /// Slack requires each option in a menu to have its own value.
+    #[test]
+    fn no_menu_for_an_older_slack_app_repeats_a_value_on_any_tab() {
+        let snapshot = every_kind();
         let projects = [candidate("System"), candidate("Platform")];
         let art = blocks::Art::default();
         for tab in Tab::ALL {
@@ -1457,7 +1493,7 @@ mod tests {
                     menus += 1;
                 }
             }
-            assert_eq!(menus, rows.len(), "{tab:?}");
+            assert_eq!(menus, snapshot.needs.len(), "{tab:?}");
         }
     }
 

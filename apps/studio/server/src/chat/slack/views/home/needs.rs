@@ -82,10 +82,11 @@ fn full_menu(row: &Row) -> Value {
     menu
 }
 
-/// View first, then what the row allows. Slack shows at most five options.
+/// View first where the row has a form, then what the row allows. Slack shows at most five options.
 pub(super) fn menu(row: &Row) -> Value {
     let option = |text: &str, verb: &str| option(row, text, verb);
-    let mut options = vec![option("View", "view")];
+    let view = super::inbox::has_form(&row.key).then(|| option("View", "view"));
+    let mut options = Vec::from_iter(view);
     if is_access(row) {
         options.push(option("Reply", "reply"));
         options.push(option("Dismiss", "ack"));
@@ -486,7 +487,7 @@ mod tests {
             match row.primary {
                 Some(Primary::GotIt) => assert_eq!(has("ack").unwrap()["text"]["text"], "Got it"),
                 Some(Primary::Link(label)) => {
-                    assert_eq!(options[0], *has("view").unwrap());
+                    assert_eq!(has("view").is_some(), is_access(row), "{}", row.key);
                     assert_eq!(has("open").unwrap()["text"]["text"], label);
                     assert_eq!(has("open").unwrap()["url"], row.url.as_str());
                 }
