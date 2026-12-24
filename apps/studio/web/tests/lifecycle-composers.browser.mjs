@@ -162,6 +162,18 @@ try {
 
     const accept = () => scope.getByRole('button', { name: 'Accept preview', exact: true }).click();
     const acceptInline = scope.locator('p[role="alert"]');
+    // The page says Accepted while the answer is on its way. Then the thread decides: this one does not say that
+    // the preview is accepted (as when an acceptance lapsed), so the button offers it again.
+    {
+      const release = hold('thread-prototype:accept');
+      const response = responded('thread-prototype:accept');
+      await accept();
+      await check('Accept preview: the button says Accepted while the answer is on its way', async () =>
+        assert.ok(await scope.getByRole('button', { name: 'Accepted', exact: true }).isDisabled({ timeout: 2000 })));
+      release();
+      await response;
+      await check('Accept preview: after the answer, the button says what the thread says', () => scope.getByRole('button', { name: 'Accept preview', exact: true, disabled: false }).waitFor({ timeout: 2000 }));
+    }
     await checkToastThenDismissed({ label: 'Accept preview', toastId: 'prototype:accept', key: 'thread-prototype:accept', submit: accept,
       sentence: 'Studio already accepted another preview.', inline: acceptInline });
     await check('Accept preview: the revise slot keeps its own sentence', async () => assert.equal(await linkedAlertText(field), reviseSentence));
@@ -228,9 +240,10 @@ try {
     await checkClearedAtNextSubmit('Add link', field, 'thread-links:add_link', submit);
   }
 
-  // The release approval pill and the artifact review pill.
-  for (const [label, name, key] of [['Release approval', 'release', 'thread-release:review'], ['Artifact review', 'artifact', 'thread-artifact:review']]) {
-    await panel(name).getByRole('button', { name: 'Ada Lovelace: Awaiting review', exact: true }).click();
+  // The release approval pill.
+  {
+    const [label, key] = ['Release approval', 'thread-release:review'];
+    await panel('release').getByRole('button', { name: 'Ada Lovelace: Awaiting review', exact: true }).click();
     const field = page.getByRole('textbox', { name: 'Review comment', exact: true });
     await checkRefusal({ label, field, text: 'Needs a rollback plan.', key, sentence: 'Only an approver can review this version.',
       submit: () => page.getByRole('button', { name: 'Request changes', exact: true }).click() });
@@ -242,20 +255,22 @@ try {
     await field.waitFor({ state: 'detached' });
   }
 
-  // Cancel request and Start follow-up: no-form actions of the thread's
+  // Send to thread and Start follow-up: no-form actions of the thread's
   // panels. A 4xx toasts under the action's own id, dismissed by its next success; one action's
   // success leaves another's toast; an uncertain outcome (503) shows in the thread's line, with no
   // toast; another action leaves that line, the same action tried again clears it when it starts,
   // and Dismiss removes it.
   {
     const line = page.locator('p.thread-uncertain[role="alert"]');
-    const cancelRequest = async () => {
-      await panel('artifact').getByRole('button', { name: 'Ada Lovelace: Awaiting review', exact: true }).click();
-      await page.getByRole('button', { name: 'Cancel request', exact: true }).click();
+    // The menu stays open after a refusal, to try another thread.
+    const forward = async () => {
+      const target = page.getByRole('option', { name: 'Launch notes', exact: true });
+      if (!await target.isVisible()) await panel('forward').getByRole('button', { name: 'Send to thread', exact: true }).click();
+      await target.click();
     };
     const followUp = () => panel('followup').getByRole('button', { name: 'Start follow-up', exact: true }).click();
     const actions = [
-      { label: 'Cancel request', toastId: 'artifact:cancel-review', key: 'thread-artifact:withdraw_review', submit: cancelRequest, sentence: 'Only the requester can cancel this review.' },
+      { label: 'Send to thread', toastId: 'thread:forward', key: 'thread-forward:forward_message', submit: forward, sentence: 'You cannot write in that thread.' },
       { label: 'Start follow-up', toastId: 'lifecycle:follow-up', key: 'thread-followup:create_discussion', submit: followUp, sentence: 'This thread cannot start a discussion now.' },
     ];
     for (const action of actions) await checkToastThenDismissed({ ...action, inline: line });
@@ -265,12 +280,13 @@ try {
     await toastWith(page, actions[0].sentence).waitFor({ timeout: 2000 });
     await succeed(actions[1].key, actions[1].submit);
     await settle(page);
-    await check('Start follow-up success leaves the Cancel request toast', async () => assert.ok((await activeToastIds()).includes('artifact:cancel-review'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
+    await check('Start follow-up success leaves the Send to thread toast', async () => assert.ok((await activeToastIds()).includes('thread:forward'), `active toast ids: ${JSON.stringify(await activeToastIds())}`));
 
     for (const [index, action] of actions.entries()) {
       await checkUncertainInline({ ...action, inline: line });
       const other = actions[(index + 1) % actions.length];
       await succeed(other.key, other.submit);
+      await settle(page);
       await check(`${action.label}: another action leaves the line`, async () => assert.equal(await line.filter({ hasText: action.sentence }).count(), 1, `lines: ${JSON.stringify(await line.allInnerTexts())}`));
       const release = hold(action.key);
       const response = responded(action.key);
@@ -278,6 +294,7 @@ try {
       await check(`${action.label}: the same action tried again clears its line when it starts`, () => line.waitFor({ state: 'detached', timeout: 2000 }));
       release();
       await response;
+      await settle(page); // A sent message says so in a toast, which the next step waits out.
     }
     await checkUncertainInline({ ...actions[0], inline: line });
     await line.getByRole('button', { name: 'Dismiss', exact: true }).focus();
