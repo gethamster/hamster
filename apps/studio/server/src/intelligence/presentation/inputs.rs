@@ -736,16 +736,30 @@ async fn typed_refusal(
     }
 }
 
+/// How a refusal starts that is about the person's own answer, which is recorded.
+pub(crate) const YOUR_ANSWER: &str = "Your answer ";
+
+/// What a person hears whose answer is recorded and could not be sent yet.
+pub(crate) const SAVED: &str = "Your answer is saved. Chief gets it as soon as it can be reached.";
+
 /// The refusal of `actor`'s answer to a question that already has one.
 async fn already_answered(pool: &sqlx::PgPool, input: Uuid, actor: Uuid) -> AppResult<AppError> {
-    let (by, name): (Option<Uuid>, Option<String>) = sqlx::query_as(
-        "SELECT i.replied_by,NULLIF(btrim(u.name),'') FROM intelligence_native_inputs i LEFT JOIN users u ON u.id=i.replied_by WHERE i.id=$1",
+    let (by, name, waits, given): (Option<Uuid>, Option<String>, bool, Option<String>) = sqlx::query_as(
+        "SELECT i.replied_by,NULLIF(btrim(u.name),''),i.state='pending', \
+           coalesce((SELECT o->>'label' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(i.native_request->'options')='array' THEN i.native_request->'options' ELSE '[]' END) o \
+             WHERE o->>'id'=i.reply_value->>'optionId' LIMIT 1),i.reply_value->>'text') \
+         FROM intelligence_native_inputs i LEFT JOIN users u ON u.id=i.replied_by WHERE i.id=$1",
     )
     .bind(input)
     .fetch_one(pool)
     .await?;
     Ok(AppError::Conflict(if by == Some(actor) {
-        "You already answered this.".into()
+        match given {
+            Some(given) if waits => {
+                format!("{YOUR_ANSWER}\u{201c}{given}\u{201d} is saved and on its way to Chief.")
+            }
+            _ => "You already answered this.".into(),
+        }
     } else {
         format!(
             "{ANSWERED_BY}{}.",
@@ -1153,6 +1167,14 @@ async fn reply_in(
         result = Err(error);
     }
     if undecided {
+        // An agent that starts is waited for, so that reason stays.
+        result = result.map_err(|error| {
+            if crate::team_work::workspace::is_starting(&error) {
+                error
+            } else {
+                AppError::Unavailable(SAVED.into())
+            }
+        });
         // The next one who opens the conversation sends it again.
         operations::finish_as(
             state,
@@ -1188,7 +1210,8 @@ struct DispatchFailure {
 }
 
 /// Why an answer waits: a role or a share changed between its checks. The next try checks again.
-const AUTHORITY_CHANGED: &str = "The input authority changed.";
+const AUTHORITY_CHANGED: &str =
+    "Someone's access changed just now, so your answer was not recorded. Answer again.";
 
 /// A check before the send refused.
 impl From<AppError> for DispatchFailure {
