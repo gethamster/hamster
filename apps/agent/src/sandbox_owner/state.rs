@@ -206,9 +206,10 @@ pub struct Promotion {
     /// (hosted p55f, 30 Nov 2026). An image update gives up at `SOURCE_NOT_READY_LIMIT`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unready_sources: u32,
-    /// The target that waits for a node and since when, in Unix seconds
-    /// (`Owner::bound_capacity_wait`). Saved, so an owner restart cannot extend the wait. A
-    /// thread's move ends after `docker_move::MOVE_WAIT` of it.
+    /// Since when the move waits for a node, in Unix seconds, and the target that waited
+    /// last (`Owner::bound_capacity_wait`). Saved, so an owner restart cannot extend the
+    /// wait. A target that never started passes it to the next one. A thread's move ends
+    /// after `docker_move::MOVE_WAIT` of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity_wait: Option<CapacityWait>,
 }
@@ -217,7 +218,8 @@ fn is_zero(count: &u32) -> bool {
     *count == 0
 }
 
-/// A move target that waits for a node, by identity, and since when in Unix seconds.
+/// A move's wait for a node: the target that waited last, by identity, and since when the
+/// move waits, in Unix seconds.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CapacityWait {

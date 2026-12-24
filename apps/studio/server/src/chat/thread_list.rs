@@ -16984,9 +16984,11 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         text.contains("Ship this after the staging check passes."),
                         "missing comment body: {text}"
                     );
+                    // The link is in the formatted blocks; `text` is their plain fallback.
+                    let blocks = dm_posts[0].1.get("blocks").map(String::as_str).unwrap_or_default();
                     assert!(
-                        text.contains(&format!("<http://localhost/threads/{t_record}|Open in Hamster>")),
-                        "missing Open in Hamster link: {text}"
+                        blocks.contains(&format!("<http://localhost/threads/{t_record}|Open in Hamster>")),
+                        "missing Open in Hamster link: {blocks}"
                     );
                 }
 

@@ -5,7 +5,7 @@ use super::*;
 
 const TARGET: &str = "tm-thread1-4";
 
-fn reopen(mut h: Harness) -> Harness {
+pub(super) fn reopen(mut h: Harness) -> Harness {
     let replacement = config(h._root.path(), &h.system.uri(), &h._identity.path);
     let config = std::mem::replace(&mut h.owner.config, replacement);
     drop(h.owner);
@@ -508,6 +508,7 @@ async fn owned_target_retry_source_not_ready_keeps_the_untouched_target() {
 #[tokio::test]
 async fn owned_target_retry_a_target_waiting_for_a_node_is_not_a_failed_copy() {
     let (mut h, key, work) = pending(true).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
     h.placement
         .unschedulable_starts
         .lock()
@@ -547,6 +548,7 @@ async fn owned_target_retry_a_target_waiting_for_a_node_is_not_a_failed_copy() {
 #[tokio::test]
 async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy() {
     let (mut h, key, work) = pending(true).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
     h.placement
         .unschedulable_starts
         .lock()
@@ -583,6 +585,40 @@ async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy()
     assert!(!refused.create.unwrap().reusable);
 }
 
+/// The window counts for the move: a target the provider deleted while it waited passes its
+/// wait to the next one, so an image update ends too.
+#[tokio::test]
+async fn owned_target_retry_a_new_target_goes_on_with_the_wait_of_a_deleted_one() {
+    let (mut h, key, work) = pending(true).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    for name in ["tw-project1-4", "tw-project1-5"] {
+        let mut full = h.placement.unschedulable_starts.lock().unwrap();
+        full.insert(name.into());
+    }
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            let intent = record.promotion.as_mut().unwrap();
+            intent.capacity_wait.as_mut().unwrap().since -= CAPACITY_WINDOW.as_secs() + 1;
+            record
+        })
+        .unwrap();
+    let gone = h
+        .placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .remove("tw-project1-4");
+    assert!(gone.is_some());
+    complete_promotion(&mut h, &work).await.unwrap();
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    let refused = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    assert_eq!(refused.target_name, "tw-project1-5");
+    assert_eq!(refused.refused_targets, ["tw-project1-5-id"]);
+    assert!(refused.capacity_wait.is_none());
+}
+
 /// A thread's move to Docker waits for a machine for as long as it takes. Three failed
 /// copies end the move by deleting its source, which holds the files, so a wait must never
 /// count as one: not without a node, not at a limit of the gateway, not while a new node
@@ -590,6 +626,7 @@ async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy()
 #[tokio::test]
 async fn owned_target_retry_a_thread_target_that_waits_never_costs_the_source() {
     let (mut h, key, work) = pending(false).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
     let full = |h: &Harness, full: bool| {
         let mut waiting = h.placement.unschedulable_starts.lock().unwrap();
         waiting.clear();

@@ -1563,12 +1563,16 @@ pub(super) async fn refresh_verdict(
             "The change has a newer revision. Refresh and try again.".into(),
         ));
     }
-    if !verdict_refresh::queue_current(&mut tx, submission, true).await? {
-        tx.commit().await?;
-        return Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into()));
-    }
+    let queued = verdict_refresh::queue_current(&mut tx, submission, true).await?;
+    // Also when the check cannot run: the change then shows why.
     tx.commit().await?;
-    Ok(Json(json!({"headSha":head,"queued":true})))
+    match queued {
+        verdict_refresh::Queued::Waits => Ok(Json(json!({"headSha":head,"queued":true}))),
+        verdict_refresh::Queued::NoSandbox => {
+            Err(AppError::Conflict(verdict_refresh::NO_SANDBOX.into()))
+        }
+        verdict_refresh::Queued::Refused => Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into())),
+    }
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
