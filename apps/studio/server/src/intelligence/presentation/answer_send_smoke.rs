@@ -1030,3 +1030,67 @@ async fn rules(pool: sqlx::PgPool) -> anyhow::Result<()> {
     asked.server.abort();
     Ok(())
 }
+
+/// A teammate answers "date" in the thread, the agent cannot take it, and the answer is saved.
+async fn saved_by_a_teammate(pool: sqlx::PgPool) -> anyhow::Result<Asked> {
+    let asked = Asked::ask(pool, &["date"]).await?;
+    asked.harness.refuse_next.store(true, Ordering::SeqCst);
+    let given = asked.answer(1, "date").await;
+    assert!(matches!(given, Err(AppError::Unavailable(_))), "{given:?}");
+    assert_eq!(asked.operation("date").await?.as_deref(), Some("unknown"));
+    asked.age("date").await?;
+    Ok(asked)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_teammates_saved_answer_is_sent_after_an_access_rule_changed()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_saved_policy", saved_policy).await
+}
+
+async fn saved_policy(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = saved_by_a_teammate(pool.clone()).await?;
+    // Somebody else's access to another thread changes before the answer is sent again.
+    let elsewhere = asked.fixture.plain().await?;
+    asked.withdraw_comment(5, elsewhere).await?;
+    asked.open().await?;
+    asked.outcome("date", "complete").await?;
+    asked.open().await?;
+    let sent = asked.sent();
+    assert_eq!(sent.len(), 1, "the answer is sent once: {sent:?}");
+    assert_eq!(sent[0]["inputResponses"][0]["text"], "For the date");
+    let by: Option<Uuid> = sqlx::query_scalar(
+        "SELECT replied_by FROM intelligence_native_inputs WHERE conversation_id=$1",
+    )
+    .bind(asked.conversation)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(by, Some(asked.fixture.members[1]));
+    let ended = questions::ended(&pool, asked.conversation, asked.actor).await?;
+    assert!(ended.is_empty(), "{ended:?}");
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_saved_answer_of_someone_who_may_no_longer_comment_is_not_sent()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_saved_withdrawn", saved_withdrawn).await
+}
+
+async fn saved_withdrawn(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = saved_by_a_teammate(pool.clone()).await?;
+    asked.withdraw_comment(1, asked.fixture.thread).await?;
+    asked.open().await?;
+    asked.outcome("date", "rejected").await?;
+    asked.nothing_sent().await;
+    let ended = questions::ended(&pool, asked.conversation, asked.actor).await?;
+    let endings: Vec<&Value> = ended.iter().map(|question| &question["ending"]).collect();
+    assert_eq!(endings, ["answer_not_sent"], "{ended:?}");
+    asked.server.abort();
+    Ok(())
+}
