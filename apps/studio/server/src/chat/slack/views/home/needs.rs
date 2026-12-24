@@ -81,7 +81,7 @@ pub(super) fn menu(row: &Row) -> Value {
         // The head Home showed is the head approved; a newer push makes the approval fail.
         options.push(option("Approve & merge", &format!("approve:{head}")));
         if row.can_reject {
-            options.push(option("Request changes", &format!("reject:{head}")));
+            options.push(option("Reject", &format!("reject:{head}")));
         }
     }
     options.truncate(5);
@@ -369,7 +369,7 @@ mod tests {
                 "Snooze 1 day",
                 "Open in Hamster",
                 "Approve & merge",
-                "Request changes"
+                "Reject"
             ]
         );
         assert_eq!(
