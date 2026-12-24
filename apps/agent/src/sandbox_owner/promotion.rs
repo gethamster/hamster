@@ -453,6 +453,14 @@ impl Owner {
             .placement
             .sandbox(&target_authority, &intent.target_name)
             .await?;
+        // It runs, also when the owner stopped before it noted that: its wait is over.
+        if let Some(target) = &observed
+            && target.phase == super::placement::Phase::Ready
+            && intent.target_id.as_deref() == Some(target.id.as_str())
+        {
+            self.end_capacity_wait(&key, &target.id);
+            intent.capacity_wait = None;
+        }
         // An owner restart can cut a copy short; the owner restarts at every release.
         // An attempt can also end before its copy, when the source is not ready.
         // The recorded target then takes the next copy: the import replaces every file
@@ -726,14 +734,25 @@ impl Owner {
         let current = pending.current(work, self.store.records.get(key));
         // The task decided from the failed step's own error whether its target may
         // take another copy. A task that ended without an answer leaves none.
-        let (result, target_usable) = match pending.task.await {
-            Ok(Ok(())) => (Ok(()), true),
-            Ok(Err(failed)) => (Err(failed.error), failed.target_usable),
+        let (result, target_usable, target_started) = match pending.task.await {
+            Ok(Ok(())) => (Ok(()), true, true),
+            Ok(Err(failed)) => (
+                Err(failed.error),
+                failed.target_usable,
+                failed.target_started,
+            ),
             Err(error) => (
                 Err(anyhow::Error::new(error).context("promotion task failed")),
                 false,
+                false,
             ),
         };
+        if target_started
+            && let Some(intent) = &pending.source.promotion
+            && let Some(target_id) = &intent.target_id
+        {
+            self.end_capacity_wait(key, target_id);
+        }
         let target_usable = target_usable
             && pending
                 .source
@@ -822,7 +841,10 @@ impl Owner {
     /// outcome ends the wait; for a thread only one that got past the target's start does,
     /// so that a source or a gateway that was busy in between cannot extend it. The start
     /// of the wait is saved in the move, so an owner restart (one that runs out of memory
-    /// restarts every minute) cannot extend it either.
+    /// restarts every minute) cannot extend it either. Nor can a new target: on a cluster
+    /// OpenShell deletes a target that found no node for about five minutes, and a move
+    /// that began to count again with each one never ended (24 December 2026: eleven
+    /// targets in an hour).
     pub(super) fn bound_capacity_wait(
         &mut self,
         key: &str,
@@ -842,8 +864,7 @@ impl Owner {
             .get(key)
             .and_then(|record| record.promotion.as_ref())
             .filter(|planned| planned.target_id.as_deref() == Some(target.as_str()))
-            .and_then(|planned| planned.capacity_wait.clone())
-            .filter(|wait| wait.target_id == target);
+            .and_then(|planned| planned.capacity_wait.clone());
         let now = super::workspace::image::now();
         let workspace = key.starts_with("workspace:");
         // An attempt that leaves the target usable failed before or at its start, or was
@@ -854,7 +875,8 @@ impl Owner {
             (None, true) => Some(now),
             _ => None,
         };
-        if saved.as_ref().map(|wait| wait.since) != since {
+        let passed_on = saved.as_ref().is_some_and(|wait| wait.target_id != target);
+        if passed_on || saved.as_ref().map(|wait| wait.since) != since {
             self.save_capacity_wait(key, &target, since);
         }
         let Some(since) = since.filter(|_| waiting) else {
@@ -878,6 +900,20 @@ impl Owner {
             self.save_capacity_wait(key, &target, None);
         }
         within
+    }
+
+    /// Ends the move's wait for a node when its planned target ran: one that is lost later
+    /// waits anew.
+    fn end_capacity_wait(&mut self, key: &str, target: &str) {
+        let waits = self.store.records.get(key).is_some_and(|record| {
+            record
+                .promotion
+                .as_ref()
+                .is_some_and(|intent| intent.capacity_wait.is_some())
+        });
+        if waits {
+            self.save_capacity_wait(key, target, None);
+        }
     }
 
     /// Saves, or with `None` clears, the wait for a node of the move's planned target.
