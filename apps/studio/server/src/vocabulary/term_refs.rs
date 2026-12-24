@@ -4,6 +4,7 @@
 //! operation is still checked against that term's `expectedSha` and evidence.
 use crate::{
     error::{AppError, AppResult},
+    evidence_support::normalize,
     knowledge_files::okf::TermSpec,
 };
 use serde_json::Value;
@@ -46,7 +47,21 @@ fn operations(proposal: &Value) -> impl Iterator<Item = &Value> {
 /// Most candidates and most problems one refusal names.
 const NAMED: usize = 10;
 
-/// The terms `written` may mean: the one whose path it is, or every term that has the name.
+/// Whether two texts are the same name, but for case, punctuation and spaces. Stricter than the
+/// verifier's comparison, for which "Plan A" and "Plan B" are one name.
+fn same(a: &str, b: &str) -> bool {
+    let a = normalize(a);
+    !a.is_empty() && a == normalize(b)
+}
+
+/// `guest-egress-proxy` of `vocabulary/guest-egress-proxy.md`. A renamed term keeps its file.
+fn file_name(path: &str) -> &str {
+    let name = path.strip_prefix("vocabulary/").unwrap_or(path);
+    name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// The terms `written` may mean: the one whose path it is, or every term with that name or
+/// that short file name.
 fn find<'t, 'a>(written: &str, terms: &'t [Named<'a>]) -> Vec<&'t Named<'a>> {
     let written = written.trim();
     if let Some(term) = terms.iter().find(|term| term.path == written) {
@@ -55,9 +70,8 @@ fn find<'t, 'a>(written: &str, terms: &'t [Named<'a>]) -> Vec<&'t Named<'a>> {
     terms
         .iter()
         .filter(|term| {
-            term.spec
-                .names()
-                .any(|name| super::verify::same_name(name, written))
+            file_name(term.path) == file_name(written)
+                || term.spec.names().any(|name| same(name, written))
         })
         .collect()
 }
@@ -90,7 +104,7 @@ fn resolve(
         [term]
             if operation.get("expectedSha").is_some()
                 || term.path == written.trim()
-                || super::verify::same_name(&term.spec.preferred, written) =>
+                || same(&term.spec.preferred, written) =>
         {
             Ok(term.id)
         }
@@ -250,6 +264,48 @@ mod tests {
             json!({"op": "relateTerms", "term": brief, "rel": "same_as_in", "target": "Release"}),
         );
         assert!(elsewhere.contains("otherProjects"), "{elsewhere}");
+    }
+
+    #[test]
+    fn every_way_to_write_a_term_drops_its_anchors_many_at_once() {
+        let (proxy, plan) = (Uuid::new_v4(), Uuid::new_v4());
+        // The plan was called Roadmap when its file was made.
+        let (a, b) = (spec("Guest egress proxy", &[]), spec("Plan A", &[]));
+        let terms = [
+            Named {
+                id: proxy,
+                path: "vocabulary/guest-egress-proxy.md",
+                spec: &a,
+            },
+            Named {
+                id: plan,
+                path: "vocabulary/roadmap.md",
+                spec: &b,
+            },
+        ];
+        let ways = [
+            ("vocabulary/guest-egress-proxy.md", proxy),
+            ("Guest egress proxy", proxy),
+            ("guest-egress-proxy", proxy),
+            ("vocabulary/roadmap.md", plan),
+            ("Plan A", plan),
+            ("roadmap", plan),
+        ];
+        let drop = |target: &str, anchor: usize| json!({"op": "dropAnchor", "target": target, "expectedSha": "s", "anchor": format!("table:t{anchor}")});
+        let operations: Vec<Value> = (0..18).map(|i| drop(ways[i % 6].0, i)).collect();
+        let read = identify(&json!({"runId": "r", "operations": operations}), &terms).unwrap();
+        for i in 0..18 {
+            let operation = &read["operations"][i];
+            assert_eq!(operation["target"], ways[i % 6].1.to_string());
+            assert_eq!(operation["anchor"], format!("table:t{i}"));
+        }
+        // Another name, however near, the content hash and a stray letter are no term.
+        for wrong in ["Plan B", "The plan", "x", "ab".repeat(32).as_str()] {
+            let refusal = identify(&json!({"operations": [drop(wrong, 0)]}), &terms)
+                .unwrap_err()
+                .to_string();
+            assert!(refusal.contains("is not a current term"), "{refusal}");
+        }
     }
 
     #[test]
