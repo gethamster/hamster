@@ -3395,7 +3395,7 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
             .expect("app DM mute");
         let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
-        assert!(reply.contains("Commands work in channels"), "{reply}");
+        assert!(reply.starts_with("That command works in channels."), "{reply}");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
         Ok(())
     })
