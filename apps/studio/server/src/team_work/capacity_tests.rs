@@ -427,6 +427,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     }
     assert_eq!(want(&state, second).await?, "stop");
     assert!(queued(&mut *pool.acquire().await?).await?.contains(&second));
+    // A sleeping workspace keeps its sandbox, so the budget keeps room for those two as well.
+    unsafe { std::env::set_var(RETAINED_VAR, "6") };
     sqlx::query("UPDATE team_workspaces SET phase='suspended' WHERE sandbox_id IN ('two','three')")
         .execute(&pool)
         .await?;
