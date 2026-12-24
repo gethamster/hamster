@@ -710,10 +710,10 @@ async fn postgres_s3_vocabulary_run_never_settles_a_text_it_was_not_given() -> a
         let waiting = texts("pending").await?;
         assert!(waiting.len() == 6 && waiting.iter().all(Option::is_some), "the others wait");
 
-        // A text no snapshot can hold: nothing stores one today, and none may be lost to it.
-        sqlx::query("UPDATE vocabulary_evidence SET excerpt=repeat('A crew ships a slice. ',4000) WHERE state='pending'")
-            .execute(&w.state.pool).await?;
+        // Texts one snapshot cannot hold, as an earlier Studio could give one run: none is lost.
         let run = w.claim().await?;
+        sqlx::query("UPDATE vocabulary_evidence SET excerpt=repeat(chr(1),4000) WHERE run_id=$1")
+            .bind(run.id).execute(&w.state.pool).await?;
         let refused = w.snapshot(run.id).await;
         assert!(refused.is_err(), "part of the texts is not given: {refused:?}");
         let answered = w.propose(json!({"runId":run.id,"noChange":{"reason":"nothing to learn"}})).await;
