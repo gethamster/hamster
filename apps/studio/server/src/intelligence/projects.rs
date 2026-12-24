@@ -77,7 +77,7 @@ fn effective_external_grant(state: &AppState, ctx: &ExecutionContext) -> AppResu
     }
 }
 
-/// The arguments of a read with a project's name in `projectId` replaced by that project's
+/// The arguments of a call with a project's name in `projectId` replaced by that project's
 /// ID. Chief sees names everywhere and sends one where the ID belongs. Only a project this
 /// conversation may read is matched, and only when exactly one has the name.
 pub(super) async fn with_project_id(
@@ -108,7 +108,7 @@ impl AllowedProjects {
         match (found.next(), found.next()) {
             (Some(project), None) => Ok(project.id),
             (None, _) => Err(AppError::Invalid(
-                "`projectId` is not a project ID, and no project this conversation can read has that name. Take the ID from organization_list, or leave `projectId` out for the current project.".into(),
+                "`projectId` is not a project ID, and no project this conversation can read has that name. Take the ID from organization_list, or leave `projectId` out.".into(),
             )),
             (Some(_), Some(_)) => Err(AppError::Invalid(
                 "Several projects have that name. Send the project's ID as `projectId`; organization_list gives it.".into(),
