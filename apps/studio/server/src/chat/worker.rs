@@ -1587,6 +1587,10 @@ fn failed_message(failure: &AppError) -> String {
         }
         AppError::NotFound => "That item is no longer available.".to_owned(),
         refused if !retryable(refused) => refused.to_string(),
+        // A typed answer that waits for the agent must not be sent again.
+        AppError::Unavailable(reason) if reason == crate::intelligence::presentation::SAVED => {
+            reason.clone()
+        }
         _ => format!("{PRODUCT_NAME} could not take this message. Send it again in a few minutes."),
     }
 }
@@ -12040,6 +12044,15 @@ pub(in crate::chat) mod tests {
             })
             .await
         })
+    }
+
+    #[test]
+    fn a_saved_answer_is_not_asked_for_again() {
+        let saved = crate::intelligence::presentation::SAVED;
+        assert_eq!(
+            super::failed_message(&super::AppError::Unavailable(saved.into())),
+            saved
+        );
     }
 
     #[test]

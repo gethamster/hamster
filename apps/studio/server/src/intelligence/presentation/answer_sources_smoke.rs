@@ -400,7 +400,7 @@ async fn lost(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await
         .map_err(|failure| failure.error);
         assert!(
-            matches!(&refused, Err(AppError::Conflict(reason)) if reason == "The input authority changed."),
+            matches!(&refused, Err(AppError::Conflict(reason)) if reason == AUTHORITY_CHANGED),
             "{name}: {refused:?}"
         );
         assert_eq!(delivered(), before, "{name}: nothing reached the agent");

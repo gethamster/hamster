@@ -5158,7 +5158,8 @@ const CANNOT_ANSWER: &str = "You cannot answer this as yourself.";
 
 /// What a person hears whose answer was refused while the question stays open.
 fn refused_answer(reason: String) -> String {
-    if answered_by_someone(&reason) || reason == crate::intelligence::presentation::SENDER_GONE {
+    use crate::intelligence::presentation::{SENDER_GONE, YOUR_ANSWER};
+    if answered_by_someone(&reason) || reason == SENDER_GONE || reason.starts_with(YOUR_ANSWER) {
         reason
     } else {
         format!("I could not record that answer. {reason}")
@@ -5186,7 +5187,7 @@ async fn undelivered(pool: &sqlx::PgPool, prompt: &Prompt) -> AppResult<bool> {
 /// answer reached the agent, since questions asked together are sent together. The card then
 /// shows each recorded answer and who gave it, and its thread follows the turn again.
 pub(crate) async fn answered_outside_slack(state: &AppState, conversation: Uuid) -> AppResult<()> {
-    let settled = settle_answered(state, conversation, false).await?;
+    let settled = settle_answered(state, conversation, false, None).await?;
     for prompt in &settled {
         resume_ask(state, prompt).await?;
     }
@@ -5198,11 +5199,13 @@ pub(crate) async fn answered_outside_slack(state: &AppState, conversation: Uuid)
 
 /// Settles the open prompts of `conversation` whose question has an answer, with that answer and
 /// its person: answers that reached the agent, and with `held` also those that wait for the
-/// other questions asked with them.
+/// other questions asked with them or for the agent. Those are questions anyone in the thread
+/// can answer, and the prompt `own`.
 async fn settle_answered(
     state: &AppState,
     conversation: Uuid,
     held: bool,
+    own: Option<Uuid>,
 ) -> AppResult<Vec<Prompt>> {
     let mut settled = Vec::new();
     let rows = sqlx::query(&format!(
@@ -5214,10 +5217,11 @@ async fn settle_answered(
          JOIN intelligence_native_inputs i ON i.conversation_id=p.target_id AND i.input_request_id=p.request_id \
            AND i.reply_operation_id IS NOT NULL AND ($2 OR i.state<>'pending') \
          LEFT JOIN users u ON u.id=i.replied_by \
-         WHERE p.target_id=$1 AND p.state='open' AND {ASKS_ANYONE}"
+         WHERE p.target_id=$1 AND p.state='open' AND ({ASKS_ANYONE} OR p.id=$3)"
     ))
     .bind(conversation)
     .bind(held)
+    .bind(own)
     .fetch_all(&state.pool)
     .await?;
     for row in &rows {
@@ -6845,6 +6849,43 @@ fn card_message_ts<'a>(detail: &'a Value, fallback: &'a str) -> &'a str {
     detail["cardTs"].as_str().unwrap_or(fallback)
 }
 
+/// Whether the answers `user` gave to `prompts`, the open questions of one card, are saved and
+/// wait to be sent. They are sent when the conversation is read again, so another click could
+/// change nothing: the card shows the answers instead of its buttons, and the thread follows the
+/// ask, which sends them.
+async fn show_saved_answers(
+    state: &AppState,
+    install: &Install,
+    prompts: &[&Prompt],
+    user: &str,
+) -> AppResult<bool> {
+    let Some(first) = prompts.first() else {
+        return Ok(false);
+    };
+    let requests: Vec<&str> = prompts.iter().map(|p| p.request.as_str()).collect();
+    let open = crate::integrations::conversations::questions::open();
+    let saved: bool = sqlx::query_scalar(&format!(
+        "SELECT count(DISTINCT i.input_request_id)=cardinality($4) FROM intelligence_native_inputs i \
+           JOIN chat_links l ON l.install_id=$1 AND l.external_user_id=$2 AND l.actor_id=i.replied_by AND l.revoked_at IS NULL \
+         WHERE i.conversation_id=$3 AND i.input_request_id=ANY($4) AND i.state='pending' AND i.reply_operation_id IS NOT NULL AND {open}"
+    ))
+    .bind(install.id)
+    .bind(user)
+    .bind(first.target)
+    .bind(&requests)
+    .fetch_one(&state.pool)
+    .await?;
+    if !saved {
+        return Ok(false);
+    }
+    for settled in settle_answered(state, first.target, true, Some(first.id)).await? {
+        resume_ask(state, &settled).await?;
+        show_prompt_outcome(state, install, settled.id).await?;
+    }
+    worker::wake_prompts();
+    Ok(true)
+}
+
 /// Called when a button click event exhausts all retries: clears the in-flight lock, restores the
 /// card's buttons so the person can try again, and sends a clear message.
 pub(crate) async fn fail_click(
@@ -6863,7 +6904,11 @@ pub(crate) async fn fail_click(
         return Ok(());
     }
     clear_click_pending(&state.pool, prompt.id, None).await?;
-    if prompt.kind == "overflow" {
+    let saved = prompt.kind == "discovery_input"
+        && show_saved_answers(state, &install, &[&prompt], &click.user).await?;
+    if saved {
+        // Its card shows the answer now.
+    } else if prompt.kind == "overflow" {
         touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
         worker::wake_prompts();
     } else if has_editable_card(&prompt.detail) {
@@ -6881,7 +6926,9 @@ pub(crate) async fn fail_click(
         mentions_other: false,
         files: Vec::new(),
     };
-    let note = if starting {
+    let note = if saved {
+        crate::intelligence::presentation::SAVED.to_owned()
+    } else if starting {
         format!("{PRODUCT_NAME} took too long to wake. Try clicking again in a moment.")
     } else {
         format!("{PRODUCT_NAME} couldn't record your answer. Try clicking again in a moment.")
@@ -7273,15 +7320,18 @@ pub(crate) async fn fail_click_set(
     for row in &open_rows {
         clear_click_pending(&state.pool, row.id, None).await?;
     }
-    restore_set_card(
-        state,
-        &install,
-        &open_rows,
-        &set_click.conversation,
-        &set_click.message_ts,
-        &set_click.answers,
-    )
-    .await;
+    let saved = show_saved_answers(state, &install, &open_rows, &set_click.user).await?;
+    if !saved {
+        restore_set_card(
+            state,
+            &install,
+            &open_rows,
+            &set_click.conversation,
+            &set_click.message_ts,
+            &set_click.answers,
+        )
+        .await;
+    }
     let reply_thread = rows
         .first()
         .map(|(_, ts)| ts.as_str())
@@ -7299,7 +7349,9 @@ pub(crate) async fn fail_click_set(
         mentions_other: false,
         files: Vec::new(),
     };
-    let note = if starting {
+    let note = if saved {
+        crate::intelligence::presentation::SAVED.to_owned()
+    } else if starting {
         format!("{PRODUCT_NAME} took too long to wake. Try clicking again in a moment.")
     } else {
         format!("{PRODUCT_NAME} couldn't record your answers. Try clicking again in a moment.")
@@ -7644,7 +7696,7 @@ pub(crate) async fn click_set(
     .fetch_one(&state.pool)
     .await?;
     if held && !unanswered.is_empty() {
-        settle_answered(state, target, true).await?;
+        settle_answered(state, target, true, None).await?;
         handle_set_conflict(
             state, install, &message, &set_click, event_id, target, &open_rows, None,
         )

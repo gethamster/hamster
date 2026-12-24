@@ -1553,7 +1553,7 @@ async fn invocation_with(
         }
         _ if parked_on_ended => {
             value["status"] = json!("completed");
-            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
+            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace(super::super::conversations::questions::ENDED_STEP, "Send a follow-up to carry on."))});
             value["published"] = json!(published(events));
         }
         ("failed", error) => {
@@ -2718,7 +2718,7 @@ mod tests {
     #[test]
     fn an_ask_whose_session_ended_after_publishing_says_not_to_ask_again() {
         // What `liveness::verdict` returns for a session that ended.
-        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended (gone) before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
+        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
         let saved = lost(
             &[
                 json!({"type":"message.received"}),

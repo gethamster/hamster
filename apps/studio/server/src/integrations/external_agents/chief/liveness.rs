@@ -274,10 +274,10 @@ const ASK_AGAIN: &str = r#"Ask again (create discovery?key=<key>) with a new key
 const REDELIVER: &str = r#"Call the same tool again with the same path, key and body to deliver it now (it is delivered at most once), or with a new key to ask separately."#;
 
 pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
-    if let Some(reason) = &facts.ended {
+    if facts.ended.is_some() {
         return failed(
             "session_ended",
-            format!("Chief's session ended ({reason}) before it answered."),
+            "Chief's session ended before it answered.".into(),
             ASK_AGAIN,
         );
     }
