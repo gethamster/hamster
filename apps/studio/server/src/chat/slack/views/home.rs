@@ -1411,6 +1411,56 @@ mod tests {
         assert_eq!(metadata["project"], json!(projects[0].id));
     }
 
+    /// Slack requires each option in a menu to have its own value.
+    #[test]
+    fn no_menu_for_an_older_slack_app_repeats_a_value_on_any_tab() {
+        use charts::Kind;
+        use model::{Primary, Row};
+        let mut rows = Vec::new();
+        for (key, kind, primary) in [
+            ("d:1:2", Kind::Decision, Primary::Decide),
+            ("q:1", Kind::Question, Primary::Link("Answer")),
+            ("c:submission:1", Kind::Change, Primary::Review),
+            ("t:1", Kind::Thread, Primary::Review),
+            ("i:1", Kind::Message, Primary::Link(data::GIVE_ACCESS)),
+            ("i:2", Kind::Message, Primary::Reply),
+            ("i:3", Kind::Message, Primary::GotIt),
+        ] {
+            let mut row = Row::new(key.into(), kind, key, "https://h.test/t".into());
+            row.primary = Some(primary);
+            row.closable = Some(false);
+            row.head = Some("abc".into());
+            row.can_reject = true;
+            rows.push(row);
+        }
+        let snapshot = model::Snapshot {
+            needs: rows.clone(),
+            building: rows.clone(),
+            shipped: rows.clone(),
+            mine: rows.clone(),
+            complete: true,
+            ..model::Snapshot::default()
+        };
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        for tab in Tab::ALL {
+            let view = compose(&page(&snapshot, &projects, &art, tab, true));
+            let mut menus = 0;
+            for block in view["blocks"].as_array().unwrap() {
+                for item in block["fallback"].as_array().into_iter().flatten() {
+                    let options = item["accessory"]["options"].as_array().unwrap();
+                    let values: std::collections::HashSet<_> = options
+                        .iter()
+                        .map(|o| o["value"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(values.len(), options.len(), "{tab:?}: {options:?}");
+                    menus += 1;
+                }
+            }
+            assert_eq!(menus, rows.len(), "{tab:?}");
+        }
+    }
+
     #[test]
     fn an_empty_home_is_short_and_says_so() {
         let snapshot = model::Snapshot {

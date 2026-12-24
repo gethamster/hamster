@@ -66,16 +66,16 @@ fn option(row: &Row, text: &str, verb: &str) -> Value {
 }
 
 /// The menu where there is no button beside it. View opens what Decide, Review and Reply open;
-/// this adds the buttons it does not cover.
+/// this adds Got it, and a button that is a link names the link already in the menu.
 fn full_menu(row: &Row) -> Value {
     let mut menu = menu(row);
     if let Some(options) = menu["options"].as_array_mut() {
         match row.primary {
             Some(Primary::GotIt) => options.insert(1, option(row, label(row), "ack")),
-            Some(Primary::Link(_)) => {
-                options[0] = option(row, label(row), "open");
-                options[0]["url"] = json!(row.url);
-            }
+            Some(Primary::Link(_)) => options
+                .iter_mut()
+                .filter(|o| o["url"].is_string())
+                .for_each(|o| o["text"] = plain(label(row))),
             _ => {}
         }
     }
@@ -481,14 +481,14 @@ mod tests {
             };
             for kept in menu(row)["options"].as_array().unwrap() {
                 let link = matches!(row.primary, Some(Primary::Link(_)));
-                assert!(options.contains(kept) || (link && kept["text"]["text"] == "View"));
+                assert!(options.contains(kept) || (link && kept["url"].is_string()));
             }
             match row.primary {
                 Some(Primary::GotIt) => assert_eq!(has("ack").unwrap()["text"]["text"], "Got it"),
                 Some(Primary::Link(label)) => {
-                    assert_eq!(options[0]["text"]["text"], label);
-                    assert_eq!(options[0]["url"], row.url.as_str());
-                    assert!(has("view").is_none());
+                    assert_eq!(options[0], *has("view").unwrap());
+                    assert_eq!(has("open").unwrap()["text"]["text"], label);
+                    assert_eq!(has("open").unwrap()["url"], row.url.as_str());
                 }
                 _ => {
                     let click = json!({"actions":[{"selected_option":has("view").unwrap()}]});
