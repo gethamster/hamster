@@ -657,8 +657,8 @@ impl ChangeAction {
     }
 
     /// The action's receipt, or its refusal with the path tools' codes, statuses and masking.
-    /// Its `recovery` is the card's wording for the person; approving a `pull_request` takes
-    /// an admin of this instance rather than merge access.
+    /// Its `recovery` is the card's wording for the person; approving a `pull_request` also
+    /// takes write access to the repository on GitHub, and an admin of this instance can do it.
     pub fn outcome(self, pull_request: bool, outcome: crate::error::AppResult<Value>) -> Value {
         let error = match outcome {
             Ok(receipt) => return tools::result(receipt, false),
@@ -680,11 +680,7 @@ impl ChangeAction {
                 "You need write access to Git on this project to submit it."
             }
             (ChangeAction::Approve, "forbidden") if pull_request => {
-                concat!(
-                    "Approving a pull request here needs an admin of this instance in ",
-                    studio_core::product_name!(),
-                    "."
-                )
+                "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it."
             }
             (ChangeAction::Approve, "forbidden") => {
                 "You need merge access to Git on this project to approve it."
@@ -890,7 +886,7 @@ impl Kind {
                     "recovery": {},
                     "sourceChanges": {"type":"array","items":{"type":"object"},"description":"Source changes across the Thread’s repositories."},
                     "verdictFocus": {"type":"object","description":"The selected change, obligation or contract on this thread."},
-                    "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the person can read Git here, or the GitHub pull request its delivery opened when they are an admin of this instance. Its state, exact revision, changed files and what the person may do"},
+                    "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the person can read Git here, or the GitHub pull request its delivery opened when they can also read its repository on GitHub, or are an admin of this instance. Its state, exact revision, changed files and what the person may do"},
                     "studioUrl": string(),
                     "untrusted": strings(),
                 }),

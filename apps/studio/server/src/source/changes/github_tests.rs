@@ -399,8 +399,9 @@ async fn github_thread(
 }
 
 /// A thread's pull request URL names its change only in one of the project's selected
-/// repositories, and only a member with `manage_org` reads it, as on the Releases page. Any
-/// other member who reads the thread gets the address of the pull request on its own branch.
+/// repositories, and only a member with `manage_org`, or with `git_read` and read access to
+/// the repository on GitHub, reads it, as on the Releases page. Any other member who reads
+/// the thread gets the address of the pull request on its own branch.
 async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (state, actor, org, project) = github_project(&pool, OWNER_REPO).await?;
     for (url, change) in [
