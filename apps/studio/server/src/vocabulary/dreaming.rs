@@ -16,6 +16,7 @@ use super::{
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    evidence_support::readable,
     knowledge_files::{self, okf::Status},
 };
 use serde::Deserialize;
@@ -29,7 +30,7 @@ use uuid::Uuid;
 pub const LEASE_SECONDS: i32 = 900;
 /// Concurrent vocabulary runs across the installation: separate from private dreaming.
 pub const MAX_ACTIVE: i64 = 1;
-/// Evidence items one run reads.
+/// Most evidence items one run reads: fewer when their text is long ([`readable`]).
 pub const BATCH: i64 = 20;
 pub const MAX_ATTEMPTS: i64 = 3;
 /// Runs a project may start in a day to drain a backlog early; beyond it, the schedule.
@@ -223,21 +224,23 @@ async fn claim_with(
     // vocabulary arrives in bounded batches; the project stays due until every area ran.
     let area: Option<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"))
         .bind(project).fetch_optional(&mut *tx).await?;
+    let mut backlog = false;
     let (leased, private_author): (Vec<Uuid>, Option<Uuid>) = match area {
         Some(area) => {
             sqlx::query("UPDATE vocabulary_settings SET next_due_at=now(),due_reason='bootstrap' WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
             (vec![area], None)
         }
-        None => (
-            sqlx::query_scalar(&format!("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
-                .bind(project).bind(private_author).bind(BATCH).fetch_all(&mut *tx).await?,
-            private_author,
-        ),
+        None => {
+            let waiting: Vec<(Uuid, String)> = sqlx::query_as(&format!("SELECT id,excerpt FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
+                .bind(project).bind(private_author).bind(BATCH).fetch_all(&mut *tx).await?;
+            backlog = waiting.len() as i64 >= BATCH;
+            (readable(waiting), private_author)
+        }
     };
     // A backlog drains: while a full batch still waits after this lease, stay due, within
     // the project's daily run budget (each run is one model conversation).
-    if area.is_none() && leased.len() as i64 >= BATCH {
+    if backlog {
         sqlx::query(&format!("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1 AND (SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND NOT (id=ANY($2)))>=$3 AND (SELECT count(*) FROM vocabulary_runs WHERE project_id=$1 AND created_at>now()-interval '1 day')<$4"))
             .bind(project).bind(&leased).bind(BATCH).bind(DRAIN_RUNS_PER_DAY).execute(&mut *tx).await?;
     }
@@ -499,24 +502,38 @@ async fn wait(
 }
 
 async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResult<()> {
+    let reason = format!("Dispatch failed: {error}");
+    end_unanswered(state, run, &reason, |failures| {
+        dispatch_backoff_seconds(error, failures)
+    })
+    .await
+}
+
+/// Ends a live run that got no answer: its texts are kept, and the project's next run waits for
+/// `seconds` of the runs in a row that ended like this.
+async fn end_unanswered(
+    state: &AppState,
+    run: Uuid,
+    reason: &str,
+    seconds: impl FnOnce(i64) -> i64 + Send,
+) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
     let project: Option<Uuid> = sqlx::query_scalar(
         "UPDATE vocabulary_runs SET state='failed',error=$2,updated_at=now() \
          WHERE id=$1 AND state='proposing' RETURNING project_id",
     )
     .bind(run)
-    .bind(format!("Dispatch failed: {error}"))
+    .bind(reason)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(project) = project {
         release(&mut tx, run, Ended::Unanswered).await?;
         let failures = unanswered_runs(&mut tx, project).await?;
         // Back off rather than claiming the same project again at once.
-        let seconds = dispatch_backoff_seconds(error, failures);
-        wait(&mut tx, project, seconds, failures).await?;
+        wait(&mut tx, project, seconds(failures), failures).await?;
     }
     tx.commit().await?;
-    tracing::warn!(%error, %run, "Vocabulary dispatch failed");
+    tracing::warn!(%run, %reason, "Vocabulary run ended without an answer");
     Ok(())
 }
 
@@ -926,11 +943,23 @@ pub async fn snapshot(
     let refused: Option<Value> = sqlx::query_scalar("SELECT COALESCE(outcome->'reasons',outcome->'dropped') FROM vocabulary_runs WHERE project_id=$1 AND id<>$2 AND evidence_ids && $3 AND (state='rejected' OR outcome ? 'dropped') AND created_at>now()-interval '1 day' ORDER BY created_at DESC LIMIT 1")
         .bind(run.project).bind(run_id).bind(&leased).fetch_optional(&state.pool).await?.flatten();
     let revision = run.revision;
-    Ok(tokio::task::spawn_blocking(move || {
+    let answer = tokio::task::spawn_blocking(move || {
         run_snapshot::render(&context, run_id, revision, refused)
     })
     .await
-    .map_err(anyhow::Error::from)?)
+    .map_err(anyhow::Error::from)?;
+    if let Some(answer) = answer {
+        return Ok(answer);
+    }
+    // The run ends here, so that no answer to it can settle texts the model did not get.
+    let reason = "The run's texts are too large for one snapshot.";
+    end_unanswered(state, run_id, reason, |failures| {
+        backoff_seconds(300, 6 * 3600, failures)
+    })
+    .await?;
+    Err(AppError::Conflict(format!(
+        "{reason} This run has ended and its texts are kept. Stop here; System schedules a later run."
+    )))
 }
 
 pub async fn propose(

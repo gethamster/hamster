@@ -7,26 +7,16 @@
 //! any of those with a second call.
 use super::verify::{self, Current, RunContext};
 use crate::error::{AppError, AppResult};
-use crate::evidence_support::normalize;
+use crate::evidence_support::{SNAPSHOT_BYTES, normalize, size, within};
 use crate::knowledge_files::{
     graph::tokens,
     okf::{self, Origin},
 };
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// Most bytes of one answer. The agent gives the model at most 64 KiB of a tool result, and only
-/// the start of a larger one (`MAX_MODEL_RESULT_BYTES` in `apps/agent/src/redaction.rs`). The
-/// rest is room for what its redaction adds.
-const LIMIT: usize = 60 * 1024;
-/// Characters of evidence text, shared equally by its items.
-const EVIDENCE_CHARS: usize = 24_000;
-/// Bytes of evidence text once not everything fits. Only text of many-byte characters or
-/// escapes is cut further by it.
-const EVIDENCE_BYTES: usize = 28 * 1024;
 /// Bytes of each other list (earlier refusals, other projects, identifiers, anchors) once not
 /// everything fits.
 const LIST_BYTES: usize = 5 * 1024;
@@ -42,64 +32,20 @@ const ASKED_CHARS: usize = 300;
 
 const MORE_TERMS: &str = "The project also has these terms, given by name only so that this answer reaches you whole. To read some in full, call vocabulary_dream_snapshot again with this runId and `terms`: up to 20 names or IDs. Do that before you create a term one of them may already mean, or change, merge or relate one of them. If the tool takes no `terms`, leave these terms as they are.";
 
-fn size(value: &impl Serialize) -> usize {
-    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
-}
-
-/// The bytes a character takes inside a JSON string.
-fn encoded(c: char) -> usize {
-    match c {
-        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
-        c if c < ' ' => 6,
-        c => c.len_utf8(),
-    }
-}
-
-/// `text` cut to `chars` characters and `bytes` encoded bytes, marked when cut.
-fn shown(text: &str, chars: usize, bytes: usize) -> String {
-    let mut used = 0;
-    let end = text
-        .char_indices()
-        .enumerate()
-        .find(|(count, (_, c))| {
-            used += encoded(*c);
-            *count >= chars || used > bytes
-        })
-        .map(|(_, (at, _))| at);
-    match end {
-        Some(at) => format!("{} …", &text[..at]),
+/// `text` cut to `chars` characters, marked when cut.
+fn shown(text: &str, chars: usize) -> String {
+    match text.char_indices().nth(chars) {
+        Some((at, _)) => format!("{} …", &text[..at]),
         None => text.to_owned(),
     }
 }
 
-/// The items that fit in `bytes`, in order, and how many did not.
-fn within(items: Vec<Value>, bytes: usize) -> (Vec<Value>, usize) {
-    let all = items.len();
-    let mut used = 0;
-    let kept: Vec<Value> = items
-        .into_iter()
-        .filter(|item| {
-            let next = used + size(item) + 1;
-            let fits = next <= bytes;
-            if fits {
-                used = next;
-            }
-            fits
-        })
-        .collect();
-    let left = all - kept.len();
-    (kept, left)
-}
-
-fn evidence(context: &RunContext, bytes: usize) -> Vec<Value> {
-    let items = context.evidence.len().max(1);
+/// The texts, whole.
+fn evidence(context: &RunContext) -> Vec<Value> {
     context
         .evidence
         .iter()
-        .map(|e| {
-            json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),
-                "text":shown(&e.text, EVIDENCE_CHARS / items, bytes / items)})
-        })
+        .map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":e.text}))
         .collect()
 }
 
@@ -107,7 +53,7 @@ fn term(context: &RunContext, t: &Current) -> Value {
     json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
         "preferred":t.spec.preferred,"aliases":t.spec.aliases,
         "avoid":t.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
-        "definition":shown(&t.spec.definition, DEFINITION_SHOWN, usize::MAX),
+        "definition":shown(&t.spec.definition, DEFINITION_SHOWN),
         "represents":t.spec.represents,"relations":t.spec.relations,
         "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),
         "withdrawnOnly":context.withdrawn.contains(&t.id)})
@@ -215,15 +161,16 @@ fn by_need(context: &RunContext) -> Vec<(bool, &Current)> {
         .collect()
 }
 
-/// The run's snapshot, never larger than [`LIMIT`].
+/// The run's snapshot, or nothing when its texts are too large for one: the model must not be given
+/// part of them, because the run's answer settles them all.
 pub(super) fn render(
     context: &RunContext,
     run: Uuid,
     revision: Option<Uuid>,
     refused: Option<Value>,
-) -> Value {
+) -> Option<Value> {
     let everything = Lists {
-        evidence: evidence(context, usize::MAX),
+        evidence: evidence(context),
         refused,
         terms: context.terms.values().map(|t| term(context, t)).collect(),
         neighbours: context
@@ -235,8 +182,8 @@ pub(super) fn render(
         candidates: context.candidates.iter().map(|c| json!(c)).collect(),
     };
     let whole = assemble(context, run, revision, &everything);
-    if size(&whole) <= LIMIT {
-        return whole;
+    if size(&whole) <= SNAPSHOT_BYTES {
+        return Some(whole);
     }
 
     let refusals = match everything.refused {
@@ -248,7 +195,7 @@ pub(super) fn render(
     let (identifiers, identifiers_left) = within(everything.identifiers, LIST_BYTES);
     let (candidates, candidates_left) = within(everything.candidates, LIST_BYTES);
     let mut lists = Lists {
-        evidence: evidence(context, EVIDENCE_BYTES),
+        evidence: evidence(context),
         refused: (!refusals.is_empty()).then(|| json!(refusals)),
         terms: Vec::new(),
         neighbours,
@@ -262,7 +209,7 @@ pub(super) fn render(
         answer["moreTerms"] = json!({"how":MORE_TERMS,"notListed":not_listed,"names":names});
         answer
     };
-    let room = LIMIT.saturating_sub(size(&finish(&lists, &[], context.terms.len())));
+    let room = SNAPSHOT_BYTES.saturating_sub(size(&finish(&lists, &[], context.terms.len())));
 
     // The terms the run needs take at most three quarters of the room; the names take the rest.
     let budget = FULL_TERMS_BYTES.min(room / 4 * 3);
@@ -278,8 +225,9 @@ pub(super) fn render(
             _ => names.push(json!(t.spec.preferred)),
         }
     }
-    let (names, not_listed) = within(names, room - used);
-    finish(&lists, &names, not_listed)
+    let (names, not_listed) = within(names, room.saturating_sub(used));
+    let answer = finish(&lists, &names, not_listed);
+    (size(&answer) <= SNAPSHOT_BYTES).then_some(answer)
 }
 
 /// Refuses a request for terms that is too long to answer, before anything is read.
@@ -318,7 +266,7 @@ pub(super) fn details(context: &RunContext, run: Uuid, asked: &[String]) -> Valu
         .iter()
         .map(|id| term(context, &context.terms[id]))
         .collect();
-    let room = LIMIT.saturating_sub(size(&answer(&[], found.len())));
+    let room = SNAPSHOT_BYTES.saturating_sub(size(&answer(&[], found.len())));
     let (terms, left) = within(entries, room);
     answer(&terms, left)
 }

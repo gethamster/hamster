@@ -678,3 +678,52 @@ async fn postgres_s3_vocabulary_of_400_documents_still_learns_from_every_text() 
     })
     .await
 }
+
+/// An answered run settles its texts and deletes them, so it takes no more than it is given whole,
+/// and one whose texts do not fit its snapshot ends with every text kept.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_run_never_settles_a_text_it_was_not_given() -> anyhow::Result<()> {
+    isolated("vocabulary_unread", |w| async move {
+        let texts = |state: &'static str| {
+            let pool = w.state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Option<String>>("SELECT excerpt FROM vocabulary_evidence WHERE state=$1 ORDER BY captured_at,id")
+                    .bind(state).fetch_all(&pool).await
+            }
+        };
+        let thread = w.conversation(w.alice, true).await?;
+        for at in 0..20 {
+            let long: String = format!("Note {at} about the week. ").repeat(200);
+            w.say(w.alice, thread, &long).await?;
+        }
+        let run = w.claim().await?;
+        let snapshot = w.snapshot(run.id).await?;
+        let given = snapshot["evidence"].as_array().context("texts")?;
+        assert_eq!(given.len(), 14, "a run takes the texts it can read whole");
+        for text in given {
+            let length = text["text"].as_str().map_or(0, |t| t.chars().count());
+            assert_eq!(length, evidence::EXCERPT, "no text is cut: {text}");
+        }
+        w.propose(json!({"runId":run.id,"noChange":{"reason":"nothing to learn"}})).await?;
+        assert_eq!(texts("settled").await?, vec![None; 14]);
+        let waiting = texts("pending").await?;
+        assert!(waiting.len() == 6 && waiting.iter().all(Option::is_some), "the others wait");
+
+        // A text no snapshot can hold: nothing stores one today, and none may be lost to it.
+        sqlx::query("UPDATE vocabulary_evidence SET excerpt=repeat('A crew ships a slice. ',4000) WHERE state='pending'")
+            .execute(&w.state.pool).await?;
+        let run = w.claim().await?;
+        let refused = w.snapshot(run.id).await;
+        assert!(refused.is_err(), "part of the texts is not given: {refused:?}");
+        let answered = w.propose(json!({"runId":run.id,"noChange":{"reason":"nothing to learn"}})).await;
+        assert!(matches!(answered, Err(AppError::Conflict(_))), "{answered:?}");
+        let ended: String = sqlx::query_scalar("SELECT state FROM vocabulary_runs WHERE id=$1")
+            .bind(run.id).fetch_one(&w.state.pool).await?;
+        assert_eq!(ended, "failed");
+        let waiting = texts("pending").await?;
+        assert!(waiting.len() == 6 && waiting.iter().all(Option::is_some), "every text is kept");
+        Ok(())
+    })
+    .await
+}

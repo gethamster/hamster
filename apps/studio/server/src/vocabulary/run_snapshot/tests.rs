@@ -1,6 +1,7 @@
 use super::*;
+use crate::evidence_support::readable;
 use crate::knowledge_files::okf::{Avoid, TermSpec};
-use crate::vocabulary::evidence::Written;
+use crate::vocabulary::evidence::{EXCERPT, Written};
 use crate::vocabulary::verify::{Evidence, Neighbour};
 
 fn told(text: impl Into<String>) -> Evidence {
@@ -56,7 +57,7 @@ fn context(evidence: Vec<Evidence>, terms: Vec<Current>) -> RunContext {
 }
 
 fn snapshot(context: &RunContext) -> Value {
-    render(context, Uuid::new_v4(), Some(Uuid::new_v4()), None)
+    render(context, Uuid::new_v4(), Some(Uuid::new_v4()), None).expect("a snapshot")
 }
 
 fn full(answer: &Value) -> Vec<&str> {
@@ -94,16 +95,12 @@ fn a_large_vocabulary_keeps_every_text_and_names_the_terms_it_leaves_out() {
     ctx.review = [to_review].into();
 
     let answer = snapshot(&ctx);
-    assert!(size(&answer) <= LIMIT, "{}", size(&answer));
+    assert!(size(&answer) <= SNAPSHOT_BYTES, "{}", size(&answer));
     let evidence = answer["evidence"].as_array().unwrap();
     assert_eq!(evidence.len(), 20);
     for (given, text) in evidence.iter().zip(&texts) {
         assert_eq!(given["evidenceId"], json!(text.id));
-        assert_eq!(
-            given["text"],
-            json!(text.text),
-            "a text that fits is not cut"
-        );
+        assert_eq!(given["text"], json!(text.text), "no text is cut");
     }
     // The term to review, the one the texts name and the one that shares a word with them.
     assert_eq!(
@@ -120,7 +117,7 @@ fn a_large_vocabulary_keeps_every_text_and_names_the_terms_it_leaves_out() {
 fn what_cannot_even_be_named_is_counted() {
     let ctx = context(vec![told("A crew ships a slice.")], vocabulary(5_000));
     let answer = snapshot(&ctx);
-    assert!(size(&answer) <= LIMIT, "{}", size(&answer));
+    assert!(size(&answer) <= SNAPSHOT_BYTES, "{}", size(&answer));
     let more = &answer["moreTerms"];
     let names = more["names"].as_array().unwrap().len();
     assert!(names > 1_000, "{names}");
@@ -148,7 +145,11 @@ fn the_largest_material_fits_and_keeps_every_text() {
             .take(verify::REVIEW_SLICE)
             .map(|t| t.id)
             .collect();
-        let mut ctx = context((0..20).map(|_| told(long.clone())).collect(), terms);
+        let long: String = long.chars().take(EXCERPT).collect();
+        let waiting: Vec<Evidence> = (0..20).map(|_| told(long.clone())).collect();
+        let taken = readable(waiting.iter().map(|e| (e.id, e.text.clone())).collect());
+        let texts: Vec<Evidence> = waiting.into_iter().take(taken.len()).collect();
+        let mut ctx = context(texts, terms);
         ctx.review = review;
         ctx.candidates = (0..120)
             .map(|n| format!("code:{n}{}", filler.repeat(300)))
@@ -165,18 +166,27 @@ fn the_largest_material_fits_and_keeps_every_text() {
             json!({"code":"bounds","detail":filler.repeat(500)});
             40
         ]);
-        let answer = render(&ctx, Uuid::new_v4(), None, Some(refused));
-        assert!(size(&answer) <= LIMIT, "{filler:?}: {}", size(&answer));
-        let evidence = answer["evidence"].as_array().unwrap();
-        assert_eq!(evidence.len(), 20, "{filler:?}");
+        let answer = render(&ctx, Uuid::new_v4(), None, Some(refused)).expect("a snapshot");
         assert!(
-            evidence
-                .iter()
-                .all(|e| e["text"].as_str().unwrap().chars().count() > 200),
+            size(&answer) <= SNAPSHOT_BYTES,
+            "{filler:?}: {}",
+            size(&answer)
+        );
+        let evidence = answer["evidence"].as_array().unwrap();
+        assert!(evidence.len() >= 2, "{filler:?}");
+        assert_eq!(evidence.len(), taken.len(), "{filler:?}");
+        assert!(
+            evidence.iter().all(|e| e["text"] == json!(long)),
             "{filler:?}"
         );
         assert!(answer["proposalShape"]["noChange"].is_object());
     }
+}
+
+#[test]
+fn texts_that_do_not_fit_give_no_snapshot() {
+    let ctx = context(vec![told("x".repeat(SNAPSHOT_BYTES))], vocabulary(3));
+    assert!(render(&ctx, Uuid::new_v4(), None, None).is_none());
 }
 
 #[test]
@@ -215,7 +225,7 @@ fn many_terms_with_one_name_still_fit_one_answer() {
     }
     let ctx = context(Vec::new(), terms);
     let answer = details(&ctx, Uuid::new_v4(), &["shared".to_owned()]);
-    assert!(size(&answer) <= LIMIT, "{}", size(&answer));
+    assert!(size(&answer) <= SNAPSHOT_BYTES, "{}", size(&answer));
     let given = full(&answer).len() as u64;
     assert_eq!(given + answer["tooMany"].as_u64().unwrap(), 400);
 }

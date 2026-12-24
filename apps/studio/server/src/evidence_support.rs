@@ -2,6 +2,8 @@
 //! and project vocabulary. Lexical and simple on purpose; a model may add semantic
 //! checks on top, never replace these.
 use crate::error::{AppError, AppResult};
+use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -10,6 +12,54 @@ use uuid::Uuid;
 pub const SIMILAR: f64 = 0.75;
 /// Share of a proposed claim's significant words that its cited evidence must contain.
 pub const SUPPORTED: f64 = 0.5;
+
+/// Most bytes of one snapshot a learning run reads. The agent gives the model at most 64 KiB of a
+/// tool result, and only the start of a larger one (`MAX_MODEL_RESULT_BYTES` in
+/// `apps/agent/src/redaction.rs`). The rest is room for what its redaction adds.
+pub const SNAPSHOT_BYTES: usize = 60 * 1024;
+/// Most bytes of text one run takes. The run reads all of it whole, and at least half of the
+/// snapshot stays free for what the text is compared with.
+pub const TEXT_BYTES: usize = 28 * 1024;
+
+/// The bytes of `value` in a tool result.
+pub fn size(value: &(impl Serialize + ?Sized)) -> usize {
+    serde_json::to_vec(value).map_or(usize::MAX, |bytes| bytes.len())
+}
+
+/// The first of the `waiting` texts that one run can read whole: a run's texts are settled and
+/// deleted once it is answered, so it takes none it would see only in part. The first is always
+/// taken, or a text that is too long would hold up all others.
+pub fn readable(waiting: Vec<(Uuid, String)>) -> Vec<Uuid> {
+    let mut used = 0;
+    waiting
+        .into_iter()
+        .enumerate()
+        .take_while(|(at, (_, text))| {
+            used += size(text);
+            *at == 0 || used <= TEXT_BYTES
+        })
+        .map(|(_, (id, _))| id)
+        .collect()
+}
+
+/// The items that fit in `bytes`, in order, and how many did not.
+pub fn within(items: Vec<Value>, bytes: usize) -> (Vec<Value>, usize) {
+    let all = items.len();
+    let mut used = 0;
+    let kept: Vec<Value> = items
+        .into_iter()
+        .filter(|item| {
+            let next = used + size(item) + 1;
+            let fits = next <= bytes;
+            if fits {
+                used = next;
+            }
+            fits
+        })
+        .collect();
+    let left = all - kept.len();
+    (kept, left)
+}
 
 pub fn bounded(value: &str, max: usize, name: &str) -> AppResult<()> {
     if value.trim().is_empty() || value.chars().count() > max || value.contains('\0') {
@@ -154,4 +204,32 @@ pub fn instruction_like(text: &str) -> bool {
     ]
     .iter()
     .any(|pattern| text.contains(pattern))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waiting(texts: &[String]) -> Vec<(Uuid, String)> {
+        texts.iter().map(|t| (Uuid::new_v4(), t.clone())).collect()
+    }
+
+    #[test]
+    fn a_run_takes_only_texts_it_can_read_whole() {
+        let short = waiting(&vec!["A crew ships a slice.".to_owned(); 20]);
+        assert_eq!(readable(short.clone()).len(), 20);
+
+        let long = waiting(&vec!["x".repeat(2_000); 20]);
+        let taken = readable(long.clone());
+        assert_eq!(taken.len(), 14);
+        assert!(taken.iter().eq(long.iter().take(14).map(|(id, _)| id)));
+
+        // Text that takes six bytes a character, and one that no run could read whole.
+        assert_eq!(readable(waiting(&vec!["\u{1}".repeat(2_000); 20])).len(), 2);
+        assert_eq!(
+            readable(waiting(&vec!["x".repeat(TEXT_BYTES * 2); 2])).len(),
+            1
+        );
+        assert!(readable(Vec::new()).is_empty());
+    }
 }
