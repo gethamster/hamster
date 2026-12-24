@@ -427,8 +427,8 @@ mod db_tests {
                 let body = alice_pr["body"].as_str().unwrap();
                 assert!(body.contains("Alice feature summary."), "{body}");
                 assert!(body.contains("Evidence: 1 item attached"), "{body}");
-                assert!(body.contains(&format!("submission%3A{alice_sub}")), "{body}");
-                assert!(body.contains(&format!("#thread={thread_id}")), "{body}");
+                assert!(body.contains(&format!("/projects/{}/changes/submission:{alice_sub}", admin.project_id)), "{body}");
+                assert!(body.contains(&format!("/threads/{thread_id}")), "{body}");
                 assert!(body.contains("Do not merge it here."), "{body}");
                 let bob_pr = h.pulls.iter().find(|p| p["title"] == "Wave 1 Thread").expect("bob PR fell back to thread title");
                 assert_ne!(alice_pr["head"]["ref"], bob_pr["head"]["ref"]);

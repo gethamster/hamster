@@ -12,6 +12,19 @@ impl Asked {
             .fetch_one(&self.fixture.state.pool)
             .await?)
     }
+
+    /// Holds the batch as another Studio does while it sends. An answer waits until this ends.
+    async fn hold_batch(&self) -> anyhow::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+        let mut other = self.fixture.state.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+            .bind(format!(
+                "native-batch:{}:launch-questions",
+                self.conversation
+            ))
+            .execute(&mut *other)
+            .await?;
+        Ok(other)
+    }
 }
 
 #[tokio::test]
@@ -24,14 +37,7 @@ async fn again(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _identity = crate::identity_fixture::Fixture::start().await?;
     let asked = Asked::ask(pool.clone(), &["date"]).await?;
     // Another Studio holds the batch, so this answer waits between its check and its send.
-    let mut other = pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!(
-            "native-batch:{}:launch-questions",
-            asked.conversation
-        ))
-        .execute(&mut *other)
-        .await?;
+    let other = asked.hold_batch().await?;
     let mut answer = std::pin::pin!(asked.answer(0, "date"));
     let waits = tokio::time::timeout(QUIET, &mut answer).await;
     assert!(waits.is_err(), "the answer waits: {waits:?}");
@@ -57,6 +63,59 @@ async fn again(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(asked.open().await?, 1);
     assert_eq!(asked.answer(1, "date").await?["state"], "submitted");
     assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_teammate_can_repeat_an_answer_refused_by_an_access_change() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("answer_refused_teammate", teammate).await
+}
+
+/// The question is older than the access change, and the teammate did not start the conversation.
+async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool.clone(), &["date"]).await?;
+    let elsewhere = asked.fixture.plain().await?;
+    let other = asked.hold_batch().await?;
+    let mut answer = std::pin::pin!(asked.answer(1, "date"));
+    let waits = tokio::time::timeout(QUIET, &mut answer).await;
+    assert!(waits.is_err(), "the answer waits: {waits:?}");
+    // Meanwhile somebody else's access to another thread changes.
+    asked.withdraw_comment(5, elsewhere).await?;
+    other.commit().await?;
+
+    let refused = answer.await;
+    assert!(
+        matches!(&refused, Err(AppError::Conflict(reason)) if reason == AUTHORITY_CHANGED),
+        "{refused:?}"
+    );
+    assert!(asked.sent().is_empty(), "{:?}", asked.sent());
+    assert!(asked.unanswered("date").await?);
+
+    // The teammate presses again, which is a new request of the page.
+    let given = reply_as(
+        &asked.fixture.state,
+        asked.fixture.members[1],
+        asked.conversation,
+        Reply {
+            input_request_id: "date".into(),
+            operation_id: "answer-date-again".into(),
+            value: json!({"text":"For the date"}),
+        },
+    )
+    .await?;
+    assert_eq!(given["state"], "submitted");
+    assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+    let by: Option<Uuid> = sqlx::query_scalar(
+        "SELECT replied_by FROM intelligence_native_inputs WHERE conversation_id=$1",
+    )
+    .bind(asked.conversation)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(by, Some(asked.fixture.members[1]));
     asked.server.abort();
     Ok(())
 }

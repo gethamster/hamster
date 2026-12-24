@@ -10,6 +10,22 @@ pub(crate) struct Target {
     pub freeze: String,
 }
 
+/// Why a check whose thread has no sandbox left does not run, as people read it on the change
+/// and as "Try again" answers it.
+pub(crate) const NO_SANDBOX: &str =
+    "The delivery sandbox was deleted, so this check cannot run again.";
+
+/// What a request to check the current head came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Queued {
+    /// The check waits for the thread's sandbox, which is awake or was asked to wake.
+    Waits,
+    /// The thread's sandbox is deleted: the check failed with `NO_SANDBOX`.
+    NoSandbox,
+    /// The check has no trusted contract to run against, or Verdict is off.
+    Refused,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -83,7 +99,10 @@ mod tests {
             .bind(thread).bind(&freeze).bind(json!(["/sandbox/.system-agent/bin/oss-verdict","freeze"]))
             .bind(json!({"verdictTrusted":true,"verdictScope":pin,"verdictRevision":"original","workingDirectory":"/sandbox/repos/repo","verdictStoreSha256":"b".repeat(64)})).execute(&pool).await?;
         let mut tx = pool.begin().await?;
-        assert!(queue_current(&mut tx, submission, false).await?);
+        assert_eq!(
+            queue_current(&mut tx, submission, false).await?,
+            Queued::Waits
+        );
         let (target, attempt) = claim(&mut tx, submission, binding).await?.expect("claim");
         assert_eq!(
             target,
@@ -99,7 +118,10 @@ mod tests {
                 .bind(head)
                 .execute(&mut *tx)
                 .await?;
-            assert!(queue_current(&mut tx, submission, true).await?);
+            assert_eq!(
+                queue_current(&mut tx, submission, true).await?,
+                Queued::Waits
+            );
         }
         assert!(finish_claim(&mut tx, submission, &target, attempt).await?);
         let (newest, newest_attempt) = claim(&mut tx, submission, binding)
@@ -113,7 +135,10 @@ mod tests {
             .bind(submission)
             .execute(&mut *tx)
             .await?;
-        assert!(!queue_current(&mut tx, submission, false).await?);
+        assert_eq!(
+            queue_current(&mut tx, submission, false).await?,
+            Queued::Refused
+        );
         assert!(claim(&mut tx, submission, binding).await?.is_none());
         sqlx::query("UPDATE source_submissions SET state='pending' WHERE id=$1")
             .bind(submission)
@@ -122,14 +147,20 @@ mod tests {
         sqlx::query("UPDATE project_variables SET value='off'")
             .execute(&mut *tx)
             .await?;
-        assert!(!queue_current(&mut tx, submission, false).await?);
+        assert_eq!(
+            queue_current(&mut tx, submission, false).await?,
+            Queued::Refused
+        );
         sqlx::query("UPDATE project_variables SET value='enforce'")
             .execute(&mut *tx)
             .await?;
         sqlx::query("UPDATE team_validation_runs SET environment=jsonb_set(environment,'{verdictRevision}', $1)")
             .bind(json!("different"))
             .execute(&mut *tx).await?;
-        assert!(!queue_current(&mut tx, submission, false).await?);
+        assert_eq!(
+            queue_current(&mut tx, submission, false).await?,
+            Queued::Refused
+        );
         let mismatch: Option<String> =
             sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
                 .bind(submission)
@@ -139,7 +170,10 @@ mod tests {
         sqlx::query("DELETE FROM team_validation_runs")
             .execute(&mut *tx)
             .await?;
-        assert!(!queue_current(&mut tx, submission, false).await?);
+        assert_eq!(
+            queue_current(&mut tx, submission, false).await?,
+            Queued::Refused
+        );
         let failure: Option<String> =
             sqlx::query_scalar("SELECT failure FROM verdict_refresh_jobs WHERE submission_id=$1")
                 .bind(submission)
@@ -347,7 +381,7 @@ pub(super) async fn queue_current(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     submission: uuid::Uuid,
     retry: bool,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Queued, sqlx::Error> {
     let target: Option<(String, String, uuid::Uuid)> = sqlx::query_as(
         "SELECT s.head_sha, f.operation_id, s.thread_id FROM source_submissions s \
          JOIN team_work w ON w.thread_id=s.thread_id \
@@ -373,9 +407,23 @@ pub(super) async fn queue_current(
     .fetch_optional(&mut **tx)
     .await?;
     if let Some((head, freeze, thread)) = target {
-        queue(tx, submission, &Target { head, freeze }, retry).await?;
+        let target = Target { head, freeze };
+        // Completed work gets no new sandbox. `requested` without one is a thread an earlier
+        // Studio asked one for (`team_work::settle_checks_without_sandbox`).
+        let deleted: Option<bool> = sqlx::query_scalar(
+            "SELECT phase='retired' OR (phase='requested' AND sandbox_id IS NULL) \
+             FROM team_delivery_environments WHERE thread_id=$1 FOR UPDATE",
+        )
+        .bind(thread)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if deleted == Some(true) {
+            refuse(tx, submission, &target, NO_SANDBOX).await?;
+            return Ok(Queued::NoSandbox);
+        }
+        queue(tx, submission, &target, retry).await?;
         crate::team_work::wake_verdict_refresh(tx, thread).await?;
-        Ok(true)
+        Ok(Queued::Waits)
     } else {
         // Only enabled, pending reviews can request a refresh. Preserve the first
         // unresolved prerequisite without creating a trusted freeze.
@@ -408,15 +456,26 @@ pub(super) async fn queue_current(
             let freeze = pin
                 .map(|pin| format!("scope-freeze:{pin}"))
                 .unwrap_or_else(|| "unresolved".to_owned());
-            queue(tx, submission, &Target { head, freeze }, false).await?;
-            sqlx::query("UPDATE verdict_refresh_jobs SET failure=$2 WHERE submission_id=$1")
-                .bind(submission)
-                .bind(reason)
-                .execute(&mut **tx)
-                .await?;
+            refuse(tx, submission, &Target { head, freeze }, &reason).await?;
         }
-        Ok(false)
+        Ok(Queued::Refused)
     }
+}
+
+/// Record a request that cannot run, with its reason, so the change never reads "running".
+async fn refuse(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    submission: uuid::Uuid,
+    target: &Target,
+    reason: &str,
+) -> Result<(), sqlx::Error> {
+    queue(tx, submission, target, false).await?;
+    sqlx::query("UPDATE verdict_refresh_jobs SET failure=$2 WHERE submission_id=$1")
+        .bind(submission)
+        .bind(reason)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 /// Claim a queued check only while its target is still the open review head.
