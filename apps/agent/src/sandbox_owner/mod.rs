@@ -246,8 +246,10 @@ struct Owner {
     /// Threads whose pause or deletion the provider still carries out
     /// (`delivery/stopping.rs`). Other environments converge meanwhile.
     ending: HashMap<String, delivery::stopping::Ending>,
-    /// When Studio was asked for the start of each thread that `log_start` logged last.
-    starts_begun: HashMap<String, String>,
+    /// One for each sandbox of a finished thread that may be deleted at the same time.
+    deletion_turns: Arc<tokio::sync::Semaphore>,
+    /// The generation each thread had at the start that `log_start` logged last.
+    starts_begun: HashMap<String, i64>,
 }
 
 /// Readiness publication runs independently; local accounting and cleanup stay on
@@ -610,6 +612,9 @@ impl Owner {
             workspace_start_status: HashMap::new(),
             deletions: HashMap::new(),
             ending: HashMap::new(),
+            deletion_turns: Arc::new(tokio::sync::Semaphore::new(
+                delivery::stopping::DELETIONS_AT_ONCE,
+            )),
             starts_begun: HashMap::new(),
             config,
         })
@@ -2158,17 +2163,21 @@ impl Owner {
     }
 
     /// Logs that the owner begins a thread's start and how long ago Studio was asked for it,
-    /// once for each time it was asked. An older Studio does not say when that was.
-    fn log_start(&mut self, thread: &str, env: &Value) {
-        let Some(asked) = env["requestedAt"].as_str() else {
-            return;
+    /// once for each start: a new one follows on a new generation, while the time moves with
+    /// every change of the thread's row. An older Studio does not say when that was. Whether
+    /// it logged.
+    fn log_start(&mut self, thread: &str, env: &Value) -> bool {
+        let (Some(asked), Some(generation)) =
+            (env["requestedAt"].as_str(), env["generation"].as_i64())
+        else {
+            return false;
         };
-        let logged = self
-            .starts_begun
-            .insert(thread.to_owned(), asked.to_owned());
-        if logged.as_deref() != Some(asked) {
+        let logged = self.starts_begun.insert(thread.to_owned(), generation);
+        let new = logged != Some(generation);
+        if new {
             step_timing::start_begins(thread, asked, chrono::Utc::now());
         }
+        new
     }
 
     /// How recovery reuses the environment's recorded sandbox (see `InPlace::after`).

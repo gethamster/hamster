@@ -373,6 +373,65 @@ async fn an_earlier_sandbox_that_stays_holds_up_neither_the_report_nor_a_new_sta
     }
 }
 
+/// A burst of finished threads takes only a few of access's calls a minute at a time, and holds
+/// up no start.
+#[tokio::test]
+async fn only_a_few_deletions_run_at_once() {
+    use super::delivery::stopping::DELETIONS_AT_ONCE;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("retired", 200)]).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let mut finished = Vec::new();
+    for index in 0..DELETIONS_AT_ONCE + 2 {
+        let (name, sandbox) = (format!("tm-finished-{index}"), format!("finished-{index}"));
+        let thread = format!("thread-finished-{index}");
+        let record = Record {
+            name: name.clone(),
+            sandbox_id: Some(sandbox.clone()),
+            ..h.owner.store.get(THREAD).unwrap().clone()
+        };
+        h.owner.store.put(&thread, record).unwrap();
+        let mut sandboxes = h.placement.sandboxes.lock().unwrap();
+        sandboxes.insert(name.clone(), (sandbox.clone(), Phase::Stopped));
+        let mut gates = h.placement.delete_gates.lock().unwrap();
+        gates.insert(name, gate.clone());
+        let mut work = desired("retire", "suspended");
+        work["threadId"] = json!(thread);
+        work["sandboxId"] = json!(sandbox);
+        finished.push(work);
+    }
+    let placement = h.placement.clone();
+    let begun = || {
+        let calls = placement.calls();
+        calls.iter().filter(|c| c.starts_with("delete ")).count()
+    };
+    for work in &finished {
+        assert!(h.owner.converge(work).await.is_err(), "still under way");
+    }
+    assert_eq!(begun(), DELETIONS_AT_ONCE);
+    let _ = h.owner.converge(&waiting()).await;
+    assert_eq!(count(&placement, &format!("create {WAITING}")), 1);
+
+    // One that ends makes room for the next.
+    gate.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while begun() == DELETIONS_AT_ONCE {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the next deletion begins");
+    assert_eq!(begun(), DELETIONS_AT_ONCE + 1);
+    for work in &finished {
+        let thread = work["threadId"].as_str().unwrap();
+        converge_until(&mut h, work, "every deletion ends", |owner| {
+            gate.notify_one();
+            !owner.store.records.contains_key(thread)
+        })
+        .await;
+    }
+    assert_eq!(h.sent("retired").await.len(), finished.len());
+}
+
 /// A pause the provider did not take is tried again. Studio hears of the one that succeeded, and
 /// the sandbox stays.
 #[tokio::test]
@@ -397,6 +456,25 @@ async fn a_failed_pause_is_repeated_and_keeps_the_sandbox() {
     assert_eq!(h.placement.calls(), [stop.clone(), stop]);
     let record = h.owner.store.get(THREAD).unwrap();
     assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+}
+
+/// Studio's time of asking moves with every change of the thread's row while it waits. The wait
+/// is logged once for each start, and nothing is kept of a thread that ended.
+#[tokio::test]
+async fn a_start_is_logged_once_and_forgotten_with_its_thread() {
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("retired", 200)]).await;
+    let mut work = desired("run", "suspended");
+    assert!(!h.owner.log_start(THREAD, &work), "an older Studio");
+    work["requestedAt"] = json!("2026-12-24T07:11:39+00:00");
+    assert!(h.owner.log_start(THREAD, &work));
+    work["requestedAt"] = json!("2026-12-24T07:12:02+00:00");
+    assert!(!h.owner.log_start(THREAD, &work), "the same start");
+    work["generation"] = json!(4);
+    assert!(h.owner.log_start(THREAD, &work), "the next start");
+
+    let retire = desired("retire", "suspended");
+    converge_until(&mut h, &retire, "the thread ends", forgotten).await;
+    assert!(h.owner.starts_begun.is_empty());
 }
 
 #[tokio::test]

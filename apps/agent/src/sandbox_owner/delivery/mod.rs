@@ -468,41 +468,37 @@ impl Owner {
         Ok(())
     }
 
-    /// A finished thread's environment is deleted once System has its work.
+    /// A finished thread's environment is deleted once System has its work. Studio hears of it
+    /// whatever it wants of the thread by then: it still names the deleted sandbox and counts
+    /// its place. One that it wants again asks for a new sandbox with its next message. The
+    /// record goes last, so that a report that failed is repeated.
     pub(super) async fn retire_thread(&mut self, work: &Value) -> Result<()> {
         let thread = text(work, "threadId")?;
-        if let Some(record) = self.store.records.get(thread).cloned() {
+        let record = self.store.records.get(thread).cloned();
+        if let Some(record) = &record {
             if !self.ending.contains_key(thread) {
-                self.discard_thread_promotion(thread, &record).await?;
+                // Its unfinished move was discarded before the deletion was written down.
+                if !record.retires() {
+                    self.discard_thread_promotion(thread, record).await?;
+                }
                 self.unforward(thread).await;
             }
-            let deleted = self.delete_sandboxes(thread, &record).await?;
-            if let Err(error) = deleted.result {
-                // The next try goes on from here: with more of them than the calls
-                // access admits a minute, starting over would never finish.
-                self.store.update(thread, |mut record| {
-                    record.replaced.retain(|old| {
-                        !old["sandboxId"]
-                            .as_str()
-                            .is_some_and(|id| deleted.earlier.iter().any(|gone| gone == id))
-                    });
-                    record
-                })?;
-                return Err(error);
-            }
+            self.delete_sandboxes(thread, work["want"] == "run").await?;
+        }
+        // Without a sandbox Studio already waits for a new one: a report would withdraw that.
+        if work["want"] == "retire" || !work["sandboxId"].is_null() {
+            self.api(json!({"action": "retired", "threadId": thread,
+                "sandboxId": work["sandboxId"]}))
+                .await?;
+        }
+        self.starts_begun.remove(thread);
+        if let Some(record) = record {
             self.store.remove(thread)?;
             self.store
                 .record(json!({"event": "retired", "threadId": thread,
                 "sandboxName": record.name, "sandboxId": record.sandbox_id}));
-            // Studio wanted the thread to run again meanwhile: the next pass starts it.
-            if work["want"] != "retire" {
-                return Ok(());
-            }
         }
-        self.api(json!({"action": "retired", "threadId": thread,
-            "sandboxId": work["sandboxId"]}))
-            .await
-            .map(|_| ())
+        Ok(())
     }
 
     /// Places the thread's media under the boot's `media/`, which the entry moves to

@@ -211,6 +211,7 @@ async fn owned_target_retry_cut_copy_is_not_reused_without_every_reuse_condition
                         sandbox_id: target_id.clone(),
                         request_id: uuid::Uuid::new_v4().to_string(),
                         acknowledged: true,
+                        retires: false,
                     }),
                     ..record
                 })

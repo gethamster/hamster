@@ -4,9 +4,17 @@
 //! wait in it holds up the start and stop of every other thread.
 use crate::sandbox_owner::*;
 use step_timing::Steps;
+use tokio::sync::Semaphore;
 
 /// How long the pass that begins one waits for it, so that a quick one ends on that pass.
 const AT_ONCE: Duration = Duration::from_millis(100);
+
+/// How many sandboxes of finished threads are deleted at the same time. Access admits 600 of
+/// the owner's calls a minute (`OWNER_LIFECYCLE_LIMIT`) and a deletion makes two, a lookup and
+/// the delete. Four that each take a second make 480 a minute, which leaves 120 for everything
+/// else the owner does. A deletion also holds one of the 128 calls access has open at a time,
+/// for as long as it takes.
+pub(in crate::sandbox_owner) const DELETIONS_AT_ONCE: usize = 4;
 
 /// What the provider still does for a thread. Dropping it ends the owner's wait.
 pub(in crate::sandbox_owner) enum Ending {
@@ -20,9 +28,38 @@ pub(in crate::sandbox_owner) struct Paused {
 }
 
 pub(in crate::sandbox_owner) struct Deleted {
+    current: Current,
     /// The thread's earlier sandboxes that are gone, by ID.
-    pub earlier: Vec<String>,
-    pub result: Result<()>,
+    earlier: Vec<String>,
+    result: Result<()>,
+}
+
+/// What became of the thread's current sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Current {
+    Gone,
+    /// The provider refused to delete it: it is still there with its files.
+    Kept,
+    /// It may be going. `answered` when the provider takes this request no more.
+    Unsettled {
+        answered: bool,
+    },
+}
+
+impl Current {
+    fn after(error: &anyhow::Error) -> Self {
+        let answer = cleanup::refusal(error);
+        // An earlier try of the same request may still carry it out.
+        let unsettled = promotion::admitted_without_outcome(error)
+            || matches!(answer, None | Some(tonic::Code::NotFound));
+        if unsettled {
+            Self::Unsettled {
+                answered: answer.is_some(),
+            }
+        } else {
+            Self::Kept
+        }
+    }
 }
 
 impl Drop for Ending {
@@ -52,18 +89,36 @@ async fn ended<T>(task: &mut JoinHandle<T>, first: bool) -> Option<Result<T>> {
     Some(ended.context("the task that ends a thread's sandbox failed"))
 }
 
-/// Deletes the thread's current sandbox and then its earlier ones, up to the first refusal.
-async fn delete_all(placement: &dyn Placement, record: &Record) -> Deleted {
+/// Deletes the thread's current sandbox, under the request its journal names, and then its
+/// earlier ones, up to the first failure. Each waits for one of `turns`.
+async fn delete_all(placement: &dyn Placement, record: &Record, turns: &Semaphore) -> Deleted {
+    let current = record.pending_deletion.as_ref().filter(|a| a.retires);
+    if let (Some(attempt), Some(authority)) = (current, &record.authority) {
+        let _turn = turns.acquire().await;
+        let deleted = placement
+            .delete_with_request(
+                authority,
+                &attempt.name,
+                &attempt.sandbox_id,
+                &attempt.request_id,
+            )
+            .await;
+        if let Err(error) = deleted {
+            return Deleted {
+                current: Current::after(&error),
+                earlier: Vec::new(),
+                result: Err(error),
+            };
+        }
+    }
     let mut earlier = Vec::new();
     let result = async {
-        if let (Some(sandbox), Some(authority)) = (&record.sandbox_id, &record.authority) {
-            placement.delete(authority, &record.name, sandbox).await?;
-        }
         for retained in &record.replaced {
             let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
                 continue;
             };
             if let (Some(id), Some(authority)) = (&previous.sandbox_id, &previous.authority) {
+                let _turn = turns.acquire().await;
                 placement.delete(authority, &previous.name, id).await?;
                 earlier.push(id.clone());
             }
@@ -71,21 +126,82 @@ async fn delete_all(placement: &dyn Placement, record: &Record) -> Deleted {
         anyhow::Ok(())
     }
     .await;
-    Deleted { earlier, result }
+    Deleted {
+        current: Current::Gone,
+        earlier,
+        result,
+    }
+}
+
+impl Record {
+    /// The deletion of the thread's current sandbox began because the thread ended.
+    pub(super) fn retires(&self) -> bool {
+        self.pending_deletion
+            .as_ref()
+            .is_some_and(|attempt| attempt.retires)
+    }
+
+    /// The record with the deletion of its current sandbox written down. One that has no
+    /// answer yet goes on under its own request.
+    fn retiring(mut self) -> Self {
+        let Some(sandbox) = self.sandbox_id.clone() else {
+            return self;
+        };
+        let begun = self.pending_deletion.take().filter(|attempt| {
+            !attempt.acknowledged && attempt.name == self.name && attempt.sandbox_id == sandbox
+        });
+        let request_id = begun.map_or_else(|| uuid::Uuid::new_v4().to_string(), |b| b.request_id);
+        self.pending_deletion = Some(state::PendingDeletion {
+            name: self.name.clone(),
+            sandbox_id: sandbox,
+            request_id,
+            acknowledged: false,
+            retires: true,
+        });
+        self
+    }
+
+    /// The record after a deletion that did not reach the end. `wanted`: Studio wants the
+    /// thread to run by now.
+    fn after_failed(mut self, deleted: &Deleted, wanted: bool) -> Self {
+        // The next try goes on from here: with more of them than the calls access admits a
+        // minute, starting over would never finish.
+        self.replaced.retain(|old| {
+            !old["sandboxId"]
+                .as_str()
+                .is_some_and(|id| deleted.earlier.iter().any(|gone| gone == id))
+        });
+        self.pending_deletion = match deleted.current {
+            // The provider says what is there, and Studio what to do with it.
+            Current::Kept => None,
+            // An earlier sandbox that stays holds up no new start.
+            Current::Gone if wanted => None,
+            Current::Gone => self.pending_deletion,
+            Current::Unsettled { answered } => {
+                self.pending_deletion.map(|attempt| state::PendingDeletion {
+                    acknowledged: answered,
+                    ..attempt
+                })
+            }
+        };
+        self
+    }
 }
 
 impl Owner {
     /// Goes on with a thread whose pause or deletion is under way, whatever Studio wants of it
-    /// by now: its sandbox is not started, checked or deleted meanwhile. None when nothing is
-    /// under way, or a pause ended that Studio no longer waits for.
+    /// by now: its sandbox is not started, checked or deleted meanwhile. So does a deletion
+    /// that an earlier try or an earlier owner process began. None when nothing is under way,
+    /// or a pause ended that Studio no longer waits for.
     pub(in crate::sandbox_owner) async fn settle_ending(
         &mut self,
         key: &str,
         env: &Value,
     ) -> Option<Result<()>> {
-        let (deletion, over) = match self.ending.get(key)? {
-            Ending::Deletion(task) => (true, task.is_finished()),
-            Ending::Pause(task) => (false, task.is_finished()),
+        let (deletion, over) = match self.ending.get(key) {
+            Some(Ending::Deletion(task)) => (true, task.is_finished()),
+            Some(Ending::Pause(task)) => (false, task.is_finished()),
+            None => (self.store.records.get(key)?.retires(), true),
         };
         if !over {
             return Some(Err(under_way()));
@@ -130,25 +246,31 @@ impl Owner {
         paused
     }
 
-    /// The end of the deletion of every sandbox the thread's `record` names, which this begins
-    /// unless it is under way.
-    pub(super) async fn delete_sandboxes(
-        &mut self,
-        thread: &str,
-        record: &Record,
-    ) -> Result<Deleted> {
+    /// Deletes every sandbox the thread's record names: begins it, unless it is under way, and
+    /// fails until it has ended. It is written down before it begins, so no owner process
+    /// starts a sandbox that access is deleting. `wanted`: Studio wants the thread to run by
+    /// now.
+    pub(super) async fn delete_sandboxes(&mut self, thread: &str, wanted: bool) -> Result<()> {
         let first = !self.ending.contains_key(thread);
         if first {
-            let (placement, record) = (self.placement.clone(), record.clone());
-            let task = tokio::spawn(async move { delete_all(placement.as_ref(), &record).await });
+            self.store.update(thread, Record::retiring)?;
+            let (placement, turns) = (self.placement.clone(), self.deletion_turns.clone());
+            let record = self.store.get(thread)?.clone();
+            let task =
+                tokio::spawn(async move { delete_all(placement.as_ref(), &record, &turns).await });
             self.ending
                 .insert(thread.to_owned(), Ending::Deletion(task));
         }
         let Some(Ending::Deletion(task)) = self.ending.get_mut(thread) else {
             bail!("no deletion of this thread's sandboxes is under way");
         };
-        let deleted = ended(task, first).await.ok_or_else(under_way)?;
+        let ended = ended(task, first).await.ok_or_else(under_way)?;
         self.ending.remove(thread);
-        deleted
+        let deleted = ended?;
+        if deleted.result.is_err() {
+            self.store
+                .update(thread, |record| record.after_failed(&deleted, wanted))?;
+        }
+        deleted.result
     }
 }

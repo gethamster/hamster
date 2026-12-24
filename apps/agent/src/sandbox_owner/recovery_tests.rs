@@ -3821,6 +3821,7 @@ async fn newer_workspace_image_replaces_only_the_uncommitted_target() {
                 sandbox_id: "tw-project1-4-id".into(),
                 request_id: "earlier-target-cleanup".into(),
                 acknowledged: true,
+                retires: false,
             });
             record
         })
@@ -6656,6 +6657,7 @@ async fn prior_allocation_cleanup_requires_confirmed_absence() {
                 sandbox_id: "old-sandbox".into(),
                 request_id: "original-cleanup".into(),
                 acknowledged: true,
+                retires: false,
             });
             record
         })
