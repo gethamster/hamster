@@ -227,6 +227,53 @@ async fn a_start_that_falls_asleep_is_still_a_wait_for_a_machine() {
     assert_kept(&h);
 }
 
+/// What the gateway says on a cluster (24 December 2026): the pod is gone, and for 31 s the
+/// sandbox is `Starting` with neither `Suspended` nor `Bootstrapping`; then it is
+/// `Suspended`. A try in between asks for nothing and counts for nothing, however often a
+/// long wait comes by it, and the next one starts the same sandbox.
+#[tokio::test]
+async fn a_try_before_a_start_sleeps_asks_for_nothing_and_the_next_one_starts_it() {
+    for (phase, losses) in [("suspended", 0), ("lost", 0), ("lost", 3)] {
+        let mut h = Harness::thread(Some(Phase::Starting), vec![lifecycle("activate", 409)]).await;
+        let work = desired("run", phase);
+        h.owner
+            .counted_losses
+            .insert(THREAD.into(), (SANDBOX.into(), losses));
+        *h.placement.unschedulable.lock().unwrap() = true;
+        let _ = attempt(&mut h, &work).await;
+        // A start asked for in between would be refused. No window has passed yet.
+        let failed = tonic::Status::internal("start sandbox failed: the pod is terminating");
+        let refused = (Phase::Starting, failed);
+        let cycles = backoff::MAX_FAILURES as usize + 1;
+        for cycle in 1..=cycles {
+            falls_asleep(&h, false);
+            h.owner.starting_since.clear();
+            let errors = &h.placement.start_errors;
+            errors.lock().unwrap().insert(NAME.into(), refused.clone());
+            for _ in 0..3 {
+                let _ = attempt(&mut h, &work).await;
+                assert_asks_again_soon(&h);
+            }
+            assert_eq!(calls_with(&h, "start").len(), cycle - 1);
+            h.placement.start_errors.lock().unwrap().clear();
+            falls_asleep(&h, true);
+            if cycle < cycles {
+                let starts = &h.placement.unschedulable_starts;
+                starts.lock().unwrap().insert(NAME.into());
+                let _ = attempt(&mut h, &work).await;
+                assert_eq!(calls_with(&h, "start").len(), cycle);
+                assert!(h.owner.start_waits.for_room(THREAD));
+                h.placement.unschedulable_starts.lock().unwrap().clear();
+            }
+            assert_kept(&h);
+        }
+        assert_boots_in_its_own_sandbox(&mut h, &work).await;
+        assert_eq!(calls_with(&h, "start").len(), cycles);
+        assert!(calls_with(&h, "stop").is_empty());
+        assert_eq!(h.owner.losses(THREAD), losses, "it counts as no loss");
+    }
+}
+
 /// The gateway fails to repeat the start: the thread waits on and nothing is given up.
 #[tokio::test]
 async fn a_start_that_sleeps_and_fails_to_be_repeated_is_tried_again_soon() {

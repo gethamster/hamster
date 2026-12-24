@@ -1505,6 +1505,15 @@ impl Owner {
                     "sandboxId": sandbox, "generation": generation, "reboot": false}));
                 return self.start_thread(thread, &sandbox, generation).await;
             }
+            // No node took it a moment ago. Either its start is being put to sleep, for about
+            // 30 s in which the provider names no cause, or a node just took it. It is only
+            // looked at: a stop is refused, and a refused start would count as a failed one,
+            // of which a long wait may collect enough to park the thread.
+            if matches!(presence, Presence::Starting(_))
+                && self.start_waits.falls_asleep(thread, Instant::now())
+            {
+                return Err(backoff::falling_asleep());
+            }
             // Its node came: it runs, and its entry still waits for a boot. A reboot would
             // give the node up again.
             let placed = running && self.unschedulable_since.contains_key(thread);
@@ -1530,13 +1539,6 @@ impl Owner {
                         "sandboxId": sandbox, "generation": generation}));
                     return self.start_thread(thread, &sandbox, generation).await;
                 }
-            }
-            // No node took it a moment ago: its start is being put to sleep, and is
-            // repeated once it sleeps. Until then a stop is refused.
-            if matches!(presence, Presence::Starting(_))
-                && self.start_waits.falls_asleep(thread, Instant::now())
-            {
-                return Err(backoff::still_no_capacity());
             }
             // The paths below take the sandbox over: a window a launch's wait left
             // open must not shorten the startup window of the boot they begin. An

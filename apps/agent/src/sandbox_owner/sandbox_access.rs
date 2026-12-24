@@ -1644,6 +1644,9 @@ mod scheduling_tests {
             "PodTerminating"
         )]));
         assert!(!asleep(&[]));
+        // The 30 s in which the driver puts it to sleep: no cause is named yet.
+        let falling = [condition("Ready", "False", "DependenciesNotReady")];
+        assert!(!asleep(&falling) && !unschedulable(&falling));
     }
 }
 

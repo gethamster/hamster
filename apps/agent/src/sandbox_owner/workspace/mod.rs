@@ -190,7 +190,10 @@ impl Owner {
                 presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
-            asleep = presence == Presence::Asleep;
+            // Or it is about to sleep: the provider names no cause for about 30 s.
+            asleep = presence == Presence::Asleep
+                || (matches!(presence, Presence::Starting(_))
+                    && self.start_waits.falls_asleep(project, Instant::now()));
             failed = presence == Presence::Failed(Failure::Other)
                 && !record.agent_update
                 && takeover::due(record);
@@ -358,6 +361,7 @@ impl Owner {
             .downcast_ref::<tonic::Status>()
             .is_some_and(|status| status.code() == tonic::Code::DeadlineExceeded);
         let now = Instant::now();
+        let project = key.strip_prefix("workspace:").unwrap_or(key);
         match presence {
             Presence::Missing(_) | Presence::Failed(Failure::Gone) => Ok(()),
             Presence::DiskLost if self.disk_stays_lost(key, now) => Ok(()),
@@ -369,12 +373,11 @@ impl Owner {
                 Ok(())
             }
             Presence::Unschedulable => Err(backoff::no_capacity("OpenShell placement returned")),
-            Presence::Asleep => {
-                let project = key.strip_prefix("workspace:").unwrap_or(key);
-                Err(self.start_waits.asleep(project))
+            Presence::Asleep => Err(self.start_waits.asleep(project)),
+            Presence::Starting(_) if self.start_waits.falls_asleep(project, now) => {
+                Err(backoff::falling_asleep())
             }
             Presence::Failed(Failure::StartTimedOut) => {
-                let project = key.strip_prefix("workspace:").unwrap_or(key);
                 let wait = if self.start_waits.for_room(project) {
                     backoff::StartWait::Room
                 } else {
