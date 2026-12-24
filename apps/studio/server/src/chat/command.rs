@@ -663,7 +663,7 @@ fn ambient_status(mode: Mode) -> String {
 }
 
 fn dm_on_reply() -> &'static str {
-    "I will send you updates in a direct message when something needs you. Reply under one to answer it. Run `/hamster dm off` to stop."
+    "I will send you updates in a direct message. To answer one, reply under it. Run `/hamster dm off` to stop."
 }
 
 #[cfg(test)]
@@ -768,7 +768,7 @@ mod tests {
         let reply = dm_on_reply();
         assert_eq!(
             reply,
-            "I will send you updates in a direct message when something needs you. Reply under one to answer it. Run `/hamster dm off` to stop."
+            "I will send you updates in a direct message. To answer one, reply under it. Run `/hamster dm off` to stop."
         );
         assert!(!reply.contains("admin"));
     }
