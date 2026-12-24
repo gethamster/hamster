@@ -343,6 +343,7 @@ async fn postgres_s3_vocabulary_seeds_bootstraps_by_area_and_learning_overrides_
         assert_eq!(mode, "bootstrap");
         let status = dreaming::status(&w.state, w.project).await?;
         assert!(status["bootstrap"]["areas"].as_i64().unwrap() >= 2);
+        w.snapshot(run.id).await?;
         w.propose(json!({"runId":run.id,"noChange":{"reason":"area read"}})).await?;
         // vocab-010: the team says ticket, never task; learning replaces the seed name.
         sqlx::query("UPDATE vocabulary_evidence SET state='settled' WHERE project_id=$1 AND state='pending'")
@@ -740,6 +741,49 @@ async fn postgres_s3_vocabulary_run_never_settles_a_text_it_was_not_given() -> a
             w.propose(json!({"runId":run.id,"noChange":{"reason":"nothing to learn"}})).await?;
             assert_eq!(texts("pending").await?.len(), left);
         }
+        Ok(())
+    })
+    .await
+}
+
+/// A run that never got its snapshot has read none of its texts, so its answer settles none.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_answer_without_its_snapshot_settles_no_text() -> anyhow::Result<()>
+{
+    isolated("vocabulary_not_read", |w| async move {
+        let texts = || async {
+            sqlx::query_as::<_, (String, bool)>("SELECT state,excerpt IS NOT NULL FROM vocabulary_evidence ORDER BY captured_at,id")
+                .fetch_all(&w.state.pool).await
+        };
+        let thread = w.conversation(w.alice, true).await?;
+        w.say(w.alice, thread, "A crew is the group that ships a slice.").await?;
+        w.say(w.alice, thread, "A slice is one part of the work.").await?;
+        let both = |state: &str, kept: bool| vec![(state.to_owned(), kept); 2];
+        let nothing = |run: Uuid| json!({"runId":run,"noChange":{"reason":"nothing to learn"}});
+
+        // It answers at once, and again after it read only some terms.
+        let run = w.claim().await?;
+        let skipped = w.propose(nothing(run.id)).await;
+        assert!(matches!(&skipped, Err(AppError::Invalid(why)) if why.contains("vocabulary_dream_snapshot")), "{skipped:?}");
+        dreaming::snapshot(&w.state, &w.direct().await?, &json!({"runId":run.id,"terms":["Crew"]})).await?;
+        let terms_only = w.propose(nothing(run.id)).await;
+        assert!(matches!(&terms_only, Err(AppError::Invalid(_))), "{terms_only:?}");
+        assert_eq!(texts().await?, both("claimed", true));
+
+        // If it stops there, its texts wait for the next run.
+        sqlx::query("UPDATE vocabulary_runs SET lease_until=now()-interval '1 second' WHERE id=$1")
+            .bind(run.id).execute(&w.state.pool).await?;
+        dreaming::expire_leases(&w.state).await?;
+        assert_eq!(texts().await?, both("pending", true));
+
+        // The refusal ends nothing: once the run reads its snapshot, its answer counts.
+        let run = w.claim().await?;
+        assert!(w.propose(nothing(run.id)).await.is_err());
+        w.snapshot(run.id).await?;
+        let answered = w.propose(nothing(run.id)).await?;
+        assert_eq!(answered["outcome"], "no_change", "{answered}");
+        assert_eq!(texts().await?, both("settled", false));
         Ok(())
     })
     .await

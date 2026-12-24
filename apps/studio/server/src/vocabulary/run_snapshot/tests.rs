@@ -114,6 +114,25 @@ fn a_large_vocabulary_keeps_every_text_and_names_the_terms_it_leaves_out() {
 }
 
 #[test]
+fn starter_terms_come_after_the_terms_that_share_a_word_with_a_text() {
+    let mut terms = vocabulary(400);
+    terms.extend((0..80).map(|n| {
+        let mut starter = known(
+            &format!("Anchor{n}"),
+            &"What a new project starts with. ".repeat(6),
+        );
+        starter.spec.origin = Origin::Seed;
+        starter
+    }));
+    terms.push(known("Museum shop", "Where a museum sells things."));
+    let ctx = context(vec![told("The museum opens at nine.")], terms);
+    let answer = snapshot(&ctx);
+    let full = full(&answer);
+    assert_eq!(full[0], "Museum shop");
+    assert!(full.len() > 1 && full[1..].iter().all(|n| n.starts_with("Anchor")));
+}
+
+#[test]
 fn what_cannot_even_be_named_is_counted() {
     let ctx = context(vec![told("A crew ships a slice.")], vocabulary(5_000));
     let answer = snapshot(&ctx);
