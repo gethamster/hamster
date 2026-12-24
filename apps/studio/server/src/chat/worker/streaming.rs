@@ -323,7 +323,8 @@ pub(super) async fn cards(install: &Install, channel: &str, thread: &str, ts: &s
 }
 
 /// Closes the cards of a turn that finished: a restart leaves the old heading and open steps.
-/// A step in any other state, failed included, stays exactly as Slack returned it.
+/// Slack fails a plan step left open by a restart. A tool step this app fails says it didn't
+/// finish, so a failure without those words closes too. Every other state stays as returned.
 pub(super) fn close_cards(cards: &mut [Value], title: &str) {
     let finish = |step: &mut Value| {
         if matches!(step["status"].as_str(), Some("pending" | "in_progress")) {
@@ -334,7 +335,13 @@ pub(super) fn close_cards(cards: &mut [Value], title: &str) {
         if card["type"] == "plan" {
             card["title"] = json!(title);
             let tasks = card.get_mut("tasks").and_then(Value::as_array_mut);
-            tasks.into_iter().flatten().for_each(finish);
+            for step in tasks.into_iter().flatten() {
+                let ours = step["output"].to_string().contains(steps::UNFINISHED);
+                if step["status"] == "error" && !ours {
+                    step["status"] = json!("complete");
+                }
+                finish(step);
+            }
         } else {
             finish(card);
         }
@@ -2256,9 +2263,9 @@ mod tests {
             steps.push(json!("not a step"));
             steps
         };
-        let cards = |title: &str, statuses: [Value; 6]| {
-            let mut cards = steps("task_card", statuses.clone());
-            cards.push(json!({"type":"plan","title":title,"tasks":steps("task", statuses)}));
+        let cards = |title: &str, statuses: [Value; 6], planned: [Value; 6]| {
+            let mut cards = steps("task_card", statuses);
+            cards.push(json!({"type":"plan","title":title,"tasks":steps("task", planned)}));
             cards.push(json!({"type":"plan","title":title}));
             cards
         };
@@ -2270,27 +2277,59 @@ mod tests {
             json!("skipped"),
             json!(7),
         ];
-        let mut closed = cards(
-            "Writing the answer",
-            [
-                open,
-                waiting,
-                done.clone(),
-                failed.clone(),
-                unknown.clone(),
-                odd.clone(),
-            ],
-        );
+        let left = [
+            open,
+            waiting,
+            done.clone(),
+            failed.clone(),
+            unknown.clone(),
+            odd.clone(),
+        ];
+        let mut closed = cards("Writing the answer", left.clone(), left);
         close_cards(&mut closed, "Answer ready");
-        let expected = [done.clone(), done.clone(), done, failed, unknown, odd];
-        assert_eq!(closed, cards("Answer ready", expected));
+        let ended = |failed: Value| {
+            let [first, second, third] = [done.clone(), done.clone(), done.clone()];
+            [first, second, third, failed, unknown.clone(), odd.clone()]
+        };
+        let expected = cards("Answer ready", ended(failed), ended(done.clone()));
+        assert_eq!(closed, expected);
+    }
+
+    /// Only Slack's own mark on a plan step goes. A tool step this app failed says so, in a plan
+    /// or in the timeline, and a timeline step can fail without a restart.
+    #[test]
+    fn closing_a_plan_clears_a_failure_only_slack_marked() {
+        let step = |kind: &str, status: &str, output: &str| {
+            json!({"type":kind,"title":"Searching","status":status,"output":{"type":"rich_text",
+                "elements":[{"type":"rich_text_section","elements":[{"type":"text","text":output}]}]}})
+        };
+        let plan =
+            |title: &str, tasks: [Value; 2]| json!({"type":"plan","title":title,"tasks":tasks});
+        let ours = step("task", "error", steps::UNFINISHED);
+        let timeline = [
+            step("task_card", "error", steps::UNFINISHED),
+            step("task_card", "error", "Found 1 result"),
+        ];
+        let marked = step("task", "error", "Found 1 result");
+        let mut cards = [
+            plan("Writing the answer · 2 steps", [marked, ours.clone()]),
+            timeline[0].clone(),
+            timeline[1].clone(),
+        ];
+        close_cards(&mut cards, "Answer ready");
+        let cleared = step("task", "complete", "Found 1 result");
+        let [first, second] = timeline;
+        assert_eq!(
+            cards,
+            [plan("Answer ready", [cleared, ours]), first, second]
+        );
     }
 
     /// After a restart nothing here remembers the stream, so only the last edit can close it.
     #[tokio::test]
     async fn a_question_after_a_restart_leaves_no_step_running() {
         use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
-        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> = Arc::default();
+        let calls: Calls = Arc::default();
         let log = calls.clone();
         let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
             let fields = url::form_urlencoded::parse(body.as_bytes())
