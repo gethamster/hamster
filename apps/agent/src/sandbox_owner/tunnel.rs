@@ -271,6 +271,50 @@ mod tests {
         task.abort();
     }
 
+    /// Local stack, 24 Dec 2026: the owner's own HTTP client keeps the connection of its last
+    /// health check open for reuse. Closing the tunnel left that one open, and access lets no
+    /// delete through while a sandbox has an open stream: a stopped thread took 149 seconds.
+    #[tokio::test]
+    async fn closing_a_tunnel_ends_a_connection_its_client_keeps_open() {
+        let placement = Arc::new(Silent::default());
+        let open = placement.open.clone();
+        let local = crate::sandbox_owner::test_ports::free_port();
+        let task = super::open(
+            placement,
+            Authority::default(),
+            "tm-test".into(),
+            "id".into(),
+            1,
+            local,
+            Refused::default(),
+        )
+        .await
+        .unwrap();
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local))
+            .await
+            .unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        let streams = |want: usize, what: &'static str| {
+            let open = open.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while open.load(Ordering::SeqCst) != want {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect(what);
+            }
+        };
+        streams(1, "the connection opened a stream").await;
+        close([task]).await;
+        streams(0, "closing the tunnel ended the stream").await;
+        // The client did not close it: it finds it ended.
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut rest));
+        assert!(read.await.is_ok(), "the client still waits");
+    }
+
     #[tokio::test]
     async fn a_declined_connection_is_recorded_until_one_opens() {
         let placement = Arc::new(Silent::default());

@@ -130,6 +130,12 @@ struct Scripted {
     forward_health: bool,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// Holds up the deletion of a sandbox, by name.
+    delete_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// A sandbox port answers health checks and never closes a connection by itself, as the
+    /// agent does. Access lets no deletion through while one is open (its `fences.rs`).
+    forward_keeps_alive: Mutex<bool>,
+    streams: Arc<std::sync::atomic::AtomicUsize>,
     stop_refused: Mutex<bool>,
     stop_observation: Mutex<Option<(String, Phase)>>,
     stop_denied_names: Mutex<std::collections::HashSet<String>>,
@@ -657,6 +663,13 @@ impl Placement for Scripted {
     async fn delete(&self, _: &Authority, name: &str, _: &str) -> Result<()> {
         self.admit()?;
         self.log(format!("delete {name}"));
+        let gate = self.delete_gates.lock().unwrap().get(name).cloned();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        while self.streams.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         ensure!(
             !*self.delete_fails.lock().unwrap(),
             "previous driver operation is still pending; retry and deletion are blocked"
@@ -815,8 +828,23 @@ impl Placement for Scripted {
         _: &str,
         _: &str,
         _: u16,
-        _: adam::BoxStream<'static, bytes::Bytes>,
+        input: adam::BoxStream<'static, bytes::Bytes>,
     ) -> Result<Inbound> {
+        if *self.forward_keeps_alive.lock().unwrap() {
+            let open = OpenStream::new(&self.streams);
+            return Ok(Box::pin(futures::stream::unfold(
+                (input, open),
+                |(mut input, open)| async move {
+                    if futures::StreamExt::next(&mut input).await.is_none() {
+                        std::future::pending::<()>().await;
+                    }
+                    let answer = bytes::Bytes::from_static(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                    );
+                    Some((Ok(answer), (input, open)))
+                },
+            )));
+        }
         if self.forward_health {
             return Ok(Box::pin(futures::stream::once(async {
                 Ok(bytes::Bytes::from_static(
@@ -825,6 +853,22 @@ impl Placement for Scripted {
             })));
         }
         bail!("the eval opens no sandbox connections")
+    }
+}
+
+/// Counts one open connection into a sandbox until it is dropped.
+struct OpenStream(Arc<std::sync::atomic::AtomicUsize>);
+
+impl OpenStream {
+    fn new(streams: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        streams.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(streams.clone())
+    }
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -7492,6 +7536,9 @@ mod replaced_release_tests;
 
 #[path = "parked_report_tests.rs"]
 mod parked_report_tests;
+
+#[path = "delivery/stopping_tests.rs"]
+mod stopping_tests;
 
 #[path = "delivery/start_wait_tests.rs"]
 mod start_wait_tests;

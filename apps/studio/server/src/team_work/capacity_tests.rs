@@ -208,6 +208,22 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "stop",
         "a new thread is not created while its sandbox would exceed the retained limit"
     );
+    // The owner logs how long a start waited, counted from the time the queue orders by.
+    let since: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(&format!(
+        "SELECT {SINCE} FROM team_delivery_environments e WHERE e.thread_id=$1"
+    ))
+    .bind(first)
+    .fetch_one(&pool)
+    .await?;
+    let desired =
+        crate::team_work::minion::lifecycle_action(&state, &json!({"action":"desired"})).await?;
+    let queued = desired["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["threadId"] == json!(first))
+        .unwrap();
+    assert_eq!(queued["requestedAt"], json!(since.to_rfc3339()));
     assert_eq!(
         want(&state, completed).await?,
         "retire",
