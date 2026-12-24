@@ -12,8 +12,9 @@ use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 /// SQL: the native input `i` belongs to a question that ended unanswered: its session ended, or
-/// [`end_moot`] or [`end`] ended it.
-pub(crate) const ENDED: &str = "(EXISTS(SELECT 1 FROM intelligence_native_inputs o JOIN conversation_sessions s ON s.conversation_id=o.conversation_id AND s.harness_session_id=o.session_id WHERE o.conversation_id=i.conversation_id AND o.input_request_id=i.input_request_id AND s.state='ended' AND o.reply_operation_id IS NULL) OR EXISTS(SELECT 1 FROM conversation_question_endings x WHERE x.conversation_id=i.conversation_id AND x.input_request_id=i.input_request_id))";
+/// [`end_moot`] or [`end`] ended it. An answer the agent never took (still `pending`), for
+/// example because it refused it, does not count as one.
+pub(crate) const ENDED: &str = "(EXISTS(SELECT 1 FROM intelligence_native_inputs o JOIN conversation_sessions s ON s.conversation_id=o.conversation_id AND s.harness_session_id=o.session_id WHERE o.conversation_id=i.conversation_id AND o.input_request_id=i.input_request_id AND s.state='ended' AND (o.reply_operation_id IS NULL OR o.state='pending')) OR EXISTS(SELECT 1 FROM conversation_question_endings x WHERE x.conversation_id=i.conversation_id AND x.input_request_id=i.input_request_id))";
 
 /// Why a question ended, as stored in `conversation_question_endings.reason`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,7 +156,7 @@ pub(crate) async fn ended(
     conversation: Uuid,
     respondent: Uuid,
 ) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT i.input_request_id,min(i.native_request->>'prompt') AS prompt,min(x.reason) AS reason,least(min(x.ended_at),min(s.ended_at)) AS ended_at FROM intelligence_native_inputs i LEFT JOIN conversation_sessions s ON s.conversation_id=i.conversation_id AND s.harness_session_id=i.session_id AND s.state='ended' LEFT JOIN conversation_question_endings x ON x.conversation_id=i.conversation_id AND x.input_request_id=i.input_request_id WHERE i.conversation_id=$1 AND i.respondent_id=$2 AND (s.conversation_id IS NOT NULL OR x.conversation_id IS NOT NULL) AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND NOT {DISMISSED} GROUP BY i.input_request_id ORDER BY 4,i.input_request_id"))
+    let rows = sqlx::query(&format!("SELECT i.input_request_id,min(i.native_request->>'prompt') AS prompt,min(x.reason) AS reason,least(min(x.ended_at),min(s.ended_at)) AS ended_at FROM intelligence_native_inputs i LEFT JOIN conversation_sessions s ON s.conversation_id=i.conversation_id AND s.harness_session_id=i.session_id AND s.state='ended' LEFT JOIN conversation_question_endings x ON x.conversation_id=i.conversation_id AND x.input_request_id=i.input_request_id WHERE i.conversation_id=$1 AND i.respondent_id=$2 AND (s.conversation_id IS NOT NULL OR x.conversation_id IS NOT NULL) AND (i.reply_operation_id IS NULL OR i.state='pending') AND i.native_request->>'kind'='question' AND NOT {DISMISSED} GROUP BY i.input_request_id ORDER BY 4,i.input_request_id"))
         .bind(conversation)
         .bind(respondent)
         .fetch_all(pool)
@@ -178,6 +179,33 @@ pub(crate) async fn ended(
             })
         })
         .collect())
+}
+
+/// Whether one of `requests` was ended (`conversation_question_endings`) and is not dismissed,
+/// whoever was asked: the turn that asked it waits for nobody.
+pub(crate) async fn any_ended(
+    pool: &PgPool,
+    conversation: Uuid,
+    requests: &[&str],
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs i JOIN conversation_question_endings x ON x.conversation_id=i.conversation_id AND x.input_request_id=i.input_request_id WHERE i.conversation_id=$1 AND i.input_request_id=ANY($2) AND i.native_request->>'kind'='question' AND (i.reply_operation_id IS NULL OR i.state='pending') AND NOT {DISMISSED})"))
+        .bind(conversation)
+        .bind(requests)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// Whether a session of the conversation that has since ended asked the question.
+pub(crate) async fn asked_by_ended_session(
+    pool: &PgPool,
+    conversation: Uuid,
+    request: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs i JOIN conversation_sessions s ON s.conversation_id=i.conversation_id AND s.harness_session_id=i.session_id WHERE i.conversation_id=$1 AND i.input_request_id=$2 AND s.state='ended')")
+        .bind(conversation)
+        .bind(request)
+        .fetch_one(pool)
+        .await?)
 }
 
 /// Whether the question can no longer be answered: it ended, or the person dismissed it.

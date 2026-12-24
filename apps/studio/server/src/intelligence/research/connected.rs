@@ -79,7 +79,7 @@ async fn authorize(
     project: Uuid,
     source: &ProjectSource,
 ) -> AppResult<()> {
-    // Pure read authorization: take `FOR SHARE` on `organizations` so concurrent
+    // Pure read authorization: share the `organizations` row so concurrent
     // research callbacks and `prepare_ms` revalidations do not serialize on the org row.
     let read_state = AppState {
         authz: Arc::new(state.authz.sharing_revision()),

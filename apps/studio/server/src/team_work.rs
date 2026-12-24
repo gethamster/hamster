@@ -5281,10 +5281,9 @@ async fn share_existing_delivery(state: &AppState) -> AppResult<bool> {
     let project: Uuid = row.get("project_id");
     let mut tx = state.pool.begin().await?;
     // Match authorization mutation lock order before changing the resource.
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_one(&mut *tx)
-        .await?;
+    crate::authz::lock_organization(&mut tx, org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     let changed = sqlx::query("UPDATE resources SET private=false,parent_id=$3,version=version+1,updated_at=now() WHERE id=$1 AND org_id=$2 AND kind='thread' AND (private OR parent_id IS DISTINCT FROM $3)")
         .bind(thread).bind(org).bind(project).execute(&mut *tx).await?;
     if changed.rows_affected() == 0 {

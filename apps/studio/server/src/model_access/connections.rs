@@ -181,9 +181,7 @@ pub(super) async fn enroll(
     let owner = text(args, "ownership", 16)?;
     let revision = number(args, "connection_revision")?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_optional(&mut *tx)
+    crate::authz::lock_organization(&mut tx, org)
         .await?
         .ok_or(AppError::Forbidden)?;
     // Lock every hosted enrollment update, including platform entries: customers must
