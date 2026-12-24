@@ -895,6 +895,45 @@ async fn name_checks(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid, sta
     }
 }
 
+/// Says which checks a listed thread's changes wait for (`read_listed_checks`), where the stored
+/// attention asks for a review.
+pub(crate) async fn name_listed_checks<'a>(
+    state: &AppState,
+    grant: &crate::agent_access::Grant,
+    changes: &Value,
+    threads: impl Iterator<Item = &'a mut Value>,
+) {
+    let mut by_thread: std::collections::HashMap<Uuid, Vec<Value>> = Default::default();
+    for change in changes["changes"].as_array().into_iter().flatten() {
+        if let Some(thread) = change["threadId"].as_str().and_then(|id| id.parse().ok()) {
+            by_thread.entry(thread).or_default().push(change.clone());
+        }
+    }
+    by_thread.retain(|_, changes| changes.iter().any(|c| c["checksWait"].is_object()));
+    if by_thread.is_empty() {
+        return;
+    }
+    let ids: Vec<Uuid> = by_thread.keys().copied().collect();
+    let raisers = attention::raisers(&state.pool, &ids).await;
+    for thread in threads {
+        let id = thread["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+        let Some(changes) = id.and_then(|id| by_thread.get(&id)) else {
+            continue;
+        };
+        let stored = &thread["teamWork"]["attention"];
+        if stored["status"]["key"] == "closed" || !attention::asks_for_review(stored) {
+            continue;
+        }
+        if let Some(named) = attention::checks_wait(changes, &raisers, grant.actor_id) {
+            for field in ["stage", "state"] {
+                thread[field] = named[field].clone();
+                thread["teamWork"]["attention"][field] = named[field].clone();
+            }
+            thread["teamWork"]["attention"]["waitingFor"] = named["waitingFor"].clone();
+        }
+    }
+}
+
 async fn refresh_attention(
     state: &AppState,
     actor: Uuid,

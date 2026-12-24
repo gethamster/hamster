@@ -53,6 +53,11 @@ try {
   await page.clock.runFor(16_000);
   assert.equal(await approve.isDisabled(), true);
 
+  // A read that can't reach the checks says so, and the next one recovers.
+  detail = { ...base, canApprove: false, blockers: ['GitHub checks could not be verified.'], checks: [{ name: 'GitHub checks', state: 'pending' }] };
+  await page.clock.runFor(16_000);
+  await page.getByText('GitHub checks could not be verified.').waitFor();
+
   detail = base;
   await page.clock.runFor(16_000);
   await footer.getByText('Awaiting approval', { exact: true }).waitFor();

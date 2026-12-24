@@ -280,9 +280,22 @@ async fn thread_review(
     crate::team_work::status::add_to_summaries(state, actor, &mut summaries).await;
     let summary = summaries.into_iter().next().ok_or(AppError::NotFound)?;
     let origin = state.config.origin();
+    let detail = match change {
+        Some(change) => crate::source::change_for_actor(state, actor, org, project, change)
+            .await
+            .ok(),
+        None => None,
+    };
     let title = word(&summary["title"]).unwrap_or("Thread");
-    let stage_words = word(&summary["stage"]).unwrap_or("Open");
-    let (stage, stalled) = stage_of(stage_words, word(&summary["state"]).unwrap_or(""));
+    let mut stage_words = word(&summary["stage"]).unwrap_or("Open");
+    let (mut stage, stalled) = stage_of(stage_words, word(&summary["state"]).unwrap_or(""));
+    // The change's checks stop it: the same words as its row on Home.
+    if let Some(label) = detail
+        .as_ref()
+        .and_then(|d| word(&d["checksWait"]["label"]))
+    {
+        (stage_words, stage) = (label, 2);
+    }
     let mut blocks = vec![
         json!({"type":"header","text":plain(&cut(title, 150))}),
         json!({"type":"context","elements":[mrkdwn(&strip(stage, stalled))]}),
@@ -303,9 +316,6 @@ async fn thread_review(
         .unwrap_or("");
     let mut targets = vec![TargetRef::Thread(thread)];
     let url = if let Some(change) = change {
-        let detail = crate::source::change_for_actor(state, actor, org, project, change)
-            .await
-            .ok();
         if let Some(detail) = &detail {
             blocks.extend(crate::chat::card_render::verdict::review_blocks(
                 origin, detail,

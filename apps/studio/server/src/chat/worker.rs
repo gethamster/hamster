@@ -6209,7 +6209,7 @@ async fn handle_assistant_status_shortcut(
             json!({"changes": []})
         });
     crate::source::read_listed_checks(state, &grant, &mut changes).await;
-    let threads = if include_threads {
+    let mut threads = if include_threads {
         crate::workspace::list_threads(
             state,
             grant.actor_id,
@@ -6426,6 +6426,9 @@ async fn handle_assistant_status_shortcut(
         }
     }
 
+    if let Some(listed) = threads.as_array_mut() {
+        crate::team_work::name_listed_checks(state, &grant, &changes, listed.iter_mut()).await;
+    }
     if include_threads && let Some(thread_items) = threads.as_array() {
         for thread in thread_items {
             if rows.len() >= STATUS_TABLE_MAX_ROWS {
@@ -6941,7 +6944,10 @@ async fn chief_card_action_click(
                     tell(
                         install,
                         &reply_message,
-                        &format!("Could not update this change. {msg}"),
+                        &format!(
+                            "Could not update this change. {}",
+                            super::slack::escaped(&msg)
+                        ),
                     )
                     .await?;
                 }

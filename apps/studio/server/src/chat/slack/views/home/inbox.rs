@@ -175,11 +175,17 @@ pub(super) fn review_outcome(
             (format!("{said}: {url}"), done)
         }
         Err(AppError::Conflict(reason) | AppError::Invalid(reason)) => (
-            format!("Hamster couldn't {verb} this change: {reason} Open it to see why: {url}"),
+            format!(
+                "Hamster couldn't {verb} this change: {} Open it to see why: {url}",
+                escape(reason)
+            ),
             false,
         ),
         Err(AppError::ConflictWithRecovery { message, .. }) => (
-            format!("Hamster couldn't {verb} this change: {message} Open it to see why: {url}"),
+            format!(
+                "Hamster couldn't {verb} this change: {} Open it to see why: {url}",
+                escape(message)
+            ),
             false,
         ),
         Err(AppError::Forbidden | AppError::NotFound) => (

@@ -10,7 +10,7 @@ const NAME_CHARS: usize = 60;
 const REASON_CHARS: usize = 120;
 /// GitHub changes whose checks one list read looks up, and how long it waits for them.
 const LISTED: usize = 10;
-const LIST_READ: std::time::Duration = std::time::Duration::from_secs(4);
+const LIST_READ: std::time::Duration = std::time::Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -302,7 +302,9 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   }
   // The review stays on the revision it opened, but its checks move on: read them again until they pass, so the
   // button turns on by itself. A newer revision is offered above, never swapped in.
-  const checksWaiting = active && !busy && !!detail?.checksWait;
+  // A read that can't reach GitHub's checks shows one pending stand-in, so it keeps reading too.
+  const checksWaiting = active && !busy && detail?.provider === 'github' && detail.state === 'pending'
+    && (!!detail.checksWait || detail.checks.some(check => check.state === 'pending'));
   useEffect(() => {
     if (!checksWaiting || !selected) return;
     let stopped = false;

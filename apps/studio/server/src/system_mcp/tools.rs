@@ -1829,10 +1829,22 @@ pub fn thread_next_step(status: &Value) -> String {
             "The change is awaiting your approval — approve and merge it with {}, or in {PRODUCT_NAME}: {review}",
             act("approval")
         )),
-        Some("pending") if change["checksWait"]["canApprove"] == true => with_links(format!(
-            "{} {review}",
-            link(&change["checksWait"]["message"]).unwrap_or_default()
-        )),
+        // GitHub's own words stay in `checksWait` and `blockers`, which are marked untrusted.
+        Some("pending")
+            if change["checksWait"].is_object()
+                && (change["checksWait"]["canApprove"] == true
+                    || change["access"]["approve"] == true) =>
+        {
+            with_links(if change["checksWait"]["state"] == "failed" {
+                format!(
+                    "Checks failed on the change. Its first blocker names them. It can merge after all checks pass: {review}"
+                )
+            } else {
+                format!(
+                    "The change waits for checks that still run. Its first blocker names them. It can merge after all checks pass: {review}"
+                )
+            })
+        }
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
             "The change is awaiting approval by an admin of this instance in {PRODUCT_NAME}: {review}"
