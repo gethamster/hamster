@@ -69,8 +69,13 @@ pub(crate) fn unknown_project(text: &str, readable: &[ProjectCandidate]) -> Opti
 
 /// The name after "project", "project called" or "project named": the first word, then each
 /// following word that starts with a capital letter or digit. `None` when no project is named.
+/// A name never runs over a line break.
 fn named_project(text: &str) -> Option<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    text.lines().find_map(named_project_in_line)
+}
+
+fn named_project_in_line(line: &str) -> Option<String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
     for (i, word) in words.iter().enumerate() {
         if !word
             .trim_matches(|c: char| !c.is_alphanumeric())
@@ -78,7 +83,7 @@ fn named_project(text: &str) -> Option<String> {
             // The next word starts a new sentence, so it is not this project's name.
             || word
                 .trim_start_matches(|c: char| !c.is_alphanumeric())
-                .contains(['.', '!', '?'])
+                .contains(['.', '!', '?', '…', '？'])
         {
             continue;
         }
@@ -92,6 +97,10 @@ fn named_project(text: &str) -> Option<String> {
         }
         let mut name: Vec<&str> = Vec::new();
         for (n, w) in rest.iter().enumerate() {
+            // Slack writes a mention as `<@U0ABC>`.
+            if w.contains('<') {
+                break;
+            }
             let clean = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
             if clean
                 .chars()
@@ -107,7 +116,7 @@ fn named_project(text: &str) -> Option<String> {
                 break;
             }
             name.push(clean);
-            if w.ends_with(['.', ',', ';', ':', '!', '?']) {
+            if w.ends_with(['.', ',', ';', ':', '!', '?', '…', '？']) {
                 break;
             }
         }
@@ -256,6 +265,57 @@ mod tests {
             "!Project Foundry",
             "...Project: Foundry",
             "(project Foundry)",
+        ] {
+            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_ends_a_project_name() {
+        for text in [
+            "What changed in this project\nTitles only",
+            "What changed in this project\r\nTitles only",
+            "Look at the project called\nTitles only",
+        ] {
+            assert_eq!(named_project(text), None, "{text:?}");
+        }
+        for text in [
+            "Alerts for the project Foundry\nTitles only",
+            "What changed in this project\nUse the project Foundry",
+        ] {
+            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_mention_is_not_a_project_name() {
+        for text in [
+            "Who owns this project <@U0ABC>",
+            "Who owns this project (<@U0ABC>)",
+            "Post about this project <#C0ABC>",
+        ] {
+            assert_eq!(named_project(text), None, "{text}");
+        }
+        for text in [
+            "Alerts for the project Foundry <@U0ABC>",
+            "<@U0ABC> alerts for the project Foundry",
+        ] {
+            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_ellipsis_or_a_full_width_question_mark_ends_a_project_name() {
+        for text in [
+            "Look at this project… Titles only",
+            "What changed in this project？ Titles only",
+        ] {
+            assert_eq!(named_project(text), None, "{text}");
+        }
+        for text in [
+            "…project Foundry",
+            "Alerts for the project Foundry… Titles only",
+            "Alerts for the project Foundry？ Titles only",
         ] {
             assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text}");
         }
