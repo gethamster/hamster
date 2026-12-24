@@ -3409,13 +3409,22 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
 async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() -> anyhow::Result<()>
 {
     studio_db::test_util::isolated("chat_dm_ambient", |pool| async move {
-        use super::super::command::run;
         use super::super::Provider;
+        use super::super::command::run;
         let state = events::state_for(pool.clone()).await?;
         let bob = events::member(&state, "Bob").await?;
         let install = app(&pool, &bob).await?;
         let say = async |conversation: &str, text: &str| {
-            run(&state, Provider::Slack, install, bob.org_id, conversation, "U1", text).await
+            run(
+                &state,
+                Provider::Slack,
+                install,
+                bob.org_id,
+                conversation,
+                "U1",
+                text,
+            )
+            .await
         };
         for text in ["ambient", " Ambient ", "ambient off"] {
             assert_eq!(
@@ -3425,7 +3434,10 @@ async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() 
             );
         }
         let status = say("C1", "ambient").await?;
-        assert!(status.contains("in this channel") && status.contains("`/hamster ambient off`"), "{status}");
+        assert!(
+            status.contains("in this channel") && status.contains("`/hamster ambient off`"),
+            "{status}"
+        );
         Ok(())
     })
     .await
