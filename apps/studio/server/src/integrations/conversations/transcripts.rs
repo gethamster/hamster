@@ -1053,19 +1053,24 @@ fn questions_answered(event: &Value, events: &[Value]) -> Option<String> {
         .filter(|resolution| resolution["kind"] == "question")
         .filter_map(|resolution| {
             let response = &resolution["response"];
-            if let Some(text) = response["text"].as_str() {
-                return Some(format!("User answered: {}", text.trim()));
-            }
-            let label = events
+            let option = events
                 .iter()
                 .filter(|asked| asked["type"] == "input.requested")
                 .flat_map(|asked| asked["data"]["requests"].as_array().into_iter().flatten())
-                .find(|request| request["requestId"] == resolution["requestId"])?["options"]
-                .as_array()?
-                .iter()
-                .find(|option| option["id"] == response["optionId"])?["label"]
-                .as_str()?;
-            Some(format!("User answered: {label}"))
+                .find(|request| request["requestId"] == resolution["requestId"])
+                .and_then(|request| request["options"].as_array())
+                .and_then(|options| {
+                    options
+                        .iter()
+                        .find(|option| option["id"] == response["optionId"])
+                })
+                .and_then(|option| option["label"].as_str());
+            // An answer is an option, a text, or both.
+            let given: Vec<&str> = option
+                .into_iter()
+                .chain(response["text"].as_str().map(str::trim))
+                .collect();
+            (!given.is_empty()).then(|| format!("User answered: {}", given.join(", ")))
         })
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))
@@ -1334,7 +1339,7 @@ mod tests {
             ),
             answered("day", json!({"text":"On Friday"})),
             question("day", "On which day?", json!([])),
-            answered("fruit", json!({"optionId":"b"})),
+            answered("fruit", json!({"optionId":"b","text":"a ripe one"})),
             question(
                 "fruit",
                 "Which fruit?",
@@ -1345,7 +1350,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             seed.split_once('\n').unwrap().1,
-            "User: Plan my trip.\nAssistant asked: Which fruit? (options: Apple, Banana)\nUser answered: Banana\nAssistant asked: On which day?\nUser answered: On Friday\nAssistant asked: How do you travel? (options: Bus, Train)"
+            "User: Plan my trip.\nAssistant asked: Which fruit? (options: Apple, Banana)\nUser answered: Banana, a ripe one\nAssistant asked: On which day?\nUser answered: On Friday\nAssistant asked: How do you travel? (options: Bus, Train)"
         );
     }
 
