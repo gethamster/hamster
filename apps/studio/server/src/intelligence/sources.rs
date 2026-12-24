@@ -119,6 +119,8 @@ pub async fn capture(
     Ok(())
 }
 
+/// Whether everything the conversation has read may still be shown. Nothing it returned before
+/// goes out until this succeeds.
 pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResult<()> {
     let Some(conversation) = context.conversation_id else {
         return Ok(());
@@ -139,10 +141,31 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
     let ordinary = retained::ordinary(state, context).await?;
     let delegated = delegated_contexts(state, context, &ids).await?;
     let mut tx = state.pool.begin().await?;
+    let readable = all_readable(state, &mut tx, context, ids, ordinary, &delegated).await?;
+    // Last, because it holds the organization's row until the commit, and every guarded change
+    // of the organization waits meanwhile. It also refuses when an access rule changed since
+    // `context` was built, so also while the records above were read; the caller then tries
+    // again under the current rules, which is why its answer comes first.
     super::research::revalidate(state, &mut tx, context, conversation).await?;
-    // Batch the common case (non-derived resources with no provenance ancestry) into
-    // one metadata lookup + one set-based authorization check, and only walk ancestry
-    // individually for the few intelligence_records that have it.
+    tx.commit().await?;
+    if readable {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// Whether the conversation may still show every one of `ids`, asked for all of them together:
+/// one metadata lookup, then one access check for the records with nothing behind them and one
+/// for the others with every step behind them.
+async fn all_readable(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    ids: Vec<Uuid>,
+    ordinary: bool,
+    delegated: &DelegatedContexts,
+) -> AppResult<bool> {
     let rows = sqlx::query(
         "SELECT r.id,k.resource_id IS NOT NULL AS knowledge,(k.source_resource_id IS NOT NULL OR k.supersedes_id IS NOT NULL) AS has_ancestry,COALESCE(k.tombstoned_at IS NOT NULL,false) AS deleted,EXISTS(SELECT 1 FROM intelligence_records n WHERE n.supersedes_id=r.id AND n.tombstoned_at IS NULL) AS superseded FROM resources r LEFT JOIN intelligence_records k ON k.resource_id=r.id WHERE r.id=ANY($1) AND r.org_id=$2",
     )
@@ -169,10 +192,10 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
     for resource in ids {
         if ordinary {
             let Some(&(_, has_ancestry, deleted, superseded)) = meta.get(&resource) else {
-                return Err(AppError::Forbidden);
+                return Ok(false);
             };
             if deleted || superseded {
-                return Err(AppError::Forbidden);
+                return Ok(false);
             }
             if has_ancestry {
                 derived.push(resource);
@@ -188,32 +211,47 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
             plain.push(resource);
         }
     }
-    if !all_accessible(state, &mut tx, context, &plain, &delegated).await? {
-        return Err(AppError::Forbidden);
+    if !all_accessible(state, tx, context, &plain, delegated).await? {
+        return Ok(false);
     }
-    for resource in derived {
-        let visible = if ordinary {
-            retained::readable(state, &mut tx, context, resource).await?
-        } else {
-            knowledge::valid_source(state, &mut tx, context, resource).await?
+    let readable = derived_readable(state, tx, context, &derived, ordinary).await?;
+    // Those of another project, with the view that may read them there.
+    let mut routed = std::collections::HashMap::new();
+    for resource in derived.into_iter().filter(|id| !readable.contains(id)) {
+        let Some(scoped) = delegated.get(&resource) else {
+            return Ok(false);
         };
-        if !visible {
-            let Some(scoped) = delegated.get(&resource) else {
-                return Err(AppError::Forbidden);
-            };
-            let (routed, ctx) = scoped.as_ref();
-            let visible = if ordinary {
-                retained::readable(routed, &mut tx, ctx, resource).await?
-            } else {
-                knowledge::valid_source(routed, &mut tx, ctx, resource).await?
-            };
-            if !visible {
-                return Err(AppError::Forbidden);
-            }
+        routed
+            .entry(std::sync::Arc::as_ptr(scoped) as usize)
+            .or_insert_with(|| (scoped, Vec::new()))
+            .1
+            .push(resource);
+    }
+    for (scoped, group) in routed.into_values() {
+        let (state, context) = scoped.as_ref();
+        let readable = derived_readable(state, tx, context, &group, ordinary).await?;
+        if !group.iter().all(|id| readable.contains(id)) {
+            return Ok(false);
         }
     }
-    tx.commit().await?;
-    Ok(())
+    Ok(true)
+}
+
+/// Those of `derived` that may still be shown, given what they were derived from.
+async fn derived_readable(
+    state: &AppState,
+    tx: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    derived: &[Uuid],
+    ordinary: bool,
+) -> AppResult<std::collections::HashSet<Uuid>> {
+    if derived.is_empty() {
+        Ok(std::collections::HashSet::new())
+    } else if ordinary {
+        retained::readable_among(state, tx, context, derived).await
+    } else {
+        knowledge::source_visible_among(state, tx, context, derived).await
+    }
 }
 
 type DelegatedContexts =

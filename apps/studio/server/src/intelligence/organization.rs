@@ -139,6 +139,8 @@ async fn directory(state: &AppState, ctx: &ExecutionContext) -> AppResult<Value>
     } else {
         state.clone()
     };
+    // Only reads, so it shares the organization's row with other checks.
+    let dir_state = dir_state.sharing_revision();
     let mut tx = dir_state.pool.begin().await?;
     store::guard(
         &dir_state,

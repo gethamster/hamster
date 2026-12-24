@@ -55,6 +55,11 @@ pub fn current_session_id() -> Option<String> {
         .ok()
 }
 
+/// Returns the active request's trace, if any.
+pub fn current_trace() -> Option<std::sync::Arc<str>> {
+    CURRENT.try_with(|ctx| ctx.trace_id.as_str().into()).ok()
+}
+
 /// Runs `future` with `context` bound to the task-local correlation slot.
 pub async fn scope<T>(context: Context, future: impl Future<Output = T>) -> T {
     CURRENT.scope(context, future).await

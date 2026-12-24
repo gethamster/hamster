@@ -53,6 +53,7 @@ pub(crate) async fn question_delivery(
     conversation: Uuid,
     requests: &mut [Value],
 ) -> AppResult<()> {
+    let state = &state.sharing_revision();
     let mut conn = state.pool.acquire().await?;
     for request in requests {
         let Some(id) = route_id(request)? else {
