@@ -11,6 +11,11 @@ pub type AppResult<T> = Result<T, AppError>;
 const INVITATION_LINK_DEAD: &str = "This invitation link no longer works. Sign in if you \
     already joined, or ask an administrator for a new invitation.";
 
+/// What a person hears whose answer to Chief is recorded and could not be sent yet. It is an
+/// [`AppError::Unavailable`] whose body also carries the code `answer_saved`, so the web app
+/// shows it as a state and not as a failure.
+pub const ANSWER_SAVED: &str = "Your answer is saved. Chief gets it as soon as it can be reached.";
+
 /// Why a GitHub repository waits for its binder, the member who chose it.
 /// Callers that skip a waiting repository match this, never its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,6 +462,9 @@ impl AppError {
         if matches!(self, Self::AgentSessionStarting) {
             body["code"] = json!("agent_session_starting");
             body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::Unavailable(message) if message == ANSWER_SAVED) {
+            body["code"] = json!("answer_saved");
         }
         if matches!(self, Self::AgentUnreachable) {
             body["code"] = json!("agent_unreachable");

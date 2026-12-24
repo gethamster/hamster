@@ -14,6 +14,17 @@ fn thread_question(thread: Uuid, question: Uuid, answer_with: bool) -> Value {
     json!({"name": "thread.updated", "data": data})
 }
 
+/// A refusal that already says the answer was not recorded is not told twice.
+#[test]
+fn a_refused_answer_says_once_that_it_was_not_recorded() {
+    use crate::intelligence::presentation::AUTHORITY_CHANGED;
+    assert_eq!(refused_answer(AUTHORITY_CHANGED.into()), AUTHORITY_CHANGED);
+    assert_eq!(
+        refused_answer("You cannot reply to this question.".into()),
+        "I could not record that answer. You cannot reply to this question."
+    );
+}
+
 #[test]
 fn only_items_the_member_can_act_on_become_prompts() {
     let (thread, question, ask) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -659,7 +670,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
         )
         .await?;
         assert!(
-            refused.starts_with("You cannot answer this as yourself."),
+            refused.starts_with(CANNOT_ANSWER),
             "{refused}"
         );
         assert_eq!(read().await?.state, "open");
@@ -673,7 +684,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             None,
         )
         .await?;
-        assert!(click.starts_with("You cannot answer this as yourself."), "{click}");
+        assert!(click.starts_with(CANNOT_ANSWER), "{click}");
         assert_eq!(read().await?.state, "open");
         // A reply from another chat user under Bob's prompt is not taken as Bob's.
         assert_eq!(
@@ -1222,7 +1233,7 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
         };
         // Olga has no approve right: refused, and the prompt stays open.
         let refused = answer(&state, &olga, &read("UBOB").await?, Given::Option("accept".into()), "chat:e1").await?;
-        assert!(refused.starts_with("You cannot answer this as yourself."), "{refused}");
+        assert!(refused.starts_with(CANNOT_ANSWER), "{refused}");
         assert_eq!(read("UBOB").await?.state, "open");
         // Another publication moves the project's knowledge revision; the proposal's text is
         // unchanged, so Bob's answer still counts.

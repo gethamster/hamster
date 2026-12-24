@@ -296,7 +296,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     stale.policy_revision -= 1;
     assert_eq!(
         input_reason_in_connection(state, &mut tx, &stale, &conversation, &row).await?,
-        Some("The session or authority changed.")
+        Some(RULES_CHANGED)
     );
     // An ordinary owner question survives unrelated policy changes too, while
     // approval requests and stale contexts retain their review boundary.
