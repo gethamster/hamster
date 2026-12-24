@@ -60,6 +60,22 @@ fn text(item: &Item) -> Value {
 /// Rows Slack takes in one layout block.
 const LAYOUT_ROWS: usize = 5;
 
+/// Blocks a [`line`] takes: the layout block and its two columns.
+pub(super) const LINE: usize = 3;
+/// The label of a layout block that holds items. Slack requires a label and shows it to nobody.
+pub(super) const ITEMS: &str = "Items";
+
+/// A text and its one control, which ends where the rows' controls end. As a section's
+/// accessory, Slack would draw the control at Home's far right edge.
+pub(super) fn line(text: Value, control: Value) -> Value {
+    let fallback = json!([{"type":"section","text":text,"accessory":control}]);
+    // `wide` always holds a select. In a narrow window it goes under the text.
+    json!({"type":"layout","label":"Line","rows":[{"items":[
+        {"width":"standard","block":{"type":"section","text":text}},
+        {"width":"wide","horizontal_alignment":"end",
+            "block":{"type":"actions","elements":[control]}}]}],"fallback":fallback})
+}
+
 /// The items as rows of one `layout` block, the only block that holds two controls beside
 /// text. On a phone or in a narrow window Slack puts the controls under the text. A Slack app
 /// too old for layout blocks shows `fallback`: each item's text with one menu.
@@ -79,8 +95,7 @@ fn layout(items: &[Item]) -> Value {
         .iter()
         .map(|item| json!({"type":"section","text":text(item),"accessory":item.full_menu}))
         .collect();
-    // Slack requires a label and shows it to nobody.
-    json!({"type":"layout","label":"Items","rows":rows,"fallback":fallback})
+    json!({"type":"layout","label":ITEMS,"rows":rows,"fallback":fallback})
 }
 
 /// Layout blocks for the first items that fit whole, taking their space from `room`, and how

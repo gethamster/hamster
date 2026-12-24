@@ -1,7 +1,7 @@
 //! Needs you: one group each for decisions, reviews and messages, newest first. A row has one
 //! button whose label is the same within its group; every other action is in its menu.
 use super::super::{cut, plain};
-use super::blocks::{Item, MORE, REVIEW, ROW, Room, escape, layouts};
+use super::blocks::{Item, LINE, MORE, REVIEW, ROW, Room, escape, layouts, line};
 use super::charts::Kind;
 use super::model::{Group, Primary, Row, age};
 use serde_json::{Value, json};
@@ -154,16 +154,18 @@ fn item(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Item {
 /// The top line: how many wait, and Mark all seen while any teammate message waits.
 fn top(waiting: usize, messages: usize, default: bool) -> Value {
     let scope = if default { "  ·  your DM project" } else { "" };
-    let mut line = json!({"type":"section",
-        "text":mrkdwn(&format!("{waiting} waiting on you{scope}"))});
-    if messages > 0 {
-        let plural = if messages == 1 { "" } else { "s" };
-        line["accessory"] = json!({"type":"button","action_id":SEEN,"text":plain("Mark all seen"),
+    let text = mrkdwn(&format!("{waiting} waiting on you{scope}"));
+    if messages == 0 {
+        return json!({"type":"section","text":text});
+    }
+    let plural = if messages == 1 { "" } else { "s" };
+    line(
+        text,
+        json!({"type":"button","action_id":SEEN,"text":plain("Mark all seen"),
             "value":"all","confirm":{"title":plain("Mark all seen?"),
             "text":plain(&format!("This marks {messages} teammate message{plural} as seen. Each sender sees that you read it.")),
-            "confirm":plain("Mark all seen"),"deny":plain("Cancel")}});
-    }
-    line
+            "confirm":plain("Mark all seen"),"deny":plain("Cancel")}}),
+    )
 }
 
 /// The whole tab within `room`: groups in order, older messages folded until "Show".
@@ -187,7 +189,10 @@ pub(super) fn list(
     // The top line and the "not shown" line. Older messages also keep a divider, their heading
     // and the fold line, so "Show" stays however full the list is.
     let folds = !expanded && rows.iter().any(|r| r.older);
-    room.blocks = room.blocks.saturating_sub(if folds { 5 } else { 2 });
+    let top = if messages > 0 { LINE } else { 1 };
+    room.blocks = room
+        .blocks
+        .saturating_sub(top + 1 + if folds { 2 + LINE } else { 0 });
     for group in Group::ALL {
         let mine = |older: bool| -> Vec<&Row> {
             rows.iter()
@@ -223,9 +228,10 @@ pub(super) fn list(
         blocks.push(json!({"type":"header","text":plain(&format!("{} · {count}", group.label()))}));
         blocks.extend(rows);
         if fold {
-            blocks.push(json!({"type":"section",
-                "text":mrkdwn(&format!("{} older than 14 days", folded.len())),
-                "accessory":{"type":"button","action_id":MORE,"text":plain("Show"),"value":OLDER}}));
+            blocks.push(line(
+                mrkdwn(&format!("{} older than 14 days", folded.len())),
+                json!({"type":"button","action_id":MORE,"text":plain("Show"),"value":OLDER}),
+            ));
         }
     }
     if hidden > 0 {
@@ -307,15 +313,26 @@ mod tests {
             2,
             "between groups only"
         );
-        assert_eq!(blocks[0]["text"]["text"], "4 waiting on you");
-        assert_eq!(blocks[0]["accessory"]["action_id"], SEEN);
-        assert!(blocks[0]["accessory"]["confirm"].is_object());
+        let top = drawn(&blocks[..1]);
+        assert_eq!(top[0]["text"]["text"], "4 waiting on you");
+        assert_eq!(top[1]["elements"][0]["action_id"], SEEN);
+        assert!(top[1]["elements"][0]["confirm"].is_object());
         let labels: Vec<&str> = drawn(&blocks)
             .into_iter()
             .filter(|b| b["type"] == "actions")
             .filter_map(|b| b["elements"][0]["text"]["text"].as_str())
             .collect();
-        assert_eq!(labels, ["Decide", "Review", "Reply", "Got it"]);
+        assert_eq!(
+            labels,
+            [
+                "Mark all seen",
+                "Decide",
+                "Review",
+                "Reply",
+                "Got it",
+                "Show"
+            ]
+        );
         let all = texts(&blocks);
         assert!(all.contains("“Can you re-check the install?”"));
         assert!(all.contains("on <https://h/t/1|Slack install>"));
@@ -524,11 +541,11 @@ mod tests {
                 let layouts = blocks.iter().filter(|b| b["type"] == "layout").count();
                 let drawn = drawn(&blocks);
                 assert!(drawn.len() + layouts <= 95, "{case}");
-                let shown = drawn.iter().filter(|b| b["type"] == "actions").count();
-                let show = blocks
-                    .iter()
-                    .filter(|b| b["accessory"]["action_id"] == MORE)
-                    .count();
+                let first = |b: &&&Value, id: &str| b["elements"][0]["action_id"] == id;
+                let show = drawn.iter().filter(|b| first(b, MORE)).count();
+                let actions = drawn.iter().filter(|b| b["type"] == "actions").count();
+                // Less Show, and Mark all seen in the top line.
+                let shown = actions - show - 1;
                 let all = texts(&blocks);
                 assert_eq!(show, usize::from(!expanded), "{case}");
                 assert_eq!(all.contains("4 older than 14 days"), !expanded, "{case}");
@@ -560,7 +577,7 @@ mod tests {
             ..ROOM
         };
         let blocks = list(&rows, true, Utc::now(), Uuid::nil(), "none", false, room);
-        let shown = drawn(&blocks)
+        let shown = drawn(&blocks[1..])
             .iter()
             .filter(|b| b["type"] == "actions")
             .count();
