@@ -593,8 +593,6 @@ async fn failed(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-const CHANGED: &str = "The session or authority changed.";
-
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
 async fn postgres_a_teammate_answers_in_a_thread_after_an_access_rule_changed() -> anyhow::Result<()>
@@ -645,7 +643,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
         older.policy_revision = revision;
         assert_eq!(
             input_reason(state, &older, &conversation, &row).await?,
-            Some(CHANGED)
+            Some(RULES_CHANGED)
         );
     }
 
@@ -666,7 +664,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
     outside.initiating_actor_id = outsider;
     let reason = input_reason(state, &outside, &conversation, &row).await?;
     assert!(
-        reason.is_some_and(|reason| reason != CHANGED),
+        reason.is_some_and(|reason| reason != RULES_CHANGED),
         "their access refuses them, not the policy: {reason:?}"
     );
     let refused = reply_as(
@@ -688,7 +686,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
     replaced.session = Some("session-2".into());
     assert_eq!(
         input_reason(state, &context, &replaced, &row).await?,
-        Some(CHANGED)
+        Some(CONVERSATION_MOVED_ON)
     );
     let mut conn = pool.acquire().await?;
     assert!(!current_question_review(&mut conn, &context, &replaced, &request).await?);
@@ -704,7 +702,7 @@ async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .await?;
     assert_eq!(
         input_reason(state, &context, &conversation, &approval).await?,
-        Some(CHANGED)
+        Some(RULES_CHANGED)
     );
 
     // The teammate answers, and the answer is recorded and sent once.
