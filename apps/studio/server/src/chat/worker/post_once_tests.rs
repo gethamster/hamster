@@ -112,16 +112,15 @@ async fn postgres_an_answer_after_a_restart_no_longer_looks_busy() -> anyhow::Re
 }
 
 /// After a restart a turn ends as failed, Slack refuses its last edit, and a later read finds the
-/// turn completed. The answer still posts. The "Hamster stopped" step from the first try has no
-/// output, so it shows as finished under "Answer ready", beside the step Slack had failed.
+/// turn completed. The answer still posts. The "Hamster stopped" step from the first try stays as
+/// Slack returned it, and only the mark Slack itself left on a tool step goes.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL"]
-async fn postgres_an_answer_after_a_refused_failure_finishes_the_stopped_step() -> anyhow::Result<()>
-{
+async fn postgres_an_answer_after_a_refused_failure_keeps_the_stopped_step() -> anyhow::Result<()> {
     let plan = |title: &str, status: &str| {
         json!({"type":"plan","title":title,"tasks":[
             {"task_id":"c1","title":"Searching your team's records","status":status},
-            {"task_id":"chief","title":"Hamster stopped","status":status}]})
+            {"task_id":"chief","title":"Hamster stopped","status":"error"}]})
     };
     let left = plan("Writing the answer · 1 step", "error");
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
