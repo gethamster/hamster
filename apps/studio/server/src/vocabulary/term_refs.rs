@@ -43,15 +43,14 @@ fn operations(proposal: &Value) -> impl Iterator<Item = &Value> {
     proposal["operations"].as_array().into_iter().flatten()
 }
 
-fn find(written: &str, terms: &[Named<'_>]) -> Vec<Uuid> {
+/// Most candidates and most problems one refusal names.
+const NAMED: usize = 10;
+
+/// The terms `written` may mean: the one whose path it is, or every term that has the name.
+fn find<'t, 'a>(written: &str, terms: &'t [Named<'a>]) -> Vec<&'t Named<'a>> {
     let written = written.trim();
-    let by_path: Vec<Uuid> = terms
-        .iter()
-        .filter(|term| term.path == written)
-        .map(|term| term.id)
-        .collect();
-    if !by_path.is_empty() {
-        return by_path;
+    if let Some(term) = terms.iter().find(|term| term.path == written) {
+        return vec![term];
     }
     terms
         .iter()
@@ -60,46 +59,112 @@ fn find(written: &str, terms: &[Named<'_>]) -> Vec<Uuid> {
                 .names()
                 .any(|name| super::verify::same_name(name, written))
         })
-        .map(|term| term.id)
         .collect()
 }
 
-/// The proposal with every term it names by path or name replaced by that term's ID. A name
-/// that means no term, or several, is refused with the field and what it needs.
+/// `<id> (Brief, vocabulary/brief.md), <id> (Release, vocabulary/release.md)`.
+fn candidates(terms: &[&Named<'_>]) -> String {
+    terms
+        .iter()
+        .take(NAMED)
+        .map(|term| format!("{} ({}, {})", term.id, term.spec.preferred, term.path))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The term `written` means in `field`, or why it is refused.
+fn resolve(
+    operation: &Value,
+    field: &str,
+    written: &str,
+    terms: &[Named<'_>],
+) -> Result<Uuid, String> {
+    if field == "target" && operation["rel"] == "same_as_in" {
+        return Err("names a term of another project: send its id from otherProjects".into());
+    }
+    let found = find(written, terms);
+    match found[..] {
+        // `expectedSha` checks the term itself, and for a relation the cited sentence names both
+        // terms. Merging and a clash have neither, so there another name of a term is too little:
+        // the wrong term could be folded away.
+        [term]
+            if operation.get("expectedSha").is_some()
+                || term.path == written.trim()
+                || super::verify::same_name(&term.spec.preferred, written) =>
+        {
+            Ok(term.id)
+        }
+        [term] => Err(format!(
+            "is only another name of a term: if you mean it, send the id of {}",
+            candidates(&[term])
+        )),
+        [] => {
+            // A path in the code names an anchor and no term, however few terms carry it.
+            let anchor = operation["anchor"].as_str().map(str::trim);
+            let carriers: Vec<&Named<'_>> = terms
+                .iter()
+                .filter(|term| {
+                    term.spec
+                        .represents
+                        .iter()
+                        .any(|a| Some(a.as_str()) == anchor)
+                })
+                .collect();
+            Err(if carriers.is_empty() {
+                "is not a current term: send the term's id from the snapshot's terms, or leave this operation out".into()
+            } else {
+                format!(
+                    "is not a current term: send the id of the term you mean. This anchor is on {}",
+                    candidates(&carriers)
+                )
+            })
+        }
+        _ => Err(format!(
+            "means several terms: send the id of one of {}",
+            candidates(&found)
+        )),
+    }
+}
+
+/// The proposal with every term it names by path or name replaced by that term's ID. A field
+/// that is empty, or that means no term or several, is refused, and the refusal names every
+/// such field, so one more try is enough.
 pub fn identify(proposal: &Value, terms: &[Named<'_>]) -> AppResult<Value> {
     let mut identified = proposal.clone();
+    let mut wrong = Vec::new();
     for (index, operation) in operations(proposal).enumerate() {
-        for (field, written) in unidentified(operation) {
-            let other_project = field == "target" && operation["rel"] == "same_as_in";
-            let found = if other_project {
-                Vec::new()
-            } else {
-                find(&written, terms)
-            };
-            let [id] = found[..] else {
-                let shown: String = written.chars().take(80).collect();
-                let why = if other_project {
-                    "names a term of another project: send its id from otherProjects".to_owned()
-                } else if found.is_empty() {
-                    "is not a current term: send the term's id from the snapshot's terms, or leave this operation out".to_owned()
-                } else {
-                    format!(
-                        "means several terms: send the id of one of {}",
-                        found
-                            .iter()
-                            .map(Uuid::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )
-                };
-                return Err(AppError::Invalid(format!(
-                    "Invalid vocabulary proposal: operations[{index}].{field} \"{shown}\" {why}. Nothing was recorded."
-                )));
-            };
-            identified["operations"][index][field] = id.to_string().into();
+        let (empty, written): (Vec<_>, Vec<_>) = unidentified(operation)
+            .into_iter()
+            .partition(|(_, written)| written.trim().is_empty());
+        if !empty.is_empty() {
+            let fields: Vec<&str> = empty.iter().map(|(field, _)| *field).collect();
+            wrong.push(format!(
+                "operations[{index}] has no term in {}: send a term's id from the snapshot's terms, or leave this operation out",
+                fields.join(" and ")
+            ));
+        }
+        for (field, written) in written {
+            match resolve(operation, field, &written, terms) {
+                Ok(id) => identified["operations"][index][field] = id.to_string().into(),
+                Err(why) => {
+                    let shown: String = written.chars().take(80).collect();
+                    wrong.push(format!("operations[{index}].{field} \"{shown}\" {why}"));
+                }
+            }
         }
     }
-    Ok(identified)
+    if wrong.is_empty() {
+        return Ok(identified);
+    }
+    let more = wrong.len().saturating_sub(NAMED);
+    wrong.truncate(NAMED);
+    if more > 0 {
+        wrong.push(format!("{more} more fields are wrong in the same way"));
+    }
+    Err(AppError::Invalid(format!(
+        "Invalid vocabulary proposal: {}. Nothing was recorded.",
+        wrong.join("; ")
+    )))
 }
 
 /// Why `proposal` could not be read, with the field an evidence ID is wrong in when that is it.
@@ -175,8 +240,8 @@ mod tests {
         let several = refused(json!({"op": "reviewed", "term": "Pitch"}));
         assert!(
             several.contains("operations[0].term")
-                && several.contains(&brief.to_string())
-                && several.contains(&release.to_string()),
+                && several.contains(&format!("{brief} (Brief, vocabulary/brief.md)"))
+                && several.contains(&format!("{release} (Release, vocabulary/release.md)")),
             "{several}"
         );
         let unknown = refused(json!({"op": "retireTerm", "target": "Nothing"}));
@@ -185,6 +250,123 @@ mod tests {
             json!({"op": "relateTerms", "term": brief, "rel": "same_as_in", "target": "Release"}),
         );
         assert!(elsewhere.contains("otherProjects"), "{elsewhere}");
+    }
+
+    #[test]
+    fn an_empty_id_is_refused_and_every_wrong_field_is_named_at_once() {
+        let brief = Uuid::new_v4();
+        let spec = spec("Brief", &[]);
+        let terms = [Named {
+            id: brief,
+            path: "vocabulary/brief.md",
+            spec: &spec,
+        }];
+        let proposal = json!({"runId": "r", "operations": [
+            {"op": "mergeTerms", "keep": "", "retire": " ", "evidence": []},
+            {"op": "resolveClash", "keep": brief, "other": "", "phrase": "Pitch", "evidence": []},
+            {"op": "dropAnchor", "target": "", "expectedSha": "s", "anchor": "table:x"},
+            {"op": "retireTerm", "target": "Nothing", "expectedSha": "s", "reason": "quiet"},
+        ]});
+        assert!(needs_terms(&proposal));
+        let refusal = identify(&proposal, &terms).unwrap_err().to_string();
+        for named in [
+            "operations[0] has no term in keep and retire",
+            "operations[1] has no term in other",
+            "operations[2] has no term in target",
+            "operations[3].target \"Nothing\" is not a current term",
+        ] {
+            assert!(refusal.contains(named), "{named}: {refusal}");
+        }
+        assert!(refusal.contains("Nothing was recorded"), "{refusal}");
+    }
+
+    #[test]
+    fn a_merge_or_a_clash_takes_no_term_by_another_name_only() {
+        let (brief, release) = (Uuid::new_v4(), Uuid::new_v4());
+        let (a, b) = (spec("Brief", &["Pitch"]), spec("Release", &["Pitch note"]));
+        let terms = [
+            Named {
+                id: brief,
+                path: "vocabulary/brief.md",
+                spec: &a,
+            },
+            Named {
+                id: release,
+                path: "vocabulary/release.md",
+                spec: &b,
+            },
+        ];
+        let read = |operation: Value| identify(&json!({"operations": [operation]}), &terms);
+        for (operation, field) in [
+            (
+                json!({"op": "mergeTerms", "keep": "Release", "retire": "Pitch", "evidence": []}),
+                "retire",
+            ),
+            (
+                json!({"op": "resolveClash", "keep": "Pitch", "other": "vocabulary/release.md", "phrase": "Pitch", "evidence": []}),
+                "keep",
+            ),
+        ] {
+            let refusal = read(operation).unwrap_err().to_string();
+            assert!(
+                refusal.contains(&format!(
+                    "operations[0].{field} \"Pitch\" is only another name"
+                )),
+                "{refusal}"
+            );
+            assert!(
+                refusal.contains(&format!("{brief} (Brief, vocabulary/brief.md)")),
+                "{refusal}"
+            );
+            assert!(!refusal.contains(&release.to_string()), "{refusal}");
+        }
+        // The path and the main name are enough, and `expectedSha` checks any other name.
+        let clash = read(json!({"op": "resolveClash", "keep": "brief", "other": "vocabulary/release.md", "phrase": "Pitch", "evidence": []})).unwrap();
+        assert_eq!(clash["operations"][0]["keep"], brief.to_string());
+        assert_eq!(clash["operations"][0]["other"], release.to_string());
+        let dropped = read(
+            json!({"op": "dropAnchor", "target": "Pitch", "expectedSha": "s", "anchor": "table:x"}),
+        )
+        .unwrap();
+        assert_eq!(dropped["operations"][0]["target"], brief.to_string());
+    }
+
+    #[test]
+    fn a_code_path_is_no_term_and_the_terms_with_the_anchor_are_named() {
+        let (brief, release) = (Uuid::new_v4(), Uuid::new_v4());
+        let anchor = "code:src/brief.rs#Brief";
+        let a = TermSpec {
+            represents: vec![anchor.into()],
+            ..spec("Brief", &[])
+        };
+        let b = spec("Release", &[]);
+        let terms = [
+            Named {
+                id: brief,
+                path: "vocabulary/brief.md",
+                spec: &a,
+            },
+            Named {
+                id: release,
+                path: "vocabulary/release.md",
+                spec: &b,
+            },
+        ];
+        for written in ["src/brief.rs", anchor] {
+            let refusal = identify(
+                &json!({"operations": [{"op": "dropAnchor", "target": written, "expectedSha": "s", "anchor": anchor}]}),
+                &terms,
+            )
+            .unwrap_err()
+            .to_string();
+            assert!(
+                refusal.contains(&format!(
+                    "This anchor is on {brief} (Brief, vocabulary/brief.md)"
+                )),
+                "{refusal}"
+            );
+            assert!(!refusal.contains(&release.to_string()), "{refusal}");
+        }
     }
 
     #[test]
