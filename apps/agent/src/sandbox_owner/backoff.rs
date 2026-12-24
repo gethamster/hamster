@@ -142,7 +142,13 @@ const NO_CAPACITY: &str = "sandbox has no schedulable capacity";
 
 /// An existing sandbox is waiting for a scheduler node, not reporting a failed start.
 #[derive(Debug)]
-struct CapacityWait;
+struct CapacityWait {
+    /// Whether the provider just said so. Between two starts nothing asks for a node, so
+    /// it says nothing, and the wait goes on.
+    said: bool,
+    /// How soon the sandbox is looked at or started again.
+    pause: Duration,
+}
 
 impl std::fmt::Display for CapacityWait {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -151,8 +157,33 @@ impl std::fmt::Display for CapacityWait {
 }
 
 pub(super) fn no_capacity(context: &str) -> anyhow::Error {
+    capacity_wait(context, true, CAPACITY_POLL)
+}
+
+/// The start of a sandbox that found no node is being put to sleep. It is only looked at,
+/// until the provider says that it sleeps.
+pub(super) fn falling_asleep() -> anyhow::Error {
+    capacity_wait("OpenShell placement returned", false, CAPACITY_POLL)
+}
+
+/// A sandbox that waited for a node has no start under way that asks for one: its start
+/// sleeps, or the provider's deadline ended it, and the next was refused.
+/// It is started again after `RESTART_PAUSE`, which does not grow, because the cluster
+/// adds no node for a sandbox that does not ask for one.
+pub(super) fn still_no_capacity() -> anyhow::Error {
+    capacity_wait("OpenShell start returned", false, RESTART_PAUSE)
+}
+
+fn capacity_wait(context: &str, said: bool, pause: Duration) -> anyhow::Error {
     crate::openshell::rpc::status_error(context, &tonic::Status::resource_exhausted(NO_CAPACITY))
-        .context(CapacityWait)
+        .context(CapacityWait { said, pause })
+}
+
+/// Whether the provider just said that no node takes the sandbox.
+pub(super) fn capacity_refused(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<CapacityWait>()
+        .is_some_and(|wait| wait.said)
 }
 
 /// A start of a team workspace or a thread's sandbox ended without it starting. The
@@ -214,6 +245,9 @@ fn doubled(failures: u32, cap: Duration) -> Duration {
 /// ponytail: one lookup per waiting sandbox every 5 s; lengthen it if a cluster
 /// that stays full makes these lookups a load on Access.
 const CAPACITY_POLL: Duration = Duration::from_secs(5);
+/// How soon a sandbox that waits for a node is started again when nothing of it asks for
+/// one (`still_no_capacity`).
+const RESTART_PAUSE: Duration = Duration::from_secs(15);
 
 /// How the journal names an attempt's outcome. A sandbox that waits for a node is
 /// the owner's own expected wait, not a refusal: it is journaled as
@@ -237,8 +271,8 @@ fn waiting_with(error: &anyhow::Error, unit: f64) -> Option<Duration> {
     if let Some(waiting) = error.downcast_ref::<Waiting>() {
         return Some(waiting.delay);
     }
-    if awaiting_capacity(error) {
-        return Some(CAPACITY_POLL);
+    if let Some(wait) = error.downcast_ref::<CapacityWait>() {
+        return Some(wait.pause);
     }
     crate::openshell::rpc::rate_limited(error)
         .then(|| RATE_LIMITED.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0)))

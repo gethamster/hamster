@@ -3,7 +3,8 @@
 //! a slow start say nothing about the sandbox, so it is tried again for as long as its
 //! thread wants to run. Until 24 December 2026 the owner deleted it after ten minutes: the
 //! gateway refuses to stop a sandbox that is starting, so the restart that was to save it
-//! could not succeed. Only a disk the cluster lost, a sandbox it no longer has, or one that
+//! could not succeed. A start the provider put to sleep is repeated on the same sandbox
+//! (`start_asleep`). Only a disk the cluster lost, a sandbox it no longer has, or one that
 //! fails for another cause is replaced.
 use crate::sandbox_owner::backoff::StartWait;
 use crate::sandbox_owner::*;
@@ -39,8 +40,9 @@ impl Owner {
                     .or_insert(now);
                 Some(backoff::no_capacity("OpenShell placement returned"))
             }
+            Presence::Asleep => Some(self.start_waits.asleep(thread)),
             Presence::Failed(Failure::StartTimedOut) if self.start_waits.for_room(thread) => {
-                Some(StartWait::Room.into())
+                Some(backoff::still_no_capacity())
             }
             Presence::Failed(Failure::StartTimedOut) => Some(StartWait::Slow.into()),
             Presence::Starting(phase) if on_its_way(phase) && holds_files(record) => {
@@ -51,6 +53,44 @@ impl Owner {
             }
             _ => None,
         }
+    }
+
+    /// Starts a thread's sandbox whose start the provider put to sleep once more. After
+    /// five minutes without a machine OpenShell's Kubernetes driver removes the pod, so
+    /// nothing asks the cluster for a machine any more, while the gateway says `Starting`
+    /// until its own deadline 30 minutes after the start. Until then the gateway refuses a
+    /// stop and repeats a start of the same sandbox. The owner asked for the stop first, so
+    /// on 24 December 2026 threads went on waiting after there was room again. Nothing is
+    /// stopped or deleted here. Only a start that sleeps is repeated: for one under way the
+    /// driver removes the pod and begins again, which gives up a machine that is loading
+    /// the image.
+    pub(in crate::sandbox_owner) async fn start_asleep(
+        &mut self,
+        thread: &str,
+        record: &Record,
+        sandbox: &str,
+    ) -> Result<()> {
+        self.unforward(thread).await;
+        let authority = self.authority(thread)?;
+        let started = self.placement.start(&authority, &record.name, sandbox);
+        let Err(error) = started.await else {
+            self.forget_refusals(thread);
+            self.close_windows(thread);
+            return Ok(());
+        };
+        let presence = if backoff::awaiting_capacity(&error) {
+            Presence::Unschedulable
+        } else if backoff::refused_by_caller(&error) || backoff::permanent(&error) {
+            return Err(error);
+        } else {
+            self.store
+                .record(json!({"event": "restart_failed", "threadId": thread,
+                "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+            self.presence(record).await
+        };
+        Err(self
+            .thread_start_wait(thread, record, &presence)
+            .unwrap_or(error))
     }
 
     /// Ends the wait of a thread that serves or is not wanted, and alerts once about one

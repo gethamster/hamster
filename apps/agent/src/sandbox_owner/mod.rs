@@ -1524,6 +1524,22 @@ impl Owner {
             {
                 return Err(wait);
             }
+            if presence == Presence::Asleep {
+                self.start_asleep(thread, &prior, &sandbox).await?;
+                self.store
+                    .record(json!({"event": "restarted", "threadId": thread,
+                    "sandboxId": sandbox, "generation": generation, "reboot": false}));
+                return self.start_thread(thread, &sandbox, generation).await;
+            }
+            // No node took it a moment ago. Either its start is being put to sleep, for about
+            // 30 s in which the provider names no cause, or a node just took it. It is only
+            // looked at: a stop is refused, and a refused start would count as a failed one,
+            // of which a long wait may collect enough to park the thread.
+            if matches!(presence, Presence::Starting(_))
+                && self.start_waits.falls_asleep(thread, Instant::now())
+            {
+                return Err(backoff::falling_asleep());
+            }
             // Its node came: it runs, and its entry still waits for a boot. A reboot would
             // give the node up again.
             let placed = running && self.unschedulable_since.contains_key(thread);
@@ -1618,6 +1634,7 @@ impl Owner {
                         .await?;
                 }
                 Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
+                Presence::Asleep => bail!("the sandbox's start sleeps; retrying"),
                 // Stuck in another phase: a provider restart keeps its files. One that does
                 // not come back is deleted (its key is already revoked), unless it only
                 // waits to start (`thread_start_wait`). The gateway refuses to stop one that
@@ -2231,7 +2248,7 @@ impl Owner {
         }
         if !matches!(
             observed,
-            Presence::Unschedulable | Presence::DiskLost | Presence::Unknown(_)
+            Presence::Unschedulable | Presence::Asleep | Presence::DiskLost | Presence::Unknown(_)
         ) {
             self.unschedulable_since.remove(key);
         }
@@ -2274,6 +2291,13 @@ impl Owner {
             Presence::Unschedulable | Presence::DiskLost => {
                 let state = "sandbox stayed unschedulable";
                 self.not_serving(key, &record, generation, state, true, Loss::Uncounted)
+                    .await;
+                false
+            }
+            // Nothing of it asks for a node until recovery starts it again.
+            Presence::Asleep => {
+                let reason = "sandbox found no machine and waits to be started again";
+                self.lose(key, &record, generation, reason, Loss::Uncounted)
                     .await;
                 false
             }
