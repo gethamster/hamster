@@ -279,6 +279,9 @@ pub(crate) async fn run(
                 "this channel"
             };
             let until = match length {
+                None if thread.is_some() => {
+                    "until you run `/hamster unmute thread <message link>`".to_owned()
+                }
                 None => "until you run `/hamster unmute`".to_owned(),
                 Some(d) => format!("for {}", describe(d)),
             };
@@ -859,6 +862,36 @@ mod tests {
                 assert!(reply.contains(kept), "{reply}");
             }
             assert!(USAGE.contains("Delivery updates still post"));
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_the_command_a_lasting_mute_names_ends_that_mute() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests as events;
+        studio_db::test_util::isolated("chat_mute_ends", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let (org, install) = super::super::worker::tests::install(&pool).await?;
+            let link = "https://acme.slack.com/archives/C1/p1700000000123456";
+            for mute in [
+                "mute forever".to_owned(),
+                format!("mute thread {link} forever"),
+            ] {
+                let reply = run(&state, Provider::Slack, install, org, "C1", "U1", &mute).await?;
+                assert!(channels::muted(&pool, install, "C1", "1700000000.123456").await?);
+                let named = reply
+                    .split('`')
+                    .find_map(|part| part.strip_prefix("/hamster "))
+                    .expect("the reply names a command")
+                    .replace("<message link>", link);
+                run(&state, Provider::Slack, install, org, "C1", "U1", &named).await?;
+                assert!(
+                    !channels::muted(&pool, install, "C1", "1700000000.123456").await?,
+                    "{mute}: {reply}"
+                );
+            }
             Ok(())
         })
         .await
