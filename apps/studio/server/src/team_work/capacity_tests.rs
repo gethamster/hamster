@@ -208,6 +208,22 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "stop",
         "a new thread is not created while its sandbox would exceed the retained limit"
     );
+    // The owner logs how long a start waited, counted from the time the queue orders by.
+    let since: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(&format!(
+        "SELECT {SINCE} FROM team_delivery_environments e WHERE e.thread_id=$1"
+    ))
+    .bind(first)
+    .fetch_one(&pool)
+    .await?;
+    let desired =
+        crate::team_work::minion::lifecycle_action(&state, &json!({"action":"desired"})).await?;
+    let entry = desired["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["threadId"] == json!(first))
+        .unwrap();
+    assert_eq!(entry["requestedAt"], json!(since.to_rfc3339()));
     assert_eq!(
         want(&state, completed).await?,
         "retire",
@@ -298,6 +314,35 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     let waits = queued(&mut *pool.acquire().await?).await?;
     assert!(waits.contains(&finished));
+    // The owner was already deleting the sandbox of another one when its wake was queued. The
+    // report frees that place, and the thread's next message asks for a new sandbox.
+    let deleted = thread(&pool, scope, "completed", "suspended", Some(24 * 60)).await?;
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now() WHERE thread_id=$1")
+        .bind(deleted)
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, deleted).await?, "stop");
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":deleted,"sandboxId":deleted.to_string()}),
+    )
+    .await?;
+    assert_eq!(want(&state, deleted).await?, "absent");
+    let mut tx = pool.begin().await?;
+    assert!(!crate::team_work::minion::admission_ready(&mut tx, deleted).await?);
+    tx.commit().await?;
+    let asked: (String, Option<String>) = sqlx::query_as(
+        "SELECT phase,sandbox_id FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(deleted)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(asked, ("requested".into(), None));
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":deleted,"sandboxId":null}),
+    )
+    .await?;
     unsafe {
         std::env::set_var(RUNNING_VAR, "2");
     }

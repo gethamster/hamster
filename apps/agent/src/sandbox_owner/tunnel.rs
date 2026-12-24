@@ -12,7 +12,7 @@ use std::sync::{
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
-    task::JoinHandle,
+    task::{JoinHandle, JoinSet},
 };
 
 /// The longest `close` waits for tunnels to end.
@@ -30,7 +30,9 @@ impl Refused {
     }
 }
 
-/// Listens on `127.0.0.1:<local>` until the returned task is aborted.
+/// Listens on `127.0.0.1:<local>` until the returned task is aborted. The task owns the
+/// connections it accepted, so they end with it: a client that keeps one open for its next
+/// request would keep the stream open too, and access deletes no sandbox with an open stream.
 pub async fn open(
     placement: Arc<dyn Placement>,
     authority: Authority,
@@ -42,19 +44,32 @@ pub async fn open(
 ) -> Result<JoinHandle<()>> {
     let listener = TcpListener::bind(("127.0.0.1", local)).await?;
     Ok(tokio::spawn(async move {
-        while let Ok((socket, _)) = listener.accept().await {
+        let mut connections = JoinSet::new();
+        loop {
+            let socket = tokio::select! {
+                accepted = listener.accept() => match accepted {
+                    Ok((socket, _)) => socket,
+                    Err(_) => break,
+                },
+                // One that ended is forgotten.
+                Some(_) = connections.join_next() => continue,
+            };
             let placement = placement.clone();
             let (authority, name, id) = (authority.clone(), name.clone(), id.clone());
             let refused = refused.clone();
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 let _ = bridge(placement, &authority, &name, &id, target, socket, &refused).await;
             });
         }
+        // A port that takes no more connections leaves the open ones to end by themselves.
+        drop(listener);
+        while connections.join_next().await.is_some() {}
     }))
 }
 
-/// Ends tunnels and waits until their ports are free again: an aborted task still listens
-/// until the runtime drops it, and a tunnel reopened before that finds its port taken.
+/// Ends tunnels with their connections and waits until their ports are free again: an aborted
+/// task still listens until the runtime drops it, and a tunnel reopened before that finds its
+/// port taken.
 pub async fn close(tunnels: impl IntoIterator<Item = JoinHandle<()>>) {
     let tunnels: Vec<_> = tunnels.into_iter().collect();
     tunnels.iter().for_each(JoinHandle::abort);
@@ -182,7 +197,7 @@ mod tests {
             _: &str,
             _: &str,
             _: u16,
-            _: adam::BoxStream<'static, bytes::Bytes>,
+            input: adam::BoxStream<'static, bytes::Bytes>,
         ) -> Result<Inbound> {
             if self.refuse.load(Ordering::SeqCst) {
                 return Err(crate::openshell::rpc::status_error(
@@ -192,11 +207,13 @@ mod tests {
             }
             self.open.fetch_add(1, Ordering::SeqCst);
             let guard = Guard(self.open.clone());
+            // The port takes what the client writes for as long as the stream lives: without a
+            // receiver the bridge would end the connection at the client's first write.
             Ok(Box::pin(futures::stream::unfold(
-                guard,
-                |guard| async move {
+                (input, guard),
+                |held| async move {
                     futures::future::pending::<()>().await;
-                    Some((Ok(bytes::Bytes::new()), guard))
+                    Some((Ok(bytes::Bytes::new()), held))
                 },
             )))
         }
@@ -254,21 +271,72 @@ mod tests {
         )
         .await
         .unwrap();
+        let streams = |want: usize, what: &'static str| {
+            let open = open.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while open.load(Ordering::SeqCst) != want {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect(what);
+            }
+        };
         for _ in 0..3 {
             let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local))
                 .await
                 .unwrap();
             client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+            streams(1, "the connection opened a stream").await;
             drop(client);
+            streams(0, "the closed connection released its forward stream").await;
         }
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while open.load(Ordering::SeqCst) != 0 {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("every closed connection released its forward stream");
         task.abort();
+    }
+
+    /// Local stack, 24 Dec 2026: the owner's own HTTP client keeps the connection of its last
+    /// health check open for reuse. Closing the tunnel left that one open, and access lets no
+    /// delete through while a sandbox has an open stream: a stopped thread took 149 seconds.
+    #[tokio::test]
+    async fn closing_a_tunnel_ends_a_connection_its_client_keeps_open() {
+        let placement = Arc::new(Silent::default());
+        let open = placement.open.clone();
+        let local = crate::sandbox_owner::test_ports::free_port();
+        let task = super::open(
+            placement,
+            Authority::default(),
+            "tm-test".into(),
+            "id".into(),
+            1,
+            local,
+            Refused::default(),
+        )
+        .await
+        .unwrap();
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local))
+            .await
+            .unwrap();
+        client.write_all(b"GET / HTTP/1.1\r\n\r\n").await.unwrap();
+        let streams = |want: usize, what: &'static str| {
+            let open = open.clone();
+            async move {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while open.load(Ordering::SeqCst) != want {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect(what);
+            }
+        };
+        streams(1, "the connection opened a stream").await;
+        close([task]).await;
+        streams(0, "closing the tunnel ended the stream").await;
+        // The client did not close it: it finds it ended.
+        let mut rest = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut rest));
+        assert!(read.await.is_ok(), "the client still waits");
     }
 
     #[tokio::test]

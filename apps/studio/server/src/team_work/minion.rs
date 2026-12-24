@@ -1615,6 +1615,8 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
                 "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
                 "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
                 "claudeSubscription":r.get::<bool,_>("claude"),"hostedCoding":hosted_coding,
+                // The owner only logs it: how long a start waited.
+                "requestedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("since").to_rfc3339(),
                 "resumeRequestedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("resume").map(|at| at.to_rfc3339()),
                 "generation":r.get::<i64,_>("generation"),"sandboxId":r.get::<Option<String>,_>("sandbox_id"),
                 "sandboxName":r.get::<Option<String>,_>("sandbox_name"),"workspaceId":r.get::<Uuid,_>("workspace_id"),

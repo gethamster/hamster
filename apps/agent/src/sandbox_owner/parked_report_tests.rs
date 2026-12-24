@@ -66,7 +66,7 @@ async fn a_failure_the_owner_retries_is_not_reported() {
 }
 
 /// Answers every call of the owner as `studio` says.
-async fn answer(h: &Harness, studio: impl Fn(&Value) -> Value + Send + Sync + 'static) {
+pub(super) async fn answer(h: &Harness, studio: impl Fn(&Value) -> Value + Send + Sync + 'static) {
     Mock::given(method("POST"))
         .and(path(LIFECYCLE))
         .respond_with(move |request: &wiremock::Request| {
@@ -78,7 +78,7 @@ async fn answer(h: &Harness, studio: impl Fn(&Value) -> Value + Send + Sync + 's
 }
 
 /// Runs the owner's own loop until `done`.
-async fn run_until(owner: &mut Owner, what: &str, done: impl Fn() -> bool) {
+pub(super) async fn run_until(owner: &mut Owner, what: &str, done: impl Fn() -> bool) {
     let settled = async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(5)).await;
