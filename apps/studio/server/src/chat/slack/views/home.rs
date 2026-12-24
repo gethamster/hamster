@@ -757,7 +757,7 @@ fn compose(page: &Page<'_>) -> Value {
             return view;
         }
         let all = view["blocks"].as_array().into_iter().flatten();
-        let layouts = all.filter(|b| b["type"] == "layout");
+        let layouts = all.filter(|b| b["label"] == blocks::ITEMS);
         let rows: usize = layouts.map(|b| b.to_string().len()).sum();
         if rows == 0 {
             return refused_view(&view);
@@ -808,7 +808,7 @@ fn compose_within(page: &Page<'_>, bytes: usize) -> Value {
     let team = blocks::team_board(&snapshot.team, page.art);
     // Leave room for the fixed blocks around the list.
     let room = blocks::Room {
-        blocks: 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + 1),
+        blocks: 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + blocks::LINE),
         bytes,
     };
     if tab == Tab::Needs {
@@ -847,8 +847,10 @@ fn footer(profile: &str) -> Value {
         option("Balanced", "balanced"),
         option("Home only", "none"),
     ];
-    json!({"type":"section","text":{"type":"mrkdwn","text":"*Direct messages*"},
-        "accessory":select(PROFILE,levels,Some(profile))})
+    blocks::line(
+        json!({"type":"mrkdwn","text":"*Direct messages*"}),
+        select(PROFILE, levels, Some(profile)),
+    )
 }
 
 async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
@@ -1369,9 +1371,9 @@ mod tests {
                 assert_eq!(tabs[5]["action_id"], MENU);
                 assert!(text.contains("Make this my DM project"));
                 // The footer is last and keeps the direct-message setting.
-                let last = all.last().unwrap();
-                assert_eq!(last["accessory"]["action_id"], PROFILE);
-                assert_eq!(last["accessory"]["initial_option"]["value"], "balanced");
+                let last = &blocks::drawn(all).pop().unwrap()["elements"][0];
+                assert_eq!(last["action_id"], PROFILE);
+                assert_eq!(last["initial_option"]["value"], "balanced");
                 assert!(text.contains(ASK_BLOCK) && text.contains("Sent to Hamster"));
                 assert!(text.contains("*TEAM*"));
                 if tab == Tab::Needs {
@@ -1482,7 +1484,8 @@ mod tests {
         for tab in Tab::ALL {
             let view = compose(&page(&snapshot, &projects, &art, tab, true));
             let mut menus = 0;
-            for block in view["blocks"].as_array().unwrap() {
+            let all = view["blocks"].as_array().unwrap().iter();
+            for block in all.filter(|b| b["label"] == blocks::ITEMS) {
                 for item in block["fallback"].as_array().into_iter().flatten() {
                     let options = item["accessory"]["options"].as_array().unwrap();
                     let values: std::collections::HashSet<_> = options
@@ -1494,6 +1497,44 @@ mod tests {
                 }
             }
             assert_eq!(menus, snapshot.needs.len(), "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn every_line_ends_where_the_rows_end_and_keeps_its_control_in_an_older_app() {
+        let mut snapshot = every_kind();
+        snapshot.needs.last_mut().unwrap().older = true;
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        for tab in Tab::ALL {
+            let view = compose(&page(&snapshot, &projects, &art, tab, false));
+            let all = view["blocks"].as_array().unwrap();
+            let mut controls = Vec::new();
+            for block in all {
+                assert!(block["accessory"].is_null(), "{tab:?}: {block}");
+                if block["type"] != "layout" {
+                    continue;
+                }
+                for row in block["rows"].as_array().unwrap() {
+                    assert_eq!(row["items"][1]["horizontal_alignment"], "end");
+                }
+                if block["label"] == blocks::ITEMS {
+                    continue;
+                }
+                let drawn = blocks::drawn(std::slice::from_ref(block));
+                assert_eq!(drawn.len() + 1, blocks::LINE);
+                let control = &drawn[1]["elements"][0];
+                assert_eq!(
+                    block["fallback"],
+                    json!([{"type":"section","text":drawn[0]["text"],"accessory":control}])
+                );
+                controls.push(control["action_id"].as_str().unwrap());
+            }
+            let want = match tab {
+                Tab::Needs => vec![needs::SEEN, MORE, PROFILE],
+                _ => vec![PROFILE],
+            };
+            assert_eq!(controls, want, "{tab:?}");
         }
     }
 
