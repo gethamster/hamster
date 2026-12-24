@@ -74,6 +74,120 @@ async fn callback(state: &AppState, ctx: &ExecutionContext) -> anyhow::Result<St
     }
     Ok(status)
 }
+fn cited(ids: &[Uuid]) -> Value {
+    json!({"results": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()})
+}
+
+/// A conversation that read more than 250 records once lost every tool. It keeps working, and
+/// every record it read, the oldest included, still closes it when access is lost.
+async fn long_conversation_keeps_working(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    parent: Uuid,
+) -> anyhow::Result<()> {
+    const SIZES: [usize; 4] = [250, 500, 1000, 5000];
+    let pool = &state.pool;
+    let conversation = ctx.conversation_id.unwrap();
+    let median = |mut taken: Vec<std::time::Duration>| {
+        taken.sort();
+        taken[taken.len() / 2]
+    };
+    let mut read: Vec<Uuid> = Vec::new();
+    for size in SIZES {
+        while read.len() < size {
+            let page: Vec<Uuid> = sqlx::query_scalar(
+                "INSERT INTO resources(id,org_id,parent_id,kind,creator_id)
+                 SELECT gen_random_uuid(),$1,$2,'document',$3 FROM generate_series(1,250) RETURNING id",
+            )
+            .bind(ctx.organization_id)
+            .bind(parent)
+            .bind(ctx.actor_id)
+            .fetch_all(pool)
+            .await?;
+            capture(state, ctx, &cited(&page)).await?;
+            read.extend(page);
+        }
+        // A database in use has statistics, which change the plans.
+        sqlx::query("ANALYZE").execute(pool).await?;
+        let (mut record, mut recheck) = (Vec::new(), Vec::new());
+        for _ in 0..9 {
+            let started = std::time::Instant::now();
+            capture(state, ctx, &cited(&read[..20])).await?;
+            record.push(started.elapsed());
+            let started = std::time::Instant::now();
+            revalidate(state, ctx).await?;
+            recheck.push(started.elapsed());
+        }
+        let mut tx = pool.begin().await?;
+        let started = std::time::Instant::now();
+        super::super::presentation::capture_source_snapshot(state, &mut tx, ctx, &json!({}))
+            .await?;
+        let freeze = started.elapsed();
+        tx.rollback().await?;
+        eprintln!(
+            "MEASURE {size} records: recheck {:?}, record 20 {:?}, freeze for a question {freeze:?}",
+            median(recheck),
+            median(record),
+        );
+    }
+    let kept: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM intelligence_context_sources WHERE conversation_id=$1 AND source_id=ANY($2)",
+    )
+    .bind(conversation)
+    .bind(&read)
+    .fetch_one(pool)
+    .await?;
+    assert_eq!(kept as usize, read.len(), "no record is forgotten");
+    assert_eq!(callback(state, ctx).await?, StatusCode::OK);
+
+    // A question or approval freezes them all, and refuses once one of them moved.
+    let mut tx = pool.begin().await?;
+    let snapshot =
+        super::super::presentation::capture_source_snapshot(state, &mut tx, ctx, &json!({}))
+            .await?;
+    assert!(snapshot.as_array().unwrap().len() >= read.len());
+    assert!(super::super::presentation::snapshot_valid(state, &mut tx, ctx, &snapshot).await?);
+    sqlx::query("UPDATE resources SET version=version+1 WHERE id=$1")
+        .bind(read[0])
+        .execute(&mut *tx)
+        .await?;
+    assert!(!super::super::presentation::snapshot_valid(state, &mut tx, ctx, &snapshot).await?);
+    assert!(super::super::presentation::snapshot_readable(state, &mut tx, ctx, &snapshot).await?);
+    tx.rollback().await?;
+
+    let (role, deny) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Oldest record denial',ARRAY['read'])")
+        .bind(role).bind(ctx.organization_id).execute(pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) VALUES($1,$2,$3,'user',$4,$5,'deny',false,'manual')")
+        .bind(deny).bind(ctx.organization_id).bind(read[0]).bind(ctx.actor_id).bind(role).execute(pool).await?;
+    assert_eq!(
+        callback(state, ctx).await?,
+        StatusCode::FORBIDDEN,
+        "losing the oldest record still closes the conversation"
+    );
+    let mut tx = pool.begin().await?;
+    assert!(!super::super::presentation::snapshot_valid(state, &mut tx, ctx, &snapshot).await?);
+    assert!(!super::super::presentation::snapshot_readable(state, &mut tx, ctx, &snapshot).await?);
+    tx.rollback().await?;
+
+    sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+        .bind(deny)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "DELETE FROM intelligence_context_sources WHERE conversation_id=$1 AND source_id=ANY($2)",
+    )
+    .bind(conversation)
+    .bind(&read)
+    .execute(pool)
+    .await?;
+    sqlx::query("DELETE FROM resources WHERE id=ANY($1)")
+        .bind(&read)
+        .execute(pool)
+        .await?;
+    assert_eq!(callback(state, ctx).await?, StatusCode::OK);
+    Ok(())
+}
 async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = Environment(
         [
@@ -207,6 +321,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     capture(&state, &ctx, &goal).await?;
     crate::integrations::conversations::history_as(&state, actor, conversation).await?;
     assert_eq!(callback(&state, &ctx).await?, StatusCode::OK);
+    long_conversation_keeps_working(&state, &ctx, work).await?;
     super::super::workspace::execute(
         &state,
         &ctx,

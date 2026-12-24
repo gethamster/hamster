@@ -103,9 +103,11 @@ async fn validate_sources(
             Vec::<Uuid>::new(),
         ));
     }
+    // The bound is on provenance walked, not on how much the conversation has read.
+    let most = 250 + queue.len();
     let mut checked = std::collections::BTreeMap::<Uuid, i64>::new();
     while let Some((id, version, mut path)) = queue.pop() {
-        if path.len() >= 16 || path.contains(&id) || checked.len() > 250 {
+        if path.len() >= 16 || path.contains(&id) || checked.len() > most {
             return Err(AppError::Forbidden);
         }
         if let Some(previous) = checked.get(&id) {
