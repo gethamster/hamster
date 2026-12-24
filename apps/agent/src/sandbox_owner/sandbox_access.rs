@@ -2447,7 +2447,10 @@ impl Placement for SandboxAccess {
             return Ok(());
         }
         let operation = request_id.to_owned();
-        let result: std::result::Result<wire::Deleted, tonic::Status> = self
+        // Access answers only once every open call on the sandbox has ended.
+        let mut steps = super::step_timing::Steps::new("stop_sandbox", name);
+        steps.mark("delete_begin");
+        let result: Result<std::result::Result<wire::Deleted, tonic::Status>> = self
             .rpc(authority, Some(id))
             .unary_status(
                 "/openshell.v1.OpenShell/DeleteSandbox",
@@ -2459,8 +2462,12 @@ impl Placement for SandboxAccess {
                 },
                 &operation,
             )
-            .await?;
-        result.map_err(|status| {
+            .await;
+        steps.mark(match result {
+            Ok(Ok(_)) => "delete_end",
+            _ => "delete_failed",
+        });
+        result?.map_err(|status| {
             crate::openshell::rpc::status_error("OpenShell access returned", &status)
         })?;
         Ok(())
