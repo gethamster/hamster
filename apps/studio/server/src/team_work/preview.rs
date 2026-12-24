@@ -221,7 +221,7 @@ macro_rules! sandbox_gone {
         "wake offered a different sandbox"
     };
 }
-pub(super) const SANDBOX_GONE: &str = sandbox_gone!();
+pub(crate) const SANDBOX_GONE: &str = sandbox_gone!();
 /// The sandbox of environment `e` is known to be gone, so no wake can land. A wake that only
 /// takes long, such as one queued for a running slot (`capacity::admit`), never counts as this:
 /// its sandbox may hold files nobody saved.
