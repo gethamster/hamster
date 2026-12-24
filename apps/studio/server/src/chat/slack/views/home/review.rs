@@ -1,6 +1,6 @@
 //! The Review modal opened from a Home row: a summary, evidence images and the thread's last
-//! events, ending in a link to Hamster. It holds no Approve or Reject: deciding from Slack is
-//! not settled, so the decision itself stays in Hamster.
+//! events, ending in a link to Hamster. It holds no Approve or Reject: a change is decided from
+//! its row's menu.
 use super::super::{AppState, Install, Member, cut, grant, id, plain, word};
 use super::blocks::{escape, strip};
 use super::images;
@@ -30,8 +30,6 @@ fn mrkdwn(text: &str) -> Value {
 
 fn modal(title: &str, mut blocks: Vec<Value>, url: &str) -> Value {
     blocks.push(json!({"type":"divider"}));
-    blocks.push(json!({"type":"context","elements":[mrkdwn(
-        "Approving or rejecting from Slack isn't available yet. Decide in Hamster.")]}));
     blocks.push(
         json!({"type":"actions","elements":[{"type":"button","action_id":super::blocks::OPEN,
         "style":"primary","text":plain("Open in Hamster"),"url":url,"value":"review"}]}),
@@ -309,7 +307,9 @@ async fn thread_review(
             .await
             .ok();
         if let Some(detail) = &detail {
-            blocks.extend(crate::chat::card_render::verdict::review_blocks(detail));
+            blocks.extend(crate::chat::card_render::verdict::review_blocks(
+                origin, detail,
+            ));
             if let Some(description) = word(&detail["description"]) {
                 blocks.push(
                     json!({"type":"section","text":mrkdwn(&escape(&cut(description, 2500)))}),
@@ -508,7 +508,12 @@ mod tests {
         images::remember((install, preview_bytes), "F_PREVIEW");
 
         // PNG uses original object.
-        let png = make_item(media::MediaType::Png, 1024, Some(&orig_sha), Some(&preview_sha));
+        let png = make_item(
+            media::MediaType::Png,
+            1024,
+            Some(&orig_sha),
+            Some(&preview_sha),
+        );
         let resolved_png = media::direct_slack_image_object(&png).expect("png object");
         assert_eq!(resolved_png.media_type, media::MediaType::Png);
         assert_eq!(
@@ -545,7 +550,12 @@ mod tests {
         );
 
         // Video is skipped.
-        let video = make_item(media::MediaType::Mp4, 1024, Some(&orig_sha), Some(&preview_sha));
+        let video = make_item(
+            media::MediaType::Mp4,
+            1024,
+            Some(&orig_sha),
+            Some(&preview_sha),
+        );
         assert!(media::direct_slack_image_object(&video).is_none());
 
         images::forget(install);
@@ -607,6 +617,9 @@ mod tests {
         assert_eq!(last["elements"][0]["text"]["text"], "Open in Hamster");
         assert_eq!(last["elements"][0]["url"], "https://h.test/t/1");
         assert!(view.get("submit").is_none());
+        // Only a divider comes between the item and its link.
+        assert_eq!(view["blocks"][1]["type"], "divider");
+        assert_eq!(&view["blocks"][2], last);
         for word in ["Approve", "Reject", "Accept"] {
             assert!(!text.contains(&format!("\"{word}")), "{word}");
         }

@@ -205,3 +205,56 @@ async fn postgres_words_under_an_open_proposal_that_are_not_a_decision_go_to_chi
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_refused_teammate_answer_closes_only_the_teammates_card() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_teammate_refused", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        // Ana's ask waits in her Slack thread for Bob's answer to its private question.
+        let ask = conversation(&pool, &ana, "mcp-invocation-").await?;
+        let anas_link = link(&pool, install, "UANA", &ana).await?;
+        sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state) VALUES($1,'DUANA','1.0',$2,$3,'ev-ask','waiting')")
+            .bind(install)
+            .bind(anas_link)
+            .bind(ask)
+            .execute(&pool)
+            .await?;
+        let item = Item {
+            kind: "discovery_input",
+            target: ask,
+            request: "layer".into(),
+            detail: json!({"teammateAsk": true, "freeform": true}),
+        };
+        insert(&pool, install, "UBOB", &item).await?;
+        let row = sqlx::query(&format!(
+            "UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='2.0' WHERE target_id=$1 RETURNING {PROMPT}"
+        ))
+        .bind(ask)
+        .fetch_one(&pool)
+        .await?;
+        // The agent refused Bob's words. Studio did not end Ana's session for that.
+        let card = prompt(&row);
+        assert!(!ended::is_ended(&state, &card).await?);
+        let words = typed("UBOB", "2.0", "Use the event bus.");
+        let said = ended::reply(&state, &installed(install), &bob, &card, &words, "ev-bob").await?;
+        assert_eq!(said, None, "the words go on as Bob's own message");
+        let (state_now, note): (String, Option<String>) = sqlx::query_as(
+            "SELECT state,detail->'outcome'->>'note' FROM chat_prompts WHERE id=$1",
+        )
+        .bind(card.id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!((state_now.as_str(), note.as_deref()), ("closed", Some(ended::ENDED)));
+        let anas: String = sqlx::query_scalar("SELECT state FROM chat_asks WHERE invocation_id=$1")
+            .bind(ask)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(anas, "waiting", "nothing changes for Ana");
+        Ok(())
+    })
+    .await
+}

@@ -80,6 +80,8 @@ export function Verdict({ verdict, full, review }: { verdict: VerdictCard; full:
     {summary && <div className="mcp-apps-stack-tight">
       {verdict.summary && <p className="mcp-apps-muted">{verdict.summary}</p>}
       {!stale && verdict.mode && <p className="mcp-apps-muted">{verdict.mode}</p>}
+      {verdict.settingsNote && <p className="mcp-apps-muted">{verdict.settingsNote}{verdict.settingsUrl && <> <a href={verdict.settingsUrl} className="mcp-apps-title-link"
+        onClick={event => { event.preventDefault(); void bridge.open(verdict.settingsUrl); }}>{words.openVariables}</a></>}</p>}
     </div>}
     <Actions actions={showReview ? [review, { ...action[0], primary: false }] : action} max={stale ? 1 : 2} />
   </>;

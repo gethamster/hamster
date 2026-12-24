@@ -544,6 +544,14 @@ test("Verdict uses the selected repository without granting its review step, and
   assert.equal(blocked.verdict.label, "Failed");
   assert.match(blocked.verdict.summary, /Merge waits/);
   assert.equal(blocked.verdict.mode, "Verdict is set to enforce.");
+  const ended = view({ verdict: "unavailable", summary: "The delivery sandbox was deleted, so this check cannot run again.",
+    next_step: "Ask Chief to start a new thread.", settings_note: "An organization admin can change this.",
+    mode: { setting: "enforce", settings_url: `${ORIGIN}/#settings/projects/${PROJECT}/variables` }, merge: { allowed: false }, actions: [] });
+  assert.equal(ended.verdict.summary, "The delivery sandbox was deleted, so this check cannot run again. Merge waits for the contract to pass. Ask Chief to start a new thread.");
+  assert.equal(ended.verdict.settingsNote, "An organization admin can change this.");
+  assert.equal(ended.verdict.settingsUrl, `${ORIGIN}/#settings/projects/${PROJECT}/variables`);
+  assert.equal(ended.verdict.retryUrl, "");
+  assert.equal(blocked.verdict.settingsNote, "");
   assert.equal(blocked.verdict.retryUrl, "");
   assert.equal(blocked.verdict.reviseUrl, "");
 });
@@ -638,7 +646,7 @@ test("a GitHub pull request starts awaiting approval: Approve and merge for an a
   assert.deepEqual(plan(github("pending")), ["*Approve and merge", "Open preview"]);
   assert.deepEqual(plan(github("merged")), ["*Open pull request", "Open preview"]);
   const member = github("pending", { canApprove: false, access: { review: false, approve: false } });
-  assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request here needs organization admin access in Hamster." });
+  assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it." });
   const failing = github("pending", { canApprove: false, blockers: ["Checks have not passed."] });
   assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Hamster"]]);
 });

@@ -65,6 +65,9 @@ export function AskQuestionsFlow({
   const [state, dispatch] = useReducer(reduceFlowState, inputs, initialFlowState);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  // Refused answers by question. A question that stays open shows its reason; one that somebody
+  // answered elsewhere leaves with the refresh.
+  const [refused, setRefused] = useState<Record<string, string>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   const groupRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -139,6 +142,7 @@ export function AskQuestionsFlow({
   const allowsOther = allowsOtherOption(current);
   const rich = isRichQuestion(current);
   const choice = state.selected[current.inputRequestId];
+  const shownError = error || refused[current.inputRequestId];
   const peekedId = state.peeked[current.inputRequestId] ?? null;
   const effectiveText = state.text[current.inputRequestId] ?? currentDraft;
   const effectiveState =
@@ -170,6 +174,7 @@ export function AskQuestionsFlow({
     }
     setSubmitting(true);
     setError("");
+    setRefused({});
     let anySentOrResolved = false;
     let failed = false;
 
@@ -191,10 +196,12 @@ export function AskQuestionsFlow({
         clearStoredDraft(conversationId, question.inputRequestId);
       } catch (cause) {
         if (cause instanceof ApiError && cause.status === 409) {
-          // Answered elsewhere (another tab or Slack): clear local pending op, refresh, and keep going.
+          // Answered elsewhere (another tab or Slack), or refused while the question stays open:
+          // clear local pending op, refresh, and keep going. Typed words stay for another try.
           clearOperation(identity);
           anySentOrResolved = true;
-          clearStoredDraft(conversationId, question.inputRequestId);
+          dispatch({ type: "refused", question });
+          setRefused((reasons) => ({ ...reasons, [question.inputRequestId]: userMessage(cause) }));
         } else {
           setError(userMessage(cause));
           failed = true;
@@ -562,9 +569,9 @@ export function AskQuestionsFlow({
         </div>
       )}
 
-      {error && (
+      {shownError && (
         <p role="alert" className="m-0 text-xs text-destructive">
-          {error}
+          {shownError}
         </p>
       )}
 

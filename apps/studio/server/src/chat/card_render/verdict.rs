@@ -92,7 +92,39 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
     Some((label, text.trim_end().to_owned()))
 }
 
-fn body(status: &Value, heading: &str, image: Option<&(String, String)>) -> Vec<Value> {
+/// The way on for a change whose check can never run again, then in small print who can change
+/// the rule that blocks it, with the page for that.
+fn next_step(origin: &str, status: &Value) -> Vec<Value> {
+    let Some(step) = non_empty_str(&status["next_step"]) else {
+        return Vec::new();
+    };
+    let mut blocks = vec![json!({"type":"section","text":mrkdwn(&mrkdwn_inline(step, 340))})];
+    if let Some(note) = non_empty_str(&status["settings_note"]) {
+        let mut note = mrkdwn_inline(note, 340);
+        if let Some(url) = non_empty_str(&status["mode"]["settings_url"]) {
+            // The projection gives a path; a reader over MCP already got the whole address.
+            let url = if url.starts_with('/') {
+                format!("{}{url}", origin.trim_end_matches('/'))
+            } else {
+                url.to_owned()
+            };
+            let label = "Open project variables".into();
+            let link = CardLink { url, label };
+            if link.is_safe_http() {
+                note.push_str(&format!(" <{}|{}>", link.url, link.label));
+            }
+        }
+        blocks.push(json!({"type":"context","elements":[mrkdwn(&note)]}));
+    }
+    blocks
+}
+
+fn body(
+    origin: &str,
+    status: &Value,
+    heading: &str,
+    image: Option<&(String, String)>,
+) -> Vec<Value> {
     let mut first = json!({"type":"section","text":mrkdwn(heading)});
     let mut rows = Vec::new();
     let mut fields = Vec::new();
@@ -123,6 +155,7 @@ fn body(status: &Value, heading: &str, image: Option<&(String, String)>) -> Vec<
         first["fields"] = Value::Array(fields);
     }
     let mut blocks = vec![first];
+    blocks.extend(next_step(origin, status));
     if !rows.is_empty() {
         blocks.push(json!({"type":"divider"}));
         blocks.push(json!({"type":"section","text":mrkdwn(&rows.join("\n"))}));
@@ -161,10 +194,10 @@ fn body(status: &Value, heading: &str, image: Option<&(String, String)>) -> Vec<
     blocks
 }
 
-pub(in crate::chat) fn review_blocks(change: &Value) -> Vec<Value> {
+pub(in crate::chat) fn review_blocks(origin: &str, change: &Value) -> Vec<Value> {
     let status = &change["verdict"];
     heading(status)
-        .map(|(_, title)| body(status, &title, None))
+        .map(|(_, title)| body(origin, status, &title, None))
         .unwrap_or_default()
 }
 
@@ -199,7 +232,7 @@ pub(in crate::chat) fn message(
     if !evidence.is_safe_http() || !thread_link.is_safe_http() {
         return None;
     }
-    let mut blocks = body(status, &heading, image);
+    let mut blocks = body(origin, status, &heading, image);
     let mut primary = safe_open_button(&evidence, if retry { "try_again" } else { "evidence" });
     primary["style"] = json!("primary");
     blocks.push(
@@ -281,6 +314,53 @@ mod tests {
     }
 
     #[test]
+    fn a_check_without_a_sandbox_says_what_to_do_and_links_the_settings() {
+        let project = Uuid::new_v4();
+        let settings = format!("/#settings/projects/{project}/variables");
+        let mut detail = change(
+            json!([{"name":"Task verdict","reportOnly":true,"state":"pending",
+            "verdictStatus":"unavailable","verdictMode":"enforce","sandboxDeleted":true,
+            "refreshFailure":"The delivery sandbox was deleted, so this check cannot run again."}]),
+        );
+        detail["verdict"]["mode"]["settings_url"] = json!(settings);
+        let render = |detail: &Value| {
+            message(
+                "https://studio.example/",
+                project,
+                Uuid::new_v4(),
+                detail,
+                None,
+            )
+            .unwrap()
+            .blocks
+        };
+        let note = json!({"type":"context","elements":[mrkdwn(&format!(
+            "An organization admin can change whether this project requires checks to pass. \
+             <https://studio.example{settings}|Open project variables>"
+        ))]});
+        let blocks = render(&detail);
+        assert_eq!(
+            blocks[1]["text"]["text"],
+            "Ask Chief to start a new thread that brings this change in again."
+        );
+        assert_eq!(blocks[2], note);
+        // The review window and Home show the same.
+        assert_eq!(
+            review_blocks("https://studio.example/", &detail)[1..3],
+            blocks[1..3]
+        );
+
+        // An address that is already whole stays as it is.
+        detail["verdict"]["mode"]["settings_url"] =
+            json!(format!("https://studio.example{settings}"));
+        let blocks = render(&detail);
+        assert_eq!(blocks[2], note);
+        // Nothing offers a retry that cannot work.
+        let button = &blocks.last().unwrap()["elements"][0];
+        assert_eq!(button["text"]["text"], "Open evidence");
+    }
+
+    #[test]
     fn stale_result_links_to_studio_for_confirmation_without_a_slack_write() {
         let project = Uuid::new_v4();
         let thread = Uuid::new_v4();
@@ -312,6 +392,6 @@ mod tests {
             "evidence"
         );
         assert!(message("javascript:bad", project, thread, &detail, None).is_none());
-        assert!(review_blocks(&json!({"checks":[]})).is_empty());
+        assert!(review_blocks("https://studio.example", &json!({"checks":[]})).is_empty());
     }
 }

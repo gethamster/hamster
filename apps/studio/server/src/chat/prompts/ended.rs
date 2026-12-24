@@ -1,9 +1,10 @@
 //! A Chief question that ended before the person answered it (its session ended, its thread moved
 //! on, or the person dismissed it; see `questions`). Its card may still show buttons in Slack. A
-//! click or reply on it is never refused: in the thread that asked, the answer carries the
-//! conversation on as a follow-up, and the card says so plainly.
+//! click or typed choice on it is never refused: in the thread that asked, the answer carries the
+//! conversation on as a follow-up, and the card says so plainly. Any other words there are an
+//! ordinary message, not an answer.
 
-use super::{Prompt, settle, show_prompt_outcome, touch_summary, worker};
+use super::{Prompt, chosen, prompt_options, settle, show_prompt_outcome, touch_summary, worker};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -29,6 +30,121 @@ pub(super) async fn is_ended(state: &AppState, prompt: &Prompt) -> AppResult<boo
     questions::closed(&state.pool, prompt.target, &prompt.request).await
 }
 
+/// Whether `prompt`'s Slack thread no longer waits for its answer: the question ended, or the
+/// thread stopped following the ask that asked it (its limit passed, or a new ask took over).
+pub(super) async fn is_over(
+    state: &AppState,
+    prompt: &Prompt,
+    message: &Message,
+) -> AppResult<bool> {
+    if prompt.kind != "discovery_input" || prompt.state != "open" {
+        return Ok(false);
+    }
+    if is_ended(state, prompt).await? {
+        return Ok(true);
+    }
+    if prompt.detail["inThread"] != true {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 \
+           AND (invocation_id<>$4 OR state='failed'))",
+    )
+    .bind(prompt.install)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .bind(prompt.target)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
+/// Whether `text` names one of the choices `prompt` offers, so it is clearly meant for it.
+pub(super) fn names_choice(prompt: &Prompt, text: &str) -> bool {
+    chosen(prompt_options(&prompt.detail), text).is_some()
+}
+
+/// Lets a message that is not an answer to the question behind `prompt` go on as an ordinary one.
+/// The card of an ended question then says that it ended, and its ask waits for nothing. A
+/// question that can still be answered in Hamster keeps its card.
+pub(super) async fn pass_by(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    event_id: &str,
+) -> AppResult<()> {
+    if !is_ended(state, prompt).await? {
+        return Ok(());
+    }
+    sqlx::query(
+        "UPDATE chat_asks SET state='answered',updated_at=now() \
+         WHERE install_id=$1 AND invocation_id=$2 AND state='waiting'",
+    )
+    .bind(prompt.install)
+    .bind(prompt.target)
+    .execute(&state.pool)
+    .await?;
+    close_card(state, install, prompt, event_id).await
+}
+
+/// Closes `prompt`'s card with the plain ending.
+async fn close_card(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    event_id: &str,
+) -> AppResult<()> {
+    if settle(&state.pool, prompt.id, "closed", outcome(event_id)).await? {
+        touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+    }
+    if let Err(error) = show_prompt_outcome(state, install, prompt.id).await {
+        tracing::warn!(prompt = %prompt.id, %error, "ended question card not updated");
+    }
+    Ok(())
+}
+
+/// A typed `message` under the ended `prompt`: a choice it offered carries the conversation on
+/// (`carry_on`, with the sentence to tell the person); `None` when the words are an ordinary
+/// message.
+pub(super) async fn reply(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    prompt: &Prompt,
+    message: &Message,
+    event_id: &str,
+) -> AppResult<Option<String>> {
+    if names_choice(prompt, &message.text) {
+        return carry_on(
+            state,
+            install,
+            grant,
+            prompt,
+            message,
+            &message.text,
+            event_id,
+        )
+        .await
+        .map(Some);
+    }
+    if is_ended(state, prompt).await? {
+        pass_by(state, install, prompt, event_id).await?;
+    } else {
+        // The agent refused a teammate's answer to a private question: only their card closes.
+        close_card(state, install, prompt, event_id).await?;
+    }
+    Ok(None)
+}
+
+/// How an ended question's card is settled: with the plain ending.
+fn outcome(event_id: &str) -> serde_json::Value {
+    json!({
+        "note": ENDED,
+        "ended": true,
+        "event": event_id,
+        "at": chrono::Utc::now().timestamp(),
+    })
+}
+
 /// Whether an ended `prompt`'s answer can carry its conversation on from Slack: it was asked in
 /// the Slack thread of the person's own ask. A teammate's question belongs to the asker's
 /// conversation, and a Studio-started ask is answered in Studio.
@@ -51,7 +167,7 @@ pub(super) fn button_follow_up(prompt: &Prompt, answer: &str) -> String {
 }
 
 /// Settles the ended `prompt` and carries `words` on as a follow-up in the thread that asked it.
-/// `message` is the person's click or reply (a reply's files go with the follow-up). Returns
+/// `message` is the person's click or typed choice (its files go with the follow-up). Returns
 /// the sentence to tell the person: empty when the card and the follow-up already say it all.
 pub(super) async fn carry_on(
     state: &AppState,
@@ -64,13 +180,7 @@ pub(super) async fn carry_on(
 ) -> AppResult<String> {
     // Settling claims the card (a second click or reply stops here). Its note starts as the
     // plain ending and says the answer went on only once the follow-up was actually sent.
-    let outcome = json!({
-        "note": ENDED,
-        "ended": true,
-        "event": event_id,
-        "at": chrono::Utc::now().timestamp(),
-    });
-    if settle(&state.pool, prompt.id, "closed", outcome).await? {
+    if settle(&state.pool, prompt.id, "closed", outcome(event_id)).await? {
         touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
     } else {
         // Settled by another click or reply at the same moment: that one carries it on. A

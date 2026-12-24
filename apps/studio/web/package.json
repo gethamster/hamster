@@ -16,6 +16,7 @@
     "test:system-updates": "node tests/system-updates.browser.mjs",
     "test:organization-admin": "node tests/organization-admin.browser.mjs",
     "test:people-panel": "node tests/people-panel.browser.mjs",
+    "test:choose-once": "node tests/choose-once.browser.mjs",
     "test:start-image": "node tests/start-image.browser.mjs",
     "test:knowledge": "node tests/knowledge.browser.mjs",
     "test:list-layout": "node tests/list-layout.browser.mjs",

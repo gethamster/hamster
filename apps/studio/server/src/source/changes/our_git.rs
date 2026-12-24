@@ -193,6 +193,7 @@ async fn list_threads(
     // The member's access and the repository's state are the same for every thread bound
     // to it, so each binding is checked once per list. A failed check is not remembered.
     let mut checked: Vec<(RepositoryBinding, bool)> = Vec::new();
+    let sharing = state.sharing_revision();
     for (thread, title) in threads {
         let bindings = match by_thread.remove(&thread) {
             Some(Ok(bindings)) => bindings,
@@ -217,7 +218,7 @@ async fn list_threads(
                 }
             };
             let access = crate::source::require_repository_access_in(
-                state, &mut tx, actor, org, project, &binding, "git_read",
+                &sharing, &mut tx, actor, org, project, &binding, "git_read",
             )
             .await;
             match access {

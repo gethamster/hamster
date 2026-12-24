@@ -120,7 +120,8 @@ def build(inputs, identity, output, cache, artifacts=None, target=None):
     # keyed only on its settings, never on the commit. Projects with different
     # settings then never wait on each other's build-directory lock, and the stable
     # stage path the binary records always matches the target that linked it.
-    # The commit reaches the package only in manifest.json and the build receipt.
+    # The commit reaches the package only in manifest.json, bin/system-agent.revision
+    # and the build receipt, never in the executable.
     configuration = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
     if target:
         configuration += '-' + target

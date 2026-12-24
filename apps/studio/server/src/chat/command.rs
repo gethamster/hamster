@@ -232,7 +232,9 @@ pub(crate) async fn run(
         return project(state, install, user, name.as_deref()).await;
     }
     if provider.private_conversation(conversation) {
-        return Ok("Commands work in channels. In a direct message I answer every message.".into());
+        return Ok(
+            "That command works in channels. In a direct message I answer every message.".into(),
+        );
     }
     match command {
         Command::Ambient(mode) => {
@@ -270,7 +272,7 @@ pub(crate) async fn run(
                 Some(d) => format!("for {}", describe(d)),
             };
             Ok(format!(
-                "Muted {what} {until}. I will not post there, and a mention gets a private note on how to unmute. I still answer direct messages."
+                "Muted {what} {until}. I will not reply there, and a mention gets a private note on how to unmute. Delivery updates still post there, and I still answer direct messages."
             ))
         }
         Command::Quiet(quiet) => {

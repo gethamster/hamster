@@ -70,10 +70,9 @@ pub(super) async fn accept_in_connection(
         Some(conn) => conn,
         None => &mut **owned.as_mut().unwrap(),
     };
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-        .bind(scope.org)
-        .fetch_one(&mut *tx)
-        .await?;
+    crate::authz::share_organization(tx, scope.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     state
         .authz
         .check(actor, scope.org, scope.id, "approve")
@@ -124,11 +123,9 @@ pub(super) async fn accept_in_connection(
             approvals.push(json!({"document_id":document,"version":current,"reviewer_id":reviewer,"decision":"approve"}))
         }
     }
-    let revision: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(scope.org)
-            .fetch_one(&mut *tx)
-            .await?;
+    let revision = crate::authz::share_organization(tx, scope.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     let mut proof = checkpoint["payload"].clone();
     for (key, value) in [
         ("schema_version", json!(2)),
@@ -514,11 +511,9 @@ pub(super) async fn release_in_connection(
         Some(conn) => conn,
         None => &mut **owned.as_mut().unwrap(),
     };
-    let revision: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(scope.org)
-            .fetch_one(&mut *decision)
-            .await?;
+    let revision = crate::authz::share_organization(decision, scope.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     if revision != row.get::<i64, _>("policy_revision") {
         return Err(AppError::Conflict(
             "Authorization changed after acceptance. Review and accept again.".into(),

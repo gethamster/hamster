@@ -51,7 +51,11 @@ async fn postgres_a_message_counts_once_it_reached_a_client() -> anyhow::Result<
             .as_array().unwrap().iter().map(|m| m["messageId"].as_str().unwrap().to_owned()).collect();
         crate::team_messages::execute(&state, &bob, "messages.respond", &json!({"operationId": "seen", "messageId": ids[1]})).await?;
         crate::team_messages::execute(&state, &bob, "messages.respond", &json!({"operationId": "reply", "messageId": ids[2], "body": "On it."})).await?;
-        assert_eq!(waiting(&state, &bob).await?, 5);
+        // A reply answers all earlier direct messages from Ana, preserving the explicit acknowledgement.
+        assert_eq!(waiting(&state, &bob).await?, 0);
+        let replied: i64 = sqlx::query_scalar("SELECT count(*) FROM team_message_recipients WHERE recipient_id=$1 AND state='replied'")
+            .bind(bob.actor_id).fetch_one(&pool).await?;
+        assert_eq!(replied, 6);
         let states: Vec<String> = sqlx::query_scalar("SELECT state FROM team_message_recipients WHERE recipient_id=$1 AND message_id=ANY($2::uuid[]) ORDER BY state")
             .bind(bob.actor_id)
             .bind(ids[1..3].iter().map(|id| id.parse::<uuid::Uuid>().unwrap()).collect::<Vec<_>>())

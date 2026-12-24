@@ -124,20 +124,18 @@ pub(super) async fn verify_prototype_scope(
     project_id: Uuid,
     media_id: Uuid,
 ) -> AppResult<(Uuid, media::Item)> {
-    let install_org: Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id = $1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let install_org: Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id = $1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some(org_id) = install_org else {
         return Err(AppError::Forbidden);
     };
-    let project_org: Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
-            .bind(project_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let project_org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
+        .bind(project_id)
+        .fetch_optional(&state.pool)
+        .await?;
     if project_org != Some(org_id) {
         return Err(AppError::Forbidden);
     }
@@ -157,7 +155,13 @@ pub(super) fn prototype_title(caption: &str) -> String {
     }
 }
 
-fn revoke_button(action_id: &str, label: &str, project_id: Uuid, media_id: Uuid, link_id: Uuid) -> Value {
+fn revoke_button(
+    action_id: &str,
+    label: &str,
+    project_id: Uuid,
+    media_id: Uuid,
+    link_id: Uuid,
+) -> Value {
     json!({
         "type": "button",
         "action_id": action_id,
@@ -459,13 +463,8 @@ pub(super) async fn revoke(
     if !worker::slack_member_proven(state, install, &grant).await? {
         if let Some(view_id) = word(&raw["view"]["id"]) {
             let hash = word(&raw["view"]["hash"]);
-            api::views_update_with_hash(
-                &install.token,
-                view_id,
-                hash,
-                notice(NON_MEMBER_NOTICE),
-            )
-            .await?;
+            api::views_update_with_hash(&install.token, view_id, hash, notice(NON_MEMBER_NOTICE))
+                .await?;
         }
         return Ok(());
     }
@@ -474,8 +473,7 @@ pub(super) async fn revoke(
         Ok(_) => {
             if let Some(view_id) = word(&raw["view"]["id"]) {
                 let hash = word(&raw["view"]["hash"]);
-                api::views_update_with_hash(&install.token, view_id, hash, revoked_modal())
-                    .await?;
+                api::views_update_with_hash(&install.token, view_id, hash, revoked_modal()).await?;
             } else if let (Some(channel), Some(ts)) =
                 (word(&raw["channel"]["id"]), word(&raw["message"]["ts"]))
             {
@@ -497,7 +495,9 @@ pub(super) async fn revoke(
                     &install.token,
                     view_id,
                     hash,
-                    notice("Only the prototype creator or an organization admin can revoke this link."),
+                    notice(
+                        "Only the prototype creator or an organization admin can revoke this link.",
+                    ),
                 )
                 .await?;
             }

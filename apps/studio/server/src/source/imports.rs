@@ -37,6 +37,7 @@ async fn selected(
         .authz
         .check(user.user_id, org, project, "git_read")
         .await?;
+    let state = &state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     let repositories = bindings::project_selection(&mut tx, project, org).await?;
     let binding = match repository {

@@ -1,0 +1,33 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+  // Fixture for choices made once: the Share menu of an accepted document and of a proposal, and the release
+  // approval, each with the real component and the real request.
+  import '/src/index.css';
+  import React, { useState } from 'react';
+  import { createRoot } from 'react-dom/client';
+  import { command } from '/src/api.ts';
+  import { Toaster } from '/src/components/ui/sonner.tsx';
+  import { DocumentShareAction } from '/src/components/DocumentShareAction.tsx';
+  import { ReleaseReview } from '/src/ThreadJobs.tsx';
+  const h = React.createElement;
+  function Share({ standing }) {
+    const [sharedWith, onShared] = useState([]);
+    return h(DocumentShareAction, { projectId: 'project', documentId: standing, orgId: 'org', standing, currentUserId: 'owner', sharedWith, onShared });
+  }
+  const members = [{ id: 'ada', name: 'Ada Lovelace', role: 'owner' }];
+  const version = { id: 'v1', number: 1, description: 'First version', commit: 'abc123', changes: [], preview: { status: 'ready', checks: [] } };
+  const thread = { id: 'thread-release', title: 'Checkout', brief: 'Make checkout fast.', revision: 1, phase: 'prototype', members,
+    records: { prototypes: [], artifacts: [], releases: [] },
+    lifecycle: { currentVersionId: 'v1', versions: [version], questions: [], findings: [], reviews: [], events: [],
+      release: { versionId: 'v1', policy: 'auto', status: 'awaiting-approval', requiredReviewerIds: ['ada'] } } };
+  function Release() {
+    const [toolbar, setToolbar] = useState(null);
+    return h(React.Fragment, null, h('div', { ref: setToolbar }), h(ReleaseReview, { thread, toolbar, currentUserId: 'ada',
+      command: (action, payload) => command(thread.id, 1, action, payload), onOpenArtifact: () => {}, onFollowUp: async () => {} }));
+  }
+  const section = (name, child) => h('section', { 'data-case': name, style: { margin: '24px 0' } }, child);
+  createRoot(document.getElementById('root')).render(h('main', { style: { maxWidth: '42rem', margin: '0 auto', padding: '32px 16px' } },
+    section('accepted', h(Share, { standing: 'accepted' })),
+    section('proposed', h(Share, { standing: 'proposed' })),
+    section('release', h(Release)),
+    h(Toaster)));
+</script></body></html>

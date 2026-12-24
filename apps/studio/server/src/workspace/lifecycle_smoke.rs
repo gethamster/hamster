@@ -992,8 +992,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let second_change = Uuid::new_v4();
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,source_branch,state,created_at,updated_at) VALUES($1,$2,$3,$4,'b','d','e',$5,'other/part-2','pending',now()+interval '1 second',now()+interval '1 second')")
         .bind(second_change).bind(project).bind(auto_done).bind(repository).bind(other).execute(&pool).await?;
+    // The author waits for review. The administrator can act on the change.
     assert_eq!(
         super::project_thread(&state, other, auto_done).await?["teamWork"]["attention"]["status"]["key"],
+        "waiting"
+    );
+    assert_eq!(
+        super::project_thread(&state, admin, auto_done).await?["teamWork"]["attention"]["status"]["key"],
         "needs_you"
     );
     sqlx::query("UPDATE source_submissions SET state='merged',updated_at=now()+interval '2 seconds' WHERE id=$1")

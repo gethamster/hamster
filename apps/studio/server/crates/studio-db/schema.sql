@@ -4471,6 +4471,8 @@ CREATE TABLE public.team_delivery_environments (
     retire_reason text,
     hosted_coding boolean DEFAULT false NOT NULL,
     stop_requested_at timestamp with time zone,
+    machine_wait_at timestamp with time zone,
+    machine_wait_kind text,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -4495,6 +4497,7 @@ CREATE TABLE public.team_delivery_recoveries (
     capture_bound_seconds bigint NOT NULL,
     within_bound boolean NOT NULL,
     reconciled_at timestamp with time zone,
+    files text,
     CONSTRAINT team_delivery_recoveries_capture_bound_seconds_check CHECK ((capture_bound_seconds > 0)),
     CONSTRAINT team_delivery_recoveries_capture_window_seconds_check CHECK ((capture_window_seconds >= 0)),
     CONSTRAINT team_delivery_recoveries_check CHECK ((within_bound = ((capture_window_seconds IS NOT NULL) AND (capture_window_seconds <= capture_bound_seconds)))),
@@ -6078,7 +6081,7 @@ ALTER TABLE ONLY public.conversation_question_endings
 --
 
 ALTER TABLE public.conversation_question_endings
-    ADD CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text, 'ask_cancelled'::text]))) NOT VALID;
+    ADD CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text, 'ask_cancelled'::text, 'answer_not_sent'::text]))) NOT VALID;
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -8550,6 +8553,12 @@ CREATE INDEX chat_unfurls_dirty_idx ON public.chat_unfurls USING btree (dirty_at
 --
 
 CREATE INDEX chat_unfurls_expires_idx ON public.chat_unfurls USING btree (expires_at);
+
+--
+-- Name: conversation_events_naming; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX conversation_events_naming ON public.conversation_events USING btree (conversation_id) WHERE ((event ->> 'type'::text) = ANY (ARRAY['turn.completed'::text, 'input.requested'::text]));
 
 --
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -

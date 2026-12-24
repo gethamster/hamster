@@ -63,6 +63,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const lastRouteProject = useRef<string | null>(null);
   const [creating, setCreating] = useState(false);
   const returnDocumentId = useRef<string | null>(route.doc);
+  const returnToAdd = useRef(false);
   if (route.doc) returnDocumentId.current = route.doc;
   const [display, setDisplay] = useDisplay();
   const [rationale, setRationale] = useState("");
@@ -220,10 +221,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  // Coming back from a full-screen document puts focus on its row again.
+  // Coming back from a full-screen document puts focus on its row again, and from a new document on the Add button.
   useEffect(() => {
-    if (!stacked || !active || route.doc || creating || !returnDocumentId.current) return;
-    window.document.querySelector<HTMLButtonElement>(`.knowledge-page button[data-document-id="${CSS.escape(returnDocumentId.current)}"]`)?.focus();
+    if (!stacked || !active || route.doc || creating) return;
+    const target = returnDocumentId.current ? `button[data-document-id="${CSS.escape(returnDocumentId.current)}"]` : returnToAdd.current ? "[data-new-action]" : null;
+    returnToAdd.current = false;
+    if (target) window.document.querySelector<HTMLButtonElement>(`.knowledge-page ${target}`)?.focus();
   }, [stacked, active, route.doc, creating]);
   const documentPanel = <>
       {creating && allowed && route.project ? <div className="min-h-0 flex-1 overflow-y-auto"><KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={(id, show) => { void refresh(); if (show) open(id); }} /></div>
@@ -262,14 +265,15 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
           </div>
         </section> : null}
   </>;
-  if (stacked && (creating || route.doc)) return <div className="knowledge-fullscreen flex h-full min-h-(--page-content-height) flex-col" hidden={!active}>
+  // As tall as the page card, so a document scrolls inside it and its review footer stays in view, short or long.
+  if (stacked && (creating || route.doc)) return <div className="knowledge-fullscreen flex h-[var(--page-content-height,100%)] flex-col" hidden={!active}>
     <div className="px-2 pt-2"><Button variant="ghost" size="sm" onClick={close}><ArrowLeft size={16} aria-hidden="true" />Back to knowledge</Button></div>
     <div className="flex min-h-0 flex-1 flex-col px-2">{documentPanel}</div>
   </div>;
   return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels h-full min-h-0">
     <Panel id="library" label="Knowledge" surface="page" fill contentWidth="wide" minWidth={320}>
       <ListPanel className="knowledge-page" title="Knowledge"
-        actions={<PageAddAction label="Add knowledge" disabled={!allowed || archived} onClick={() => { returnDocumentId.current = null; setCreating(true); navigate(knowledgeUrl({ project: route.project, filters })); }} />}
+        actions={<PageAddAction label="Add knowledge" disabled={!allowed || archived} onClick={() => { returnDocumentId.current = null; returnToAdd.current = true; setCreating(true); navigate(knowledgeUrl({ project: route.project, filters })); }} />}
         search={<SearchInput label="Search knowledge" value={filters.query} onChange={query => changeFilters({ ...filters, query })} />}
         filters={[
           { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: LIST_STANDINGS.map(([value, label]) => ({ value, label })) },

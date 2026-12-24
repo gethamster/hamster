@@ -6,11 +6,14 @@ use crate::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Row, Transaction};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 /// Chief is the one agent that loads skills. A skill row still names it, as every row did
 /// when skills could name other agents.
 const CHIEF: &str = "chief";
+/// The most skills one list returns.
+const MOST: usize = 20;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SkillPut {
@@ -62,9 +65,15 @@ async fn projection(
     revision: Option<i64>,
 ) -> AppResult<Value> {
     let row=sqlx::query("SELECT r.id,r.parent_id,r.version,s.name,s.disabled_at,v.revision,v.title,v.description,v.markdown,v.roles,v.enabled,v.source_refs,v.source_policy_revision,v.authored_by,v.created_at FROM resources r JOIN intelligence_skills s ON s.resource_id=r.id JOIN intelligence_skill_revisions v ON v.skill_id=s.resource_id AND v.revision=coalesce($2,s.current_revision) WHERE r.id=$1").bind(id).bind(revision).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
-    Ok(
-        json!({"id":row.get::<Uuid,_>("id"),"parentId":row.get::<Option<Uuid>,_>("parent_id"),"version":row.get::<i64,_>("version"),"revision":row.get::<i64,_>("revision"),"name":row.get::<String,_>("name"),"title":row.get::<String,_>("title"),"description":row.get::<String,_>("description"),"markdown":row.get::<String,_>("markdown"),"roles":row.get::<Vec<String>,_>("roles"),"enabled":row.get::<bool,_>("enabled")&&row.get::<Option<chrono::DateTime<chrono::Utc>>,_>("disabled_at").is_none(),"authoredBy":row.get::<Uuid,_>("authored_by"),"createdAt":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"kind":"skill","sources":row.get::<Value,_>("source_refs"),"sourcePolicyRevision":row.get::<i64,_>("source_policy_revision")}),
-    )
+    Ok(projected(&row))
+}
+/// The current revision of each of `ids`, in their order.
+async fn projections(tx: &mut Transaction<'_, Postgres>, ids: &[Uuid]) -> AppResult<Vec<Value>> {
+    let rows=sqlx::query("SELECT r.id,r.parent_id,r.version,s.name,s.disabled_at,v.revision,v.title,v.description,v.markdown,v.roles,v.enabled,v.source_refs,v.source_policy_revision,v.authored_by,v.created_at FROM unnest($1::uuid[]) WITH ORDINALITY wanted(id,place) JOIN resources r ON r.id=wanted.id JOIN intelligence_skills s ON s.resource_id=r.id JOIN intelligence_skill_revisions v ON v.skill_id=s.resource_id AND v.revision=s.current_revision ORDER BY wanted.place").bind(ids).fetch_all(&mut **tx).await?;
+    Ok(rows.iter().map(projected).collect())
+}
+fn projected(row: &sqlx::postgres::PgRow) -> Value {
+    json!({"id":row.get::<Uuid,_>("id"),"parentId":row.get::<Option<Uuid>,_>("parent_id"),"version":row.get::<i64,_>("version"),"revision":row.get::<i64,_>("revision"),"name":row.get::<String,_>("name"),"title":row.get::<String,_>("title"),"description":row.get::<String,_>("description"),"markdown":row.get::<String,_>("markdown"),"roles":row.get::<Vec<String>,_>("roles"),"enabled":row.get::<bool,_>("enabled")&&row.get::<Option<chrono::DateTime<chrono::Utc>>,_>("disabled_at").is_none(),"authoredBy":row.get::<Uuid,_>("authored_by"),"createdAt":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"kind":"skill","sources":row.get::<Value,_>("source_refs"),"sourcePolicyRevision":row.get::<i64,_>("source_policy_revision")})
 }
 async fn source_ceiling(
     state: &AppState,
@@ -103,9 +112,11 @@ async fn validate_sources(
             Vec::<Uuid>::new(),
         ));
     }
+    // The bound is on provenance walked, not on how much the conversation has read.
+    let most = 250 + queue.len();
     let mut checked = std::collections::BTreeMap::<Uuid, i64>::new();
     while let Some((id, version, mut path)) = queue.pop() {
-        if path.len() >= 16 || path.contains(&id) || checked.len() > 250 {
+        if path.len() >= 16 || path.contains(&id) || checked.len() > most {
             return Err(AppError::Forbidden);
         }
         if let Some(previous) = checked.get(&id) {
@@ -308,6 +319,8 @@ pub(super) async fn get(state: &AppState, ctx: &ExecutionContext, args: Value) -
         return Err(AppError::Invalid("Select a valid skill revision.".into()));
     }
     let mut tx = state.pool.begin().await?;
+    // Only reads, so it shares the organization's row with other checks.
+    let state = &state.sharing_revision();
     store::guard(state, &mut tx, ctx, id, "read", true).await?;
     let result = projection(&mut tx, id, revision).await?;
     validate_sources(state, &mut tx, ctx, &result["sources"], None).await?;
@@ -320,7 +333,6 @@ pub(super) async fn list(
     package: bool,
     args: Value,
 ) -> AppResult<Value> {
-    let role = CHIEF;
     let execution = if package {
         Some(store::text(&args, "_executionId", 256)?)
     } else {
@@ -332,44 +344,87 @@ pub(super) async fn list(
         None
     };
     let mut tx = state.pool.begin().await?;
-    store::guard(
-        state,
-        &mut tx,
-        ctx,
-        ctx.resource_id.unwrap_or(ctx.organization_id),
-        "read",
-        false,
-    )
-    .await?;
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT s.resource_id FROM intelligence_skills s JOIN intelligence_skill_revisions v ON v.skill_id=s.resource_id AND v.revision=s.current_revision WHERE s.org_id=$1 AND (NOT $2 OR(s.disabled_at IS NULL AND v.enabled AND $3=ANY(v.roles))) AND authz_permission_valid($1,$4,s.resource_id,'read',false,ARRAY[]::uuid[]) ORDER BY s.name LIMIT 100").bind(ctx.organization_id).bind(package).bind(role).bind(ctx.actor_id).fetch_all(&mut *tx).await?;
+    // Everything is read before the organization's row is taken, so a turn that starts holds
+    // nobody up while it reads. Nothing of it leaves before the check below has passed.
+    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT s.resource_id FROM intelligence_skills s JOIN intelligence_skill_revisions v ON v.skill_id=s.resource_id AND v.revision=s.current_revision WHERE s.org_id=$1 AND (NOT $2 OR(s.disabled_at IS NULL AND v.enabled AND $3=ANY(v.roles))) AND authz_permission_valid($1,$4,s.resource_id,'read',false,ARRAY[]::uuid[]) ORDER BY s.name LIMIT 100").bind(ctx.organization_id).bind(package).bind(CHIEF).bind(ctx.actor_id).fetch_all(&mut *tx).await?;
+    let accessible = store::accessible_among(state, &mut tx, ctx, &ids).await?;
+    let ids: Vec<Uuid> = ids
+        .into_iter()
+        .filter(|id| accessible.contains(id))
+        .collect();
     let mut items = Vec::new();
     let mut budget = 64000usize;
-    for id in ids {
-        if !store::accessible(state, &mut tx, ctx, id).await? {
-            continue;
+    'skills: for some in ids.chunks(MOST) {
+        for item in projections(&mut tx, some).await? {
+            match validate_sources(state, &mut tx, ctx, &item["sources"], None).await {
+                Ok(()) => {}
+                Err(AppError::Forbidden | AppError::NotFound | AppError::Conflict(_)) => continue,
+                Err(error) => return Err(error),
+            }
+            let length = item["markdown"].as_str().map_or(0, str::len)
+                + item["description"].as_str().map_or(0, str::len);
+            if length > budget {
+                continue;
+            }
+            budget -= length;
+            items.push(item);
+            if items.len() == MOST {
+                break 'skills;
+            }
         }
-        let item = projection(&mut tx, id, None).await?;
-        match validate_sources(state, &mut tx, ctx, &item["sources"], None).await {
-            Ok(()) => {}
-            Err(AppError::Forbidden | AppError::NotFound | AppError::Conflict(_)) => continue,
-            Err(error) => return Err(error),
-        }
-        let length = item["markdown"].as_str().map_or(0, str::len)
-            + item["description"].as_str().map_or(0, str::len);
-        if length > budget {
-            continue;
-        }
-        budget -= length;
-        if let (Some(conversation), Some(execution)) = (conversation, execution.as_ref()) {
-            sqlx::query("INSERT INTO intelligence_guidance_pins(org_id,conversation_id,execution_id,skill_id,revision,actor_id,policy_revision) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING").bind(ctx.organization_id).bind(conversation).bind(execution).bind(id).bind(item["revision"].as_i64().ok_or(AppError::NotFound)?).bind(ctx.actor_id).bind(ctx.policy_revision).execute(&mut *tx).await?;
-        }
-        items.push(item);
-        if items.len() == 20 {
-            break;
-        }
+    }
+    let resource = ctx.resource_id.unwrap_or(ctx.organization_id);
+    if let (Some(conversation), Some(execution)) = (conversation, execution.as_ref()) {
+        store::guard(state, &mut tx, ctx, resource, "read", false).await?;
+        let usable = pin(&mut tx, ctx, conversation, execution, &items).await?;
+        items.retain(|item| store::id(item, "id").is_ok_and(|id| usable.contains(&id)));
+    } else {
+        store::guard_read(state, &mut tx, ctx, resource, false).await?;
     }
     tx.commit().await?;
     Ok(json!({"items":items,"instructionsOnly":true,"executionId":execution}))
+}
+/// Records the revisions `execution` works with, and returns the skills it may use: one that
+/// was withdrawn since it was read, or whose source has changed, is neither recorded nor
+/// returned. One statement, under the organization's row.
+async fn pin(
+    tx: &mut Transaction<'_, Postgres>,
+    ctx: &ExecutionContext,
+    conversation: Uuid,
+    execution: &str,
+    items: &[Value],
+) -> AppResult<HashSet<Uuid>> {
+    let mut ids = Vec::with_capacity(items.len());
+    let mut revisions = Vec::with_capacity(items.len());
+    for item in items {
+        ids.push(store::id(item, "id")?);
+        revisions.push(item["revision"].as_i64().ok_or(AppError::NotFound)?);
+    }
+    let usable: Vec<Uuid> = sqlx::query_scalar(
+        "WITH usable AS (SELECT s.resource_id AS id,read.revision \
+         FROM unnest($5::uuid[],$6::bigint[]) read(id,revision) \
+         JOIN intelligence_skills s ON s.resource_id=read.id AND s.org_id=$1 \
+         JOIN intelligence_skill_revisions v ON v.skill_id=s.resource_id AND v.revision=s.current_revision \
+         JOIN intelligence_skill_revisions used ON used.skill_id=s.resource_id AND used.revision=read.revision \
+         WHERE s.disabled_at IS NULL AND v.enabled AND $8=ANY(v.roles) \
+         AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(used.source_refs) source \
+           LEFT JOIN resources r ON r.id=(source->>'sourceId')::uuid AND r.org_id=$1 \
+           WHERE r.version IS DISTINCT FROM (source->>'sourceVersion')::bigint)), \
+         saved AS (INSERT INTO intelligence_guidance_pins(org_id,conversation_id,execution_id,skill_id,revision,actor_id,policy_revision) \
+           SELECT $1::uuid,$2::uuid,$3::text,usable.id,usable.revision,$4::uuid,$7::bigint FROM usable ON CONFLICT DO NOTHING) \
+         SELECT id FROM usable",
+    )
+    .bind(ctx.organization_id)
+    .bind(conversation)
+    .bind(execution)
+    .bind(ctx.actor_id)
+    .bind(&ids)
+    .bind(&revisions)
+    .bind(ctx.policy_revision)
+    .bind(CHIEF)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(usable.into_iter().collect())
 }
 pub(super) async fn disable(
     state: &AppState,
@@ -411,9 +466,12 @@ pub(super) async fn people(state: &AppState, ctx: &ExecutionContext) -> AppResul
     // A connected client's authority is project-scoped. Its directory must
     // use that same boundary, including which teammates it can discover.
     let resource = ctx.project_id.unwrap_or(ctx.organization_id);
-    store::guard(state, &mut tx, ctx, resource, "read", true).await?;
+    store::guard_read(state, &mut tx, ctx, resource, true).await?;
     let rows=sqlx::query("SELECT u.id,u.name,u.email FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 AND m.active AND u.active AND authz_member_valid($1,u.id) AND ($2::uuid IS NULL OR authz_permission_valid($1,u.id,$2,'read',false,ARRAY[]::uuid[])) ORDER BY u.name,u.id LIMIT 200").bind(ctx.organization_id).bind(ctx.project_id).fetch_all(&mut *tx).await?;
     let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"email":r.get::<Option<String>,_>("email")})).collect();
     tx.commit().await?;
     Ok(json!({"items":items}))
 }
+#[cfg(test)]
+#[path = "skill_list_smoke.rs"]
+mod skill_list_smoke;

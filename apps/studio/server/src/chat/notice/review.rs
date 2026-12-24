@@ -271,7 +271,11 @@ impl Review {
             };
             let mut actions = Vec::new();
             if self.approve {
-                actions.push(button(APPROVE, "Approve and merge", Some(ButtonStyle::Primary)));
+                actions.push(button(
+                    APPROVE,
+                    "Approve and merge",
+                    Some(ButtonStyle::Primary),
+                ));
             }
             actions.push(button(REQUEST, "Request changes", None));
             body.push(CardChild::Actions { children: actions });
@@ -802,14 +806,16 @@ fn notice(text: &str) -> Value {
         "blocks":[{"type":"section","text":plain(text)}]})
 }
 
-fn modal(request: &Interaction, detail: &Value, url: &str) -> AppResult<Value> {
+fn modal(request: &Interaction, detail: &Value, origin: &str, url: &str) -> AppResult<Value> {
     let mut blocks = vec![
         json!({"type":"section","text":plain(&cut(words(&detail["title"]).unwrap_or("Review change"),200))}),
     ];
     if let Some(text) = summary(detail) {
         blocks.push(json!({"type":"section","text":plain(&text)}));
     }
-    blocks.extend(crate::chat::card_render::verdict::review_blocks(detail));
+    blocks.extend(crate::chat::card_render::verdict::review_blocks(
+        origin, detail,
+    ));
     if request.approve {
         let repo = words(&detail["repository"]).ok_or(AppError::NotFound)?;
         let target = words(&detail["baseBranch"]).ok_or(AppError::NotFound)?;
@@ -1337,7 +1343,7 @@ pub(in crate::chat) async fn handle(
                     actor: Some(checked.grant.actor_id),
                     ..request
                 };
-                modal(&bound, &checked.detail, &url)?
+                modal(&bound, &checked.detail, state.config.origin(), &url)?
             }
             Err(error) => notice(refusal(&error)),
         };
@@ -1447,7 +1453,13 @@ mod tests {
                 serde_json::from_value(event["interaction"].clone()).unwrap();
             assert_eq!(request.approve, action == APPROVE);
             request.actor = Some(Uuid::new_v4());
-            let mut view = modal(&request, &detail, "https://example.com/change").unwrap();
+            let mut view = modal(
+                &request,
+                &detail,
+                "https://example.com",
+                "https://example.com/change",
+            )
+            .unwrap();
             let text = view["blocks"].to_string();
             assert!(
                 text.contains("Stream rows") && !text.contains("Why:") && !text.contains("223")

@@ -399,8 +399,9 @@ async fn github_thread(
 }
 
 /// A thread's pull request URL names its change only in one of the project's selected
-/// repositories, and only a member with `manage_org` reads it, as on the Releases page. Any
-/// other member who reads the thread gets the address of the pull request on its own branch.
+/// repositories, and only a member with `manage_org`, or with `git_read` and read access to
+/// the repository on GitHub, reads it, as on the Releases page. Any other member who reads
+/// the thread gets the address of the pull request on its own branch.
 async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (state, actor, org, project) = github_project(&pool, OWNER_REPO).await?;
     for (url, change) in [
@@ -993,6 +994,36 @@ fn test_grant(actor: Uuid, org: Uuid, project: Uuid) -> crate::agent_access::Gra
         project_id: project,
         client_id: "local-session".into(),
     }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_an_instance_admin_can_approve_a_selected_github_pull_request()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_admin_approve", |pool| async move {
+        let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,42,'binder','{\"1\":[9]}')")
+            .bind(admin)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+        let head = "a".repeat(40);
+        let fixture = Arc::new(Mutex::new(AdoptFixture::open(&head, "review/topic")));
+        let (server, _app_guard) = start_adopt_fixture(fixture.clone()).await?;
+        let grant = test_grant(admin, org, project);
+        let change = super::super::change_as_member(&state, &grant, "github:9:7").await?;
+        assert_eq!(change["canApprove"], true);
+        let merged = super::super::approve_as_member(
+            &state, &grant, "github:9:7", head, Some("b".repeat(40)), None, Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(merged["state"], "merged");
+        assert_eq!(fixture.lock().unwrap().merges, 1);
+        server.abort();
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

@@ -904,11 +904,12 @@ pub(crate) use chief::followed;
 pub(crate) use chief::{created_media as chief_created_media, observed_threads};
 pub(crate) mod decisions;
 pub(crate) mod features;
+pub(crate) mod progress;
 #[cfg(test)]
 pub(crate) use chief::studio_ask;
 pub(crate) use chief::{
     ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, SILENT_AFTER, UNCONFIRMED, cancel_ask,
-    creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
+    creation_operation as ask_creation_operation, invocation as discovery_invocation,
     offered_setup, sweep_discovery,
 };
 #[cfg(test)]

@@ -108,6 +108,7 @@ pub(crate) async fn resolve_with(
         if explicit_project.is_none() {
             // Use the checkout owner's catalog: selection, provider precedence, tenant and any
             // transferred repository's access project must agree with what Delivery can read.
+            let sharing = broad.sharing_revision();
             let mut tx = state.pool.begin().await?;
             let sources =
                 crate::source::project_sources_in(&mut tx, candidate.id, context.organization_id)
@@ -117,7 +118,7 @@ pub(crate) async fn resolve_with(
                 let mut readable = true;
                 for actor in std::iter::once(&context.actor_id).chain(&context.audience) {
                     match crate::source::require_repository_access_in(
-                        &broad,
+                        &sharing,
                         &mut tx,
                         *actor,
                         context.organization_id,

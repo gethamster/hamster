@@ -3386,7 +3386,12 @@ async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(forbidden_grant["isError"], true, "{forbidden_grant}");
     assert_eq!(
-        forbidden_grant["structuredContent"]["error"]["code"], "forbidden",
+        forbidden_grant["structuredContent"]["error"]["code"], "invalid_input",
+        "{forbidden_grant}"
+    );
+    assert_eq!(
+        forbidden_grant["structuredContent"]["error"]["message"],
+        "This would change your own access. Make that change yourself in Studio.",
         "{forbidden_grant}"
     );
     let saved = permission_mcp_call(

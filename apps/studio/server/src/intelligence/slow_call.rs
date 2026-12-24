@@ -105,6 +105,7 @@ mod tests {
     fn an_abandoned_slow_call_is_logged_as_unfinished() {
         let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = buffer.clone();
+        crate::logging::keep_log_lines_for_captures();
         let subscriber = tracing_subscriber::fmt()
             .with_ansi(false)
             .with_writer(move || Sink(sink.clone()))

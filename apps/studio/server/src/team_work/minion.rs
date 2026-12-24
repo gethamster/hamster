@@ -606,10 +606,13 @@ const ENDED_BACKSTOP: &str = "2 minutes";
 /// environment's ask is still deferred; promotion changes the phase.
 const ASKED: &str = "SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation";
 /// Thread environment `e`'s preview use still defers its suspension: used within
-/// `USE_WINDOW`, and the deferral under `HOLD_CEILING`.
+/// `USE_WINDOW`, and the deferral under `HOLD_CEILING`. So does a review's check that waits or
+/// runs, for 35 minutes from when it was queued or claimed, or from the sandbox's start if that
+/// is later: its wake may have waited longer than that for a place, and without this the
+/// sandbox would be stopped again before it took the check.
 fn in_use() -> String {
     format!(
-        "((COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}')) OR EXISTS(SELECT 1 FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=e.thread_id AND s.state='pending' AND j.failure IS NULL AND j.updated_at>now()-interval '35 minutes'))"
+        "((COALESCE(e.last_preview_at>now()-interval '{USE_WINDOW}',false) AND (e.preview_hold_started_at IS NULL OR e.preview_hold_started_at>now()-interval '{HOLD_CEILING}')) OR EXISTS(SELECT 1 FROM verdict_refresh_jobs j JOIN source_submissions s ON s.id=j.submission_id WHERE s.thread_id=e.thread_id AND s.state='pending' AND j.failure IS NULL AND GREATEST(j.updated_at,e.updated_at)>now()-interval '35 minutes'))"
     )
 }
 /// Thread environment `e` holds an asked suspension for a member's preview use.
@@ -915,6 +918,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if action == "thread_media_part" {
         return super::delivery_media::owner_part(state, id(input, "threadId")?, input).await;
     }
+    if action == "machine_wait" {
+        return super::machine_wait::record(state, input).await;
+    }
     if action == "thread_code_checkpoint" {
         return super::code_checkpoint::owner_part(state, input).await;
     }
@@ -1004,6 +1010,16 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 // A completed thread wakes only to serve its previews again: never in
                 // another sandbox, which would continue its work as a new delivery.
                 if replacing && work_state == "completed" {
+                    // The offer itself says that its own sandbox is gone, so the wake ends
+                    // (`want`) instead of asking for that sandbox forever.
+                    if phase == "suspended" {
+                        sqlx::query("UPDATE team_delivery_environments SET lost_reason=$2 WHERE thread_id=$1")
+                            .bind(thread)
+                            .bind(super::preview::SANDBOX_GONE)
+                            .execute(&mut *tx)
+                            .await?;
+                        tx.commit().await?;
+                    }
                     return Err(AppError::Conflict(
                         "A completed thread restarts only in its own sandbox.".into(),
                     ));
@@ -1042,8 +1058,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 // A new generation's sandbox has not had its providers refreshed: the revision the
                 // last one applied does not count, or a checkout of a recorded repository would
                 // clone before Our Git is admitted (`team.source.checkout` answers `pending`).
-                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,stop_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
-                    .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
+                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,lost_reason=NULLIF(lost_reason,$6),applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,stop_requested_at=NULL,machine_wait_at=NULL,machine_wait_kind=NULL,updated_at=now() WHERE thread_id=$1")
+                    .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).bind(super::preview::SANDBOX_GONE).execute(&mut *tx).await?;
                 if rotation.is_some() {
                     // The operator ended these processes deliberately. Keep their
                     // history, but do not leave coding work marked as still running.
@@ -1066,7 +1082,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                         &env,
                         current,
                         generation,
-                        sandbox,
+                        input,
                         &work_state,
                     )
                     .await?;
@@ -1283,6 +1299,8 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 .bind(thread).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_delivery_environments SET phase='retired',route_url=NULL,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
+            // A check queued while the sandbox was there, whose wake found it gone, says so.
+            super::verdict_refresh::end_waiting(&mut tx, &[thread]).await?;
             json!({"retired":true,"threadId":thread})
         }
         "lost" => {
@@ -1385,9 +1403,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
 }
 
 /// Replacement generations start with a bounded continuation: the durable thread
-/// history and bound baseline remain in System, but files never checkpointed out
-/// of the lost sandbox are gone, and the new generation is told so explicitly,
-/// with the measured capture window it recovers under. A continuation names the
+/// history and bound baseline remain in System, and the new generation is told
+/// explicitly what became of its files (`recovery::Files`, from the owner's activation
+/// `input`): kept, copied, gone unless they were checkpointed, or not known. It is also
+/// told the measured capture window it recovers under. A continuation names the
 /// recovery it reports (`recovery_generation`); no other delivery has one.
 ///
 /// One continuation is pending at a time, though one a dispatch is already
@@ -1409,9 +1428,10 @@ async fn replacement_continuation(
     env: &sqlx::postgres::PgRow,
     lost_generation: i64,
     generation: i64,
-    sandbox: &str,
+    input: &Value,
     work_state: &str,
 ) -> AppResult<()> {
+    let sandbox = text(input, "sandboxId", 256)?;
     let held = super::ended(work_state);
     let progress: String = env.get("progress");
     // Questions the lost generation asked stay answerable; restate the open ones.
@@ -1445,6 +1465,7 @@ async fn replacement_continuation(
             lost_sandbox: &lost_sandbox,
             sandbox,
             restarted,
+            files: super::recovery::Files::reported(input, &lost_sandbox, sandbox),
             lost_reason: lost_reason.as_deref(),
             lost_at: env.get("lost_at"),
             checkpoint: &checkpoint,
@@ -1549,14 +1570,18 @@ async fn replacement_continuation(
 /// `capacity::admit` holds back a `run` the tenant's sandbox budget has no room for.
 /// A stopped thread's environment is retired in any phase: nothing will run there; so
 /// is one Studio asked to retire for retained capacity (`retire_reason`, set by
-/// `capacity::admit`), and a completed one whose retention ended. While a frozen
-/// review is pending, keep its suspended sandbox so checks can reuse the original
-/// freeze. Capacity retirement or a lost sandbox can still make it unavailable.
+/// `capacity::admit`), and a completed one whose retention ended. A wake, such as a
+/// queued check's, still runs a completed one, however long it waits: its sandbox may hold
+/// files nobody saved. It ends only once that sandbox is known to be gone (`GONE`), as a
+/// completed thread never starts in another one. While a frozen review is pending, keep its
+/// suspended sandbox so checks can reuse the original freeze. Capacity retirement or a lost
+/// sandbox can still make it unavailable.
 /// An archived project's environment only stops, keeping its disk (`delivery_archive`).
 /// Callers join the thread's project as `p`.
 pub(super) fn want() -> String {
     format!(
-        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND e.wake_requested_at IS NULL AND NOT (e.phase='suspended' AND (COALESCE({},false) OR EXISTS(SELECT 1 FROM source_submissions s JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' AND f.exit_code=0 AND f.environment->'verdictTrusted'='true'::jsonb WHERE s.thread_id=e.thread_id AND s.state='pending')))) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        "CASE WHEN p.archived_at IS NOT NULL THEN 'stop' WHEN w.state='stopped' OR e.retire_reason IS NOT NULL OR (w.state='completed' AND e.phase IN ('suspended','lost') AND e.sandbox_id IS NOT NULL AND ({} OR (e.wake_requested_at IS NULL AND NOT (COALESCE({},false) OR EXISTS(SELECT 1 FROM source_submissions s JOIN project_variables v ON v.project_id=s.project_id AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable' AND v.value IN ('report','enforce') JOIN team_validation_runs f ON f.thread_id=s.thread_id AND f.operation_id='scope-freeze:' || (w.scope_binding->'scope'->>'contentSha256') AND f.command->>0='/sandbox/.system-agent/bin/oss-verdict' AND f.command->>1='freeze' AND f.exit_code=0 AND f.environment->'verdictTrusted'='true'::jsonb WHERE s.thread_id=e.thread_id AND s.state='pending'))))) THEN 'retire' WHEN e.phase IN ('requested','starting','active','suspend_requested','lost') OR (e.phase='suspended' AND e.wake_requested_at IS NOT NULL) THEN 'run' ELSE 'stop' END",
+        super::preview::GONE,
         super::preview::RETAINED
     )
 }
@@ -1652,6 +1677,10 @@ mod contract_tests;
 mod given_up_tests;
 
 #[cfg(test)]
+#[path = "machine_wait_tests.rs"]
+mod machine_wait_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1663,7 +1692,7 @@ mod tests {
         sqlx::raw_sql("CREATE TABLE project_variables(project_id uuid,name text,environment text,kind text,value text);
             CREATE TABLE source_submissions(thread_id uuid,project_id uuid,state text);
             CREATE TABLE team_validation_runs(thread_id uuid,operation_id text,command jsonb,exit_code int,environment jsonb);
-            CREATE TABLE env(thread_id uuid,phase text,sandbox_id text,wake_requested_at timestamptz,retire_reason text,last_preview_at timestamptz);
+            CREATE TABLE env(thread_id uuid,phase text,sandbox_id text,lost_reason text,wake_requested_at timestamptz,retire_reason text,last_preview_at timestamptz);
             CREATE TABLE team_work(thread_id uuid,org_id uuid,grant_id uuid,state text,scope_binding jsonb);
             CREATE TABLE project(archived_at timestamptz);
             CREATE TABLE resources(org_id uuid,parent_id uuid,kind text,data jsonb,created_at timestamptz);
@@ -1713,13 +1742,63 @@ mod tests {
             .execute(&pool)
             .await?;
         assert_eq!(desired().await?, "run");
-        sqlx::query("UPDATE env SET wake_requested_at=NULL")
+        sqlx::query("UPDATE env SET wake_requested_at=now()-interval '16 minutes'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            desired().await?,
+            "run",
+            "a pending frozen review keeps its sandbox"
+        );
+        sqlx::query("UPDATE env SET lost_reason=$1")
+            .bind(super::super::preview::SANDBOX_GONE)
+            .execute(&pool)
+            .await?;
+        assert_eq!(
+            desired().await?,
+            "retire",
+            "but it cannot keep one that is gone"
+        );
+        sqlx::query("UPDATE env SET lost_reason=NULL,wake_requested_at=NULL")
             .execute(&pool)
             .await?;
         sqlx::query("UPDATE source_submissions SET state='merged'")
             .execute(&pool)
             .await?;
         assert_eq!(desired().await?, "retire");
+        // Waiting alone never ends a wake; a sandbox known to be gone does. A thread that a
+        // person asked to go on is no longer finished, so its recovery may take any time.
+        let gone = Some(super::super::preview::SANDBOX_GONE);
+        for (work, phase, reason, wanted) in [
+            ("completed", "suspended", None, "run"),
+            ("completed", "suspended", gone, "retire"),
+            ("completed", "lost", Some("sandbox deleted"), "retire"),
+            ("queued", "lost", Some("sandbox deleted"), "run"),
+        ] {
+            for minutes in [0, 16, 24 * 60] {
+                sqlx::query("UPDATE env SET phase=$1,lost_reason=$2,wake_requested_at=now()-make_interval(mins=>$3)")
+                    .bind(phase)
+                    .bind(reason)
+                    .bind(minutes)
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("UPDATE team_work SET state=$1")
+                    .bind(work)
+                    .execute(&pool)
+                    .await?;
+                assert_eq!(
+                    desired().await?,
+                    wanted,
+                    "{work} work, {phase} ({reason:?}), asked to wake {minutes} minutes ago"
+                );
+            }
+        }
+        sqlx::query("UPDATE team_work SET state='completed'")
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE env SET phase='suspended',lost_reason=NULL,wake_requested_at=NULL")
+            .execute(&pool)
+            .await?;
         sqlx::query("UPDATE source_submissions SET state='pending'")
             .execute(&pool)
             .await?;

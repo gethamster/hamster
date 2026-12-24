@@ -2,6 +2,7 @@ use super::*;
 use crate::source::readiness::OWN_GITHUB_LINK;
 use crate::system_mcp::events::tests::{member, state_for};
 use crate::system_mcp::tests::call_as;
+use crate::system_mcp::tools;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -268,12 +269,14 @@ async fn with_invitations(test: &str) -> anyhow::Result<bool> {
 /// operation an admin of this instance runs for it.
 fn contributor_entries() -> Vec<Value> {
     [
-        ("Only an admin of this instance can invite people.", "invitations.create"),
         (
-            "Only an admin of this instance can see, approve and merge GitHub pull requests in Hamster.",
-            "changes.approve",
+            "Only an admin of this instance can invite people.",
+            "invitations.create",
         ),
-        ("Only an admin of this instance can create a project.", "projects.create"),
+        (
+            "Only an admin of this instance can create a project.",
+            "projects.create",
+        ),
     ]
     .into_iter()
     .map(|(what, action)| {
@@ -357,6 +360,21 @@ async fn postgres_root_access_for_a_self_hosted_contributor() -> anyhow::Result<
             format!("{HEADING}\n\n- {OWN_GITHUB_LINK}\n")
         );
         says_no_admin_only(&read);
+
+        // The repository is selected, but Jay has no linked GitHub account.
+        // A project Contributor cannot approve without repository write access.
+        let (head, base) = ("a".repeat(40), "b".repeat(40));
+        let approval = format!("changes/github:9:7/approval?key=approve-1&head={head}&base={base}");
+        let refused = call(&state, &jay, "update", json!({"path": approval})).await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert!(error.get("handoff").is_none());
+        assert!(
+            error["recovery"]
+                .as_str()
+                .unwrap()
+                .contains("write access to the repository on GitHub")
+        );
 
         link_github(&pool, jay.actor_id, "jay").await?;
         let linked = root(&state, &jay).await?;
@@ -697,7 +715,7 @@ fn each_entry_says_its_refusal_words() {
         let error = tools::settle(&call, Err(crate::error::AppError::Forbidden)).unwrap_err();
         error["error"]["recovery"].as_str().unwrap().to_owned()
     };
-    let [invite, _, project, app, source] = &ADMIN_ONLY;
+    let [invite, project, app, source] = &ADMIN_ONLY;
     assert!(super::super::server::ADMIN_INVITES.starts_with(invite.what));
     let created = refused(
         tools::Verb::Create,
@@ -799,14 +817,11 @@ async fn postgres_each_entry_follows_its_refusal_check() -> anyhow::Result<()> {
         admin(&pool, &jay, "Jeremiah Harvey").await?;
         hold(&pool, jay.org_id, jay.actor_id, "Contributor", "role").await?;
 
-        let (head, base) = ("a".repeat(40), "b".repeat(40));
-        let approval = format!("changes/github:9:7/approval?key=approve-1&head={head}&base={base}");
         let calls = [
             (
                 "create",
                 json!({"path": "invitations?email=sam@example.com", "body": "Sam"}),
             ),
-            ("update", json!({"path": approval})),
             (
                 "create",
                 json!({"path": "source/project", "body": "Second"}),
@@ -832,6 +847,15 @@ async fn postgres_each_entry_follows_its_refusal_check() -> anyhow::Result<()> {
                 also_hold(&pool, jay.org_id, jay.actor_id, granted).await?;
             }
             let listed = blocked(&root(&state, &jay).await?);
+            // Approval depends on the repository. An unselected repository stays hidden even for admins.
+            let (head, base) = ("a".repeat(40), "b".repeat(40));
+            let approval =
+                format!("changes/github:9:7/approval?key=approve-1&head={head}&base={base}");
+            let missing = call(&state, &jay, "update", json!({"path":approval})).await?;
+            assert_eq!(
+                missing["structuredContent"]["error"]["code"], "not_found",
+                "{missing}"
+            );
             for (what, (tool, arguments)) in &actions {
                 let result = call(&state, &jay, tool, arguments.clone()).await?;
                 let allowed = granted == ["manage_org"];

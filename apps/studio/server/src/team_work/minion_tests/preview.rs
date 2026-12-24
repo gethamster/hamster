@@ -888,6 +888,18 @@ pub(super) async fn woken(
         wants("run", "suspended"),
         "opening a retained thread's preview wakes it"
     );
+    // The wake may wait long, for example for a running slot: its sandbox stays, and so do
+    // the links.
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '16 minutes' WHERE thread_id=$1")
+        .bind(t.thread)
+        .execute(pool)
+        .await?;
+    assert_eq!(
+        desired_of(state, t.thread).await?,
+        wants("run", "suspended"),
+        "a wake that only takes long keeps its sandbox"
+    );
+    assert_eq!(cards(state, t, runner).await?, SLEEPING);
     let replaced = json!({"action":"activate","threadId":t.thread,"generation":2,"sandboxId":"sandbox-elsewhere",
         "sandboxName":"tm-contract","routeUrl":"http://127.0.0.1:18816/sandboxes/tm-contract/"});
     assert!(
@@ -904,8 +916,8 @@ pub(super) async fn woken(
     .fetch_one(pool)
     .await?;
     assert_eq!(continued, 0, "and queues no continuation");
-    // Its sandbox cannot come back (the owner may not create another one), so a wake
-    // still pending after 15 minutes retires it instead of waking it forever.
+    // The owner offered another sandbox because its own is gone, so the wake retires it
+    // instead of waking it forever.
     sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '16 minutes' WHERE thread_id=$1")
         .bind(t.thread)
         .execute(pool)

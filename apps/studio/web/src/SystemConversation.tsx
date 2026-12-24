@@ -271,6 +271,16 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   const [selectedQuestionSetKey,setSelectedQuestionSetKey]=useState<string|null>(null);
   useEffect(()=>{setDismissedQuestionSets({});setSelectedQuestionSetKey(null);},[conversationId]);
   const inputs=readOnly?[]:intelligence.inputs;
+  // A question that leaves the page was answered or has ended; only the list of ended ones says so.
+  const openRequests=inputs.map(input=>input.inputRequestId).join("\n");
+  const shownRequests=useRef<string[]>([]);
+  const refreshEndedQuestions=endedQuestions.invalidate;
+  useEffect(()=>{
+    const open=openRequests?openRequests.split("\n"):[];
+    const left=shownRequests.current.some(id=>!open.includes(id));
+    shownRequests.current=open;
+    if(left)refreshEndedQuestions();
+  },[openRequests,refreshEndedQuestions]);
   const pendingInputs=pendingInbox({inputs}).inputs;
   const openQuestionSets=questionSets(inputs);
   const flowQuestionSets=openQuestionSets.filter(shouldUseQuestionFlow);

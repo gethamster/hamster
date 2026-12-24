@@ -603,6 +603,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             links::change(origin, project, id),
         );
         row.change = Some(id.to_owned());
+        row.can_reject = change["canReject"] == true;
         row.thread = thread;
         let t = thread.and_then(|t| by_id.get(&t));
         row.person = change_author(change, t.and_then(|t| owner(t)));

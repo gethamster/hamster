@@ -21,21 +21,30 @@ fn endpoint() -> Option<String> {
 }
 
 /// The `otel` instrumentation slot: the service name on exported agent spans, the same one
-/// Studio writes for spans it receives from sandboxes. Off when nothing is exported.
+/// Studio writes for spans it receives from sandboxes, and the release that makes them,
+/// when known. Off when nothing is exported.
 pub fn resource() -> adam::Export {
-    resource_for(endpoint().as_deref())
+    let release = crate::channels::version::version().source_commit.as_deref();
+    resource_for(endpoint().as_deref(), release)
 }
 
-fn resource_for(endpoint: Option<&str>) -> adam::Export {
+fn resource_for(endpoint: Option<&str>, release: Option<&str>) -> adam::Export {
     if endpoint.is_none() {
         return adam::instrumentation::disable_instrumentation();
     }
     otel(OtelOptions {
-        resource: [(
-            "service.name".into(),
-            ResourceAttributeValue::String("system-agent".into()),
-        )]
-        .into(),
+        resource: [
+            ("service.name", Some("system-agent")),
+            ("source.revision", release),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| {
+            Some((
+                key.into(),
+                ResourceAttributeValue::String(value?.to_owned()),
+            ))
+        })
+        .collect(),
         ..Default::default()
     })
 }
@@ -220,14 +229,23 @@ mod tests {
     }
 
     #[test]
-    fn agent_spans_carry_the_name_studio_writes() {
-        let collected = collect_otel_pipeline(&[resource_for(Some("http://signals"))]).unwrap();
-        assert!(matches!(
-            collected.pipeline.resource.get("service.name"),
-            Some(ResourceAttributeValue::String(name)) if name == "system-agent"
-        ));
+    fn agent_spans_carry_the_name_studio_writes_and_the_release() {
+        let text = |release: Option<&str>, key: &str| {
+            let exports = [resource_for(Some("http://signals"), release)];
+            let collected = collect_otel_pipeline(&exports).unwrap();
+            match collected.pipeline.resource.get(key) {
+                Some(ResourceAttributeValue::String(value)) => Some(value.clone()),
+                _ => None,
+            }
+        };
+        assert_eq!(text(None, "service.name").as_deref(), Some("system-agent"));
+        assert_eq!(text(None, "source.revision"), None);
+        assert_eq!(
+            text(Some("abc123"), "source.revision").as_deref(),
+            Some("abc123")
+        );
         assert!(
-            !collect_otel_pipeline(&[resource_for(None)])
+            !collect_otel_pipeline(&[resource_for(None, None)])
                 .unwrap()
                 .declared
         );

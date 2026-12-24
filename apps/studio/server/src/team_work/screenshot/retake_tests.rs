@@ -147,6 +147,27 @@ async fn waiting(pool: &sqlx::PgPool) -> anyhow::Result<Vec<String>> {
         .await?)
 }
 
+/// Returns once `sessions` connections wait for a lock of `holder`, or of one that waits for it.
+/// Other tests of the same database are not counted.
+async fn blocked(pool: &sqlx::PgPool, holder: i32, sessions: i64) -> anyhow::Result<()> {
+    let end = tokio::time::Instant::now() + LIMIT;
+    loop {
+        let now: i64 = sqlx::query_scalar("WITH RECURSIVE queue(pid) AS (SELECT $1::int4 UNION SELECT s.pid FROM pg_stat_activity s JOIN queue q ON q.pid=ANY(pg_blocking_pids(s.pid))) SELECT count(*)-1 FROM queue")
+            .bind(holder)
+            .fetch_one(pool)
+            .await?;
+        if now >= sessions {
+            return Ok(());
+        }
+        anyhow::ensure!(
+            tokio::time::Instant::now() < end,
+            "{now} of {sessions} connections wait: {:#?}",
+            waiting(pool).await?
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
 async fn postgres_a_walkthrough_retake_replaces_the_item_at_its_place() -> anyhow::Result<()> {
@@ -276,6 +297,64 @@ async fn postgres_a_failed_walkthrough_retake_keeps_the_item_it_would_replace() 
             .await?;
         let retake = delivery.send(0, "retake", 66).await?;
         assert_eq!(delivery.live(0).await?, [retake]);
+        Ok(())
+    })
+    .await
+}
+
+/// A member removes the old picture while the agent replaces it. Each comes second once: it
+/// starts while the other is halfway and holds its locks, and waits instead of ending both in
+/// a deadlock.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL and S3 endpoint"]
+async fn postgres_a_walkthrough_retake_and_a_deletion_of_the_old_item_both_finish()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("walkthrough_delete", |pool| async move {
+        let delivery = Delivery::start(&pool).await?;
+        for (index, retake_first) in [(0, true), (1, false)] {
+            let old = delivery.send(index, &format!("old-{index}"), 64).await?;
+            let attachment = media::attachments(&delivery.state, old).await?[0].id;
+            // Stops the first one after it locked the organization: the retake at the thread's
+            // work, the deletion at the item.
+            let mut stop = pool.begin().await?;
+            let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *stop)
+                .await?;
+            let (row, id) = if retake_first {
+                (
+                    "SELECT 1 FROM team_work WHERE thread_id=$1 FOR UPDATE",
+                    delivery.binding.thread,
+                )
+            } else {
+                ("SELECT 1 FROM media WHERE id=$1 FOR UPDATE", old)
+            };
+            sqlx::query(row).bind(id).execute(&mut *stop).await?;
+            let retake = async {
+                if !retake_first {
+                    blocked(&pool, holder, 1).await?;
+                }
+                delivery.send(index, &format!("retake-{index}"), 66).await
+            };
+            let deletion = async {
+                if retake_first {
+                    blocked(&pool, holder, 1).await?;
+                }
+                let deletion = media::detach(&delivery.state, delivery.binding.actor, attachment);
+                anyhow::Ok(tokio::time::timeout(LIMIT, deletion).await??)
+            };
+            let release = async {
+                blocked(&pool, holder, 2).await?;
+                stop.rollback().await?;
+                anyhow::Ok(())
+            };
+            let (retake, deletion, release) = tokio::join!(retake, deletion, release);
+            release?;
+            let (retake, deletion) = (retake?, deletion?);
+            assert!(deletion.media_deleted, "retake first: {retake_first}");
+            assert_eq!(delivery.state_of(old).await?, ("deleted".into(), 0));
+            assert_eq!(delivery.live(index as i64).await?, [retake]);
+            assert_eq!(delivery.newest(index as i64).await?, retake);
+        }
         Ok(())
     })
     .await

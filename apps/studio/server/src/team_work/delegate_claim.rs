@@ -181,7 +181,12 @@ impl Claim {
     /// call took the chat over.
     #[cfg(test)]
     pub(super) async fn renew_now(&self) -> Result<bool, sqlx::Error> {
-        renew_once(&self.pool, &self.key, self.token.as_deref().unwrap_or_default()).await
+        renew_once(
+            &self.pool,
+            &self.key,
+            self.token.as_deref().unwrap_or_default(),
+        )
+        .await
     }
 
     pub(super) async fn release(mut self) -> AppResult<()> {

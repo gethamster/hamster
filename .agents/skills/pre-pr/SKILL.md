@@ -3,8 +3,9 @@ name: pre-pr
 description: >-
   Use before opening or updating a pull request in this repository, and before
   pushing a branch meant for one. Check the branch against the latest main,
-  keep Studio schema changes to at most one migration per pull request, and
-  select migration checks only for SQL changes, reusing existing verification.
+  keep Studio schema changes to at most one migration per pull request, run the
+  format checks for Rust changes, and select migration checks only for SQL
+  changes, reusing existing verification.
 metadata:
   audience: "contributors"
 ---
@@ -68,7 +69,22 @@ other destructive statements fail). No comment or marker passes a non-additive m
 the release build refuses it on every target. Backfill data in idempotent application code,
 and drop or rename in a later release, after no running Studio reads the old shape.
 
-## 4. Affected checks
+## 4. Format checks for Rust changes
+
+When the pull request changes Rust code in Studio or the agent, run the format check
+of each part it touches. Neither needs a build:
+
+```sh
+cargo fmt --manifest-path apps/studio/server/Cargo.toml --all --check
+cargo fmt --manifest-path apps/agent/Cargo.toml --all --check
+```
+
+Both must pass; nothing checks formatting after this step. To repair a failure, run the
+same command without `--check`, not by hand. Main passes both, so a reported file comes
+from your branch. Studio is built with Rust 1.98.1; stable Rust 1.96 to 1.100 gives the
+same result. Changes without Rust code do not require these commands.
+
+## 5. Affected checks
 
 Select the affected behavior's existing checks from the root `AGENTS.md` and
 the current Dagger verification recipe,

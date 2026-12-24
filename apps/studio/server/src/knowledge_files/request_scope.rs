@@ -103,7 +103,6 @@ pub(crate) async fn publish(
     let storage = Storage::configured()?;
     let mut tx = state.pool.begin().await?;
     apply_system_tx(
-        state,
         &mut tx,
         grant.project_id,
         grant.actor_id,

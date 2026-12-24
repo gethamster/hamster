@@ -25,12 +25,9 @@ fn action(request: &ExternalDecisionRequest) -> (&'static str, &'static str, Val
     }
 }
 async fn lock_scope(tx: &mut Transaction<'_, Postgres>, org: Uuid, thread: Uuid) -> AppResult<i64> {
-    let revision =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
-            .bind(org)
-            .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(AppError::Forbidden)?;
+    let revision = crate::authz::lock_organization(tx, org)
+        .await?
+        .ok_or(AppError::Forbidden)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
         .bind(format!("studio-run-command:{thread}"))
         .execute(&mut **tx)

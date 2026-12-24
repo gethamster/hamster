@@ -174,7 +174,6 @@ pub(super) async fn share(
                     let path = format!("lessons/{}-{}.md", slug(&title), &id.to_string()[..8]);
                     let content = render(input.offer_id, &title, &body, &applies_to)?;
                     let (revision, _) = knowledge_files::apply_system_tx(
-                        state,
                         &mut tx,
                         project,
                         scope.owner,

@@ -2905,7 +2905,6 @@ async fn postgres_knowledge_dreaming_high_load_and_chat_latency() -> anyhow::Res
                     (id_b, format!("documents/{tag}-b.md"), dup_body),
                 ];
                 apply_system_tx(
-                    &live_state,
                     &mut tx,
                     project,
                     owner,

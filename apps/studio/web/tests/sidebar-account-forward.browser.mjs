@@ -88,6 +88,34 @@ try {
   const live = page.locator('li[data-sonner-toast]:not([data-removed="true"])');
   assert.deepEqual(await live.allInnerTexts(), ['Sent to “Side discussion”.'], 'The success toast stays in the refusal’s place');
 
+  // A good forward closes the popover, which fades out with the keyboard still in its search. A second Enter,
+  // or a click on an entry, in that moment sends nothing. The page gives both as soon as the fade starts.
+  await dismissToasts();
+  await openForward();
+  await popover.getByRole('combobox', { name: 'Search threads' }).focus();
+  const forwards = [];
+  const commands = `**/api/v1/threads/${threadId}/commands`;
+  await page.route(commands, route => {
+    forwards.push(route.request().postDataJSON().action);
+    return route.fulfill({ json: snapshot() });
+  });
+  await page.evaluate(() => {
+    const popup = document.querySelector('.thread-send-menu');
+    new MutationObserver((_, observer) => {
+      if (!popup.hasAttribute('data-closed')) return;
+      observer.disconnect();
+      window.__whileClosing = document.activeElement.getAttribute('aria-label');
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      popup.querySelector('[role="option"]').click();
+    }).observe(popup, { attributes: true });
+  });
+  await page.keyboard.press('Enter');
+  await popover.waitFor({ state: 'detached' });
+  await settle(page);
+  await page.unroute(commands);
+  assert.equal(await page.evaluate(() => window.__whileClosing), 'Search threads', 'The second Enter came while the popover closed');
+  assert.deepEqual(forwards, ['forward_message'], 'A second choice while the popover closes sends nothing');
+
   // A43: a forward that may have gone through closes its popover and says so under the thread's header,
   // never as a toast; no read of the thread clears the line, its Dismiss does.
   await dismissToasts();

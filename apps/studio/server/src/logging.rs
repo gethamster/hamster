@@ -237,6 +237,19 @@ where
     }
 }
 
+/// Call before a test captures its own thread's log.
+///
+/// While one capture is the only subscriber, `tracing` asks the thread that first reaches a log
+/// line whether anybody wants it. A test beside it without a capture answers no, and the line
+/// stays off for the capture too. With two more subscribers alive, every line stays on.
+#[cfg(test)]
+pub(crate) fn keep_log_lines_for_captures() {
+    static KEPT: std::sync::LazyLock<[tracing::Dispatch; 2]> = std::sync::LazyLock::new(|| {
+        [(); 2].map(|()| tracing::Dispatch::new(tracing_subscriber::registry()))
+    });
+    std::sync::LazyLock::force(&KEPT);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

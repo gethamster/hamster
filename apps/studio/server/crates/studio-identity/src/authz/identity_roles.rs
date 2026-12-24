@@ -67,9 +67,7 @@ impl Authorization {
         {
             return Ok(());
         }
-        sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
-            .bind(org)
-            .fetch_optional(&mut *conn)
+        super::lock_organization(conn, org)
             .await?
             .ok_or(AppError::Forbidden)?;
         // Read again under the lock: another request may have applied the same change.

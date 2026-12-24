@@ -5,6 +5,7 @@
 //! queued, starting and running work reads as in progress.
 use super::*;
 use asked::Asked;
+use machine_wait::Waits;
 use studio_core::PRODUCT_NAME;
 
 const IN_PROGRESS: &str = "Execution in progress";
@@ -32,6 +33,8 @@ struct Signals {
     wake_requested: bool,
     /// The environment wants to run but waits for the tenant's sandbox budget (`capacity`).
     held_for_capacity: bool,
+    /// What of this thread waits for a free machine now, as its owner reports (`machine_wait`).
+    machine_wait: Option<Waits>,
     question: Option<(Uuid, String, Uuid)>,
     delivery: Option<Delivery>,
     last_delivery: Option<Uuid>,
@@ -62,11 +65,12 @@ struct Delivery {
 
 static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     use crate::knowledge_files::acceptance::PROPOSAL_DECIDED as DECIDED;
+    use machine_wait::CURRENT as MACHINE_WAIT;
     format!(
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
  ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id AND NOT {DECIDED} ORDER BY p.file_id) AS proposals,\
- e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
+ e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,{MACHINE_WAIT} AS machine_wait,\
  w.conversation_id,c.harness_session_id,e.generation,\
  (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
  EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=w.thread_id AND b.generation=e.generation AND b.sandbox_id=e.sandbox_id AND b.state='active') AS serving,\
@@ -178,6 +182,9 @@ async fn signals(
                 moving: r.get("moving"),
                 wake_requested: r.get::<Option<bool>, _>("wake_requested") == Some(true),
                 held_for_capacity: held.contains(&r.get::<Uuid, _>("thread_id")),
+                machine_wait: r
+                    .get::<Option<String>, _>("machine_wait")
+                    .map(|word| Waits::parse(&word)),
                 question,
                 delivery,
                 last_delivery: r.get("last_delivery_id"),
@@ -334,6 +341,8 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
         && !queued
     {
         ("asleep", phase.unwrap())
+    } else if s.machine_wait.is_some() && !s.held_for_capacity {
+        ("starting", "machine")
     } else if s.wake_requested {
         ("starting", "wake")
     } else if matches!(phase, Some("starting" | "lost"))
@@ -561,6 +570,14 @@ fn parked(s: &Signals) -> Option<String> {
 fn environment(s: &Signals) -> Option<Value> {
     let phase = s.environment.as_deref()?;
     let queued = s.delivery.as_ref().is_some_and(|d| d.state == "queued");
+    if !s.held_for_capacity
+        && (phase != "suspended" || s.wake_requested || queued)
+        && let Some(waits) = s.machine_wait
+    {
+        return Some(
+            json!({"kind":"environment","message":waits_for_machine(s, waits),"phase":phase,"lostReason":s.lost_reason,"waitsForMachine":true}),
+        );
+    }
     let message = match phase {
         _ if s.held_for_capacity => "Queued: the team is running or keeping as many delivery environments as it may; this one starts when one frees.".to_owned(),
         "requested" => "Waiting for the delivery environment to be provisioned. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
@@ -568,12 +585,8 @@ fn environment(s: &Signals) -> Option<Value> {
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
         "lost" if s.moving => format!(
-            "The delivery environment is moving to a sandbox that can run Docker{}. A move usually takes a few minutes. It has not finished.",
-            s.lost_reason
-                .as_deref()
-                .and_then(super::recovery::trigger)
-                .map(|command| format!(", because the agent ran: {command}"))
-                .unwrap_or_default()
+            "{} A move usually takes a few minutes. It has not finished.",
+            moving_to_docker(s)
         ),
         "lost" => concat!("The delivery environment stopped serving; ", studio_core::product_name!(), " is recovering it.").to_owned(),
         "suspended" if s.wake_requested || queued => {
@@ -585,6 +598,30 @@ fn environment(s: &Signals) -> Option<Value> {
         _ => return None,
     };
     Some(json!({"kind":"environment","message":message,"phase":phase,"lostReason":s.lost_reason}))
+}
+
+/// That a thread moves to Docker, with the command that asked for it.
+fn moving_to_docker(s: &Signals) -> String {
+    format!(
+        "The delivery environment is moving to a sandbox that can run Docker{}.",
+        s.lost_reason
+            .as_deref()
+            .and_then(super::recovery::trigger)
+            .map(|command| format!(", because the agent ran: {command}"))
+            .unwrap_or_default()
+    )
+}
+
+/// Why nothing happens while no machine is free. It gives no time: nobody knows one.
+fn waits_for_machine(s: &Signals, waits: Waits) -> String {
+    match waits {
+        Waits::Move if s.moving => format!(
+            "{} It waits for a free machine. The files stay in the old sandbox until the move is done. You can stop the thread at any time.",
+            moving_to_docker(s)
+        ),
+        Waits::Move | Waits::Kept => "The delivery environment waits for a free machine. It keeps its files and starts by itself when there is one. You can stop the thread at any time.".to_owned(),
+        Waits::New => "The delivery environment waits for a free machine. It starts by itself when there is one. You can stop the thread at any time.".to_owned(),
+    }
 }
 
 fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {

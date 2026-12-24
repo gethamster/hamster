@@ -1150,17 +1150,31 @@ fn notice_card_with_sync_appends_footer_links_and_preserves_index_1_button_lifti
         "{footer_text}"
     );
     assert!(
-        footer_text.contains(&format!("<{studio_url}|Open in {}>", studio_core::PRODUCT_NAME)),
+        footer_text.contains(&format!(
+            "<{studio_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
         "{footer_text}"
     );
-    assert!(!footer_text.contains("&lt;") && !footer_text.contains("&gt;"), "{footer_text}");
+    assert!(
+        !footer_text.contains("&lt;") && !footer_text.contains("&gt;"),
+        "{footer_text}"
+    );
     assert_eq!(
         crate::chat::slack::markdown::find_quote_indent(&json!({"text": footer_text})),
         None
     );
 
     // When sync_link is None (e.g. external / Slack Connect), Follow in Slack is omitted.
-    let ext = card_with_sync(Provider::Slack, "failed", &data, &state, Some("U1"), false, None);
+    let ext = card_with_sync(
+        Provider::Slack,
+        "failed",
+        &data,
+        &state,
+        Some("U1"),
+        false,
+        None,
+    );
     let ext_json = serde_json::to_string(&ext).unwrap();
     assert!(!ext_json.contains("Follow in Slack"), "{ext_json}");
 }

@@ -528,7 +528,7 @@ mod db_tests {
 
     async fn patch_pull(
         State(srv): State<LoopbackServer>,
-        Path(number): Path<String>,
+        Path(number): Path<u64>,
         Json(body): Json<Value>,
     ) -> impl IntoResponse {
         let mut state = srv.host.lock().unwrap();

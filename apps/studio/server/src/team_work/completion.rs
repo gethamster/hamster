@@ -169,7 +169,6 @@ pub(super) async fn complete(
         hex::encode(Sha256::digest(format!("{}:{op}", binding.thread)))
     );
     let (revision, _) = crate::knowledge_files::apply_system_tx(
-        state,
         tx,
         project,
         context.actor_id,

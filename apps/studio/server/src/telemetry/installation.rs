@@ -37,10 +37,7 @@ pub async fn retire(state: &AppState) -> AppResult<usize> {
         return Ok(0);
     };
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(binding.organization)
-        .fetch_optional(&mut *tx)
-        .await?;
+    crate::authz::lock_organization(&mut tx, binding.organization).await?;
     // Match the original automatic project's private, repository-free binding.
     let projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT p.id,r.creator_id FROM projects p JOIN resources r ON r.id=p.id AND r.org_id=p.org_id \

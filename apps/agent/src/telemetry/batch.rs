@@ -364,7 +364,7 @@ async fn send_single(client: &StudioClient, config: BatchConfig, span: Value) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
     use wiremock::{
@@ -372,10 +372,12 @@ mod tests {
         matchers::{method, path},
     };
 
-    const OPS_PATH: &str = "/internal/agent/conversations/conversation/operations";
+    pub(in crate::telemetry) const OPS_PATH: &str =
+        "/internal/agent/conversations/conversation/operations";
 
     /// `StudioEnvironment::start` mutates process-wide env vars; serialize tests that use it.
-    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(in crate::telemetry) static ENV_LOCK: tokio::sync::Mutex<()> =
+        tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn batches_burst_of_spans_off_critical_path_and_flushes_cleanly() {

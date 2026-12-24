@@ -6,7 +6,10 @@ mod reporter;
 mod tests;
 
 use crate::{AppState, error::AppError};
-pub(crate) use capture::{mcp_result, note_mcp, scope_mcp, ui_message, workspace_events};
+pub(crate) use capture::{
+    chat_event, mcp_result, note_chat, note_mcp, scope_chat, scope_mcp, ui_message,
+    workspace_events,
+};
 use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::OnceLock};
 
@@ -134,6 +137,21 @@ pub(crate) fn start(state: AppState) -> anyhow::Result<Option<tokio::task::JoinH
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     })))
+}
+
+/// Whether this install reports its use.
+pub(crate) fn enabled() -> bool {
+    SETTINGS.get().is_some()
+}
+
+/// Counts use in this process as a managed install does, without the reports.
+#[cfg(test)]
+pub(crate) fn enable_for_test() {
+    let _ = SETTINGS.set(Settings {
+        tenant: "tenant-one".into(),
+        origin: "https://account.example".parse().expect("test origin"),
+        key_file: "/unused".into(),
+    });
 }
 
 pub(crate) fn admitted<T>(result: &Result<T, AppError>) -> bool {

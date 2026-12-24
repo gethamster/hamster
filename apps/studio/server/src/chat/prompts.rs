@@ -4626,7 +4626,7 @@ fn is_seen(text: &str) -> bool {
 }
 
 /// The option a typed reply names: its number, or its label.
-fn chosen(options: &[Value], text: &str) -> Option<String> {
+pub(super) fn chosen(options: &[Value], text: &str) -> Option<String> {
     let text = text.trim();
     let by_number = text
         .trim_end_matches('.')
@@ -6027,7 +6027,9 @@ pub(super) async fn route_reply(
             && p.detail["inThread"] == true
             && !prompt_options(&p.detail).is_empty()
             && presence_check(&message.text)
-    }) {
+    }) && let Some(asked) = &prompt
+        && !ended::is_over(state, asked, message).await?
+    {
         return Ok(Some(
             "Yes, I'm here. The choices above are still open.".into(),
         ));
@@ -6240,6 +6242,49 @@ pub(super) async fn route_reply(
                     &message.user,
                 )
                 .await?;
+                // Words under questions the thread no longer waits on are an ordinary message.
+                // Only a choice one of them offered is still meant for it.
+                let (mut over, mut asking) = (Vec::new(), Vec::new());
+                for row in open_rows {
+                    if ended::is_over(state, &row, message).await? {
+                        over.push(row);
+                    } else {
+                        asking.push(row);
+                    }
+                }
+                // A question Chief put aside keeps its card for a moment. It is not one of several
+                // that the words could answer.
+                if asking.len() > 1 {
+                    let requests: Vec<String> =
+                        asking.iter().map(|row| row.request.clone()).collect();
+                    let waiting =
+                        still_pending_requests(&state.pool, prompt.target, &requests).await?;
+                    if !waiting.is_empty() {
+                        asking.retain(|row| waiting.contains(&row.request));
+                    }
+                }
+                let open_rows = if !asking.is_empty() {
+                    asking
+                } else if over
+                    .iter()
+                    .any(|row| ended::names_choice(row, &message.text))
+                {
+                    over
+                } else {
+                    for row in &over {
+                        ended::pass_by(state, install, row, event_id).await?;
+                    }
+                    return Ok(None);
+                };
+                // Without a card, the words answer every question the thread shows as text
+                // (`answer_waiting_ask`).
+                if open_rows.len() > 1
+                    && !open_rows
+                        .iter()
+                        .any(|row| row.detail["cardTs"].as_str().is_some())
+                {
+                    return Ok(None);
+                }
                 if open_rows.len() > 1 {
                     let origin = state.config.origin().trim_end_matches('/');
                     let link = prompt.detail["link"]
@@ -6249,36 +6294,30 @@ pub(super) async fn route_reply(
                     return Ok(Some(multi_question_reply_guidance(open_rows.len(), link)));
                 }
                 if let Some(only) = open_rows.into_iter().next() {
-                    // A question that ended before it was answered: the reply carries it on.
                     if ended::is_ended(state, &only).await? {
-                        return Ok(Some(
-                            ended::carry_on(
-                                state,
-                                install,
-                                grant,
-                                &only,
-                                message,
-                                &message.text,
-                                event_id,
-                            )
-                            .await?,
-                        ));
+                        return ended::reply(state, install, grant, &only, message, event_id).await;
                     }
                     // Words that do not answer it go on to Chief, never a canned hint.
                     if !answers_typed(&only, &message.text) {
                         return Ok(None);
                     }
-                    // Answered elsewhere meanwhile: the words go on to Chief as a message.
-                    let Some(sentence) = answer_reply(
+                    let answered = answer_reply(
                         state,
                         grant,
                         &only,
                         message.text.clone(),
                         &format!("chat:{event_id}"),
                     )
-                    .await?
-                    else {
-                        return Ok(None);
+                    .await;
+                    let sentence = match answered {
+                        // It ended on the way to the agent, which took nothing.
+                        Err(AppError::AnswerSessionEnded | AppError::AgentSessionEnded) => {
+                            return ended::reply(state, install, grant, &only, message, event_id)
+                                .await;
+                        }
+                        // Answered elsewhere meanwhile: the words go on to Chief as a message.
+                        Ok(None) => return Ok(None),
+                        answered => answered?.unwrap_or_default(),
                     };
                     if only.detail["setCard"] == true || only.detail["cardTs"].as_str().is_some() {
                         let _ = show_prompt_outcome(state, install, only.id).await;
@@ -8077,12 +8116,50 @@ pub(crate) async fn ask_in_thread(
     Ok(Asked::Text(rendered))
 }
 
+/// Whether `requests` can be asked together on one [`ask_set_in_thread`] card.
+fn fits_set(install: &Install, requests: &serde_json::Map<String, Value>) -> bool {
+    install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+        && (2..=super::slack::SET_MAX).contains(&requests.len())
+        && requests.values().all(|request| {
+            let options = options(&request["options"]);
+            super::slack::can_be_radio_question(
+                Uuid::nil(),
+                options.as_array().map(Vec::as_slice).unwrap_or_default(),
+            )
+        })
+}
+
+/// Whether Chief's open questions were never shown in the chat thread that follows
+/// `invocation`. A question the thread can answer has a row from when it was asked there, and
+/// none before (`started_in_chat`). The others are only linked to and never count as missing.
+pub(crate) async fn unasked(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    invocation: Uuid,
+    result: &Value,
+) -> AppResult<bool> {
+    let Some(requests) = result["inputRequests"].as_object() else {
+        return Ok(false);
+    };
+    if requests.len() != 1 && !fits_set(install, requests) {
+        return Ok(false);
+    }
+    let shown: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND kind='discovery_input' AND target_id=$2 AND request_id=ANY($3))")
+        .bind(install.id)
+        .bind(invocation)
+        .bind(requests.keys().cloned().collect::<Vec<_>>())
+        .fetch_one(pool)
+        .await?;
+    Ok(!shown)
+}
+
 /// Posts a 2..=5 question `radio_buttons` set card in a channel thread (when the app supports
-/// interactivity and every request fits Slack's `radio_buttons` limits), recording one
-/// `chat_prompts` row per request with `message_ts = thread` (for thread-reply correlation) and
-/// `detail.cardTs = card_ts` (for Submit clicks and in-place card updates).
-/// Returns `Ok(true)` if posted, `Ok(false)` if the caller should fall back to `ask_in_thread` /
-/// `questions()` link text.
+/// interactivity and every request fits Slack's `radio_buttons` limits). As for a single question,
+/// each request has its one `chat_prompts` row before anything is posted, with `message_ts =
+/// thread` (for thread-reply correlation), and `detail.cardTs = card_ts` once the card is there
+/// (for Submit clicks and in-place card updates).
+/// Returns `Ok(true)` if the thread shows the questions, `Ok(false)` if the caller should fall back
+/// to `ask_in_thread` / `questions()` link text, also when Slack refused the card.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn ask_set_in_thread(
     pool: &sqlx::PgPool,
@@ -8094,93 +8171,102 @@ pub(crate) async fn ask_set_in_thread(
     result: &Value,
     link: &str,
 ) -> AppResult<bool> {
-    if install.app_version < super::slack::MANIFEST_VERSION_ACTIONS {
-        return Ok(false);
-    }
     let Some(requests) = result["inputRequests"].as_object() else {
         return Ok(false);
     };
-    if requests.len() < 2 || requests.len() > super::slack::SET_MAX {
+    if !fits_set(install, requests) {
         return Ok(false);
     }
-    let teammate_ask = result["teammateAsk"] == true;
-    let mut prepared: Vec<(Uuid, String, String, Value, bool)> = Vec::with_capacity(requests.len());
-    for (req_id, request) in requests {
-        let prompt_id = Uuid::new_v4();
-        let asked = request["prompt"].as_str().unwrap_or_default().to_owned();
+    for (request_id, request) in requests {
+        let asked = request["prompt"].as_str().unwrap_or_default();
         let opts = options(&request["options"]);
-        let opts_slice = opts.as_array().map(Vec::as_slice).unwrap_or_default();
-        if !super::slack::can_be_radio_question(prompt_id, opts_slice) {
-            return Ok(false);
-        }
-        let freeform = discovery_freeform_allowed(request, !opts_slice.is_empty());
-        prepared.push((prompt_id, req_id.clone(), asked, opts, freeform));
-    }
-    let preface = question_preface(result);
-    let mut preface_posted = false;
-    if let Some(ref preface_text) = preface
-        && let Some((_, first_req_id, _, _, _)) = prepared.first()
-    {
-        let already: Option<bool> = sqlx::query_scalar(
-            "SELECT detail ? 'prefacePosted' FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='discovery_input' AND target_id=$3 AND request_id=$4",
-        )
-        .bind(install.id)
-        .bind(starter)
-        .bind(invocation)
-        .bind(first_req_id)
-        .fetch_optional(pool)
-        .await?;
-        if already != Some(true) {
-            install
-                .provider
-                .post(install, conversation, Some(thread), preface_text)
-                .await?;
-        }
-        preface_posted = true;
-    }
-    let set_questions: Vec<super::slack::SetQuestion<'_>> = prepared
-        .iter()
-        .map(|(prompt_id, _, asked, opts, _)| super::slack::SetQuestion {
-            prompt: *prompt_id,
-            question: asked,
-            options: opts.as_array().map(Vec::as_slice).unwrap_or_default(),
-            selected: None,
-        })
-        .collect();
-    let (_, card_ts) = install
-        .provider
-        .post_prompt_set(install, conversation, Some(thread), &set_questions, link)
-        .await?;
-    for (prompt_id, req_id, asked, opts, freeform) in prepared {
-        let (title, body) = headline(&asked);
+        let has_options = opts.as_array().is_some_and(|o| !o.is_empty());
+        let (title, body) = headline(asked);
         let mut detail = json!({
             "text": format!("{PRODUCT_NAME} needs your input:\n{asked}"),
             "link": link,
             "options": opts,
-            "freeform": freeform,
+            "freeform": discovery_freeform_allowed(request, has_options),
             "inThread": true,
-            "setCard": true,
-            "cardTs": card_ts,
             "card": {"context": concat!(studio_core::product_name!(), " needs your input"), "title": title, "body": body},
         });
-        if teammate_ask {
+        if result["teammateAsk"] == true {
             detail["teammateAsk"] = json!(true);
         }
-        if preface_posted {
-            detail["prefacePosted"] = json!(true);
-        }
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) VALUES($1,$2,$3,$4,$5,'discovery_input',$6,$7,$8) ON CONFLICT DO NOTHING")
-            .bind(prompt_id)
+            .bind(Uuid::new_v4())
             .bind(install.id)
             .bind(starter)
             .bind(conversation)
             .bind(thread)
             .bind(invocation)
-            .bind(&req_id)
+            .bind(request_id)
             .bind(&detail)
             .execute(pool)
             .await?;
     }
+    let ids: Vec<&String> = requests.keys().collect();
+    let rows = sqlx::query(&format!(
+        "SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='discovery_input' AND target_id=$3 AND request_id=ANY($4) \
+           AND state='open' AND NOT detail ?| array['cardTs','textTs'] ORDER BY request_id"
+    ))
+    .bind(install.id)
+    .bind(starter)
+    .bind(invocation)
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    let prompts: Vec<Prompt> = rows.iter().map(prompt).collect();
+    // Each question is answered or shown already.
+    if prompts.is_empty() {
+        return Ok(true);
+    }
+    let prompt_ids: Vec<Uuid> = prompts.iter().map(|prompt| prompt.id).collect();
+    if let Some(preface) = question_preface(result)
+        && !prompts
+            .iter()
+            .any(|prompt| prompt.detail["prefacePosted"] == true)
+    {
+        install
+            .provider
+            .post(install, conversation, Some(thread), &preface)
+            .await?;
+        sqlx::query(
+            "UPDATE chat_prompts SET detail=detail||'{\"prefacePosted\":true}'::jsonb,updated_at=now() WHERE id=ANY($1)",
+        )
+        .bind(&prompt_ids)
+        .execute(pool)
+        .await?;
+    }
+    let set_questions: Vec<super::slack::SetQuestion<'_>> = prompts
+        .iter()
+        .map(|prompt| super::slack::SetQuestion {
+            prompt: prompt.id,
+            question: requests[&prompt.request]["prompt"]
+                .as_str()
+                .unwrap_or_default(),
+            options: prompt_options(&prompt.detail),
+            selected: None,
+        })
+        .collect();
+    let card_ts = match install
+        .provider
+        .post_prompt_set(install, conversation, Some(thread), &set_questions, link)
+        .await
+    {
+        Ok((_, card_ts)) => card_ts,
+        Err(error) => {
+            tracing::warn!(%invocation, %error, "in-thread question set card failed; falling back to plain text");
+            return Ok(false);
+        }
+    };
+    sqlx::query(
+        "UPDATE chat_prompts SET detail=detail||jsonb_build_object('setCard',true,'cardTs',$2::text),updated_at=now() WHERE id=ANY($1)",
+    )
+    .bind(&prompt_ids)
+    .bind(&card_ts)
+    .execute(pool)
+    .await?;
     Ok(true)
 }
 

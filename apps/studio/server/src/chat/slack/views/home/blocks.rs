@@ -182,7 +182,7 @@ fn overflow(row: &Row) -> Value {
     let value = |verb: &str| cut(&format!("{verb}:{}", row.key), 150);
     let mut options = vec![
         json!({"text":plain("Open in Hamster"),"value":value("open"),"url":row.url}),
-        json!({"text":plain("Snooze until tomorrow"),"value":value("snooze")}),
+        json!({"text":plain("Snooze 1 day"),"value":value("snooze")}),
         json!({"text":plain("Ask about this"),"value":value("ask")}),
     ];
     match row.closable {
@@ -503,8 +503,9 @@ mod tests {
             .collect();
         assert_eq!(
             labels,
-            ["Open in Hamster", "Snooze until tomorrow", "Ask about this"]
+            ["Open in Hamster", "Snooze 1 day", "Ask about this"]
         );
+        assert_eq!(blocks[1]["accessory"]["options"][1]["value"], "snooze:t:0");
 
         // A link primary opens Hamster; a row with no primary keeps its menu on the title.
         r.primary = Some(Primary::Link("Answer"));

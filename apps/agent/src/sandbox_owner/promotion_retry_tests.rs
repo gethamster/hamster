@@ -5,7 +5,7 @@ use super::*;
 
 const TARGET: &str = "tm-thread1-4";
 
-fn reopen(mut h: Harness) -> Harness {
+pub(super) fn reopen(mut h: Harness) -> Harness {
     let replacement = config(h._root.path(), &h.system.uri(), &h._identity.path);
     let config = std::mem::replace(&mut h.owner.config, replacement);
     drop(h.owner);
@@ -508,6 +508,7 @@ async fn owned_target_retry_source_not_ready_keeps_the_untouched_target() {
 #[tokio::test]
 async fn owned_target_retry_a_target_waiting_for_a_node_is_not_a_failed_copy() {
     let (mut h, key, work) = pending(true).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
     h.placement
         .unschedulable_starts
         .lock()
@@ -547,6 +548,7 @@ async fn owned_target_retry_a_target_waiting_for_a_node_is_not_a_failed_copy() {
 #[tokio::test]
 async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy() {
     let (mut h, key, work) = pending(true).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
     h.placement
         .unschedulable_starts
         .lock()
@@ -581,6 +583,136 @@ async fn owned_target_retry_a_wait_for_a_node_past_the_window_is_a_failed_copy()
     let refused = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
     assert_eq!(refused.refused_targets, [target]);
     assert!(!refused.create.unwrap().reusable);
+}
+
+/// The window counts for the move: a target the provider deleted while it waited passes its
+/// wait to the next one, so an image update ends too.
+#[tokio::test]
+async fn owned_target_retry_a_new_target_goes_on_with_the_wait_of_a_deleted_one() {
+    let (mut h, key, work) = pending(true).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    for name in ["tw-project1-4", "tw-project1-5"] {
+        let mut full = h.placement.unschedulable_starts.lock().unwrap();
+        full.insert(name.into());
+    }
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    h.owner
+        .store
+        .update(&key, |mut record| {
+            let intent = record.promotion.as_mut().unwrap();
+            intent.capacity_wait.as_mut().unwrap().since -= CAPACITY_WINDOW.as_secs() + 1;
+            record
+        })
+        .unwrap();
+    let gone = h
+        .placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .remove("tw-project1-4");
+    assert!(gone.is_some());
+    complete_promotion(&mut h, &work).await.unwrap();
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    let refused = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    assert_eq!(refused.target_name, "tw-project1-5");
+    assert_eq!(refused.refused_targets, ["tw-project1-5-id"]);
+    assert!(refused.capacity_wait.is_none());
+}
+
+/// A thread's move to Docker waits for a machine for as long as it takes. Three failed
+/// copies end the move by deleting its source, which holds the files, so a wait must never
+/// count as one: not without a node, not at a limit of the gateway, not while a new node
+/// downloads the image, and not when the start deadline passes.
+#[tokio::test]
+async fn owned_target_retry_a_thread_target_that_waits_never_costs_the_source() {
+    let (mut h, key, work) = pending(false).await;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    let full = |h: &Harness, full: bool| {
+        let mut waiting = h.placement.unschedulable_starts.lock().unwrap();
+        waiting.clear();
+        if full {
+            waiting.insert(TARGET.into());
+        }
+    };
+    full(&h, true);
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    let target = h.owner.store.get(&key).unwrap().promotion.clone().unwrap();
+    let target_id = target.target_id.unwrap();
+    let since = super::workspace::image::now() - 5 * CAPACITY_WINDOW.as_secs();
+    h.owner
+        .store
+        .update(&key, |record| Record {
+            promotion: record.promotion.map(|intent| state::Promotion {
+                capacity_wait: Some(state::CapacityWait {
+                    target_id: target_id.clone(),
+                    since,
+                }),
+                ..intent
+            }),
+            ..record
+        })
+        .unwrap();
+    let assert_waits = |h: &Harness, case: &str| {
+        let record = h.owner.store.get(&key).unwrap();
+        let intent = record.promotion.as_ref().unwrap();
+        assert!(intent.refused_targets.is_empty(), "{case}: {intent:?}");
+        assert_eq!(intent.target_id.as_ref(), Some(&target_id), "{case}");
+        assert!(intent.create.as_ref().unwrap().reusable, "{case}");
+        assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX), "{case}");
+        assert_eq!(h.placement.create_requests.lock().unwrap().len(), 1);
+        let calls = h.placement.calls();
+        assert!(
+            !calls.iter().any(|call| call.starts_with("delete")),
+            "{case}: {calls:?}"
+        );
+    };
+    for _ in 0..4 {
+        let error = complete_promotion(&mut h, &work).await.unwrap_err();
+        assert!(backoff::awaiting_capacity(&error), "{error:#}");
+        assert_waits(&h, "no node");
+    }
+    full(&h, false);
+    for (case, phase, status) in [
+        (
+            "limit",
+            Phase::Stopped,
+            tonic::Status::resource_exhausted("too many sandboxes"),
+        ),
+        (
+            "slow",
+            Phase::Starting,
+            tonic::Status::deadline_exceeded("sandbox did not reach the expected phase"),
+        ),
+    ] {
+        h.placement
+            .start_errors
+            .lock()
+            .unwrap()
+            .insert(TARGET.into(), (phase, status));
+        for _ in 0..4 {
+            let error = complete_promotion(&mut h, &work).await.unwrap_err();
+            assert!(
+                error.downcast_ref::<backoff::StartWait>().is_some(),
+                "{case}: {error:#}"
+            );
+            assert_waits(&h, case);
+        }
+    }
+    h.placement.start_errors.lock().unwrap().clear();
+    // The provider's start deadline passes; then a node comes. The same target is stopped,
+    // started and takes the copy.
+    *h.placement.trouble.lock().unwrap() = Some(placement::Trouble::StartTimedOut);
+    *h.placement.error_needs_stop.lock().unwrap() = true;
+    h.placement.set(TARGET, &target_id, Phase::Failed).unwrap();
+    full(&h, true);
+    let _ = complete_promotion(&mut h, &work).await.unwrap_err();
+    assert_waits(&h, "deadline");
+    full(&h, false);
+    let _ = complete_promotion(&mut h, &work).await;
+    let committed = h.owner.store.get(&key).unwrap();
+    assert_eq!(committed.name, TARGET);
+    assert_eq!(committed.sandbox_id.as_ref(), Some(&target_id));
+    assert!(committed.promotion.is_none());
 }
 
 #[tokio::test]

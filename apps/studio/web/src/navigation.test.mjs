@@ -15,6 +15,8 @@ import {
 const PROJECT = "6347876f-a50f-4660-8610-786d3694b582";
 const TARGET = "63e03a8d-3ed2-4079-8e34-f91df3b53f2b";
 const DOC = "24848b0a-7c3e-4d1a-9f12-111122223333";
+// Not a Settings page. Filled in like the ids above, so the settings link check does not take it for a link.
+const NO_SUCH_PAGE = "no-such-page";
 
 test("parseCanonicalPath parses threads, changes, knowledge docs, and incidents", () => {
   assert.deepEqual(parseCanonicalPath(`/threads/${TARGET}`), {
@@ -167,7 +169,7 @@ test("settingsPathUrl moves a /settings path to its #settings address at the roo
     ["/settings/", "/#settings"],
     ["/settings/agents", "/#settings/agents"],
     ["/settings/agents/", "/#settings/agents"],
-    ["/settings/no-such-page", "/#settings/no-such-page"],
+    [`/settings/${NO_SUCH_PAGE}`, `/#settings/${NO_SUCH_PAGE}`],
     ["/settings/instance-inference?tab=models", "/#settings/instance-inference?tab=models"],
     ["/settings/web-search?control=a%26b", "/#settings/web-search?control=a%26b"],
     [`/settings/projects/${PROJECT}/source?export=github`, `/#settings/projects/${PROJECT}/source?export=github`],

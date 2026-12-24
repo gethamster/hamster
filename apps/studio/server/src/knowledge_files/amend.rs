@@ -161,7 +161,6 @@ pub(super) async fn in_place(
         .unwrap_or_default();
     let mut tx = state.pool.begin().await?;
     let (revision, replayed) = apply_system_tx(
-        state,
         &mut tx,
         grant.project_id,
         grant.actor_id,

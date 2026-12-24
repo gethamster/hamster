@@ -69,16 +69,21 @@ elif [ -s /tmp/system-agent.start ]; then echo started
 else echo waiting
 fi"#;
 
-/// `$1` the digest; `$2`, when given, the uploaded archive to install first. The
-/// bundle is extracted beside the current one, verified, made read-only and swapped
-/// in; then the start pointer names it.
+/// `$1` the digest; `$2` the release the bundle came with, or nothing; `$3`, when given,
+/// the uploaded archive to install first. The bundle is extracted beside the current one,
+/// verified, made read-only and swapped in; then the start pointer names it.
+///
+/// The release goes into `bin/system-agent.revision`, where the agent reads its own
+/// (`system_service_lifecycle::version::source_commit`). It is written at every start and
+/// is not in the bundle or its digest: a release that changes no agent code keeps the
+/// agent in place and only renames it. A sandbox starts without it rather than not at all.
 const PLACE: &str = r#"set -eu
 agent=/sandbox/.system-agent
-if [ "$#" -gt 1 ]; then
+if [ "$#" -gt 2 ]; then
   next=$agent.next
   if [ -e "$next" ]; then chmod -R u+w "$next"; rm -rf "$next"; fi
   mkdir -m 700 "$next"
-  tar -xzf "$2" -C "$next" --no-same-owner
+  tar -xzf "$3" -C "$next" --no-same-owner
   cd "$next"
   test "$(sha256sum SHA256SUMS | cut -c1-64)" = "$1"
   sha256sum --quiet --strict -c SHA256SUMS
@@ -86,9 +91,15 @@ if [ "$#" -gt 1 ]; then
   cd /sandbox
   if [ -e "$agent" ]; then chmod -R u+w "$agent"; rm -rf "$agent"; fi
   mv "$next" "$agent"
-  rm -f "$2"
+  rm -f "$3"
 fi
 test "$(sha256sum "$agent/SHA256SUMS" | cut -c1-64)" = "$1"
+revision=$agent/bin/system-agent.revision
+{
+  chmod u+w "$agent/bin" && rm -f "$revision" &&
+    { [ -z "$2" ] || { printf '%s\n' "$2" > "$revision" && chmod a-w "$revision"; }; } &&
+    chmod a-w "$agent/bin"
+} || echo "the agent's release could not be recorded" >&2
 printf %s "$1" > /tmp/system-agent.start.part
 mv /tmp/system-agent.start.part /tmp/system-agent.start"#;
 
@@ -126,6 +137,8 @@ pub struct SandboxAgent {
     pub digest: String,
     pub contract: u32,
     archive: PathBuf,
+    /// The commit of the release that carries this bundle, when known.
+    release: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +194,7 @@ impl SandboxAgent {
             digest: record.digest,
             contract: record.contract,
             archive,
+            release: None,
         })
     }
 
@@ -190,11 +204,14 @@ impl SandboxAgent {
             digest: digest.into(),
             contract: 1,
             archive: PathBuf::from("/nonexistent/agent.tar.gz"),
+            release: None,
         }
     }
 
     /// The sandbox agent named by `--sandbox-agent`, or else the one packaged beside
-    /// this executable (`<package>/bin/system-agent` and `<package>/sandbox/`).
+    /// this executable (`<package>/bin/system-agent` and `<package>/sandbox/`). Only the
+    /// packaged one is known to be of this executable's release: a Mac takes its Linux
+    /// agent from a component of its own.
     pub fn locate(explicit: Option<PathBuf>) -> Result<Option<Self>> {
         if let Some(directory) = explicit {
             return Self::load(&directory).map(Some);
@@ -204,7 +221,10 @@ impl SandboxAgent {
             .and_then(Path::parent)
             .map(|root| root.join("sandbox"));
         match packaged.filter(|directory| directory.join("agent.json").is_file()) {
-            Some(directory) => Self::load(&directory).map(Some),
+            Some(directory) => Ok(Some(Self {
+                release: system_service_lifecycle::version::source_commit(None),
+                ..Self::load(&directory)?
+            })),
             None => Ok(None),
         }
     }
@@ -262,7 +282,11 @@ pub async fn deliver(
         );
     }
     let mut place = shell(PLACE);
-    place.extend(["system-agent-place".into(), agent.digest.clone()]);
+    place.extend([
+        "system-agent-place".into(),
+        agent.digest.clone(),
+        agent.release.clone().unwrap_or_default(),
+    ]);
     if probe.installed.as_deref() != Some(agent.digest.as_str()) {
         placement
             .upload(authority, name, id, &agent.archive, ARCHIVE)
@@ -324,6 +348,56 @@ mod tests {
             }
         );
         assert!(parse_probe(b"1\nnot-a-digest\n").is_err());
+    }
+
+    /// Runs [`PLACE`] on a directory that stands for the sandbox. The script gets it as
+    /// `$root`, so neither replacement can match inside a directory that is itself below
+    /// `/tmp/` or `/sandbox/`.
+    fn place(root: &Path, digest: &str, release: &str) {
+        let script = PLACE
+            .replace("/tmp/", "$root/")
+            .replace("/sandbox/", "$root/");
+        let output = std::process::Command::new("/bin/sh")
+            .args(["-c", &script, "system-agent-place", digest, release])
+            .env("root", root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    }
+
+    #[test]
+    fn placing_names_the_release_beside_the_agent_and_leaves_the_bundle_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join(".system-agent/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let sums = root.path().join(".system-agent/SHA256SUMS");
+        std::fs::write(&sums, "listed files\n").unwrap();
+        let digest = format!("{:x}", Sha256::digest(b"listed files\n"));
+        let mode = |mode| std::fs::set_permissions(&bin, PermissionsExt::from_mode(mode)).unwrap();
+        mode(0o555);
+        let named = || std::fs::read_to_string(bin.join("system-agent.revision")).ok();
+
+        place(root.path(), &digest, "abc123");
+        assert_eq!(named().as_deref(), Some("abc123\n"));
+        // The next release has the same agent: same bundle, new name.
+        place(root.path(), &digest, "def456");
+        assert_eq!(named().as_deref(), Some("def456\n"));
+        // A release that does not know its commit must not leave the last one's name.
+        place(root.path(), &digest, "");
+        assert_eq!(named(), None);
+
+        assert_eq!(std::fs::read(&sums).unwrap(), b"listed files\n");
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("system-agent.start")).unwrap(),
+            digest
+        );
+        assert_eq!(
+            std::fs::metadata(&bin).unwrap().permissions().mode() & 0o222,
+            0
+        );
+        mode(0o755);
     }
 
     #[test]

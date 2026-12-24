@@ -5,13 +5,14 @@ const seconds = n => `${n} ${n === 1 ? 'second' : 'seconds'}`;
 
 /** What happened to the sandbox, in a few words: the notice's title and the timeline's line for the new sandbox. */
 export const recoveryTitle = recovery => recovery.moved ? 'Moved to Docker'
-  : recovery.restarted ? 'Delivery sandbox restarted' : 'Delivery sandbox replaced';
+  : recovery.restarted ? 'Delivery sandbox restarted'
+  : recovery.filesCopied ? 'Delivery sandbox moved' : 'Delivery sandbox replaced';
 
 /**
  * The whole progress line the server writes while a recovery's continuation waits (`Fold::progress` in
  * `team_work/recovery.rs`): its opening, the earlier losses it folds in, its outcomes and the capture window.
  */
-const RECOVERY_PROGRESS = /^Delivery sandbox (?:replaced after provider-confirmed loss of generation \d+|restarted in place after generation \d+ stopped serving)(?:, following the earlier (?:loss of generation \d+|losses of generations \d+(?:, \d+)+))?; .*\. Capture window: .* bound\.$/;
+const RECOVERY_PROGRESS = /^Delivery sandbox (?:replaced after provider-confirmed loss of generation \d+|restarted in place after generation \d+ stopped serving|moved to a new sandbox after generation \d+)(?:, following the earlier (?:loss of generation \d+|losses of generations \d+(?:, \d+)+))?; .*\. Capture window: .* bound\.$/;
 /**
  * The line of a planned move to Docker (`Fold::move_progress`): a move, not a loss, so it has no
  * capture window unless it folds in an earlier loss.
@@ -24,6 +25,11 @@ export function isRecoveryProgress(work) {
   return Boolean(work?.recovery) && (RECOVERY_PROGRESS.test(progress) || MOVE_PROGRESS.test(progress));
 }
 
+/** How the agent goes on after a move to Docker: with its files, from saved code, or after a look. */
+const movedFiles = recovery => recovery.filesUnknown ? 'It is not known if its files came along. The agent is checking what is there.'
+  : recovery.filesCopied && !recovery.checkpointSavedAt ? 'Its files were copied. The agent continues there.'
+  : 'The agent continues there from its last saved code.';
+
 /** Plain notice lines for the latest recovery, or null when there is none. */
 export function recoveryNotice(recovery) {
   if (!recovery) return null;
@@ -33,7 +39,7 @@ export function recoveryNotice(recovery) {
     const because = recovery.trigger ? `Moved because the agent ran: ${recovery.trigger}. ` : '';
     return { quiet: true, title: 'Moved to Docker', detail: because + (recovery.reconciledAt
       ? 'Validation was rerun in the delivery sandbox that can run Docker.'
-      : 'The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.') };
+      : `The delivery sandbox moved to one that can run Docker. ${movedFiles(recovery)}`) };
   }
   if (recovery.reconciledAt) {
     return { quiet: true, title: 'Delivery sandbox recovered', detail: 'Validation was rerun in the recovered delivery sandbox.' };
@@ -45,6 +51,10 @@ export function recoveryNotice(recovery) {
   // leave files gone, or code restored to a checkpoint, even when the latest change was a restart in place.
   if (recovery.filesLost) {
     detail = 'A delivery sandbox was lost without a code checkpoint, so its files could not be recovered. The agent is re-establishing them.';
+  } else if (recovery.filesUnknown) {
+    detail = 'It is not known if the files of the earlier delivery sandbox came along. The agent is checking what is there.';
+  } else if (recovery.filesCopied && !recovery.checkpointSavedAt) {
+    detail = 'Its files were copied to the new delivery sandbox; the step in progress was interrupted. The agent is continuing from there.';
   } else if (recovery.restarted && !recovery.checkpointSavedAt) {
     detail = 'Files were kept; the step in progress was interrupted. The agent is continuing from there.';
   } else if (window == null) {

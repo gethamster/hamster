@@ -127,10 +127,20 @@ fn record_inference(
         .into_iter()
         .map(|(key, value)| json!({"key":key,"value":{"stringValue":value}}))
         .collect::<Vec<_>>();
-    let body = json!({"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"studio"}}]},"scopeSpans":[{"scope":{"name":"system.studio"},"spans":[{"traceId":trace,"spanId":&span[..16],"name":name,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.max(start).to_string(),"attributes":attributes,"status":{"code":if failed{2}else{1}}}]}]}]});
+    let span = json!({"traceId":trace,"spanId":&span[..16],"name":name,"startTimeUnixNano":start.to_string(),"endTimeUnixNano":end.max(start).to_string(),"attributes":attributes,"status":{"code":if failed{2}else{1}}});
+    let revision = crate::platform_telemetry::source_revision();
     // A full queue drops the sample; the exporter counts and reports drops.
-    let _ = exporter.try_send(body);
+    let _ = exporter.try_send(inference_request(revision.as_deref(), span));
 }
+
+/// The export of one span Studio itself records about a model call.
+fn inference_request(revision: Option<&str>, span: Value) -> Value {
+    json!({"resourceSpans":[{
+        "resource": own::resource_at("studio", revision),
+        "scopeSpans":[{"scope":{"name":"system.studio"},"spans":[span]}]
+    }]})
+}
+
 pub(crate) fn model_call(row: &sqlx::postgres::PgRow, outcome: &str) {
     use sqlx::Row;
     let created: chrono::DateTime<chrono::Utc> = row.get("created_at");

@@ -115,6 +115,7 @@ pub(crate) async fn require_our_git_access(
     action: &str,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
+    let state = &state.sharing_revision();
     require_our_git_access_in(state, &mut tx, actor, org, project, repository, action).await?;
     tx.commit().await?;
     Ok(())
@@ -129,6 +130,7 @@ pub(crate) async fn require_repository_access(
     action: &str,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
+    let state = &state.sharing_revision();
     require_repository_access_in(state, &mut tx, actor, org, project, binding, action).await?;
     tx.commit().await?;
     Ok(())
@@ -185,6 +187,7 @@ pub(crate) async fn authorize_remote(
     let actor = context.actor_id;
     let org = context.organization_id;
     let remote = RemoteRequest::parse(args).ok_or(AppError::Forbidden)?;
+    let state = &state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -435,8 +438,10 @@ where
         return Ok(json!({"repositories":[]}));
     };
     let org = context.organization_id;
+    // A checkout is recorded under the lock of the thread's environment row.
+    let sharing = state.sharing_revision();
     let mut tx = state.pool.begin().await?;
-    state
+    sharing
         .authz
         .check_in_tx(&mut tx, context.actor_id, org, thread, "execute")
         .await?;
@@ -454,7 +459,7 @@ where
         None
     };
     if let Some(id) = checkout_id {
-        let selected = available(state, &mut tx, context, project)
+        let selected = available(&sharing, &mut tx, context, project)
             .await?
             .into_iter()
             .find(|binding| binding.repository_id == id)
@@ -466,7 +471,7 @@ where
             let repository = Uuid::parse_str(id).map_err(|_| AppError::NotFound)?;
             super::ensure_our_git_profile(state, org, project, repository).await?;
             tx = state.pool.begin().await?;
-            state
+            sharing
                 .authz
                 .check_in_tx(&mut tx, context.actor_id, org, thread, "execute")
                 .await?;
@@ -488,7 +493,7 @@ where
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::Forbidden)?;
-    let allowed = available(state, &mut tx, context, project).await?;
+    let allowed = available(&sharing, &mut tx, context, project).await?;
     let (mut repositories, mut paths) = recorded(&mut tx, thread).await?;
     let Some(id) = checkout_id else {
         tx.commit().await?;

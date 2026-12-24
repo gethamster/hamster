@@ -14,17 +14,72 @@ pub(super) const CAPTURE_BOUND_SECONDS: i64 = 120;
 pub(super) const WRITING: &str =
     "('running','uncertain_launch','exited_unobserved','cancel_failed')";
 
+/// What the sandbox of a new generation holds of the files the thread had in the one
+/// before it (`team_delivery_recoveries.files`). Only the owner knows this for another
+/// sandbox, so nothing here claims it from the sandbox's name alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Files {
+    /// The same sandbox with its own disk.
+    Kept,
+    /// Another sandbox, into which the owner copied the workspace and compared the copy.
+    Copied,
+    /// Another sandbox that started empty: only a code checkpoint can bring code back.
+    Fresh,
+    /// Nobody said, or the owner saw the disk gone: neither a loss nor a copy is claimed.
+    Unknown,
+}
+
+impl Files {
+    /// Reads the owner's `disk` report with an activation in `sandbox`:
+    /// `{"origin":"copied","from":"<sandbox>"}`, `{"origin":"empty"}` or
+    /// `{"origin":"unknown"}`. An owner from before the report sends none. A copy counts
+    /// only when it was made from `lost_sandbox`, the one the agent worked in.
+    pub(super) fn reported(input: &Value, lost_sandbox: &str, sandbox: &str) -> Self {
+        let disk = &input["disk"];
+        match disk["origin"].as_str() {
+            Some("unknown") => Self::Unknown,
+            _ if lost_sandbox == sandbox => Self::Kept,
+            Some("copied") if disk["from"] == lost_sandbox => Self::Copied,
+            Some("empty") => Self::Fresh,
+            _ => Self::Unknown,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Kept => "kept",
+            Self::Copied => "copied",
+            Self::Fresh => "fresh",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// A recorded value. A recovery from before the column has none: only a restart in
+    /// place is then known to have kept its files.
+    fn recorded(value: Option<&str>, restarted: bool) -> Self {
+        match value {
+            Some("kept") => Self::Kept,
+            Some("copied") => Self::Copied,
+            Some("fresh") => Self::Fresh,
+            None if restarted => Self::Kept,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// The measured window, or `None` when it cannot be measured: coding was
-/// writing in the lost sandbox and no checkpoint of it exists.
+/// writing in the lost sandbox, and no checkpoint of it exists or nobody knows
+/// whether its files came along.
 fn capture_window(
-    restarted: bool,
+    files: Files,
     writing: bool,
     lost_at: chrono::DateTime<chrono::Utc>,
     saved_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Option<i64> {
-    if restarted || !writing {
+    if matches!(files, Files::Kept | Files::Copied) || !writing {
         return Some(0);
     }
+    let saved_at = saved_at.filter(|_| files == Files::Fresh);
     saved_at.map(|saved| {
         let millis = (lost_at - saved).num_milliseconds().max(0);
         // Rounded up, so a window reported within the bound is within it.
@@ -116,16 +171,21 @@ pub(super) fn trigger(lost_reason: &str) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-/// Whether recovery `r`'s lost generation ended in a move to Docker.
-const MOVED: &str = "EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker') AS moved";
+/// Whether recovery `r`'s lost generation ended for a move to Docker: `moved`, or
+/// `move_ended` when the thread came back in the sandbox it had, so the move did not
+/// take place (no machine for it was free, or the thread was stopped meanwhile).
+const MOVED: &str = "(NOT r.restarted AND EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker')) AS moved,(r.restarted AND EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker')) AS move_ended";
 
 /// One recovery a continuation reports.
 pub(super) struct Reported {
     pub lost_generation: i64,
     /// The lost generation ended in a planned move to Docker (`MOVED_TO_DOCKER`).
     pub moved: bool,
+    /// It ended for such a move, which then did not take place.
+    pub move_ended: bool,
     pub lost_sandbox: Option<String>,
     pub restarted: bool,
+    pub files: Files,
     pub lost_reason: Option<String>,
     pub checkpoint_id: Option<Uuid>,
     pub checkpoint_saved_at: Option<At>,
@@ -153,8 +213,10 @@ pub(super) struct Fold {
     newest: Reported,
     /// The lost generations of the earlier recoveries, oldest first.
     earlier: Vec<i64>,
-    /// A replacement found no code checkpoint to restore, so its files are gone.
+    /// A sandbox started empty with no code checkpoint to restore, so the files are gone.
     unrecovered: bool,
+    /// Nobody knows whether the files came along into one of the sandboxes.
+    unknown: bool,
     restored: Option<Restore>,
     window: Recovery,
 }
@@ -163,8 +225,10 @@ impl Fold {
     /// `reported` oldest first; `None` when there is nothing to report.
     pub(super) fn new(mut reported: Vec<Reported>) -> Option<Self> {
         let window = Recovery::worst(&reported.iter().map(|r| r.window).collect::<Vec<_>>());
-        // A replacement restored the checkpoint it names, or none existed to restore.
-        let replacements = reported.iter().filter(|r| !r.restarted);
+        // An empty sandbox restored the checkpoint it names, or none existed to restore.
+        // One with the files of the sandbox before it lost and restored nothing.
+        let replacements = reported.iter().filter(|r| r.files == Files::Fresh);
+        let unknown = reported.iter().any(|r| r.files == Files::Unknown);
         let unrecovered = replacements
             .clone()
             .any(|r| r.checkpoint_saved_at.is_none());
@@ -181,6 +245,7 @@ impl Fold {
             earlier: reported.iter().map(|r| r.lost_generation).collect(),
             newest,
             unrecovered,
+            unknown,
             restored,
             window,
         })
@@ -191,6 +256,22 @@ impl Fold {
     }
     pub(super) fn unrecovered(&self) -> bool {
         self.unrecovered
+    }
+    pub(super) fn unknown(&self) -> bool {
+        self.unknown
+    }
+    /// The newest sandbox is another one that holds a copy of the files.
+    pub(super) fn copied(&self) -> bool {
+        self.newest.files == Files::Copied
+    }
+    /// The capture window as the agent and progress read it.
+    fn describe_window(&self) -> String {
+        if self.window.window.is_none() && !self.unrecovered {
+            return format!(
+                "Capture window: unknown, because System does not know if the files came along; that does not meet the agreed {CAPTURE_BOUND_SECONDS}s bound."
+            );
+        }
+        self.window.describe()
     }
     pub(super) fn restored(&self) -> Option<&Restore> {
         self.restored.as_ref()
@@ -239,18 +320,31 @@ impl Fold {
                     .map_or_else(|| "unknown".to_owned(), |g| g.to_string()),
             ));
         }
-        if newest.restarted {
+        if self.unknown {
+            files.push("System does not know if the files of the earlier sandbox are in this one. Look first: run git status and git log in each repository under /sandbox/repos, and read /sandbox/.coding/restore.json if it exists. Keep the work that you find and do only the missing work again. Record any loss with team_progress, and rerun validation before completing.".to_owned());
+        }
+        if newest.files == Files::Kept {
             files.push("The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
+        }
+        if self.copied() {
+            files.push("The files under /sandbox were copied from the earlier sandbox to this one, with branches, commits and uncommitted changes as they were when it stopped. Do not do finished work again. The turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
+        }
+        if newest.move_ended {
+            files.push("The planned move to a sandbox that can run Docker did not take place, so docker commands cannot run here for now. Do what you can without Docker, and record with team_progress what you could not check because of it.".to_owned());
         }
         let what = if newest.moved {
             "moved this thread's environment to a Docker-capable sandbox after generation"
         } else if newest.restarted {
             "restarted this thread's environment after generation"
+        } else if self.copied() {
+            "moved this thread's environment to a new sandbox after generation"
         } else {
             "replaced this thread's environment after generation"
         };
         let why = if newest.moved {
             "as planned"
+        } else if newest.move_ended {
+            "paused for a planned move"
         } else {
             "stopped serving"
         };
@@ -260,7 +354,7 @@ impl Fold {
             newest.lost_sandbox.as_deref().unwrap_or_default(),
             newest.lost_reason.as_deref().unwrap_or_default(),
             files.join(" "),
-            self.window.describe(),
+            self.describe_window(),
             if progress.is_empty() {
                 "none"
             } else {
@@ -289,12 +383,26 @@ impl Fold {
                 saved(restore.saved_at)
             ));
         }
-        if newest.restarted {
+        if self.unknown {
+            outcome.push(UNKNOWN.to_owned());
+        }
+        if newest.files == Files::Kept {
             outcome.push("the restarted sandbox's files were kept".to_owned());
+        }
+        if self.copied() {
+            outcome.push(COPIED.to_owned());
+        }
+        if newest.move_ended {
+            outcome.push("its move to a sandbox that can run Docker did not take place".to_owned());
         }
         let head = if newest.restarted {
             format!(
                 "Delivery sandbox restarted in place after generation {} stopped serving",
+                newest.lost_generation
+            )
+        } else if self.copied() {
+            format!(
+                "Delivery sandbox moved to a new sandbox after generation {}",
                 newest.lost_generation
             )
         } else {
@@ -313,7 +421,7 @@ impl Fold {
         format!(
             "{head}{since}; {}. {}",
             outcome.join("; "),
-            self.window.describe()
+            self.describe_window()
         )
     }
 }
@@ -334,6 +442,12 @@ impl Fold {
                 saved(restore.saved_at)
             ));
         }
+        if self.unknown {
+            carried.push(UNKNOWN.to_owned());
+        }
+        if self.copied() {
+            carried.push(COPIED.to_owned());
+        }
         let head = format!(
             "Delivery sandbox moved to Docker after generation {}",
             self.newest.lost_generation
@@ -344,11 +458,15 @@ impl Fold {
             _ => format!(
                 "{head}, following the earlier {}; {carried}. {}",
                 self.earlier_phrase("loss of generation", "losses of generations"),
-                self.window.describe()
+                self.describe_window()
             ),
         }
     }
 }
+
+/// How a progress line says that the files came along, and that nobody knows it.
+const COPIED: &str = "its files were copied to the new sandbox";
+const UNKNOWN: &str = "it is not known if the files of an earlier sandbox came along";
 
 /// A checkpoint time as the agent and progress read it (RFC 3339, UTC `Z`).
 fn saved(at: At) -> String {
@@ -364,7 +482,7 @@ pub(super) async fn folded<'e>(
     thread: Uuid,
     generation: i64,
 ) -> AppResult<Option<Fold>> {
-    let rows = sqlx::query(&format!("WITH own AS (SELECT min(sequence) AS seq FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2), told AS (SELECT COALESCE(max(d.sequence),0) AS seq FROM team_deliveries d,own WHERE d.thread_id=$1 AND d.recovery_generation IS NOT NULL AND d.state<>'withdrawn' AND (own.seq IS NULL OR d.sequence<own.seq)) SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.restarted,r.lost_reason,r.lost_at,r.checkpoint_id,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds,{MOVED} FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR r.generation IN (SELECT d.recovery_generation FROM team_deliveries d,own,told WHERE d.thread_id=$1 AND d.failure_code='superseded' AND d.sequence>told.seq AND (own.seq IS NULL OR d.sequence<own.seq))) ORDER BY r.generation"))
+    let rows = sqlx::query(&format!("WITH own AS (SELECT min(sequence) AS seq FROM team_deliveries WHERE thread_id=$1 AND recovery_generation=$2), told AS (SELECT COALESCE(max(d.sequence),0) AS seq FROM team_deliveries d,own WHERE d.thread_id=$1 AND d.recovery_generation IS NOT NULL AND d.state<>'withdrawn' AND (own.seq IS NULL OR d.sequence<own.seq)) SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.restarted,r.lost_reason,r.lost_at,r.checkpoint_id,r.checkpoint_saved_at,c.generation AS checkpoint_generation,r.capture_window_seconds,r.files,{MOVED} FROM team_delivery_recoveries r LEFT JOIN team_code_checkpoints c ON c.id=r.checkpoint_id WHERE r.thread_id=$1 AND (r.generation=$2 OR r.generation IN (SELECT d.recovery_generation FROM team_deliveries d,own,told WHERE d.thread_id=$1 AND d.failure_code='superseded' AND d.sequence>told.seq AND (own.seq IS NULL OR d.sequence<own.seq))) ORDER BY r.generation"))
         .bind(thread)
         .bind(generation)
         .fetch_all(db)
@@ -374,8 +492,13 @@ pub(super) async fn folded<'e>(
             .map(|r| Reported {
                 lost_generation: r.get("lost_generation"),
                 moved: r.get("moved"),
+                move_ended: r.get("move_ended"),
                 lost_sandbox: r.get("lost_sandbox_id"),
                 restarted: r.get("restarted"),
+                files: Files::recorded(
+                    r.get::<Option<String>, _>("files").as_deref(),
+                    r.get("restarted"),
+                ),
                 lost_reason: r.get("lost_reason"),
                 checkpoint_id: r.get("checkpoint_id"),
                 checkpoint_saved_at: r.get("checkpoint_saved_at"),
@@ -395,9 +518,11 @@ pub(super) struct Replacement<'a> {
     pub lost_sandbox: &'a str,
     pub sandbox: &'a str,
     pub restarted: bool,
+    pub files: Files,
     pub lost_reason: Option<&'a str>,
     pub lost_at: chrono::DateTime<chrono::Utc>,
-    /// The checkpoint the new generation restores (`code_checkpoint::for_sandbox`).
+    /// The checkpoint a new generation that starts empty restores
+    /// (`code_checkpoint::for_sandbox`).
     pub checkpoint: &'a Value,
 }
 
@@ -406,12 +531,14 @@ pub(super) async fn record(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     replacement: &Replacement<'_>,
 ) -> AppResult<()> {
-    // A sandbox restarted in place keeps its files and restores nothing.
-    let restored = (!replacement.restarted).then_some(replacement.checkpoint);
-    let checkpoint_id: Option<Uuid> =
-        restored.and_then(|c| serde_json::from_value(c["id"].clone()).ok());
-    let saved_at: Option<chrono::DateTime<chrono::Utc>> =
-        restored.and_then(|c| serde_json::from_value(c["savedAt"].clone()).ok());
+    let latest: Option<At> = serde_json::from_value(replacement.checkpoint["savedAt"].clone()).ok();
+    // Only an empty sandbox is known to restore the checkpoint: the owner places none over
+    // files that were kept or copied.
+    let restores = replacement.files == Files::Fresh;
+    let saved_at = latest.filter(|_| restores);
+    let checkpoint_id: Option<Uuid> = serde_json::from_value(replacement.checkpoint["id"].clone())
+        .ok()
+        .filter(|_| restores);
     // Work was at risk if the lost generation last reported a session writing
     // (the runtime reports each one that ends, then saves), or coded at all
     // without any checkpoint.
@@ -420,19 +547,14 @@ pub(super) async fn record(
     ))
     .bind(replacement.thread)
     .bind(replacement.lost_generation)
-    .bind(saved_at)
+    .bind(latest)
     .fetch_one(&mut **tx)
     .await?;
-    let window = capture_window(
-        replacement.restarted,
-        writing,
-        replacement.lost_at,
-        saved_at,
-    );
+    let window = capture_window(replacement.files, writing, replacement.lost_at, saved_at);
     // The row keeps this one recovery's own verdict against the bound (a CHECK ties
     // it to the window); what the agent and `team.get` report is the fold's.
     let within_bound = Recovery { window }.within_bound();
-    sqlx::query("INSERT INTO team_delivery_recoveries(thread_id,generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_reason,lost_at,checkpoint_id,checkpoint_saved_at,capture_window_seconds,capture_bound_seconds,within_bound) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,$11,$12,$13) ON CONFLICT (thread_id,generation) DO NOTHING")
+    sqlx::query("INSERT INTO team_delivery_recoveries(thread_id,generation,lost_generation,lost_sandbox_id,sandbox_id,restarted,lost_reason,lost_at,checkpoint_id,checkpoint_saved_at,capture_window_seconds,capture_bound_seconds,within_bound,files) VALUES($1,$2,$3,NULLIF($4,''),$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT (thread_id,generation) DO NOTHING")
         .bind(replacement.thread)
         .bind(replacement.generation)
         .bind(replacement.lost_generation)
@@ -446,6 +568,7 @@ pub(super) async fn record(
         .bind(window)
         .bind(CAPTURE_BOUND_SECONDS)
         .bind(within_bound)
+        .bind(replacement.files.as_str())
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -455,6 +578,8 @@ pub(super) async fn record(
 /// window, bound and checkpoint are the fold its continuation reports, as the
 /// notice and progress state them: `replaces` lists the earlier lost generations
 /// folded in, and `filesLost` says a lost sandbox in the fold had no checkpoint.
+/// `filesCopied` says the new sandbox holds a copy of the files, and `filesUnknown` that
+/// nobody knows whether they came along.
 pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
     let row = sqlx::query(&format!("SELECT r.generation,r.lost_generation,r.lost_sandbox_id,r.sandbox_id,r.restarted,r.lost_reason,r.lost_at,r.recovered_at,r.capture_bound_seconds,r.reconciled_at,{MOVED} FROM team_delivery_recoveries r WHERE r.thread_id=$1 ORDER BY r.generation DESC LIMIT 1"))
         .bind(thread)
@@ -487,6 +612,8 @@ pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
         "recoveredAt": r.get::<At, _>("recovered_at"),
         "replaces": fold.earlier(),
         "filesLost": fold.unrecovered(),
+        "filesCopied": fold.copied(),
+        "filesUnknown": fold.unknown(),
         "checkpointId": restored.and_then(|c| c.id),
         "checkpointSavedAt": restored.map(|c| c.saved_at),
         "restoreLostAt": restored.map(|c| c.lost_at),
@@ -631,12 +758,24 @@ mod tests {
     fn capture_window_is_zero_unknown_or_rounded_up() {
         let lost = chrono::Utc::now();
         let saved = lost - chrono::Duration::milliseconds(60_200);
-        assert_eq!(capture_window(true, true, lost, None), Some(0));
-        assert_eq!(capture_window(false, false, lost, None), Some(0));
-        assert_eq!(capture_window(false, true, lost, None), None);
-        assert_eq!(capture_window(false, true, lost, Some(saved)), Some(61));
+        for kept in [Files::Kept, Files::Copied] {
+            assert_eq!(capture_window(kept, true, lost, None), Some(0));
+        }
+        for files in [Files::Fresh, Files::Unknown] {
+            assert_eq!(capture_window(files, false, lost, None), Some(0));
+            assert_eq!(capture_window(files, true, lost, None), None);
+        }
+        // A checkpoint measures a loss only when it was restored.
         assert_eq!(
-            capture_window(false, true, saved, Some(lost)),
+            capture_window(Files::Unknown, true, lost, Some(saved)),
+            None
+        );
+        assert_eq!(
+            capture_window(Files::Fresh, true, lost, Some(saved)),
+            Some(61)
+        );
+        assert_eq!(
+            capture_window(Files::Fresh, true, saved, Some(lost)),
             Some(0),
             "a checkpoint after the loss leaves nothing uncaptured"
         );
@@ -661,8 +800,10 @@ mod tests {
         Reported {
             lost_generation,
             moved: false,
+            move_ended: false,
             lost_sandbox: Some(format!("sandbox-{lost_generation}")),
             restarted,
+            files: if restarted { Files::Kept } else { Files::Fresh },
             lost_reason: Some("sandbox deleted".into()),
             checkpoint_id: saved.map(|_| Uuid::nil()),
             checkpoint_saved_at: saved,
@@ -725,6 +866,107 @@ mod tests {
         );
     }
 
+    /// The owner's report decides, never the sandbox's name alone.
+    #[test]
+    fn the_files_are_what_the_owner_reported() {
+        let of = |disk: Value, sandbox: &str| {
+            Files::reported(&json!({ "disk": disk }), "sandbox-1", sandbox)
+        };
+        let copied = json!({"origin":"copied","from":"sandbox-1"});
+        assert_eq!(of(copied.clone(), "sandbox-2"), Files::Copied);
+        assert_eq!(of(json!({"origin":"empty"}), "sandbox-2"), Files::Fresh);
+        // The same sandbox kept its disk, however that disk once came to be.
+        for disk in [copied, json!({"origin":"empty"}), Value::Null] {
+            assert_eq!(of(disk, "sandbox-1"), Files::Kept);
+        }
+        // An older owner, a copy of another sandbox, and a disk the owner saw gone.
+        for (disk, sandbox) in [
+            (Value::Null, "sandbox-2"),
+            (json!({"origin":"copied","from":"sandbox-0"}), "sandbox-2"),
+            (json!({"origin":"copied","from":null}), "sandbox-2"),
+            (json!({"origin":"unknown"}), "sandbox-2"),
+            (json!({"origin":"unknown"}), "sandbox-1"),
+        ] {
+            assert_eq!(of(disk.clone(), sandbox), Files::Unknown, "{disk}");
+        }
+        for files in [Files::Kept, Files::Copied, Files::Fresh, Files::Unknown] {
+            assert_eq!(Files::recorded(Some(files.as_str()), false), files);
+        }
+        assert_eq!(Files::recorded(None, true), Files::Kept);
+        assert_eq!(Files::recorded(None, false), Files::Unknown);
+    }
+
+    /// Test cluster, 24 December 2026: a sandbox that ran out of memory moved up to Large
+    /// with its files, and the agent was told that its files were not recovered.
+    #[test]
+    fn a_move_that_copied_the_files_says_that_they_are_there() {
+        let copied = |moved| Reported {
+            moved,
+            files: Files::Copied,
+            ..reported(1, false, None, Some(0))
+        };
+        let up = Fold::new(vec![Reported {
+            lost_reason: Some("The sandbox ran out of memory and moves up to Large".into()),
+            ..copied(false)
+        }])
+        .unwrap();
+        let docker = Fold::new(vec![copied(true)]).unwrap();
+        for fold in [&up, &docker] {
+            let notice = fold.notice("none", "");
+            assert!(
+                notice.contains("The files under /sandbox were copied from the earlier sandbox")
+                    && notice.contains("Do not do finished work again")
+                    && !notice.contains("not recovered")
+                    && !notice.contains("re-establish")
+                    && !notice.contains("code checkpoint"),
+                "{notice}"
+            );
+            assert_eq!(
+                (fold.copied(), fold.unrecovered(), fold.unknown()),
+                (true, false, false)
+            );
+        }
+        assert!(up.notice("none", "").starts_with(
+            "System moved this thread's environment to a new sandbox after generation 1 (sandbox-1) stopped serving: The sandbox ran out of memory and moves up to Large."
+        ));
+        assert_eq!(
+            up.progress(),
+            "Delivery sandbox moved to a new sandbox after generation 1; its files were copied to the new sandbox. Capture window: 0s of work could have been lost, within the agreed 120s bound."
+        );
+        assert_eq!(
+            docker.progress(),
+            "Delivery sandbox moved to Docker after generation 1; its files were copied to the new sandbox."
+        );
+    }
+
+    /// Nobody told Studio what is on the disk: the agent looks before it does work again.
+    #[test]
+    fn files_nobody_knows_about_are_neither_lost_nor_kept() {
+        let unknown = |restarted, window| Reported {
+            files: Files::Unknown,
+            ..reported(1, restarted, None, window)
+        };
+        for (restarted, window) in [(false, None), (true, None), (false, Some(0))] {
+            let fold = Fold::new(vec![unknown(restarted, window)]).unwrap();
+            let notice = fold.notice("none", "");
+            assert!(
+                notice.contains("System does not know if the files of the earlier sandbox are in this one. Look first:")
+                    && !notice.contains("not recovered")
+                    && !notice.contains("are kept")
+                    && !notice.contains("were copied")
+                    && !notice.contains("no code checkpoint was saved"),
+                "{notice}"
+            );
+            assert!(
+                fold.progress()
+                    .contains("it is not known if the files of an earlier sandbox came along"),
+                "{}",
+                fold.progress()
+            );
+            assert_eq!((fold.unknown(), fold.unrecovered()), (true, false));
+        }
+    }
+
     /// A planned move to Docker by replacement is said as a move: the agent is still told
     /// its code continues from the checkpoint, but nothing calls it a loss.
     #[test]
@@ -758,6 +1000,30 @@ mod tests {
         assert_eq!(
             after_loss.progress(),
             "Delivery sandbox moved to Docker after generation 2, following the earlier loss of generation 1; a lost sandbox had no code checkpoint, so its files were not recovered; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
+        );
+    }
+
+    /// A move whose new sandbox found no machine ends, and the thread goes on in the
+    /// sandbox it had: nothing says it moved, and the agent hears that Docker is not there.
+    #[test]
+    fn a_move_that_did_not_take_place_is_said_as_a_restart() {
+        let back = Reported {
+            move_ended: true,
+            lost_reason: Some("Docker capability requested".into()),
+            ..reported(4, true, None, Some(0))
+        };
+        let fold = Fold::new(vec![back]).unwrap();
+        let notice = fold.notice("none", "");
+        assert!(
+            notice.starts_with("System restarted this thread's environment after generation 4 (sandbox-4) paused for a planned move: Docker capability requested.")
+                && notice.contains("restarted in place, so its files are kept")
+                && notice.contains("Do what you can without Docker")
+                && !notice.contains("moved this thread's environment"),
+            "{notice}"
+        );
+        assert_eq!(
+            fold.progress(),
+            "Delivery sandbox restarted in place after generation 4 stopped serving; the restarted sandbox's files were kept; its move to a sandbox that can run Docker did not take place. Capture window: 0s of work could have been lost, within the agreed 120s bound."
         );
     }
 

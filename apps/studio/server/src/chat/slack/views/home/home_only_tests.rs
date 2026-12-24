@@ -531,6 +531,37 @@ async fn postgres_mark_all_seen_marks_only_what_home_lists() -> anyhow::Result<(
     .await
 }
 
+/// Home reads from the live change list whether the member can request changes, so an Our Git
+/// change keeps both actions in its menu.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_our_git_change_offers_request_changes() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_request_changes", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let (repo, change) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+            .bind(repo).bind(format!("source-{repo}")).bind(ana.org_id).bind(ana.actor_id)
+            .bind(json!({"remote":"https://forge.example/org/repo.git"})).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'org/repo','main',true)")
+            .bind(repo).bind(ana.project_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(change).bind(ana.project_id).bind(checkout).bind(repo)
+            .bind("a".repeat(40)).bind("c".repeat(40)).bind("b".repeat(40)).bind(ana.actor_id)
+            .execute(&pool).await?;
+        let needs = data::read(&state, &ana).await?.snapshot.needs;
+        let row = needs.iter().find(|r| r.key == format!("c:submission:{change}")).expect("the change waits");
+        let menu = super::needs::menu(row);
+        let labels: Vec<&str> = menu["options"].as_array().unwrap().iter()
+            .filter_map(|o| o["text"]["text"].as_str()).collect();
+        assert_eq!(labels[3..], ["Approve & merge", "Request changes"]);
+        Ok(())
+    })
+    .await
+}
+
 /// An access request waits in Needs you after a reply, with "Give access" linking the
 /// project's access page for the person who asked. Granting that access clears it, and so does
 /// Dismiss. A plain message keeps the `message` kind and today's reply rule.

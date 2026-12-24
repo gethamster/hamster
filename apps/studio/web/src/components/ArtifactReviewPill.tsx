@@ -29,10 +29,16 @@ export function ArtifactReviewPill({ draftIdentity, review, name, own, editable,
   const [open, setOpen] = useState(false);
   const [comment, setComment, clearComment] = useLocalDraft(draftIdentity,review.comment || "");
   const [error, setError] = useState("");
+  const [deciding, setDeciding] = useState(false);
   const fieldError = useFieldError(error);
   async function decide(status: "approved" | "changes_requested" | "pending", text: string) {
+    // One decision at a time, and none from the closing popover, which fades out with the keyboard still in it.
+    if (!open || deciding) return;
     setError("");
-    if (await runAction(() => onDecision(status,text), { onFormError: setError }) === 'ok') { clearComment(); setOpen(false); }
+    setDeciding(true);
+    const outcome = await runAction(() => onDecision(status,text), { onFormError: setError });
+    setDeciding(false);
+    if (outcome === 'ok') { clearComment(); setOpen(false); }
   }
   const decision = review.status === "approved" ? "Approved" : review.status === "changes_requested" ? "Changes requested" : "Awaiting review";
   const hasActions = editable && (own || (cancellable && review.status === "pending"));

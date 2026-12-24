@@ -4,9 +4,7 @@
 //! authorization context of the thread or team workspace it serves. Access
 //! admits only operator-pinned templates with their exact policies and asks Studio to approve
 //! each operation; the owner holds no gateway credential.
-use super::placement::{
-    Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox, Trouble,
-};
+use super::placement::{Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox, Trouble};
 use crate::openshell::{config, rpc::Rpc, wire};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -216,7 +214,7 @@ impl SandboxAccess {
         authority: &Authority,
         name: &str,
         within: Duration,
-        done: impl Fn(&Sandbox) -> bool + Send,
+        mut done: impl FnMut(&Sandbox) -> bool + Send,
     ) -> Result<Option<Sandbox>> {
         // Lookups share the tenant rate limit, so pending phases use a growing
         // pause. A failed lookup returns to the owner's existing retry pacing.
@@ -242,18 +240,27 @@ impl SandboxAccess {
                 || s.unschedulable
                 || matches!(s.phase, Phase::Ready | Phase::Failed | Phase::Deleting)
         };
-        let sandbox = match self
-            .poll(authority, name, START_RETRY_AFTER, settled)
-            .await?
-        {
-            Some(sandbox) => sandbox,
-            None => {
-                self.start_again(authority, name, id).await?;
-                self.poll(authority, name, PHASE_WITHIN - START_RETRY_AFTER, settled)
-                    .await?
-                    .ok_or_else(phase_deadline)?
+        let began = tokio::time::Instant::now();
+        let mut under_way = began;
+        let settled_or_stuck = |s: &Sandbox| {
+            if s.coming_up {
+                under_way = tokio::time::Instant::now();
             }
+            s.asleep || settled(s) || under_way.elapsed() >= START_RETRY_AFTER
         };
+        let mut sandbox = self
+            .poll(authority, name, PHASE_WITHIN, settled_or_stuck)
+            .await?
+            .ok_or_else(phase_deadline)?;
+        if sandbox.asleep || !settled(&sandbox) {
+            self.start_again(authority, name, id, sandbox.asleep)
+                .await?;
+            let left = PHASE_WITHIN.saturating_sub(began.elapsed());
+            sandbox = self
+                .poll(authority, name, left, settled)
+                .await?
+                .ok_or_else(phase_deadline)?;
+        }
         ensure!(sandbox.id == id, "OpenShell sandbox identity changed");
         // No node ever has room for a sandbox whose disk is gone.
         ensure!(
@@ -276,15 +283,23 @@ impl SandboxAccess {
     /// sandbox whose main process ended, as a workspace's does when a transfer
     /// quiesces it, keeps that phase with nothing running until the gateway's own
     /// deadline minutes later. The gateway repeats the start of a `Starting`
-    /// sandbox for the same generation, so asking again is safe for one that is
-    /// only slow. A refusal because the sandbox's container still runs an earlier
-    /// start ends the wait: the sandbox cannot become ready until it is stopped,
-    /// and the caller decides how. Another refusal changes nothing: the wait goes on.
-    async fn start_again(&self, authority: &Authority, name: &str, id: &str) -> Result<()> {
+    /// sandbox for the same generation. On Kubernetes that removes the pod, and with it
+    /// the node and the image it loads, so one that is `coming_up` is left alone.
+    /// A refusal because the sandbox's container still runs an earlier start ends the
+    /// wait: the sandbox cannot become ready until it is stopped, and the caller decides
+    /// how. Another refusal changes nothing: the wait goes on, unless the start is
+    /// `asleep`, which only another start ends.
+    async fn start_again(
+        &self,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+        asleep: bool,
+    ) -> Result<()> {
         let Some(current) = self.sandbox(authority, name).await? else {
             return Ok(());
         };
-        if current.id != id || current.phase != Phase::Starting {
+        if current.id != id || current.phase != Phase::Starting || current.coming_up {
             return Ok(());
         }
         if let Err(error) = self
@@ -292,7 +307,7 @@ impl SandboxAccess {
             .await
         {
             tracing::warn!(sandbox = name, error = %format!("{error:#}"), "a sandbox that stayed Starting refused another start");
-            if super::placement::already_running(&error) {
+            if asleep || super::placement::already_running(&error) {
                 return Err(error);
             }
         } else {
@@ -317,7 +332,9 @@ fn phase_deadline() -> anyhow::Error {
 /// How long a sandbox may take to reach the phase a lifecycle call asked for.
 const PHASE_WITHIN: Duration = Duration::from_secs(240);
 /// How long a sandbox may stay `Starting` before the owner asks for its start
-/// again. A start on a Standalone host is ready in a few seconds. Tests wait 2 s.
+/// again. A start on a Standalone host is ready in a few seconds. On Kubernetes it may
+/// load its image for minutes; the provider says so (`coming_up`), and this counts from
+/// when it last did. Tests wait 2 s.
 const START_RETRY_AFTER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
 /// The pause before the next phase lookup: 1 s, growing by half to 5 s. A sandbox
@@ -1237,8 +1254,12 @@ mod readiness_tests {
         );
         assert!(super::super::backoff::refused_by_caller(&error));
     }
-    /// Answers lookups with `Starting` until a start is asked for, then `Ready`.
-    struct Stuck(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    /// Answers lookups with `Starting` and these true conditions until a start is asked
+    /// for, then `Ready`.
+    struct Stuck(
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        &'static [&'static str],
+    );
     impl wiremock::Respond for Stuck {
         fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
             use prost::Message;
@@ -1258,7 +1279,16 @@ mod readiness_tests {
                     }),
                     status: Some(super::PlacedStatus {
                         phase: if started { 2 } else { 8 },
-                        conditions: vec![],
+                        conditions: self
+                            .1
+                            .iter()
+                            .filter(|_| !started)
+                            .map(|kind| super::Condition {
+                                r#type: (*kind).into(),
+                                status: "True".into(),
+                                ..Default::default()
+                            })
+                            .collect(),
                     }),
                 }),
             }
@@ -1281,7 +1311,7 @@ mod readiness_tests {
         let server = wiremock::MockServer::start().await;
         let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         wiremock::Mock::given(wiremock::matchers::method("POST"))
-            .respond_with(Stuck(starts.clone()))
+            .respond_with(Stuck(starts.clone(), &[]))
             .mount(&server)
             .await;
         let access =
@@ -1296,6 +1326,181 @@ mod readiness_tests {
         .expect("a sandbox that stays Starting is not waited on for four minutes")
         .expect("the sandbox is ready after its start is repeated");
         assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+    /// A condition's type, status and reason.
+    type Said = (&'static str, &'static str, &'static str);
+    const COMES_UP: &[Said] = &[
+        ("Ready", "False", "DependenciesNotReady"),
+        ("Bootstrapping", "True", "SandboxRuntimeGenerationStarting"),
+    ];
+    const NOTHING: &[Said] = &[("Ready", "False", "DependenciesNotReady")];
+    const SILENT: &[Said] = &[];
+    const ASLEEP: &[Said] = &[
+        ("Ready", "False", "SandboxSuspended"),
+        ("Suspended", "True", "PodTerminated"),
+    ];
+    /// What the gateway says of a container that runs without its supervisor, such as one
+    /// whose main process a transfer ended.
+    const NOT_CONNECTED: &[Said] = &[("Ready", "False", "SupervisorNotConnected")];
+
+    /// A sandbox that is `Starting` and first says one thing, then after some time another;
+    /// `None` is `Ready`. A start makes it `Ready` too. Notes when each start was asked for.
+    struct Boot {
+        first: &'static [Said],
+        lasts: std::time::Duration,
+        then: Option<&'static [Said]>,
+        began: std::time::Instant,
+        starts: std::sync::Arc<std::sync::Mutex<Vec<std::time::Duration>>>,
+    }
+    impl wiremock::Respond for Boot {
+        fn respond(&self, request: &wiremock::Request) -> wiremock::ResponseTemplate {
+            use prost::Message;
+            let passed = self.began.elapsed();
+            let mut starts = self.starts.lock().unwrap();
+            if request.url.path().ends_with("/StartSandbox") {
+                starts.push(passed);
+            }
+            let said = match self.then {
+                _ if !starts.is_empty() => None,
+                _ if passed < self.lasts => Some(self.first),
+                then => then,
+            };
+            let condition = |(kind, status, reason): &Said| super::Condition {
+                r#type: (*kind).into(),
+                status: (*status).into(),
+                reason: (*reason).into(),
+                message: String::new(),
+            };
+            let conditions = said.unwrap_or_default().iter().map(condition).collect();
+            let response = super::PlacedResponse {
+                sandbox: Some(super::Placed {
+                    metadata: Some(crate::openshell::wire::Meta {
+                        id: "sandbox-1".into(),
+                        name: "tw-project1".into(),
+                        ..Default::default()
+                    }),
+                    status: Some(super::PlacedStatus {
+                        phase: if said.is_some() { 8 } else { 2 },
+                        conditions,
+                    }),
+                }),
+            }
+            .encode_to_vec();
+            let mut frame = vec![0];
+            frame.extend_from_slice(&(response.len() as u32).to_be_bytes());
+            frame.extend_from_slice(&response);
+            wiremock::ResponseTemplate::new(200)
+                .insert_header("content-type", "application/grpc")
+                .insert_header("grpc-status", "0")
+                .set_body_bytes(frame)
+        }
+    }
+    /// Waits until that sandbox is ready. Returns when it was asked to start.
+    async fn starts_asked_for(
+        first: &'static [Said],
+        lasts: std::time::Duration,
+        then: Option<&'static [Said]>,
+    ) -> Vec<std::time::Duration> {
+        let identity = system_identity::test_util::IdentityFixture::start().await;
+        let server = wiremock::MockServer::start().await;
+        let starts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let access =
+            super::SandboxAccess::connect(server.uri(), "eval".into(), identity.path.clone(), None)
+                .await
+                .unwrap();
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(Boot {
+                first,
+                lasts,
+                then,
+                began: std::time::Instant::now(),
+                starts: starts.clone(),
+            })
+            .mount(&server)
+            .await;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            super::super::placement::start(
+                &access,
+                &super::Authority::default(),
+                "tw-project1",
+                "sandbox-1",
+            ),
+        )
+        .await
+        .expect("it is not waited on for four minutes")
+        .expect("it is ready");
+        starts.lock().unwrap().clone()
+    }
+    /// A cluster, 24 December 2026: a workspace had its machine and its containers were up
+    /// when the owner asked for its start again after 30 s (2 s here). That removed the pod,
+    /// and it began again on another machine.
+    #[tokio::test]
+    async fn a_start_that_is_under_way_is_never_asked_for_again() {
+        let loads = std::time::Duration::from_secs(4);
+        let asked = starts_asked_for(COMES_UP, loads, None).await;
+        assert!(asked.is_empty(), "{asked:?}");
+    }
+    /// The provider ended the start, or lost it and names no cause.
+    #[tokio::test]
+    async fn a_start_that_is_no_longer_under_way_is_asked_for_once_more() {
+        let comes_up = std::time::Duration::from_secs(3);
+        for then in [ASLEEP, NOTHING] {
+            let asked = starts_asked_for(COMES_UP, comes_up, Some(then)).await;
+            assert_eq!(asked.len(), 1, "{then:?}");
+            assert!(asked[0] >= comes_up, "{then:?}: {asked:?}");
+        }
+    }
+    /// A Standalone host never says that a start is under way: one that hangs there is
+    /// asked for again as soon as before.
+    #[tokio::test]
+    async fn a_start_that_hangs_on_a_standalone_host_is_asked_for_again_as_soon_as_before() {
+        let forever = std::time::Duration::from_secs(60);
+        for said in [SILENT, NOT_CONNECTED] {
+            let asked = starts_asked_for(said, forever, None).await;
+            assert_eq!(asked.len(), 1, "{said:?}");
+            let soon = std::time::Duration::from_secs(6);
+            assert!(asked[0] < soon, "{said:?}: {asked:?}");
+        }
+    }
+    #[tokio::test]
+    async fn a_start_the_driver_put_to_sleep_is_repeated_at_once() {
+        // 24 December 2026: after five minutes without a machine the driver removes the
+        // pod, and the gateway says `Starting` for up to 25 minutes more. The first lookup
+        // shows it, so the owner does not first wait for a start that is only slow (2 s
+        // here), as it does for one that is under way.
+        const SLEEPS: &[&str] = &["Suspended"];
+        const BOOTS: &[&str] = &["Bootstrapping"];
+        for (shown, at_once) in [(SLEEPS, true), (BOOTS, false)] {
+            let identity = system_identity::test_util::IdentityFixture::start().await;
+            let server = wiremock::MockServer::start().await;
+            let starts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(Stuck(starts.clone(), shown))
+                .mount(&server)
+                .await;
+            let access = super::SandboxAccess::connect(
+                server.uri(),
+                "eval".into(),
+                identity.path.clone(),
+                None,
+            )
+            .await
+            .unwrap();
+            let started = tokio::time::timeout(
+                std::time::Duration::from_millis(1500),
+                super::super::placement::start(
+                    &access,
+                    &super::Authority::default(),
+                    "tw-project1",
+                    "sandbox-1",
+                ),
+            )
+            .await;
+            assert_eq!(started.is_ok_and(|result| result.is_ok()), at_once);
+            let asked = starts.load(std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(asked, usize::from(at_once), "{shown:?}");
+        }
     }
     /// A gateway with one sandbox whose container still runs the start its main
     /// process ended in, as after a transfer quiesced it. Observed on the Docker
@@ -1467,6 +1672,31 @@ fn unschedulable(conditions: &[Condition]) -> bool {
     })
 }
 
+/// OpenShell's Kubernetes driver puts a start to sleep that did not finish within its five
+/// minutes: it suspends the sandbox, whose controller removes the pod and says so. The
+/// gateway keeps the phase `Starting` and passes the conditions on. A sandbox that is up
+/// again can still carry the old condition next to the one that says so.
+fn asleep(conditions: &[Condition]) -> bool {
+    let is_true = |kind: &str| is_true(conditions, kind);
+    let connecting = conditions.iter().any(|condition| {
+        condition.r#type == "Ready" && condition.reason == "SupervisorNotConnected"
+    });
+    is_true("Suspended") && !coming_up(conditions) && !is_true("Ready") && !connecting
+}
+
+/// OpenShell's Kubernetes driver says `Bootstrapping` from a start until the pod is ready,
+/// also while it waits for a node or loads its image, and never for a stop. It ends such a
+/// start itself after five minutes, and the sandbox is then `asleep`. No other driver says it.
+fn coming_up(conditions: &[Condition]) -> bool {
+    is_true(conditions, "Bootstrapping")
+}
+
+fn is_true(conditions: &[Condition], kind: &str) -> bool {
+    conditions
+        .iter()
+        .any(|condition| condition.r#type == kind && condition.status == "True")
+}
+
 /// What the scheduler says of a pod whose claim is bound to a volume that was deleted.
 /// The claim itself is not looked at: the sandbox controller creates a missing one.
 const VOLUME_GONE: &str = "bound to non-existent";
@@ -1493,7 +1723,7 @@ fn trouble(conditions: &[Condition]) -> Option<Trouble> {
 
 #[cfg(test)]
 mod scheduling_tests {
-    use super::{Condition, Trouble, trouble, unschedulable};
+    use super::{Condition, Trouble, asleep, coming_up, trouble, unschedulable};
 
     fn condition(r#type: &str, status: &str, reason: &str) -> Condition {
         Condition {
@@ -1521,7 +1751,10 @@ mod scheduling_tests {
                 ..condition("PodScheduled", "False", "Unschedulable")
             }]
         };
-        assert_eq!(trouble(&unscheduled("0/3 nodes: Insufficient memory.")), None);
+        assert_eq!(
+            trouble(&unscheduled("0/3 nodes: Insufficient memory.")),
+            None
+        );
         assert_eq!(
             trouble(&unscheduled(
                 "0/1 nodes are available: persistentvolumeclaim \"workspace-tw-1\" bound to \
@@ -1545,6 +1778,51 @@ mod scheduling_tests {
             assert!(!unschedulable(&[other]));
         }
         assert!(!unschedulable(&[]));
+    }
+
+    #[test]
+    fn only_a_start_the_provider_works_on_is_coming_up() {
+        let boots = condition("Bootstrapping", "True", "SandboxRuntimeGenerationStarting");
+        assert!(coming_up(&[
+            condition("Ready", "False", "DependenciesNotReady"),
+            boots,
+        ]));
+        // Asleep, about to sleep, and what a Standalone host says of a container that runs
+        // without its supervisor.
+        for other in [
+            condition("Bootstrapping", "False", ""),
+            condition("Suspended", "True", "PodTerminated"),
+            condition("Ready", "False", "DependenciesNotReady"),
+            condition("Ready", "False", "SupervisorNotConnected"),
+        ] {
+            assert!(!coming_up(&[other]));
+        }
+        assert!(!coming_up(&[]));
+    }
+
+    #[test]
+    fn only_a_suspended_start_that_is_not_coming_up_sleeps() {
+        let suspended = || condition("Suspended", "True", "PodTerminated");
+        assert!(asleep(&[
+            condition("Ready", "False", "SandboxSuspended"),
+            suspended(),
+        ]));
+        for up in [
+            condition("Bootstrapping", "True", "SandboxRuntimeGenerationStarting"),
+            condition("Ready", "True", "DependenciesReady"),
+            condition("Ready", "False", "SupervisorNotConnected"),
+        ] {
+            assert!(!asleep(&[suspended(), up]));
+        }
+        assert!(!asleep(&[condition(
+            "Suspended",
+            "False",
+            "PodTerminating"
+        )]));
+        assert!(!asleep(&[]));
+        // The 30 s in which the driver puts it to sleep: no cause is named yet.
+        let falling = [condition("Ready", "False", "DependenciesNotReady")];
+        assert!(!asleep(&falling) && !unschedulable(&falling));
     }
 }
 
@@ -1972,10 +2250,13 @@ impl Placement for SandboxAccess {
             .map(|meta| meta.id.clone())
             .context("OpenShell sandbox identity missing")?;
         let status = found.status.unwrap_or_default();
+        let phase = phase(status.phase);
         Ok(Some(Sandbox {
             id,
-            phase: phase(status.phase),
+            phase,
             unschedulable: unschedulable(&status.conditions),
+            asleep: phase == Phase::Starting && asleep(&status.conditions),
+            coming_up: coming_up(&status.conditions),
             trouble: trouble(&status.conditions),
         }))
     }
@@ -2057,6 +2338,8 @@ impl Placement for SandboxAccess {
                 id,
                 phase: Phase::Ready,
                 unschedulable: false,
+                asleep: false,
+                coming_up: false,
                 trouble: None,
             },
             start_image,
@@ -2132,6 +2415,8 @@ impl Placement for SandboxAccess {
                 id: id.to_owned(),
                 phase: Phase::Stopped,
                 unschedulable: false,
+                asleep: false,
+                coming_up: false,
                 trouble: None,
             });
         }

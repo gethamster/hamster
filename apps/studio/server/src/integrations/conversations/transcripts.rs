@@ -137,7 +137,8 @@ pub(crate) async fn recover_workspace_session(
     if !locked {
         return Ok(());
     }
-    let response = stream_request(state, conversation, actor, &session, 0, true)?
+    let response = stream_request(state, conversation, actor, &session, 0, true)
+        .await?
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -386,7 +387,8 @@ pub(crate) async fn sync(
     }
     let session = generation.session.as_str();
     let start = generation.synced + 1;
-    let mut response = stream_request(state, conversation, actor, session, start, true)?
+    let mut response = stream_request(state, conversation, actor, session, start, true)
+        .await?
         .send()
         .await
         .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
@@ -435,8 +437,9 @@ pub(crate) async fn sync(
 
 /// A read of a session's event stream from absolute index `start`. A `bounded` read closes at
 /// the tail the harness observed when it opened (immediately when nothing is new); otherwise
-/// the harness follows live under its 60 s lease with heartbeats.
-fn stream_request(
+/// the harness follows live under its 60 s lease with heartbeats. `actor` may read the
+/// conversation; the read is signed as the member the session belongs to ([`opener`]).
+async fn stream_request(
     state: &AppState,
     conversation: &Conversation,
     actor: Uuid,
@@ -444,6 +447,7 @@ fn stream_request(
     start: i64,
     bounded: bool,
 ) -> AppResult<reqwest::RequestBuilder> {
+    let actor = opener(&state.pool, conversation, actor, session).await?;
     let segments = ["eve", "v1", "session", session, "stream"];
     let mut query = vec![
         ("startIndex", start.to_string()),
@@ -461,6 +465,30 @@ fn stream_request(
             state.authz.external_grant_id(),
         )?
         .query(&query))
+}
+
+/// Whom a read of `session` for `actor` is signed as. The agent gives a session's events only to
+/// the member who opened it. In a thread that is whoever sent its first message: the agent took
+/// only their messages, so any delivered one names them. Until the first is confirmed it is the
+/// one on its way. Studio has checked that `actor` may read the conversation, and the events go
+/// into its own copy, which everyone who may read the thread already shares. Any other
+/// conversation signs for itself (`Conversation::session_actor`).
+async fn opener(
+    pool: &PgPool,
+    conversation: &Conversation,
+    actor: Uuid,
+    session: &str,
+) -> AppResult<Uuid> {
+    if conversation.thread.is_none() {
+        return Ok(actor);
+    }
+    let opener: Option<Uuid> = sqlx::query_scalar("SELECT actor_id FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND (result->>'agentSessionId'=$3 OR state IN ('dispatching','unknown')) ORDER BY result->>'agentSessionId'=$3 DESC NULLS LAST,created_at LIMIT 1")
+        .bind(conversation.org)
+        .bind(conversation.id)
+        .bind(session)
+        .fetch_optional(pool)
+        .await?;
+    Ok(opener.unwrap_or(conversation.creator))
 }
 
 /// Stores events read from absolute index `start` and advances the generation's cursor.
@@ -741,7 +769,8 @@ impl Live {
                     &self.session,
                     self.cursor,
                     false,
-                )?;
+                )
+                .await?;
                 let Ok(sent) = timeout_at(deadline, request.send()).await else {
                     return Ok(Read::Quiet);
                 };

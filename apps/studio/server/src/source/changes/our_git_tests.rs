@@ -1636,8 +1636,8 @@ async fn finished_thread_resolves_its_conflict(
         without_verdict
             .checks
             .iter()
-            .all(|check| check["name"] != "oss-verdict"),
-        "VERDICT_MODE defaults off, so no oss-verdict check is attached: {:?}",
+            .all(|check| check.get("verdictMode").is_none() && check["name"] != "oss-verdict"),
+        "VERDICT_MODE defaults off, so no verdict is attached: {:?}",
         without_verdict.checks
     );
     sqlx::query("INSERT INTO project_variables(id,project_id,name,value,environment,kind) VALUES($1,$2,'VERDICT_MODE','report','','variable')")
@@ -1651,8 +1651,10 @@ async fn finished_thread_resolves_its_conflict(
     let verdict = with_verdict
         .checks
         .iter()
-        .find(|check| check["name"] == "oss-verdict")
-        .unwrap();
+        .find(|check| check["name"] == "Project verdict")
+        .expect("the --all run reports the project verdict");
+    assert_eq!(verdict["verdictMode"], "report");
+    assert_eq!(verdict["reportOnly"], true);
     assert_eq!(verdict["state"], "failed");
     assert_eq!(verdict["output"], "failed check\n  exact output\n");
     assert_eq!(

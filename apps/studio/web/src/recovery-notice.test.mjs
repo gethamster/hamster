@@ -183,6 +183,37 @@ test('a move to Docker reads as a move, never as a loss or a recovery', () => {
   assert.equal(recoveryNotice({ ...movedWork.recovery, filesLost: true }).quiet, false);
 });
 
+// Test cluster, 24 December 2026: a sandbox that ran out of memory moved up to Large with its
+// files. The server's lines are those of `team_work/recovery.rs`.
+test('a move that copied the files says so, and never that work was lost', () => {
+  const copied = { ...base, ...noRestore, generation: 2, lostGeneration: 1, sandboxId: 'sb-2', replaces: [], filesLost: false,
+    filesCopied: true, filesUnknown: false, captureWindowSeconds: 0 };
+  const raw = 'Delivery sandbox moved to a new sandbox after generation 1; its files were copied to the new sandbox. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
+  const work = { state: 'running', progress: raw, recovery: copied, attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null } };
+  const notice = workRecoveryNotice(work);
+  assert.equal(notice.title, 'Delivery sandbox moved');
+  assert.match(notice.detail, /files were copied to the new delivery sandbox/);
+  assert.doesNotMatch(notice.detail, /lost|loss|restored|redoing/);
+  assert.equal(workSummaryText(work).headline, 'Execution in progress · Delivery sandbox moved');
+  assert.deepEqual(sandboxSummary(work), { summary: null, report: null });
+  assert.equal(recoveryDividerIndex([{ at: '2026-01-01T00:00:20Z' }], copied), -1);
+  const docker = { ...work, recovery: { ...copied, moved: true }, progress: 'Delivery sandbox moved to Docker after generation 1; its files were copied to the new sandbox.' };
+  assert.equal(workRecoveryNotice(docker).detail, 'The delivery sandbox moved to one that can run Docker. Its files were copied. The agent continues there.');
+  assert.equal(workSummaryText(docker).headline, 'Execution in progress · Moved to Docker');
+});
+
+test('files nobody knows about are said to be unknown', () => {
+  const unknown = { ...base, ...noRestore, filesLost: false, filesCopied: false, filesUnknown: true, captureWindowSeconds: null, withinBound: false };
+  for (const recovery of [unknown, { ...unknown, restarted: true }, { ...unknown, moved: true }]) {
+    const { detail } = recoveryNotice(recovery);
+    assert.match(detail, /not known if .*files .*came along\. The agent is checking what is there/);
+    assert.doesNotMatch(detail, /were kept|were copied|last saved code|could not be recovered/);
+  }
+  const raw = 'Delivery sandbox replaced after provider-confirmed loss of generation 1; it is not known if the files of an earlier sandbox came along. Capture window: unknown, because System does not know if the files came along; that does not meet the agreed 120s bound.';
+  const work = { state: 'running', progress: raw, recovery: { ...unknown, replaces: [] }, attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null } };
+  assert.equal(workSummaryText(work).headline, 'Execution in progress · Delivery sandbox replaced');
+});
+
 test('a move that folds in an earlier loss is still recognised as the server line', () => {
   const raw = 'Delivery sandbox moved to Docker after generation 2, following the earlier loss of generation 1; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
   assert.equal(workSummaryText({ ...movedWork, progress: raw }).headline, 'Execution in progress · Moved to Docker');
