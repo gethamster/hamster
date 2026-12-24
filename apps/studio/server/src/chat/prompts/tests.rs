@@ -3413,8 +3413,8 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
     .await
 }
 
-/// `/hamster ambient` alone asks what a channel does. A direct message has no ambient mode, so it
-/// says so instead of suggesting a command it would then refuse.
+/// A direct message refuses the channel commands, so a mistyped one says that instead of
+/// suggesting a form it would then refuse. The other commands keep their own advice there.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() -> anyhow::Result<()>
@@ -3437,12 +3437,42 @@ async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() 
             )
             .await
         };
-        for text in ["ambient", " Ambient ", "ambient off"] {
+        for text in [
+            "ambient",
+            " Ambient ",
+            "ambient off",
+            "ambient foo",
+            "quiet",
+            "Quiet foo",
+            "mute soon",
+            "mute for soon",
+            "mute thread",
+            "unmute forever",
+            "unmute thread nonsense",
+        ] {
             assert_eq!(
                 say("D0123ABC", text).await?,
                 "That command works in channels. In a direct message I answer every message.",
                 "{text:?}"
             );
+        }
+        for (text, advice) in [
+            ("dm", "Say `/hamster dm off`"),
+            ("updates now", "Say `/hamster updates`."),
+            ("pending now", "Commands:"),
+            ("dance", "Commands:"),
+        ] {
+            let reply = say("D0123ABC", text).await?;
+            assert!(reply.starts_with(advice), "{text:?}: {reply}");
+        }
+        for (text, advice) in [
+            ("ambient foo", "Say `/hamster ambient off`"),
+            ("quiet", "Say `/hamster quiet on`"),
+            ("mute soon", "I did not understand \"soon\"."),
+            ("unmute forever", "I did not understand \"forever\"."),
+        ] {
+            let reply = say("C1", text).await?;
+            assert!(reply.starts_with(advice), "{text:?}: {reply}");
         }
         let status = say("C1", "ambient").await?;
         assert!(
