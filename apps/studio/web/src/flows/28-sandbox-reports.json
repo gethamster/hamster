@@ -545,6 +545,8 @@
                 "recoveredAt": "2026-12-01T19:31:00Z",
                 "replaces": [],
                 "filesLost": false,
+                "filesCopied": false,
+                "filesUnknown": false,
                 "checkpointId": "c-1",
                 "checkpointSavedAt": "2026-12-01T19:29:10Z",
                 "restoreLostAt": "2026-12-01T19:29:50Z",

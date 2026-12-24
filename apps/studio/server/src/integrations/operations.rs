@@ -195,7 +195,7 @@ pub(crate) async fn recorded_connection(
 }
 
 /// Publishes a queued dispatch outcome only while this worker owns its lease.
-pub(super) async fn finish_as(
+pub(crate) async fn finish_as(
     state: &AppState,
     org: Uuid,
     actor: Uuid,

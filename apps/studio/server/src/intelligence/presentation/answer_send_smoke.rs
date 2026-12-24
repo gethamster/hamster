@@ -1094,3 +1094,6 @@ async fn saved_withdrawn(pool: sqlx::PgPool) -> anyhow::Result<()> {
     asked.server.abort();
     Ok(())
 }
+
+#[path = "answer_refused_smoke.rs"]
+mod answer_refused_smoke;
