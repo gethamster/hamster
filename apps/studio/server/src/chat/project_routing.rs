@@ -479,11 +479,14 @@ fn names_only(text: &str, chosen: &ProjectCandidate, candidates: &[ProjectCandid
     };
     let own = spans(chosen);
     // A shorter name inside the chosen one is not another project.
-    candidates.iter().filter(|c| c.id != chosen.id).all(|other| {
-        spans(other)
-            .iter()
-            .all(|at| own.iter().any(|o| o.start <= at.start && at.end <= o.end))
-    })
+    candidates
+        .iter()
+        .filter(|c| c.id != chosen.id)
+        .all(|other| {
+            spans(other)
+                .iter()
+                .all(|at| own.iter().any(|o| o.start <= at.start && at.end <= o.end))
+        })
 }
 
 /// Openings of a clause that only says which project this is: "It is the knowledge project."
@@ -537,7 +540,12 @@ fn project_in_sentence(text: &str, candidates: &[ProjectCandidate]) -> Option<us
         project_names(candidate).any(|name| {
             ["the ", "our ", "my "]
                 .iter()
-                .flat_map(|lead| [format!("{lead}{name} project"), format!("{lead}project {name}")])
+                .flat_map(|lead| {
+                    [
+                        format!("{lead}{name} project"),
+                        format!("{lead}project {name}"),
+                    ]
+                })
                 .chain([format!("project {name}")])
                 .any(|phrase| {
                     says_this_is(&phrase)
@@ -906,7 +914,10 @@ pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) ->
         }
         if let Some(name) = part.strip_prefix("not ") {
             rejected.push(bare_project_name(name, candidates)?);
-        } else if chosen.replace(bare_project_name(part, candidates)?).is_some() {
+        } else if chosen
+            .replace(bare_project_name(part, candidates)?)
+            .is_some()
+        {
             return None;
         }
     }
@@ -915,10 +926,23 @@ pub(crate) fn bare_project_reply(text: &str, candidates: &[ProjectCandidate]) ->
 
 fn bare_project_name(text: &str, candidates: &[ProjectCandidate]) -> Option<usize> {
     let lower = text.trim().to_lowercase();
-    let mut rest = lower.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let mut rest = lower
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_string();
     for lead in [
-        "i meant ", "i mean ", "it's in ", "its in ", "it is in ", "it's ", "use ", "try ",
-        "redo in ", "in ", "for ", "the ", "project ",
+        "i meant ",
+        "i mean ",
+        "it's in ",
+        "its in ",
+        "it is in ",
+        "it's ",
+        "use ",
+        "try ",
+        "redo in ",
+        "in ",
+        "for ",
+        "the ",
+        "project ",
     ] {
         while let Some(after) = rest.strip_prefix(lead) {
             rest = after.trim_start().to_string();
@@ -936,7 +960,10 @@ fn bare_project_name(text: &str, candidates: &[ProjectCandidate]) -> Option<usiz
 /// Formats the subtle Slack reply footer from the projects cited during a turn (home project first,
 /// then alphabetically by name, at most [`FOOTER_MAX_PROJECTS`] names then `+N`). No cited project
 /// means the reply used no project data (small talk, a greeting), so it gets no footer.
-pub(crate) fn format_project_cue(home_project_id: Uuid, cited: &[(Uuid, String)]) -> Option<String> {
+pub(crate) fn format_project_cue(
+    home_project_id: Uuid,
+    cited: &[(Uuid, String)],
+) -> Option<String> {
     let mut unique: Vec<(Uuid, String)> = Vec::new();
     for (id, name) in cited {
         let trimmed = name.trim();
@@ -1159,8 +1186,8 @@ async fn turn_tool_reads(
                 project_refs(input, &mut projects);
             }
             // Listing the projects themselves reads no project's data.
-            let lists_projects = tool == "context"
-                && input.is_some_and(|input| input["kind"] == "projects");
+            let lists_projects =
+                tool == "context" && input.is_some_and(|input| input["kind"] == "projects");
             ToolRead {
                 project_read: PROJECT_READ_TOOLS.contains(&tool) && !lists_projects,
                 cross_project: CROSS_PROJECT_TOOLS.contains(&tool),
@@ -1249,7 +1276,12 @@ pub(crate) async fn cited_project_cue_for_reply(
     // A project read that names no recorded source read the project it names, else the
     // turn's project; a cross-project search with no recorded hit read none.
     for read in tool_reads.iter().filter(|read| read.project_read) {
-        if !read.cross_project && read.ids.iter().any(|id| current.iter().any(|(source, _)| source == id)) {
+        if !read.cross_project
+            && read
+                .ids
+                .iter()
+                .any(|id| current.iter().any(|(source, _)| source == id))
+        {
             continue;
         }
         if !read.projects.is_empty() {
@@ -1327,15 +1359,7 @@ pub(crate) async fn resolve_for_ambient(
         "channel": conversation_id,
         "tier": "ambient_project_routing",
     });
-    match call_jev(
-        state,
-        org_id,
-        prompt_state,
-        questions,
-        attribution,
-    )
-    .await
-    {
+    match call_jev(state, org_id, prompt_state, questions, attribution).await {
         Ok(call) => {
             match decide_from_answers(&call.decision.answers, &candidates) {
                 RouteOutcome::Routed { project_id, .. } => Ok(Some(project_id)),
@@ -1719,11 +1743,7 @@ mod tests {
             "Set it up the way the control project does",
         ] {
             let route = home(text);
-            assert_eq!(
-                route,
-                routed(atlas.id, RouteReason::Conversation),
-                "{text}"
-            );
+            assert_eq!(route, routed(atlas.id, RouteReason::Conversation), "{text}");
             assert!(is_guess(text, &route, &[], &all), "{text}");
         }
         // The older rule for a name that ends the message still routes these, but not for certain.
@@ -1899,13 +1919,19 @@ mod tests {
         ];
         assert_eq!(bare_project_reply("Platform Operations", &all), Some(1));
         assert_eq!(bare_project_reply("  use system. ", &all), Some(0));
-        assert_eq!(bare_project_reply("It's in platform-operations", &all), Some(1));
+        assert_eq!(
+            bare_project_reply("It's in platform-operations", &all),
+            Some(1)
+        );
         assert_eq!(bare_project_reply("the System project", &all), Some(0));
         assert_eq!(bare_project_reply("Secret", &all), None);
         assert_eq!(bare_project_reply("thanks, that works", &all), None);
         assert_eq!(bare_project_reply("", &all), None);
         // A plain follow-up mention in a thread is not a project reply, so it is never re-asked.
-        assert_eq!(bare_project_reply("@Hamster Live Stack you back?", &all), None);
+        assert_eq!(
+            bare_project_reply("@Hamster Live Stack you back?", &all),
+            None
+        );
         assert_eq!(bare_project_reply("you back?", &all), None);
     }
 

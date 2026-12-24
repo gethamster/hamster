@@ -4,9 +4,7 @@
 //! authorization context of the thread or team workspace it serves. Access
 //! admits only operator-pinned templates with their exact policies and asks Studio to approve
 //! each operation; the owner holds no gateway credential.
-use super::placement::{
-    Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox, Trouble,
-};
+use super::placement::{Admitted, Authority, Create, Inbound, Phase, Placement, Sandbox, Trouble};
 use crate::openshell::{config, rpc::Rpc, wire};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
@@ -1753,7 +1751,10 @@ mod scheduling_tests {
                 ..condition("PodScheduled", "False", "Unschedulable")
             }]
         };
-        assert_eq!(trouble(&unscheduled("0/3 nodes: Insufficient memory.")), None);
+        assert_eq!(
+            trouble(&unscheduled("0/3 nodes: Insufficient memory.")),
+            None
+        );
         assert_eq!(
             trouble(&unscheduled(
                 "0/1 nodes are available: persistentvolumeclaim \"workspace-tw-1\" bound to \

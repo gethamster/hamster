@@ -2193,8 +2193,7 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let linked =
-        format_linked_activity_descriptor(data, url, if body.is_some() { 2 } else { 0 })?;
+    let linked = format_linked_activity_descriptor(data, url, if body.is_some() { 2 } else { 0 })?;
 
     match body {
         Some(body) => {
@@ -3047,7 +3046,8 @@ pub(crate) async fn project_with_cache(
 fn refused_token_note(origin: &str) -> String {
     format!(
         "Slack no longer accepts this app. Reinstall it in Slack, then choose Replace credentials in Slack Settings: {}",
-        crate::system_mcp::links::SettingsPage::OrganizationAgents.url(origin.trim_end_matches('/'))
+        crate::system_mcp::links::SettingsPage::OrganizationAgents
+            .url(origin.trim_end_matches('/'))
     )
 }
 
@@ -3159,26 +3159,21 @@ fn build_activity_reply_with_videos(
         .map(str::trim)
         .filter(|body| !body.is_empty())
     {
-        let rendered = linked_activity_comment_rendered(
-            &event["data"],
-            public,
-            project_id,
-            &images,
-            other,
-        )
-        .unwrap_or_else(|| {
-            let attribution = event["data"]["line"]
-                .as_str()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| strip_inline_image_caption(line, &images));
-            super::slack::markdown::format_comment_for_slack(
-                attribution.as_deref(),
-                body,
-                &images,
-                other,
-            )
-        });
+        let rendered =
+            linked_activity_comment_rendered(&event["data"], public, project_id, &images, other)
+                .unwrap_or_else(|| {
+                    let attribution = event["data"]["line"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(|line| strip_inline_image_caption(line, &images));
+                    super::slack::markdown::format_comment_for_slack(
+                        attribution.as_deref(),
+                        body,
+                        &images,
+                        other,
+                    )
+                });
         let fallback_media_links = fallback_reply_text(public, "", &images, "");
         let mut fallback_text = rendered.fallback_mrkdwn.clone();
         if !fallback_media_links.is_empty() {
@@ -3429,8 +3424,7 @@ async fn show_in_list_with_cache(
             ParentWrite::Edit(ts) => {
                 let edited = update_parent_card(install, list_channel, ts, card).await?;
                 if edited {
-                    upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash)
-                        .await?;
+                    upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash).await?;
                     ts.to_owned()
                 } else {
                     fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
@@ -5900,8 +5894,7 @@ async fn show(
 }
 
 const CHANNEL_NOTICE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-const CHANNEL_NOTICE_CACHE_STALE_TTL: std::time::Duration =
-    std::time::Duration::from_secs(30 * 60);
+const CHANNEL_NOTICE_CACHE_STALE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 const CHANNEL_NOTICE_CACHE_MAX_ENTRIES: usize = 1024;
 
 type ChannelNoticeKey = (Uuid, String);
@@ -6885,8 +6878,7 @@ pub(crate) mod tests {
 
     #[test]
     fn channel_load_problems_are_plain_and_name_one_action() {
-        let problem =
-            |text: &str| channel_load_problem(&AppError::Unavailable(text.into()), false);
+        let problem = |text: &str| channel_load_problem(&AppError::Unavailable(text.into()), false);
         let scope = "Slack refused conversations.list (missing_scope).";
         assert_eq!(
             channel_load_problem(&AppError::Unavailable(scope.into()), true).1,
@@ -6900,15 +6892,24 @@ pub(crate) mod tests {
             problem("error sending request"),
         ] {
             assert_eq!(action, "refresh");
-            assert!(message.contains("refresh channels") || message.contains("Refresh channels"), "{message}");
-            assert!(!message.contains("conversations.") && !message.contains('_'), "{message}");
+            assert!(
+                message.contains("refresh channels") || message.contains("Refresh channels"),
+                "{message}"
+            );
+            assert!(
+                !message.contains("conversations.") && !message.contains('_'),
+                "{message}"
+            );
         }
     }
 
     #[test]
     fn a_refused_token_in_either_read_wins_and_other_errors_are_not_slack_problems() {
-        let slack = |code: &str| AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
-        let picked = |list, notices| pick_read_failure(list, notices).map(|e| e.map(|e| e.to_string()));
+        let slack = |code: &str| {
+            AppError::Unavailable(format!("Slack refused conversations.list ({code})."))
+        };
+        let picked =
+            |list, notices| pick_read_failure(list, notices).map(|e| e.map(|e| e.to_string()));
         assert_eq!(
             picked(Some(slack("ratelimited")), Some(slack("invalid_auth"))).unwrap(),
             Some(slack("invalid_auth").to_string())
@@ -7088,7 +7089,9 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn top_level_hint_is_claimed_once_a_day_and_never_in_a_thread() -> anyhow::Result<()> {
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_top_level_hint_is_claimed_once_a_day_and_never_in_a_thread()
+    -> anyhow::Result<()> {
         studio_db::test_util::isolated("slack_thread_list_top_level_hint", |pool| async move {
             let (_, install) = super::super::worker::tests::install(&pool).await?;
             let post = |in_thread: bool| super::super::Message {
@@ -10361,8 +10364,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 "media": []
             }
         });
-        let thread_reply = build_activity_reply(&thread_comment, origin, Some(project), Vec::new(), "")
-            .expect("thread comment reply");
+        let thread_reply =
+            build_activity_reply(&thread_comment, origin, Some(project), Vec::new(), "")
+                .expect("thread comment reply");
         let ReplyKind::Formatted { blocks } = &thread_reply.kind else {
             panic!("expected ReplyKind::Formatted, got {:?}", thread_reply.kind);
         };
@@ -10382,7 +10386,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             None
         );
         assert_eq!(
-            crate::chat::slack::markdown::find_quote_indent(&json!({"text": thread_reply.fallback_text})),
+            crate::chat::slack::markdown::find_quote_indent(
+                &json!({"text": thread_reply.fallback_text})
+            ),
             None
         );
 
@@ -10431,7 +10437,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             None
         );
         assert_eq!(
-            crate::chat::slack::markdown::find_quote_indent(&json!({"text": change_reply.fallback_text})),
+            crate::chat::slack::markdown::find_quote_indent(
+                &json!({"text": change_reply.fallback_text})
+            ),
             None
         );
 
@@ -10505,15 +10513,16 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             build_activity_reply(&decision_with_body, origin, Some(project), Vec::new(), "")
                 .expect("decision with body");
         let ReplyKind::Formatted { blocks } = &decision_reply.kind else {
-            panic!("expected ReplyKind::Formatted, got {:?}", decision_reply.kind);
+            panic!(
+                "expected ReplyKind::Formatted, got {:?}",
+                decision_reply.kind
+            );
         };
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "context");
         assert_eq!(
             blocks[0]["elements"][0]["text"],
-            format!(
-                "*Max Tuzzolino* · rejected the proposal <{expected_doc_url}|Group DM cards>"
-            )
+            format!("*Max Tuzzolino* · rejected the proposal <{expected_doc_url}|Group DM cards>")
         );
         assert_eq!(blocks[1]["type"], "section");
         assert_eq!(
@@ -10525,7 +10534,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             None
         );
         assert_eq!(
-            crate::chat::slack::markdown::find_quote_indent(&json!({"text": decision_reply.fallback_text})),
+            crate::chat::slack::markdown::find_quote_indent(
+                &json!({"text": decision_reply.fallback_text})
+            ),
             None
         );
 
@@ -15612,7 +15623,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
     }
 
     #[tokio::test]
-    async fn activity_images_and_native_slack_upload_preserve_animated_gif() -> anyhow::Result<()> {
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_activity_images_and_native_slack_upload_preserve_animated_gif()
+    -> anyhow::Result<()> {
         use axum::{
             Json, Router,
             body::Bytes,
@@ -16009,10 +16022,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
     }
 
     #[tokio::test]
-    async fn slack_sync_deduplicates_media_and_comment_previews() -> anyhow::Result<()> {
-        if std::env::var("TEST_DATABASE_URL").is_err() {
-            return Ok(());
-        }
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_slack_sync_deduplicates_media_and_comment_previews() -> anyhow::Result<()> {
         let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
 
         use axum::{

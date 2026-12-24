@@ -405,6 +405,7 @@ mod tests {
 
         let output = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&output);
+        crate::logging::keep_log_lines_for_captures();
         let subscriber = tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)

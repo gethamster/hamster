@@ -990,7 +990,8 @@ mod tests {
                 "value": thread_id.to_string()
             }]
         });
-        let parsed = parse(comment_click).expect("comment modal click parsed without top-level team.id");
+        let parsed =
+            parse(comment_click).expect("comment modal click parsed without top-level team.id");
         assert_eq!(parsed["action"], slack::FLEXPANE_THREAD_COMMENT_ACTION_ID);
         assert_eq!(parsed["team"], "T1");
 
@@ -1003,7 +1004,8 @@ mod tests {
                 "value": format!("{project_id}:{incident_id}")
             }]
         });
-        let parsed = parse(incident_click).expect("incident modal click parsed without top-level team.id");
+        let parsed =
+            parse(incident_click).expect("incident modal click parsed without top-level team.id");
         assert_eq!(parsed["action"], slack::FLEXPANE_INCIDENT_CLOSE_ACTION_ID);
         assert_eq!(parsed["team"], "T1");
 
@@ -1034,20 +1036,36 @@ mod tests {
 
         // Field validation for Thread Comment modal.
         let empty_comment = json!({"comment":{"comment":{"value":"   "}}});
-        assert_eq!(flexpane::comment_fields(&empty_comment).unwrap_err().0, "comment");
+        assert_eq!(
+            flexpane::comment_fields(&empty_comment).unwrap_err().0,
+            "comment"
+        );
         let valid_comment = json!({"comment":{"comment":{"value":"Looks good, shipping now."}}});
         assert_eq!(
             flexpane::comment_fields(&valid_comment).unwrap()["text"],
             "Looks good, shipping now."
         );
         let too_long_comment = json!({"comment":{"comment":{"value":"x".repeat(crate::integrations::conversations::MESSAGE_MAX + 1)}}});
-        assert_eq!(flexpane::comment_fields(&too_long_comment).unwrap_err().0, "comment");
+        assert_eq!(
+            flexpane::comment_fields(&too_long_comment).unwrap_err().0,
+            "comment"
+        );
 
         // Field validation for Close Incident modal.
         let empty_reason = json!({"reason":{"reason":{"value":"  "}}});
-        assert_eq!(flexpane::close_incident_fields(&empty_reason).unwrap_err().0, "reason");
+        assert_eq!(
+            flexpane::close_incident_fields(&empty_reason)
+                .unwrap_err()
+                .0,
+            "reason"
+        );
         let too_long_reason = json!({"reason":{"reason":{"value":"r".repeat(2049)}}});
-        assert_eq!(flexpane::close_incident_fields(&too_long_reason).unwrap_err().0, "reason");
+        assert_eq!(
+            flexpane::close_incident_fields(&too_long_reason)
+                .unwrap_err()
+                .0,
+            "reason"
+        );
         let valid_reason = json!({"reason":{"reason":{"value":"Rolled back bad deploy."}}});
         assert_eq!(
             flexpane::close_incident_fields(&valid_reason).unwrap()["reason"],
@@ -1090,16 +1108,30 @@ mod tests {
             Some(&sync),
             Some(&sync.studio_url),
         );
-        assert!(receipt.contains("[Follow in Slack](https://slack.com/archives/CSYNC/p17000001)"), "{receipt}");
-        assert!(receipt.contains(&format!("[Open in {}]({})", studio_core::PRODUCT_NAME, sync.studio_url)), "{receipt}");
-        assert!(!receipt.contains("&lt;") && !receipt.contains("&gt;"), "{receipt}");
+        assert!(
+            receipt.contains("[Follow in Slack](https://slack.com/archives/CSYNC/p17000001)"),
+            "{receipt}"
+        );
+        assert!(
+            receipt.contains(&format!(
+                "[Open in {}]({})",
+                studio_core::PRODUCT_NAME,
+                sync.studio_url
+            )),
+            "{receipt}"
+        );
+        assert!(
+            !receipt.contains("&lt;") && !receipt.contains("&gt;"),
+            "{receipt}"
+        );
         assert_eq!(
             crate::chat::slack::markdown::find_quote_indent(&json!({"markdown_text": receipt})),
             None
         );
 
         // Slack Connect / external suppression passes None for both sync_link and studio_url.
-        let ext_receipt = decision::format_receipt("Cloud delivery queued on this thread.", None, None);
+        let ext_receipt =
+            decision::format_receipt("Cloud delivery queued on this thread.", None, None);
         assert!(!ext_receipt.contains("Follow in Slack"), "{ext_receipt}");
         assert!(!ext_receipt.contains("Open in "), "{ext_receipt}");
         assert_eq!(

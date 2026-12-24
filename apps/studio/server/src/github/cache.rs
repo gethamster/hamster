@@ -793,7 +793,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn swr_returns_stale_immediately_deduplicates_and_respects_force_refresh_and_invalidation() {
+    async fn swr_returns_stale_immediately_deduplicates_and_respects_force_refresh_and_invalidation()
+     {
         let cache: SingleFlightCache<RepoCacheKey, Vec<Repository>> =
             SingleFlightCache::with_stale_ttl(
                 Duration::from_millis(20),
@@ -850,9 +851,15 @@ mod tests {
 
         // 4. After background refresh finishes, cache serves v2 and ran only 1 refresh.
         tokio::time::sleep(Duration::from_millis(120)).await;
-        assert_eq!(calls.load(Ordering::SeqCst), 2, "singleflight deduplicates stale refreshes");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "singleflight deduplicates stale refreshes"
+        );
         let v2 = cache
-            .get_or_fetch(k.clone(), false, || async { Ok(vec![repo(99, "acme/unused")]) })
+            .get_or_fetch(k.clone(), false, || async {
+                Ok(vec![repo(99, "acme/unused")])
+            })
             .await
             .unwrap();
         assert_eq!(v2[0].full_name, "acme/v2");

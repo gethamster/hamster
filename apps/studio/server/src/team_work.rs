@@ -86,7 +86,8 @@ pub(crate) async fn wake_verdict_refresh(
 const SESSION_FAILED: &str = "session_failed";
 /// A note-only ask that routing's outage stopped: nothing was going to build, so the member
 /// hears that the note was not saved, not that a build or delivery failed.
-const NOTE_NOT_SAVED: &str = "Hamster could not save this note just now. Try again in a few minutes.";
+const NOTE_NOT_SAVED: &str =
+    "Hamster could not save this note just now. Try again in a few minutes.";
 
 /// What a member hears when a routing outage stops a thread that would open with no work.
 fn outage_copy(hold: Option<delivery_gate::Hold>, error: String) -> String {

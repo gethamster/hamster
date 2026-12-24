@@ -1356,7 +1356,12 @@ fn review_facts(change: &Value, studio_url: &str, raiser: Option<Uuid>) -> Value
     let total = |key: &str| {
         files
             .filter(|files| files.iter().any(|file| file[key].is_u64()))
-            .map(|files| files.iter().filter_map(|file| file[key].as_u64()).sum::<u64>())
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|file| file[key].as_u64())
+                    .sum::<u64>()
+            })
     };
     let evidence = change["evidenceCheck"]
         .as_object()
@@ -1380,11 +1385,8 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
         ));
     }
     let (change, thread, raiser) = readable_change(state, grant, &input.change_id).await?;
-    let studio_url = crate::system_mcp::links::change(
-        state.config.origin(),
-        grant.project_id,
-        &input.change_id,
-    );
+    let studio_url =
+        crate::system_mcp::links::change(state.config.origin(), grant.project_id, &input.change_id);
     let Some(thread) = thread else {
         return Err(AppError::Invalid(
             "This change is on no thread. Ask for a review on its pull request instead.".into(),

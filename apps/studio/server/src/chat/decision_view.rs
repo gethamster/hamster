@@ -2411,7 +2411,9 @@ mod tests {
             receipts: Vec::new(),
             can_approve: false,
             build_thread: None,
-            canonical_url: format!("https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"),
+            canonical_url: format!(
+                "https://foundry.tryhamster.com/projects/{project_id}/knowledge/{doc_id}"
+            ),
             status_note: Some("Accepted. Cloud delivery queued on this thread.".into()),
             sync_link: Some(sync.clone()),
             source_channel: Some("C_KICKOFF".into()),
@@ -2422,24 +2424,54 @@ mod tests {
         let meta = parse_modal_source_metadata(view["private_metadata"].as_str());
         assert_eq!(meta, Some(("C_KICKOFF".to_owned(), "1700.0042".to_owned())));
         let serialized = view.to_string();
-        assert!(serialized.contains("<https://slack.com/archives/CSYNC/p17000001|Follow in Slack>"), "{serialized}");
-        assert!(serialized.contains(&format!("<{studio_url}|Open in ")), "{serialized}");
-        assert!(!serialized.contains("&lt;") && !serialized.contains("&gt;"), "{serialized}");
+        assert!(
+            serialized.contains("<https://slack.com/archives/CSYNC/p17000001|Follow in Slack>"),
+            "{serialized}"
+        );
+        assert!(
+            serialized.contains(&format!("<{studio_url}|Open in ")),
+            "{serialized}"
+        );
+        assert!(
+            !serialized.contains("&lt;") && !serialized.contains("&gt;"),
+            "{serialized}"
+        );
         assert_eq!(markdown::find_quote_indent(&json!({"view": view})), None);
 
         // Thread follow-up with sync link.
         let with_sync = format_thread_followup(Some(&sync), &studio_url);
-        assert!(with_sync.contains("<https://slack.com/archives/CSYNC/p17000001|Follow in Slack>"), "{with_sync}");
-        assert!(with_sync.contains(&format!("<{studio_url}|Open in ")), "{with_sync}");
-        assert!(!with_sync.contains("&lt;") && !with_sync.contains("&gt;"), "{with_sync}");
-        assert_eq!(markdown::find_quote_indent(&json!({"text": with_sync})), None);
+        assert!(
+            with_sync.contains("<https://slack.com/archives/CSYNC/p17000001|Follow in Slack>"),
+            "{with_sync}"
+        );
+        assert!(
+            with_sync.contains(&format!("<{studio_url}|Open in ")),
+            "{with_sync}"
+        );
+        assert!(
+            !with_sync.contains("&lt;") && !with_sync.contains("&gt;"),
+            "{with_sync}"
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"text": with_sync})),
+            None
+        );
 
         // Thread follow-up when source_channel == list_channel (sync_link is None).
         let without_sync = format_thread_followup(None, &studio_url);
         assert!(!without_sync.contains("Follow in Slack"), "{without_sync}");
-        assert!(without_sync.contains(&format!("<{studio_url}|Open in ")), "{without_sync}");
-        assert!(!without_sync.contains("&lt;") && !without_sync.contains("&gt;"), "{without_sync}");
-        assert_eq!(markdown::find_quote_indent(&json!({"text": without_sync})), None);
+        assert!(
+            without_sync.contains(&format!("<{studio_url}|Open in ")),
+            "{without_sync}"
+        );
+        assert!(
+            !without_sync.contains("&lt;") && !without_sync.contains("&gt;"),
+            "{without_sync}"
+        );
+        assert_eq!(
+            markdown::find_quote_indent(&json!({"text": without_sync})),
+            None
+        );
 
         // Envelopes preserve source coordinates and remain backwards-compatible without them.
         let open_env = OpenDecisionClick::to_envelope(

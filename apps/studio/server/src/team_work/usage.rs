@@ -547,6 +547,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_usage_query_matches_legacy_and_runs_inside_listing_snapshot()
     -> anyhow::Result<()> {
         studio_db::test_util::isolated("usage_time_pruned_cte_bench", |pool| async move {

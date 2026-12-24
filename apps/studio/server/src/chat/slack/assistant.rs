@@ -169,20 +169,25 @@ pub(crate) fn suggested_prompts(channel_name: Option<&str>) -> Vec<Value> {
 pub(in crate::chat) fn is_suggested_ask(text: &str) -> bool {
     let text = text.trim();
     if suggested_prompts(None).iter().any(|prompt| {
-        prompt["message"].as_str().is_some_and(|message| message.eq_ignore_ascii_case(text))
+        prompt["message"]
+            .as_str()
+            .is_some_and(|message| message.eq_ignore_ascii_case(text))
     }) {
         return true;
     }
     let normalized = text.replace('\u{2019}', "'").to_ascii_lowercase();
-    [CHANNEL_STATUS_PROMPT, CHANNEL_PROPOSAL_PROMPT].into_iter().any(|(prefix, suffix)| {
-        normalized.strip_prefix(&prefix.to_ascii_lowercase())
-            .and_then(|tail| tail.strip_suffix(suffix))
-            .is_some_and(|name| {
-                !name.contains('#')
-                    && !name.chars().any(char::is_whitespace)
-                    && sanitize_channel_name(name).as_deref() == Some(name)
-            })
-    })
+    [CHANNEL_STATUS_PROMPT, CHANNEL_PROPOSAL_PROMPT]
+        .into_iter()
+        .any(|(prefix, suffix)| {
+            normalized
+                .strip_prefix(&prefix.to_ascii_lowercase())
+                .and_then(|tail| tail.strip_suffix(suffix))
+                .is_some_and(|name| {
+                    !name.contains('#')
+                        && !name.chars().any(char::is_whitespace)
+                        && sanitize_channel_name(name).as_deref() == Some(name)
+                })
+        })
 }
 
 /// Deterministic fast-path status shortcut triggered from Slack's assistant split pane.
@@ -229,9 +234,7 @@ pub(crate) fn parse_status_shortcut(
         let prompt_msg = format!("show status for #{lower_name} and what's waiting on me.");
         let prompt_msg_no_dot = format!("show status for #{lower_name} and what's waiting on me");
         let prompt_title = format!("status for #{lower_name}");
-        if normalized == prompt_msg
-            || normalized == prompt_msg_no_dot
-            || normalized == prompt_title
+        if normalized == prompt_msg || normalized == prompt_msg_no_dot || normalized == prompt_title
         {
             return Some(StatusShortcut::ChannelStatus { channel_name: name });
         }
@@ -542,8 +545,7 @@ pub(crate) fn maybe_set_title(
     in_thread: bool,
     message_text: &str,
 ) {
-    if !has_split_pane(install) || !super::private_conversation(conversation)
-    {
+    if !has_split_pane(install) || !super::private_conversation(conversation) {
         return;
     }
     let known = context_for(install.id, conversation, thread_ts).is_some();

@@ -176,7 +176,10 @@ mod tests {
         assert_eq!(unknown.options.len(), 3);
         assert_eq!(
             unknown.note(),
-            format!("There is no project called Foundry, so I used {}.", unknown.closest())
+            format!(
+                "There is no project called Foundry, so I used {}.",
+                unknown.closest()
+            )
         );
         let close = unknown_project("open a thread in the project Platfrm", &readable()).unwrap();
         assert_eq!(close.closest(), "Platform");
