@@ -14,6 +14,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
 
+#[path = "verdict_claim_tests.rs"]
+mod verdict_claim_tests;
+
 /// Commit `path` with its name as content, so commits of different paths merge cleanly.
 fn change(root: &std::path::Path, path: &str) -> anyhow::Result<String> {
     std::fs::write(root.join(path), path)?;
@@ -46,14 +49,7 @@ async fn main_update_exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (thread, head) = fixture.thread("refresh.md").await?;
     let submission = fixture.submit(thread, &head, "pending").await?;
     let pin = "a".repeat(64);
-    fixture.delivered(thread, &pin).await?;
-    sqlx::query("INSERT INTO project_variables(project_id,name,kind,value) VALUES($1,'VERDICT_MODE','variable','report')")
-            .bind(fixture.project).execute(&pool).await?;
-    let freeze = format!("scope-freeze:{pin}");
-    sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,started_at,finished_at) VALUES($1,$2,1,$3,$4,0,'{}',$5,now(),now())")
-            .bind(thread).bind(&freeze).bind(fixture.actor)
-            .bind(json!(["/sandbox/.system-agent/bin/oss-verdict","freeze"]))
-            .bind(json!({"verdictTrusted":true,"verdictScope":pin,"verdictRevision":"original","workingDirectory":"/sandbox/repos/repo","verdictStoreSha256":"b".repeat(64)})).execute(&pool).await?;
+    let freeze = fixture.frozen(thread, &pin).await?;
     change(&fixture.repo, "new-main.md")?;
     let base = git(&fixture.repo, &["rev-parse", "main"])?;
     let branch = format!("threads/{thread}");
@@ -555,6 +551,18 @@ impl Fixture {
         sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,$2,'refresh')")
             .bind(thread).bind(thread.to_string()).execute(&self.pool).await?;
         Ok(())
+    }
+
+    /// `delivered`, with the trusted freeze its Verdict checks run against, and its id.
+    async fn frozen(&self, thread: Uuid, pin: &str) -> anyhow::Result<String> {
+        self.delivered(thread, pin).await?;
+        self.verdict_mode("report").await?;
+        let freeze = format!("scope-freeze:{pin}");
+        sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,started_at,finished_at) VALUES($1,$2,1,$3,$4,0,'{}',$5,now(),now())")
+            .bind(thread).bind(&freeze).bind(self.actor)
+            .bind(json!(["/sandbox/.system-agent/bin/oss-verdict","freeze"]))
+            .bind(json!({"verdictTrusted":true,"verdictScope":pin,"verdictRevision":"original","workingDirectory":"/sandbox/repos/repo","verdictStoreSha256":"b".repeat(64)})).execute(&self.pool).await?;
+        Ok(freeze)
     }
 
     async fn verdict_mode(&self, mode: &str) -> anyhow::Result<()> {

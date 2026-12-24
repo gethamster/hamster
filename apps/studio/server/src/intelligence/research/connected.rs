@@ -82,7 +82,7 @@ async fn authorize(
     // Pure read authorization: take `FOR SHARE` on `organizations` so concurrent
     // research callbacks and `prepare_ms` revalidations do not serialize on the org row.
     let read_state = AppState {
-        authz: Arc::new(state.authz.for_callback_reads()),
+        authz: Arc::new(state.authz.sharing_revision()),
         ..state.clone()
     };
     require_repository_access_in(

@@ -109,7 +109,7 @@ pub struct Authorization {
     external_grant: Option<Uuid>,
     resource_scope: Option<(Uuid, Uuid)>,
     approved_read_sources: Option<(Uuid, Vec<(Uuid, i64)>)>,
-    callback_reads: bool,
+    shares_revision: bool,
 }
 /// Decisions on the actions asked of one resource. Serializes as a map of action to whether
 /// it is allowed, the shape API projections expose.
@@ -165,7 +165,7 @@ impl Authorization {
             external_grant: None,
             resource_scope: None,
             approved_read_sources: None,
-            callback_reads: false,
+            shares_revision: false,
         })
     }
     /// An external grant narrows every owning API's policy checks, including
@@ -177,7 +177,7 @@ impl Authorization {
             external_grant: Some(grant),
             resource_scope: self.resource_scope,
             approved_read_sources: self.approved_read_sources.clone(),
-            callback_reads: self.callback_reads,
+            shares_revision: self.shares_revision,
         }
     }
     /// The same policy and scopes, read over `pool`: a path with a pool of its own checks its
@@ -197,16 +197,23 @@ impl Authorization {
             ..self.clone()
         }
     }
-    /// A side-effect-free authority callback must coexist with its caller's guarded dispatch.
-    /// This private view must never be used to execute a mutation handler.
-    pub fn for_callback_reads(&self) -> Self {
+    /// The same policy, whose [`check_in_tx`](Self::check_in_tx) shares the organization's
+    /// revision row with other checks. A change of access still waits for the transaction's
+    /// commit, and a check still waits for a change of access, so a withdrawal is seen as early
+    /// as with the exclusive lock.
+    ///
+    /// For a transaction that only reads, or whose writes are guarded by a row of their own. Not
+    /// for one that changes access later (`bump_in_tx`): two of those would wait for each other.
+    /// Nor for one that relies on being the organization's only guarded change, such as a count
+    /// followed by an insert.
+    pub fn sharing_revision(&self) -> Self {
         Self {
-            callback_reads: true,
+            shares_revision: true,
             ..self.clone()
         }
     }
-    pub fn callback_reads(&self) -> bool {
-        self.callback_reads
+    pub fn shares_revision(&self) -> bool {
+        self.shares_revision
     }
     /// A durable automation grant cannot escape its named resource subtree.
     pub fn within_resource(&self, org: Uuid, resource: Uuid) -> Self {
@@ -383,6 +390,11 @@ impl Authorization {
         self.evaluate(conn, actor, org, resource, action, false)
             .await
     }
+    /// `check` in a transaction whose changes depend on it: access cannot change until the
+    /// commit. It locks the organization's revision row, exclusively unless this policy
+    /// [shares it](Self::sharing_revision), and every other exclusive check in the organization
+    /// waits meanwhile, each on a connection of its own. Keep the transaction short: load from
+    /// storage, Git or the network before it.
     pub async fn check_in_tx(
         &self,
         conn: &mut PgConnection,
@@ -393,7 +405,7 @@ impl Authorization {
     ) -> AppResult<()> {
         invalidate_request_cache();
         // Hold the revision row until commit, making revocation and guarded mutations linearizable.
-        sqlx::query(if self.callback_reads {
+        sqlx::query(if self.shares_revision {
             "SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE"
         } else {
             "SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE"

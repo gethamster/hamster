@@ -508,7 +508,7 @@ async fn authorize_request(
     // exclusively. Reserving a sandbox name below keeps the exclusive lock.
     let reads;
     let authz = if owner.is_some() {
-        reads = authz.for_callback_reads();
+        reads = authz.sharing_revision();
         &reads
     } else {
         authz
