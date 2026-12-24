@@ -326,7 +326,7 @@ pub(super) async fn cards(install: &Install, channel: &str, thread: &str, ts: &s
 
 /// Closes the cards of a turn that finished. A restart or a lost update leaves the old heading,
 /// and a step still running or failed by Slack. One that says it didn't finish keeps its state.
-pub(super) fn settle(cards: &mut [Value], title: &str) {
+pub(super) fn close_cards(cards: &mut [Value], title: &str) {
     let finish = |step: &mut Value| {
         if step.is_object() && !step["output"].to_string().contains(steps::UNFINISHED) {
             step["status"] = json!("complete");
@@ -363,7 +363,7 @@ fn card_blocks(response: &Value, ts: &str) -> Vec<Value> {
 pub(super) async fn settle_for_questions(install: &Install, channel: &str, thread: &str, ts: &str) {
     let title = "Waiting for your reply";
     let mut kept = cards(install, channel, thread, ts).await;
-    settle(&mut kept, title);
+    close_cards(&mut kept, title);
     let outcome = if kept.is_empty() {
         api::delete_message(&install.token, channel, ts)
             .await
@@ -2206,7 +2206,7 @@ mod tests {
     }
 
     #[test]
-    fn settling_closes_open_steps_and_keeps_what_did_not_finish() {
+    fn closing_cards_ends_open_steps_and_keeps_what_did_not_finish() {
         let step = |status: &str, output: &str| {
             json!({"task_id":"c1","title":"Searching","status":status,"output":{"type":"rich_text",
                 "elements":[{"type":"rich_text_section","elements":[{"type":"text","text":output}]}]}})
@@ -2234,7 +2234,7 @@ mod tests {
             card("error"),
             unfinished[0].clone(),
         ];
-        settle(&mut cards, "Answer ready");
+        close_cards(&mut cards, "Answer ready");
         assert_eq!(
             cards,
             [

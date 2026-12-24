@@ -6980,7 +6980,7 @@ async fn post_ask(
         // Chief's steps stay above the answer that replaces the streamed text.
         let mut steps = streaming::cards(install, conversation, thread, edit.ts).await;
         if let Some(title) = edit.finished {
-            streaming::settle(&mut steps, title);
+            streaming::close_cards(&mut steps, title);
         }
         blocks.splice(0..0, steps);
         if let Some(url) = &edit.conversation_url {
