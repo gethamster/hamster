@@ -217,13 +217,13 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     let desired =
         crate::team_work::minion::lifecycle_action(&state, &json!({"action":"desired"})).await?;
-    let queued = desired["environments"]
+    let entry = desired["environments"]
         .as_array()
         .unwrap()
         .iter()
         .find(|e| e["threadId"] == json!(first))
         .unwrap();
-    assert_eq!(queued["requestedAt"], json!(since.to_rfc3339()));
+    assert_eq!(entry["requestedAt"], json!(since.to_rfc3339()));
     assert_eq!(
         want(&state, completed).await?,
         "retire",
