@@ -1664,6 +1664,8 @@ mod tests {
             ModelReplyFiltered,
             ModelCallNotStarted,
             ModelRequestRefused,
+            ConversationTooLong,
+            ModelContextTooSmall,
             ModelCallRejected,
             ModelConfigurationInvalid,
             ModelAccessRefused,
@@ -1680,6 +1682,8 @@ mod tests {
                 | ModelReplyFiltered
                 | ModelCallNotStarted
                 | ModelRequestRefused
+                | ConversationTooLong
+                | ModelContextTooSmall
                 | ModelCallRejected
                 | ModelConfigurationInvalid
                 | ModelAccessRefused

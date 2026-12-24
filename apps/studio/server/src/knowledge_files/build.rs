@@ -246,7 +246,8 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_receiver_handles_some_thread_and_none_thread_filtering() -> anyhow::Result<()> {
+    async fn postgres_receiver_handles_some_thread_and_none_thread_filtering() -> anyhow::Result<()>
+    {
         studio_db::test_util::isolated("build_receiver_opt_thread", |pool| async move {
             let org = Uuid::new_v4();
             let project = Uuid::new_v4();
