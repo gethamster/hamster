@@ -7088,7 +7088,9 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn top_level_hint_is_claimed_once_a_day_and_never_in_a_thread() -> anyhow::Result<()> {
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_top_level_hint_is_claimed_once_a_day_and_never_in_a_thread()
+    -> anyhow::Result<()> {
         studio_db::test_util::isolated("slack_thread_list_top_level_hint", |pool| async move {
             let (_, install) = super::super::worker::tests::install(&pool).await?;
             let post = |in_thread: bool| super::super::Message {
@@ -15612,7 +15614,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
     }
 
     #[tokio::test]
-    async fn activity_images_and_native_slack_upload_preserve_animated_gif() -> anyhow::Result<()> {
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_activity_images_and_native_slack_upload_preserve_animated_gif()
+    -> anyhow::Result<()> {
         use axum::{
             Json, Router,
             body::Bytes,
@@ -16009,10 +16013,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
     }
 
     #[tokio::test]
-    async fn slack_sync_deduplicates_media_and_comment_previews() -> anyhow::Result<()> {
-        if std::env::var("TEST_DATABASE_URL").is_err() {
-            return Ok(());
-        }
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_slack_sync_deduplicates_media_and_comment_previews() -> anyhow::Result<()> {
         let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
 
         use axum::{
