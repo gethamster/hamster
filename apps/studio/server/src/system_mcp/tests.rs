@@ -691,6 +691,9 @@ fn setup_at(label: &str, response: &Value) -> usize {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyhow::Result<()> {
+    // The offer must precede a real setup step. Hosted coding would complete setup here.
+    // SAFETY: the database runner gives this test its own process.
+    unsafe { std::env::set_var("STUDIO_HOSTED_CODING", "0") };
     studio_db::test_util::isolated("mcp_chatgpt_alert_offer", |pool| async move {
         use events::tests::{member, state_for};
         let state = state_for(pool.clone()).await?;
@@ -6712,6 +6715,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             .env(CHILD, "1")
             .env("RUST_MIN_STACK", "33554432")
             .env("STUDIO_SANDBOX_ACCESS_TENANT", "project-pages-fixture")
+            // Start unconfigured (503). The test adds a URL later to exercise missing service identity (401).
+            .env_remove("STUDIO_HARNESS_URL")
             .status()?;
         anyhow::ensure!(
             status.success(),
@@ -8038,7 +8043,9 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         status.as_object_mut().unwrap().remove("provider");
         assert_eq!(value, status);
         assert_eq!(agents["value"]["install"]["workspaceName"], "Agents workspace");
-        assert_eq!(agents["value"]["install"]["projectId"], json!(owner.project_id));
+        // One workspace install can now serve several projects.
+        assert_eq!(agents["value"]["install"]["workspaceId"], "T1");
+        assert!(agents["value"]["install"].get("projectId").is_none());
         assert!(!agents.to_string().contains(TOKEN) && !agents.to_string().contains(&reference), "{agents}");
         assert_eq!(agents["url"], format!("{}/#settings/organization-agents?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
 

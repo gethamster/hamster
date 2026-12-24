@@ -277,17 +277,24 @@ class RollbackSafetyTest(unittest.TestCase):
                 self.assertEqual(migrations.rollback_problems({name: sql}, self.HISTORY), [])
                 self.assertTrue(migrations.rollback_problems({"20261210000000_copy.sql": sql}, self.HISTORY))
 
-    def test_committed_migrations_since_20261204_are_rollback_safe(self):
+    def test_committed_rollback_verdicts_since_20261204(self):
+        # The released Slack repair moved open questions to a replacement install.
+        # Existing databases pin its SQLx checksum. Require the original refusal
+        # as well, so exempting it in the guard or rewriting it both fail here.
+        repair = "20261215193542_chat_prompts_follow_app_update.sql"
+        checksum = hashlib.sha384((migrations.MIGRATIONS / repair).read_bytes()).hexdigest()
+        self.assertEqual(checksum, "a34ad8088e2fb8619299a481a1275b6178ca116c2e2e4f5d"
+                                   "367201b7a0e533c4eb004c2d60e8ca43e1047e2bae517508")
         history = []
         checked = 0
         for path in migrations.ordered(migrations.MIGRATIONS):
             sql = path.read_text()
             if path.name >= "20261204":
-                self.assertEqual(
-                    migrations.rollback_problems({path.name: sql}, history),
-                    [],
-                    f"Committed migration {path.name} failed rollback-safety check",
-                )
+                problems = migrations.rollback_problems({path.name: sql}, history)
+                if path.name == repair:
+                    self.assertTrue(any(repair in line and "not rollback-safe" in line for line in problems), problems)
+                else:
+                    self.assertEqual(problems, [], f"Unexpected rollback verdict for {path.name}")
                 checked += 1
             history.extend(migrations.studio_rollback.statements(sql))
         self.assertGreater(checked, 0)

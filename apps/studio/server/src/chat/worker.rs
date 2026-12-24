@@ -10652,7 +10652,7 @@ pub(in crate::chat) mod tests {
         Ok((state, thread, install))
     }
 
-    /// A Slack 429 on a preview, a details panel or a live refresh queues the same work again no
+    /// A Slack 429 on a preview or a live refresh queues the same work again no
     /// sooner than its `Retry-After`; a short, malformed or missing header keeps today's delay,
     /// and the last allowed attempt still fails.
     #[tokio::test]
@@ -10757,7 +10757,8 @@ pub(in crate::chat) mod tests {
             let refused = Some("Slack refused chat.unfurl (429 Too Many Requests).".to_owned());
             let expected = [
                 ("unfurl 429 Retry-After 20", "queued", 20, None, 1),
-                ("details 429 Retry-After 20", "queued", 20, None, 1),
+                // The details trigger expires after three seconds, before a retry could run.
+                ("details 429 Retry-After 20", "ignored", 0, None, 1),
                 ("unfurl 429 Retry-After 1", "queued", 15, None, 1),
                 ("unfurl 429 Retry-After 3601", "queued", 3601, None, 1),
                 ("unfurl 429 Retry-After largest readable", "queued", 4294967295, None, 1),
