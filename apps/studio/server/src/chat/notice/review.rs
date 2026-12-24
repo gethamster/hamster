@@ -290,7 +290,11 @@ impl Review {
             };
             let mut actions = Vec::new();
             if self.approve {
-                actions.push(button(APPROVE, "Approve and merge", Some(ButtonStyle::Primary)));
+                actions.push(button(
+                    APPROVE,
+                    "Approve and merge",
+                    Some(ButtonStyle::Primary),
+                ));
             }
             actions.push(button(REQUEST, "Request changes", None));
             body.push(CardChild::Actions { children: actions });
@@ -1343,9 +1347,7 @@ pub(in crate::chat) async fn handle(
         // A merge that did not happen or a missing note is not a decision.
         let decided = matches!(&outcome, Ok(text)
             if !text.starts_with("The change did not merge") && !text.starts_with("Enter a short note"));
-        if decided
-            && let Err(error) = shrink(&state.pool, install, &request).await
-        {
+        if decided && let Err(error) = shrink(&state.pool, install, &request).await {
             tracing::warn!(%error, "decided review message kept its actions");
         }
         let text = outcome.unwrap_or_else(|error| {

@@ -1247,17 +1247,31 @@ fn notice_card_with_sync_appends_footer_links_and_preserves_index_1_button_lifti
         "{footer_text}"
     );
     assert!(
-        footer_text.contains(&format!("<{studio_url}|Open in {}>", studio_core::PRODUCT_NAME)),
+        footer_text.contains(&format!(
+            "<{studio_url}|Open in {}>",
+            studio_core::PRODUCT_NAME
+        )),
         "{footer_text}"
     );
-    assert!(!footer_text.contains("&lt;") && !footer_text.contains("&gt;"), "{footer_text}");
+    assert!(
+        !footer_text.contains("&lt;") && !footer_text.contains("&gt;"),
+        "{footer_text}"
+    );
     assert_eq!(
         crate::chat::slack::markdown::find_quote_indent(&json!({"text": footer_text})),
         None
     );
 
     // When sync_link is None (e.g. external / Slack Connect), Follow in Slack is omitted.
-    let ext = card_with_sync(Provider::Slack, "failed", &data, &state, Some("U1"), false, None);
+    let ext = card_with_sync(
+        Provider::Slack,
+        "failed",
+        &data,
+        &state,
+        Some("U1"),
+        false,
+        None,
+    );
     let ext_json = serde_json::to_string(&ext).unwrap();
     assert!(!ext_json.contains("Follow in Slack"), "{ext_json}");
 }
@@ -1281,13 +1295,40 @@ fn a_question_prompt_keeps_studios_source_settings_link() {
 
 #[test]
 fn a_stopped_card_names_who_stopped_it_and_why() {
-    let data = json!({"title":"Add CSV export","stoppedBy":"UMAX","stoppedReason":"Taking over locally."});
-    let card = card_with_sync(Provider::Slack, "stopped", &data, &CardState::default(), None, false, None);
-    let Some(CardChild::Text { content, .. }) = card.children.first() else { panic!("status text") };
-    assert!(content.ends_with("⚪ *Stopped* — Stopped by <@UMAX>, taking over locally."), "{content}");
-    let plain = card_with_sync(Provider::Slack, "stopped", &json!({"title":"Add CSV export"}), &CardState::default(), None, false, None);
-    let Some(CardChild::Text { content, .. }) = plain.children.first() else { panic!("status text") };
-    assert!(content.ends_with("— The delivery was stopped."), "{content}");
+    let data =
+        json!({"title":"Add CSV export","stoppedBy":"UMAX","stoppedReason":"Taking over locally."});
+    let card = card_with_sync(
+        Provider::Slack,
+        "stopped",
+        &data,
+        &CardState::default(),
+        None,
+        false,
+        None,
+    );
+    let Some(CardChild::Text { content, .. }) = card.children.first() else {
+        panic!("status text")
+    };
+    assert!(
+        content.ends_with("⚪ *Stopped* — Stopped by <@UMAX>, taking over locally."),
+        "{content}"
+    );
+    let plain = card_with_sync(
+        Provider::Slack,
+        "stopped",
+        &json!({"title":"Add CSV export"}),
+        &CardState::default(),
+        None,
+        false,
+        None,
+    );
+    let Some(CardChild::Text { content, .. }) = plain.children.first() else {
+        panic!("status text")
+    };
+    assert!(
+        content.ends_with("— The delivery was stopped."),
+        "{content}"
+    );
 }
 
 #[test]
@@ -1295,12 +1336,26 @@ fn a_review_stays_asked_until_the_review_ends() {
     for change in ["progress", "ready", "answered", "completed", "started"] {
         assert!(!review_ask::ends_review(change), "{change}");
     }
-    for change in ["submitted", "held", "approved", "merged", "rejected", "stopped", "closed"] {
+    for change in [
+        "submitted",
+        "held",
+        "approved",
+        "merged",
+        "rejected",
+        "stopped",
+        "closed",
+    ] {
         assert!(review_ask::ends_review(change), "{change}");
     }
-    assert_eq!(review_ask::size(&json!({"fileCount":1,"additions":4,"deletions":0})), "1 file, +4 −0.");
+    assert_eq!(
+        review_ask::size(&json!({"fileCount":1,"additions":4,"deletions":0})),
+        "1 file, +4 −0."
+    );
     // A member's change detail lists the files instead of totals.
     let detail = json!({"files":[{"path":"a.rs","additions":3,"deletions":1},{"path":"b.rs","additions":2,"deletions":0}]});
     assert_eq!(review_ask::size(&detail), "2 files, +5 −1.");
-    assert_eq!(review_ask::evidence(&json!({"evidenceCheck":{"state":"missing"}})), "Evidence missing.");
+    assert_eq!(
+        review_ask::evidence(&json!({"evidenceCheck":{"state":"missing"}})),
+        "Evidence missing."
+    );
 }

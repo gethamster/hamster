@@ -2,8 +2,8 @@
 //!
 //! One status card follows each delivery. A question is its own message under it.
 mod asked;
-mod review_ask;
 pub(super) mod review;
+mod review_ask;
 
 use adam_channel_slack::card::{CardChild, CardElement, TextStyle};
 use serde::{Deserialize, Serialize};
