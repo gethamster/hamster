@@ -237,6 +237,12 @@ export function reduceFlowState(state, action) {
       };
     }
 
+    case "refused": {
+      // The answer did not count: nothing is chosen any more. Typed words stay.
+      const { [action.question.inputRequestId]: _, ...selected } = state.selected;
+      return { ...state, selected };
+    }
+
     case "togglePeek": {
       const { question, optionId } = action;
       const reqId = question.inputRequestId;

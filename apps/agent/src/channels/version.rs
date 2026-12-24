@@ -26,7 +26,7 @@ pub fn channel() -> Channel {
 pub(crate) fn version() -> &'static Version {
     static VERSION: std::sync::OnceLock<Version> = std::sync::OnceLock::new();
     VERSION.get_or_init(|| {
-        let mut version = Version::of("agent", option_env!("GIT_SHA"));
+        let mut version = Version::of("agent", None);
         let (min, max) = AGENT_HARNESS;
         version.interfaces.insert(
             "agent-harness".into(),

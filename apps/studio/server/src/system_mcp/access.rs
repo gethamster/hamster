@@ -3,7 +3,7 @@
 //! The person's own step (linking their GitHub account) is theirs to take. Each thing only an
 //! admin of this instance can do is the admin's to do, and what the assistant can start is
 //! asking one of the admins a teammate message reaches to do it.
-use super::{people, setup, source, tools};
+use super::{people, setup, source};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -36,24 +36,14 @@ struct AdminOnly {
     connects_app: bool,
 }
 
-/// In order, the refusals they come from: `server::ADMIN_INVITES`; `source::changes`, which
-/// shows a pull request only with `manage_org` and checks it again to approve one; and
-/// `tools::refusal` for `setup::PROJECT_CREATE`, `ontology.md`'s `## github` and the `source`
-/// refusal. The tests pin each sentence to its refusal's words. The pull request sentence is
-/// this module's own: no refusal says it.
-const ADMIN_ONLY: [AdminOnly; 5] = [
+/// Pull requests use the member's project and repository permissions, so they
+/// do not belong among the actions reserved for an instance admin.
+const ADMIN_ONLY: [AdminOnly; 4] = [
     AdminOnly {
         what: "Only an admin of this instance can invite people.",
         action: people::INVITE,
         invite: true,
         github: false,
-        connects_app: false,
-    },
-    AdminOnly {
-        what: PULL_REQUESTS,
-        action: tools::CHANGES_APPROVE,
-        invite: false,
-        github: true,
         connects_app: false,
     },
     AdminOnly {
@@ -78,12 +68,6 @@ const ADMIN_ONLY: [AdminOnly; 5] = [
         connects_app: false,
     },
 ];
-
-const PULL_REQUESTS: &str = concat!(
-    "Only an admin of this instance can see, approve and merge GitHub pull requests in ",
-    studio_core::product_name!(),
-    "."
-);
 
 /// The person's name, role on this instance, the instance's other admins and their GitHub
 /// link state, and `blocked`: one `{what, next}` per thing they cannot do here, `next` in the

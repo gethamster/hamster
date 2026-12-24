@@ -189,15 +189,22 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Observed(f64),
     }
     let evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
+    // What the platform's own records answer. `evaluation` answers for an application's key.
+    let platform_evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
     let queries = Arc::new(Mutex::new(Vec::<Value>::new()));
     let evaluator = Router::new().route(
         "/v1/telemetry/alerts/evaluate",
         post({
             let queries = queries.clone();
             let evaluation = evaluation.clone();
+            let platform_evaluation = platform_evaluation.clone();
             move |axum::Json(body): axum::Json<Value>| {
                 let queries = queries.clone();
-                let evaluation = evaluation.clone();
+                let evaluation = if body["scope"] == "system" {
+                    platform_evaluation.clone()
+                } else {
+                    evaluation.clone()
+                };
                 async move {
                     queries.lock().unwrap().push(body.clone());
                     let mode = *evaluation.lock().unwrap();
@@ -228,7 +235,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     unsafe {
         std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", identity.path());
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
-        std::env::set_var("STUDIO_SIGNALS_URL", evaluation_url);
+        std::env::set_var("STUDIO_SIGNALS_URL", &evaluation_url);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsToken":"test-operator-token"}}).to_string());
     }
     let input = Definition {
@@ -403,6 +410,56 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         "A successful delivery clears its own warning"
     );
+    // In a project with its own Signals connection an ordinary key may send records under a
+    // platform service's name. They neither fire nor clear a rule for that service.
+    unsafe {
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsConnection":{"studioProjectId":project,"url":evaluation_url,"token":"test-platform-token"}}}).to_string());
+    }
+    queries.lock().unwrap().clear();
+    let (failing, healthy, silent) = (
+        Evaluation::Observed(5.0),
+        Evaluation::Observed(0.0),
+        Evaluation::Empty,
+    );
+    for (minute, application, platform, firing, why) in [
+        (7, healthy, healthy, false, "a healthy platform clears it"),
+        (8, failing, healthy, false, "an application cannot fire it"),
+        (
+            9,
+            failing,
+            silent,
+            false,
+            "nor while the platform is silent",
+        ),
+        (10, healthy, failing, true, "a failing platform fires it"),
+        (11, healthy, silent, true, "an application cannot clear it"),
+        (
+            12,
+            failing,
+            healthy,
+            false,
+            "the platform's recovery clears it",
+        ),
+    ] {
+        *evaluation.lock().unwrap() = application;
+        *platform_evaluation.lock().unwrap() = platform;
+        worker::evaluate(&state, id, latest + TimeDelta::minutes(minute)).await?;
+        let now: bool = sqlx::query_scalar("SELECT firing FROM telemetry_alerts WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(now, firing, "{why}");
+    }
+    {
+        let queries = queries.lock().unwrap();
+        assert_eq!(queries.len(), 6);
+        assert!(queries.iter().all(|query| query["scope"] == "system"));
+        assert!(
+            queries
+                .iter()
+                .all(|query| query["service"] == "tenant-manager")
+        );
+    }
     // A saved edit cancels an old, pending revision before it can send.
     let old = Uuid::new_v4();
     sqlx::query(

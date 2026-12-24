@@ -5,6 +5,7 @@ export const THREAD_ACTIVITY_FRESHNESS_MS = 15_000;
 
 const labels = {
   starting: 'Starting…',
+  machine: 'Waiting for a free machine',
   asleep: 'Paused',
   queued: 'Queued',
   unknown: 'Activity unavailable',
@@ -45,6 +46,7 @@ function activityLabel(activity, work, presentation) {
     return summary && [outcomeLabels[activity.reason], outcomeLabels.merged].includes(work?.attention?.stage)
       ? summary : outcomeLabels[activity.reason];
   }
+  if (activity?.kind === 'starting' && activity.reason === 'machine') return labels.machine;
   if (['starting', 'asleep', 'queued'].includes(activity?.kind)) return labels[activity.kind];
   if (activity?.kind === 'waiting') {
     const stage = work?.attention?.stage || presentation?.owner?.teamWork?.attention?.stage;

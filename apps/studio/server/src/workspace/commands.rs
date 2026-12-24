@@ -98,14 +98,14 @@ pub(crate) async fn execute_member(
 /// Retired Build requests may only read an already completed operation.
 /// This read-only check must precede both command reservation and upstream I/O.
 pub(crate) async fn require_recorded_build(
-    pool: &sqlx::PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     org: Uuid,
     actor: Uuid,
     thread: Uuid,
     operation: &str,
 ) -> AppResult<()> {
     let recorded = sqlx::query("SELECT result FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='external:build' AND request->>'threadId'=$4")
-        .bind(org).bind(actor).bind(operation).bind(thread.to_string()).fetch_optional(pool).await?;
+        .bind(org).bind(actor).bind(operation).bind(thread.to_string()).fetch_optional(db).await?;
     let Some(recorded) = recorded else {
         return Err(AppError::Invalid(
             "Start delivery from an accepted scope.".into(),
@@ -263,7 +263,7 @@ async fn execute_tracked(
         let request = command_request(id, &input, origin);
         let kind = command_kind(&input.action);
         if input.action == "build" {
-            require_recorded_build(&state.pool, org, actor, id, &input.operation_id).await?;
+            require_recorded_build(&mut *tx, org, actor, id, &input.operation_id).await?;
         }
         let receipt =
             claim_operation(&mut tx, org, actor, &input.operation_id, &kind, &request).await?;

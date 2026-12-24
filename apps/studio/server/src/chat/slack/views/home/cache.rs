@@ -374,6 +374,7 @@ fn hash_rows(h: &mut Sha256, rows: &[Row]) {
         hash_str(h, row.tag.unwrap_or(""));
         hash_bool(h, row.older);
         hash_str(h, row.head.as_deref().unwrap_or(""));
+        hash_bool(h, row.can_reject);
         hash_opt_uuid(h, row.thread);
         match &row.change {
             Some(change) => {
@@ -711,6 +712,20 @@ mod tests {
             fp_base,
             fingerprint(
                 &r_ev,
+                &base.projects,
+                base.default_project,
+                &base.profile,
+                base.show_update_notice
+            )
+        );
+
+        // Losing or gaining Request changes changes fingerprint.
+        let mut r_reject = base.read.clone();
+        r_reject.snapshot.building[0].can_reject = true;
+        assert_ne!(
+            fp_base,
+            fingerprint(
+                &r_reject,
                 &base.projects,
                 base.default_project,
                 &base.profile,

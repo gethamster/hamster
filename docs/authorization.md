@@ -179,20 +179,22 @@ nobody opened never reads as held. A
 completed thread stays suspended rather than retired while all of these hold: a
 preview was used (or the thread completed) in the last 14 days, a rolling window
 that each open and each authorize with a port renews; some generation declared a
-port; no wake has been pending for more than 15 minutes; and the starter's grant is
+port; its sandbox is not known to be gone; and the starter's grant is
 unrevoked and unexpired, with a token, on an active account. Its link in Studio and
 in an assistant's `read threads/<id>` then wakes it like any sleeping thread's, with
 no model turn, but only while the starter can still execute the thread; a completed
 thread never restarts in another sandbox. When any condition fails, the lifecycle
-owner retires it and deletes its sandbox; its previews are then not found. A failed
+owner retires it and deletes its sandbox; its previews are then not found. A pending
+wake keeps the sandbox, however long it waits: it ends only once the thread is lost, or
+its owner offered another sandbox because the recorded one is gone. A failed
 thread's previews open under the same conditions, but its sandbox is not retired
 when they lapse, so `team.retry` can run it again.
 Where the tenant sets a thread sandbox budget (`STUDIO_THREAD_SANDBOX_CONCURRENCY`
 running, `STUDIO_THREAD_SANDBOX_LIMIT` kept, the numbers its sandbox quota enforces),
 Studio asks the owner for no start beyond it: a new thread or a wake waits queued,
 as an unfinished thread's status says, until a slot frees, earliest first. A queued wake is
-still pending, so a completed thread's retention ends after 15 minutes of it as
-above. A new thread that waits only for a kept slot first retires the suspended
+still pending, so a completed thread keeps its sandbox while it waits, as above.
+A new thread that waits only for a kept slot first retires the suspended
 completed thread whose retention runs from longest ago (`retire_reason`
 `capacity`), ending its retention early; unfinished, failed, running or waking
 threads are never retired for room.

@@ -87,9 +87,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 async fn lock_org(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
-    sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_optional(conn)
+    super::lock_organization(conn, org)
         .await?
         .ok_or(AppError::NotFound)?;
     Ok(())
