@@ -392,10 +392,14 @@ impl Owner {
             activate["sandbox"] =
                 json!({"size": authority.size, "docker": self.with_docker(thread, authority)});
         }
+        // Studio tells the agent what became of its files. It compares sandboxes by name
+        // only, and a sandbox a move copied has another name (`recovery::Files` there).
+        activate["disk"] = disk_origin(&record);
         let activation = self.api(activate).await?;
-        if record.start_image.is_some() {
+        if record.start_image.is_some() || record.disk_unsure {
             self.store.update(thread, |r| Record {
                 start_image: None,
+                disk_unsure: false,
                 ..r
             })?;
         }
@@ -612,6 +616,45 @@ impl Owner {
         self.store
             .record(json!({"event": "previews_placed", "threadId": thread, "previews": count}));
         Ok(())
+    }
+}
+
+/// How the files on a thread's sandbox came to be there, as Studio is told with each
+/// activation: a move copied them from another sandbox, the sandbox started empty, or the
+/// owner cannot say. An older Studio ignores it.
+fn disk_origin(record: &Record) -> Value {
+    if record.disk_unsure {
+        json!({"origin": "unknown"})
+    } else if record.retained.get("workspaceTransferred") == Some(&Value::Bool(true)) {
+        json!({"origin": "copied", "from": record.copied_from})
+    } else {
+        json!({"origin": "empty"})
+    }
+}
+
+#[cfg(test)]
+mod disk_origin_tests {
+    use super::*;
+
+    #[test]
+    fn a_sandbox_says_where_its_files_come_from() {
+        let mut record = Record::default();
+        assert_eq!(disk_origin(&record), json!({"origin": "empty"}));
+        // A move an earlier owner committed does not name its source.
+        record
+            .retained
+            .insert("workspaceTransferred".into(), json!(true));
+        assert_eq!(
+            disk_origin(&record),
+            json!({"origin": "copied", "from": null})
+        );
+        record.copied_from = Some("sandbox-1".into());
+        assert_eq!(
+            disk_origin(&record),
+            json!({"origin": "copied", "from": "sandbox-1"})
+        );
+        record.disk_unsure = true;
+        assert_eq!(disk_origin(&record), json!({"origin": "unknown"}));
     }
 }
 

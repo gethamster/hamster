@@ -1066,7 +1066,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                         &env,
                         current,
                         generation,
-                        sandbox,
+                        input,
                         &work_state,
                     )
                     .await?;
@@ -1385,9 +1385,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
 }
 
 /// Replacement generations start with a bounded continuation: the durable thread
-/// history and bound baseline remain in System, but files never checkpointed out
-/// of the lost sandbox are gone, and the new generation is told so explicitly,
-/// with the measured capture window it recovers under. A continuation names the
+/// history and bound baseline remain in System, and the new generation is told
+/// explicitly what became of its files (`recovery::Files`, from the owner's activation
+/// `input`): kept, copied, gone unless they were checkpointed, or not known. It is also
+/// told the measured capture window it recovers under. A continuation names the
 /// recovery it reports (`recovery_generation`); no other delivery has one.
 ///
 /// One continuation is pending at a time, though one a dispatch is already
@@ -1409,9 +1410,10 @@ async fn replacement_continuation(
     env: &sqlx::postgres::PgRow,
     lost_generation: i64,
     generation: i64,
-    sandbox: &str,
+    input: &Value,
     work_state: &str,
 ) -> AppResult<()> {
+    let sandbox = text(input, "sandboxId", 256)?;
     let held = super::ended(work_state);
     let progress: String = env.get("progress");
     // Questions the lost generation asked stay answerable; restate the open ones.
@@ -1445,6 +1447,7 @@ async fn replacement_continuation(
             lost_sandbox: &lost_sandbox,
             sandbox,
             restarted,
+            files: super::recovery::Files::reported(input, &lost_sandbox, sandbox),
             lost_reason: lost_reason.as_deref(),
             lost_at: env.get("lost_at"),
             checkpoint: &checkpoint,

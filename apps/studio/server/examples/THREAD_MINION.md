@@ -360,10 +360,19 @@ uploads the archive to System as `team.code_checkpoint` parts of at most 1 MiB
 three per thread (migration 0074) and stores the bytes in knowledge object
 storage. Unchanged work is not uploaded again.
 
+With each activation the owner reports where the files on the sandbox's disk come
+from (`disk`): `{"origin":"copied","from":"<sandbox>"}` after a step up in size or a
+move to Docker that copied `/sandbox`, `{"origin":"empty"}` for a new sandbox, or
+`{"origin":"unknown"}` for one that started again after its volume was seen gone. The
+continuation tells the agent exactly that: files kept (the same sandbox), files
+copied, or files gone unless a checkpoint restored them. When Studio cannot know,
+for example because an older owner reports nothing for another sandbox, the text says
+so and tells the agent to look first (`team_work::recovery::Files`).
+
 When a generation activates in a sandbox other than the one the latest
 checkpoint came from, `activate` returns `codeCheckpoint`. The owner fetches each
 part (`thread_code_checkpoint`), checks it, and uploads it to `boot/code/` before
-`ready`. The entry runs `system-agent code-restore` after cloning: it applies the
+`ready`, unless a move copied the files into this sandbox. The entry runs `system-agent code-restore` after cloning: it applies the
 checkpoint only to a pristine clone or an absent `/sandbox/app`, so a restarted
 sandbox, a repeated boot or work done since restore is never overwritten. Commits
 pushed after the checkpoint win over it; the superseded working tree stays in
@@ -387,8 +396,8 @@ again before a continuation is sent, the unsent one is withdrawn
 (`failure_code='superseded'`). The new one reports every recovery since the last
 continuation that was sent or is being sent, across every notice superseded
 since: a file loss or restore is never dropped, and the capture window is the
-worst of them. `team.get`'s `recovery` (its window, checkpoint, `replaces` and
-`filesLost`) reports the same fold, and so does the thread's progress line unless
+worst of them. `team.get`'s `recovery` (its window, checkpoint, `replaces`,
+`filesLost`, `filesCopied` and `filesUnknown`) reports the same fold, and so does the thread's progress line unless
 the work has failed or stays blocked. A
 replacement locks the thread's `team_work` row before the supersede, as
 `team.retry` does before it touches a delivery, so the only lock the supersede
