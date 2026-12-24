@@ -369,7 +369,9 @@ pub(super) async fn submit(
         (None, None)
     };
     let message = format_receipt(base_message, sync_link.as_ref(), studio_url.as_deref());
-    let post_target = source.as_ref().filter(|_| result.is_ok() && !source_external);
+    let post_target = source
+        .as_ref()
+        .filter(|_| result.is_ok() && !source_external);
     // A transient Slack refusal retries only the receipt. Re-running a successful
     // decision would find a settled proposal and send a misleading conflict.
     if let Some((channel, thread_ts)) = post_target {
@@ -387,7 +389,16 @@ pub(super) async fn submit(
         .await?;
         api::post(&install.token, channel, Some(thread_ts), &message).await?;
     } else {
-        receipt(state, install, event_id, grant, user, &message, result.is_ok()).await?;
+        receipt(
+            state,
+            install,
+            event_id,
+            grant,
+            user,
+            &message,
+            result.is_ok(),
+        )
+        .await?;
     }
     Ok(true)
 }

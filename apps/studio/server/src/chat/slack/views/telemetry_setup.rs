@@ -3,6 +3,8 @@
 //! application as that admin, opens a thread that adds OpenTelemetry unless the code already
 //! exports it, and says where the key goes. The key itself stays sealed in Hamster
 //! (`telemetry::setups`), never in Slack.
+mod incidents;
+mod told;
 mod watch;
 
 use super::*;
@@ -27,6 +29,8 @@ pub(crate) const NOT_NOW_REFUSED: &str =
     "Only a project admin can dismiss this offer. It stays for them.";
 pub(crate) const CHECK: &str = "hamster_telemetry_check";
 pub(crate) const REVOKE: &str = "hamster_telemetry_revoke";
+/// The dialog's Environment field, which redraws its incident choices ([`environment_changed`]).
+pub(super) const ENVIRONMENT: &str = "environment";
 pub(crate) const OPEN_THREAD: &str = "hamster_telemetry_open_thread";
 const NAME_MAX: usize = 128;
 /// The card's buttons. After a space comes the repository the person named ([`option_value`]),
@@ -36,7 +40,10 @@ const CARD_BLOCK: &str = "telemetry_setup";
 const UNMATCHED: &str = "?";
 
 pub(super) fn handles(key: &str) -> bool {
-    matches!(key, SET_UP | NOT_NOW | CHECK | REVOKE | OPEN_THREAD)
+    matches!(
+        key,
+        SET_UP | NOT_NOW | CHECK | REVOKE | OPEN_THREAD | ENVIRONMENT
+    )
 }
 
 /// Buttons that act at once instead of opening the dialog.
@@ -323,14 +330,16 @@ pub(super) async fn form(
         .iter()
         .map(|env| option(env, env))
         .collect();
+    let mut environment = input(
+        "Environment",
+        select(ENVIRONMENT, environments, Some("production")),
+        false,
+    );
+    environment["dispatch_action"] = json!(true);
     let mut blocks = vec![
         section(&format!("Project: {project_name}")),
         input("Application", name, false),
-        input(
-            "Environment",
-            select("environment", environments, Some("production")),
-            false,
-        ),
+        environment,
     ];
     if !repositories.is_empty() {
         let selected = match named {
@@ -367,9 +376,10 @@ pub(super) async fn form(
             )}]}));
         }
     }
+    blocks.extend(incidents::blocks(state, &grant, &project_name, "production").await);
     blocks.push(json!({"type":"context","elements":[{"type":"plain_text","text":format!(
         "{PRODUCT_NAME} creates a token for this application. You see it in {PRODUCT_NAME}, never in Slack.")}]}));
-    modal(
+    dialog(
         Form {
             user: user.to_owned(),
             connection: grant.id,
@@ -379,10 +389,51 @@ pub(super) async fn form(
                 card: word(&raw["message"]["ts"]).map(str::to_owned),
             },
         },
-        "Set up error telemetry",
-        "Set it up",
         blocks,
     )
+}
+
+fn dialog(form: Form, blocks: Vec<Value>) -> AppResult<Value> {
+    modal(form, "Set up error telemetry", "Set it up", blocks)
+}
+
+/// Another environment chosen in the open dialog: the incident choices are for production only.
+/// Slack keeps what the person typed in the blocks that stay.
+pub(super) async fn environment_changed(
+    state: &AppState,
+    install: &Install,
+    user: &str,
+    raw: &Value,
+) -> AppResult<()> {
+    let view = &raw["view"];
+    let form: Form =
+        serde_json::from_str(word(&view["private_metadata"]).ok_or(AppError::Forbidden)?)
+            .map_err(|_| AppError::Forbidden)?;
+    let Request::TelemetrySetUp { project, .. } = form.request else {
+        return Err(AppError::Forbidden);
+    };
+    if form.user != user {
+        return Err(AppError::Forbidden);
+    }
+    let grant = grant(state, install.id, user, project, form.connection).await?;
+    if admin_refusal(state, &grant, project).await?.is_some() {
+        return Err(AppError::Forbidden);
+    }
+    let project_name = project_name(state, grant.org_id, project)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    let environment = word(&raw["actions"][0]["selected_option"]["value"]).unwrap_or_default();
+    let new = incidents::blocks(state, &grant, &project_name, environment).await;
+    let shown = view["blocks"].as_array().ok_or(AppError::Forbidden)?;
+    let view_id = word(&view["id"]).ok_or(AppError::Forbidden)?;
+    // No hash: a second change before this redraw must still win. A submit checks again.
+    api::views_update(
+        &install.token,
+        view_id,
+        dialog(form, incidents::swap(shown, new))?,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Why this member may not add an application here, naming who can; `None` for an admin.
@@ -433,6 +484,7 @@ pub(super) fn fields(values: &Value) -> Fields {
         "name": name,
         "environment": environment,
         "repository": repository,
+        "incidents": incidents::chosen(values, environment)?,
     }))
 }
 
@@ -652,10 +704,14 @@ fn option_value(full_name: &str) -> String {
     }
 }
 
+fn source_link(state: &AppState, project: Uuid) -> String {
+    links::project_settings(state.config.origin(), project, ProjectSettingsPage::Source)
+}
+
 fn disconnected(state: &AppState, project: Uuid) -> String {
     format!(
         "That repository is no longer connected to this project. Connect it in [Settings → Project → Source]({}).",
-        links::project_settings(state.config.origin(), project, ProjectSettingsPage::Source)
+        source_link(state, project)
     )
 }
 
@@ -808,7 +864,8 @@ pub(super) async fn submit(
             " I could not check `{readable}` for OpenTelemetry code."
         ));
     }
-    let message = setup_reply(&ReplyFacts {
+    let direct = install.provider.private_conversation(&channel);
+    let mut message = setup_reply(&ReplyFacts {
         project: &project_name,
         name: &setup.name,
         environment: &setup.environment,
@@ -818,7 +875,19 @@ pub(super) async fn submit(
         thread,
         key_link: &telemetry::telemetry_link(state, project),
         endpoint: &telemetry_endpoint(state),
+        told: told::read_line(state, org, project, &setup, direct).await,
     });
+    // The application is in place, so the hand-off comes last and cannot undo it.
+    let chosen = serde_json::from_value(fields["incidents"].clone()).unwrap_or_default();
+    if let Some(line) =
+        incidents::apply(state, install, event_id, grant, chosen, &project_name).await
+    {
+        if direct {
+            message = format!("{message}\n\n{line}");
+        } else {
+            incidents::keep(state, install, event_id, &line).await?;
+        }
+    }
     reply(message).await
 }
 
@@ -935,6 +1004,8 @@ enum ThreadOutcome {
     Started(Uuid),
     /// The thread exists but its work did not start; the Markdown says why.
     NotStarted(Uuid, String),
+    /// The setup's token was revoked, so no thread opens.
+    Revoked,
     Failed,
 }
 
@@ -954,6 +1025,10 @@ impl ThreadOutcome {
                     link(thread)
                 )
             }
+            Self::Revoked => format!(
+                "The token for **{}** was revoked, so I opened no thread.",
+                crate::chat::slack::escaped(name)
+            ),
             Self::Failed => format!(
                 "{PRODUCT_NAME} could not open the thread that adds OpenTelemetry. Press Open a thread to try again."
             ),
@@ -980,11 +1055,14 @@ async fn open_thread(
             .bind(format!("telemetry-setup-thread:{}", setup.id))
             .execute(&mut *tx)
             .await?;
-        if let Some(thread) = setups::by_id(state, setup.id)
-            .await?
-            .and_then(|setup| setup.thread)
-        {
-            return Ok((thread, false));
+        // Another admin can revoke the token or open the thread while this press waits.
+        if let Some(now) = setups::by_id(state, setup.id).await? {
+            if now.revoked {
+                return Ok(None);
+            }
+            if let Some(thread) = now.thread {
+                return Ok(Some((thread, false)));
+            }
         }
         let created = crate::workspace::create_thread_as(
             state,
@@ -1003,12 +1081,13 @@ async fn open_thread(
             tracing::warn!(%error, "telemetry setup thread not recorded");
         }
         tx.commit().await?;
-        Ok::<_, AppError>((thread, true))
+        Ok::<_, AppError>(Some((thread, true)))
     }
     .await;
     let thread = match created {
-        Ok((thread, true)) => thread,
-        Ok((thread, false)) => return ThreadOutcome::Started(thread),
+        Ok(Some((thread, true))) => thread,
+        Ok(Some((thread, false))) => return ThreadOutcome::Started(thread),
+        Ok(None) => return ThreadOutcome::Revoked,
         Err(error) => {
             tracing::warn!(%error, setup = %setup.id, "telemetry setup thread not opened");
             return ThreadOutcome::Failed;
@@ -1094,6 +1173,8 @@ pub(crate) struct ReplyFacts<'a> {
     pub thread: Option<String>,
     pub key_link: &'a str,
     pub endpoint: &'a str,
+    /// Who hears about an incident ([`told::read_line`]).
+    pub told: Option<String>,
 }
 
 /// The reply after Set it up: what was added, the thread, and where the variables go. It
@@ -1140,8 +1221,10 @@ pub(crate) fn setup_reply(facts: &ReplyFacts) -> String {
             lines.push("2. Set these where your app runs:".into());
         }
     }
+    let told = facts.told.as_ref();
+    let told = told.map(|line| format!("{line}\n\n")).unwrap_or_default();
     format!(
-        "{}{env}I'll reply here when the first batch arrives.",
+        "{}{env}{told}I'll reply here when the first batch arrives.",
         lines.join("\n")
     )
 }
@@ -1174,6 +1257,7 @@ pub(crate) async fn post_reply(
     thread_ts: &str,
     message: &str,
 ) -> AppResult<()> {
+    incidents::tell(state, install, event_id).await;
     let setup = setups::by_operation(state, &operation(install.id, event_id)).await?;
     let Some(setup) = setup.filter(Setup::offers_thread) else {
         return api::post(&install.token, channel, Some(thread_ts), message).await;
@@ -1260,40 +1344,40 @@ pub(super) async fn act(
         CHECK => watch::check(state, &install.token, &setup, &channel, &thread_ts).await,
         OPEN_THREAD => {
             let origin = state.config.origin();
-            let line = if setup.revoked {
-                format!(
-                    "The token for **{}** was revoked, so I opened no thread.",
-                    crate::chat::slack::escaped(&setup.name)
-                )
+            let outcome = if setup.revoked {
+                ThreadOutcome::Revoked
+            } else if let Some(thread) = setup.thread {
+                ThreadOutcome::Started(thread)
             } else {
-                let outcome = if let Some(thread) = setup.thread {
-                    ThreadOutcome::Started(thread)
-                } else {
-                    let repositories =
-                        telemetry::connected_repositories(&state.pool, setup.org, setup.project)
-                            .await?;
-                    let Some(repo) = repositories
-                        .into_iter()
-                        .find(|repo| Some(&repo.full_name) == setup.repository.as_ref())
-                    else {
-                        return tell(format!(
-                            "{} I opened no thread.",
-                            disconnected(state, setup.project)
-                        ))
-                        .await;
-                    };
-                    open_thread(state, &grant, &setup, &repo.label, &setup.id.to_string()).await
+                let repositories =
+                    telemetry::connected_repositories(&state.pool, setup.org, setup.project)
+                        .await?;
+                let Some(repo) = repositories
+                    .into_iter()
+                    .find(|repo| Some(&repo.full_name) == setup.repository.as_ref())
+                else {
+                    return tell(format!(
+                        "{} I opened no thread.",
+                        disconnected(state, setup.project)
+                    ))
+                    .await;
                 };
-                let line = outcome.markdown(origin, &setup.name);
-                match outcome {
-                    ThreadOutcome::Started(thread) | ThreadOutcome::NotStarted(thread, _) => {
-                        setup.thread = Some(thread);
-                    }
-                    // The button stays: no thread exists.
-                    ThreadOutcome::Failed => return tell(line).await,
-                }
-                line
+                open_thread(state, &grant, &setup, &repo.label, &setup.id.to_string()).await
             };
+            let line = outcome.markdown(origin, &setup.name);
+            match outcome {
+                ThreadOutcome::Started(thread) | ThreadOutcome::NotStarted(thread, _) => {
+                    setup.thread = Some(thread);
+                    // Starting the work takes a while. A token revoked meanwhile keeps its
+                    // message without buttons.
+                    if let Ok(Some(now)) = setups::by_id(state, setup.id).await {
+                        setup.revoked = now.revoked;
+                    }
+                }
+                ThreadOutcome::Revoked => setup.revoked = true,
+                // The button stays: no thread exists.
+                ThreadOutcome::Failed => return tell(line).await,
+            }
             let (text, blocks) = if raw["actions"][0]["block_id"] != watch::BLOCK {
                 without_thread_button(&raw["message"], &line)
             } else if setup.revoked {

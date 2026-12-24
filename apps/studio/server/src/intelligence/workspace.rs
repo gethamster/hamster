@@ -1089,11 +1089,11 @@ mod summary_tests {
         // Chief sees each thread's status and brief, to tell where new work goes.
         let closed = thread_summary(&json!({
             "brief": "b".repeat(1_000),
-            "teamWork": {"attention": {"status": {"key": "closed", "label": "Closed", "detail": "Dropped", "closed": {"note": "n"}}}},
+            "teamWork": {"attention": {"status": {"key": "closed", "label": "Dropped", "detail": "Dropped", "closed": {"note": "n"}}}},
         }));
         assert_eq!(
             closed["status"],
-            json!({"key": "closed", "label": "Closed", "detail": "Dropped"})
+            json!({"key": "closed", "label": "Dropped", "detail": "Dropped"})
         );
         assert_eq!(
             closed["brief"].as_str().map(|b| b.chars().count()),

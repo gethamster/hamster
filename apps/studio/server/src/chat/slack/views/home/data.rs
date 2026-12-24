@@ -362,6 +362,7 @@ pub(super) async fn messages(
     .bind(MESSAGES)
     .fetch_all(pool)
     .await?;
+    let restore = studio_core::restored::Restore::read_from(pool, None).await?;
     let cutoff = Utc::now() - chrono::Duration::days(DAYS);
     Ok(waiting
         .iter()
@@ -370,7 +371,7 @@ pub(super) async fn messages(
             let thread: Option<Uuid> = found.get("thread_id");
             let name: String = found.get("name");
             let at: DateTime<Utc> = found.get("created_at");
-            let body = crate::team_messages::body(id, found).unwrap_or_else(|error| {
+            let body = crate::team_messages::body(id, found, &restore).unwrap_or_else(|error| {
                 tracing::info!(%error, "Slack Home shows a message without its words");
                 String::new()
             });
@@ -602,6 +603,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
             links::change(origin, project, id),
         );
         row.change = Some(id.to_owned());
+        row.can_reject = change["canReject"] == true;
         row.thread = thread;
         let t = thread.and_then(|t| by_id.get(&t));
         row.person = change_author(change, t.and_then(|t| owner(t)));
@@ -669,8 +671,9 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
                 Kind::Thread
             };
             let mut row = thread_row(origin, t, kind)?;
-            if closed(t) {
-                row.facts.insert(0, "Closed".to_owned());
+            if let Some(label) = crate::team_work::status::closed_label(&t["teamWork"]["attention"])
+            {
+                row.facts.insert(0, label.to_owned());
             }
             row.closable = (t["closure"]["canClose"] == true).then(|| closed(t));
             Some(row)

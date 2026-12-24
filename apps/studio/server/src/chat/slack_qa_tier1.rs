@@ -283,9 +283,7 @@ fn invariant_3_dm_one_link_prototype_rendering_parity() {
         format!("• [Checkout flow \\[v2\\]](https://studio.example/api/v1/media/{proto_id})");
     assert_eq!(
         shared_created.text,
-        format!(
-            "\n\n**Interactive prototypes**:\n{expected_shared_bullet}"
-        )
+        format!("\n\n**Interactive prototypes**:\n{expected_shared_bullet}")
     );
     assert_eq!(
         shared_thread,
@@ -459,7 +457,7 @@ fn invariant_5_compact_delivery_card_and_split_question_card() {
     assert_eq!(live_question.children.len(), 3);
     if let CardChild::Text { content, .. } = &live_question.children[0] {
         assert!(
-            content.contains("🔵 *Question* — Waiting for your answer."),
+            content.contains("🔵 *Question* — Waiting for an answer."),
             "{content}"
         );
         assert!(

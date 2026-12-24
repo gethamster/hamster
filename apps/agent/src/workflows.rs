@@ -213,6 +213,12 @@ pub struct SetupHelpQuery {
     /// (or `error_alerts`), or `source`. Omit for an overview of all workspace setup links.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topic: Option<String>,
+    /// Only for `telemetry`: the repository the person said their app runs from, as
+    /// `owner/name`, or the name alone if that is all they gave. From a link, take only its
+    /// `owner/name`, without `.git`. Omit when they named none: the name of an app is not the
+    /// name of a repository. Never guess one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -322,7 +328,12 @@ pub struct SignalsLookupError {
 pub struct SignalsInvestigation {
     pub operation_id: String,
     pub action: SignalsInvestigationAction,
+    /// Required for query and complete: the ID claim returned.
     pub investigation_id: Option<String>,
+    /// claim: {}. errors: text filters start, end (RFC 3339, last 30 days), scope, environment, service,
+    /// operation, fingerprint, cohort, track, code, error_id, cursor. query: {tool, arguments} with
+    /// startTime and endTime in arguments. complete: {summary, evidence, hypotheses, limitations},
+    /// evidence being evidence_id values.
     #[schemars(schema_with = "any_value")]
     pub payload: serde_json::Value,
 }
@@ -347,12 +358,12 @@ mod signals_contract_tests {
     use super::*;
 
     #[test]
-    fn the_investigation_payload_schema_is_an_object() {
+    fn the_investigation_payload_schema_is_an_object_that_allows_any_value() {
         let schema = schemars::schema_for!(SignalsInvestigation);
-        assert_eq!(
-            schema.as_value()["properties"]["payload"],
-            serde_json::json!({})
-        );
+        let payload = schema.as_value()["properties"]["payload"]
+            .as_object()
+            .unwrap();
+        assert!(payload.keys().eq(["description"]), "{payload:?}");
     }
 
     #[test]
@@ -440,8 +451,8 @@ pub struct Neighbors {
     pub depth: Option<u8>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rels: Vec<String>,
-    /// in, out or both.
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("enum" = ["in", "out", "both", null]))]
     pub direction: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revision: Option<String>,
@@ -535,26 +546,35 @@ pub enum MemoryRemember {
     Explicit {
         #[serde(rename = "operationId")]
         operation_id: String,
+        /// A few words that name the fact.
+        // Studio names a fact from its first line when there is no title, but a model that may
+        // leave it out writes `titlePreference` and the like instead, and the call is refused.
+        #[schemars(required)]
         title: Option<String>,
+        /// At most 4000 characters.
         body: String,
-        /// Not needed: Studio checks the fact against the person's latest message.
         #[serde(rename = "sourceMessageOperationId")]
+        #[schemars(skip)]
         source_message_operation_id: Option<String>,
-        /// Correct an existing fact instead of adding one.
+        /// Correct an existing fact instead of adding one. Needs expectedVersion.
         #[serde(rename = "factId")]
         fact_id: Option<String>,
         #[serde(rename = "expectedVersion")]
         expected_version: Option<i64>,
         #[serde(rename = "validUntil")]
+        #[schemars(extend("format" = "date"))]
         valid_until: Option<String>,
     },
     Inferred {
         #[serde(rename = "operationId")]
         operation_id: String,
+        #[schemars(required)]
         title: Option<String>,
         body: String,
+        /// Required for inferred, and only for it: the ID of the source that shows the fact.
         #[serde(rename = "sourceId")]
         source_id: String,
+        /// Required for inferred, and only for it.
         #[serde(rename = "sourceVersion")]
         source_version: i64,
         #[serde(rename = "factId")]
@@ -614,6 +634,7 @@ pub enum ConnectionProvider {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceProjectQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
     pub project_id: Option<String>,
 }
 
@@ -621,6 +642,7 @@ pub struct SourceProjectQuery {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceRepositoriesSelect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
     pub project_id: Option<String>,
     /// One or more repositories as `owner/name` or `owner/name@branch`.
     pub repositories: Vec<String>,
@@ -630,6 +652,7 @@ pub struct SourceRepositoriesSelect {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceRepositoriesNew {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
     pub project_id: Option<String>,
     /// The new repository's name, when the person gave one: letters, digits, `.`, `-` or `_`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -652,11 +675,12 @@ pub enum ThreadCloseReason {
 pub struct ThreadClose {
     pub thread_id: String,
     pub operation_id: String,
-    /// Why the thread closes: `finished`, `replaced` (requires `replacedBy`), or `dropped`.
+    /// Why the thread closes.
     pub reason: ThreadCloseReason,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// At most 500 characters.
     pub note: Option<String>,
-    /// Required when `reason` is `replaced`: the id of the replacing thread.
+    /// Required when `reason` is `replaced`: the replacing thread. Leave out otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -668,7 +692,8 @@ pub struct ThreadClose {
 pub struct ThreadReopen {
     pub thread_id: String,
     pub operation_id: String,
-    /// Short reason the closed thread is reopening (1-500 characters).
+    /// Why the closed thread reopens, in at most 500 characters.
+    #[schemars(length(min = 1))]
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_version: Option<i64>,
@@ -714,6 +739,7 @@ pub enum SourceChangeState {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceChangesList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
     pub project_id: Option<String>,
     /// Only changes in these states; omit for all. `pending` waits for approval, `held` is
     /// blocked, `draft` is a draft pull request, `available` is pushed but not raised.
@@ -727,8 +753,10 @@ pub struct SourceChangesList {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceChangeGet {
+    /// The `id` from `source_changes_list`, as written there.
     pub change_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
     pub project_id: Option<String>,
     /// Whether to include a bounded diff excerpt (default true, capped at 8 KB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -738,10 +766,12 @@ pub struct SourceChangeGet {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceChangeComment {
+    /// The `id` from `source_changes_list`, as written there.
     pub change_id: String,
     pub operation_id: String,
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
     pub project_id: Option<String>,
 }
 
@@ -749,8 +779,10 @@ pub struct SourceChangeComment {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OrganizationList {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 200))]
     pub query: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 20))]
     pub limit: Option<u32>,
 }
 
@@ -821,6 +853,7 @@ pub struct GoalsGet {
 pub struct ResearchList {
     /// Optional target project ID from `[HOST CONTEXT]`. Omit to list the current project's repositories.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("format" = "uuid"))]
     pub project_id: Option<String>,
 }
 
@@ -889,6 +922,7 @@ pub struct ProjectsRead {
     /// Project ID from a `search` hit's `project.id`.
     pub project_id: String,
     /// `knowledge` or `thread`.
+    #[schemars(extend("enum" = ["knowledge", "thread"]))]
     pub kind: String,
     /// Document or thread UUID from `search`.
     pub id: String,
@@ -965,32 +999,49 @@ mod list_filter_tests {
         schema.as_value()["properties"][name].clone()
     }
 
+    /// The words of a list in Studio's own source, so the two cannot drift apart.
+    fn studio_words(source: &str, list: &str) -> std::collections::BTreeSet<String> {
+        let (_, rest) = source
+            .split_once(&format!("const {list}: [&str; "))
+            .unwrap_or_else(|| panic!("Studio has no {list}: point this test at its new place"));
+        let (words, _) = rest.split_once("];").unwrap();
+        words
+            .split('"')
+            .skip(1)
+            .step_by(2)
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn offered_words(schema: &serde_json::Value) -> std::collections::BTreeSet<String> {
+        schema["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|word| word.as_str().map(str::to_owned))
+            .collect()
+    }
+
     /// Chief once offered `open` and `awaiting_review`. Studio has neither, so a change that
     /// waited for approval was reported as no change at all.
     #[test]
-    fn a_list_offers_only_the_filter_words_studio_has() {
+    fn a_list_offers_exactly_the_filter_words_studio_has() {
         let states = property(schemars::schema_for!(SourceChangesList), "states");
         assert_eq!(
-            states["items"]["enum"],
-            json!([
-                "pending",
-                "held",
-                "draft",
-                "available",
-                "approved",
-                "merged",
-                "rejected",
-                "closed"
-            ])
+            offered_words(&states["items"]),
+            studio_words(
+                include_str!("../../studio/server/src/source/changes.rs"),
+                "CHANGE_STATES"
+            )
         );
         assert!(states["items"].get("description").is_none(), "{states}");
-        let standing = property(schemars::schema_for!(GoalsList), "standing");
-        for word in ["accepted", "proposed", "historical", "reference"] {
-            assert!(
-                standing["enum"].as_array().unwrap().contains(&json!(word)),
-                "{word}: {standing}"
-            );
-        }
+        assert_eq!(
+            offered_words(&property(schemars::schema_for!(GoalsList), "standing")),
+            studio_words(
+                include_str!("../../studio/server/src/knowledge_files/retrieval.rs"),
+                "STANDINGS"
+            )
+        );
         for unknown in ["open", "awaiting_review"] {
             assert!(
                 serde_json::from_value::<SourceChangesList>(json!({"states": [unknown]})).is_err()

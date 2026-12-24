@@ -47,6 +47,32 @@ test("a model call that did not start says Studio failed, that sending again wil
   assert.doesNotMatch(agentFailureReason(failure), /broker|selected model/);
 });
 
+// Studio did not admit an outside agent's message: the turn fails with the sentence as its message.
+test("an outside agent that was not admitted reads why and whether to try again", () => {
+  for (const [code, retryable] of [["outside_agent_not_allowed", false], ["outside_agent_check_failed", true]]) {
+    const message = refusals.sentences[code];
+    const failure = { type: "turn.failed", data: { code: "MODEL_SELECTION_FAILED", message,
+      failure: { success: false, code: "model_choice_failed", reason: "The model could not be chosen.", effect: "none", retryable: true, next: "Send a message to continue." } } };
+    assert.equal(agentFailureReason(failure), message);
+    assert.equal(turnFailure(failure).code, code);
+    assert.equal(turnFailure(failure).retryable, retryable);
+  }
+});
+
+// The model choice and the agent's own files come before every model call, so the turn may
+// already have done work: the reader continues and does not send the message again.
+test("a step that could not be prepared says what failed and that the work before it stands", () => {
+  for (const [code, reason] of [
+    ["model_choice_failed", "Hamster could not choose the model for this conversation."],
+    ["sandbox_files_not_written", "Hamster could not write its working files to its sandbox."],
+  ]) {
+    const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM,
+      failure: { success: false, code, reason: "The agent's sentence.", effect: "none", retryable: true, next: "The agent's next step." } } };
+    assert.equal(agentFailureReason(failure), `${reason} The work before it stands. Send a message to continue.`);
+    assert.equal(turnFailure(failure).retryable, true);
+  }
+});
+
 // Foundry, 17 December 2026 (error 20384375-…): OpenRouter rate limited particle-1 until the
 // agent's wait was used up. The agent now names the reason, so the reader learns the provider is
 // rate limiting and that sending again later can help, not that Hamster failed.

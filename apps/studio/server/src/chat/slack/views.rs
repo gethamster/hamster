@@ -1,5 +1,6 @@
 //! Private Slack surfaces. Only a signed interaction can open a view. Trigger IDs
 //! are exchanged immediately, never stored or left waiting behind a Chief turn.
+mod close;
 mod decision;
 mod flexpane;
 mod home;
@@ -157,6 +158,11 @@ enum Request {
         project: Uuid,
         incident: Uuid,
     },
+    CloseThread {
+        project: Uuid,
+        thread: Uuid,
+        place: close::Place,
+    },
     /// Set it up under a telemetry answer: add an application as this member.
     TelemetrySetUp {
         project: Uuid,
@@ -197,6 +203,7 @@ pub(super) fn handles(key: &str) -> bool {
                 | super::FLEXPANE_THREAD_COMMENT_ACTION_ID
                 | super::FLEXPANE_INCIDENT_CLOSE_ACTION_ID
         )
+        || close::handles(key)
         || share::handles(key)
         || prototype_handoff::handles(key)
         || telemetry_setup::handles(key)
@@ -243,7 +250,11 @@ pub(crate) async fn receive(
     }
     let user = word(&event["user"]).ok_or(AppError::Forbidden)?;
     if event["action"] == FORM {
-        return enqueue(state, install, user, &event["raw"]["view"]).await;
+        let raw = &event["raw"];
+        if let Some(answer) = close::submit_view(state, install, user, workspace, raw).await? {
+            return Ok(answer);
+        }
+        return enqueue(state, install, user, &raw["view"]).await;
     }
     if let Some(i) = word(&event["action"]).and_then(question::index) {
         let raw = &event["raw"];
@@ -327,6 +338,12 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     if telemetry_setup::acts_inline(action) {
         return telemetry_setup::act(state, &install, user, action, raw).await;
     }
+    if close::chooses_reason(action) {
+        return close::choose_reason(state, &install, user, raw).await;
+    }
+    if action == telemetry_setup::ENVIRONMENT {
+        return telemetry_setup::environment_changed(state, &install, user, raw).await;
+    }
     if !matches!(
         action,
         GLOBAL
@@ -342,6 +359,7 @@ async fn show(state: &AppState, install_id: Uuid, event: &Value) -> AppResult<()
     ) && !share::is_share_action(action)
         && !prototype_handoff::is_send_local_action(action)
         && !home::inbox::opens_form(action, raw)
+        && !close::opens(action, raw)
     {
         home::publish(state, &install, user, event).await?;
         tracing::info!(
@@ -547,7 +565,9 @@ async fn load(
             return Err(AppError::Unauthorized);
         }
     }
-    if share::is_share_action(action) {
+    if close::opens(action, raw) {
+        close::form(state, install, user, &person, action, raw).await
+    } else if share::is_share_action(action) {
         share::form(state, install, user, &person, raw).await
     } else if prototype_handoff::is_send_local_action(action) {
         prototype_handoff::form(state, install, user, &person, raw).await
@@ -697,6 +717,8 @@ async fn enqueue(state: &AppState, install: Uuid, user: &str, view: &Value) -> A
         }
         Request::Start { source } => shortcut::fields(values, source.is_some()),
         Request::Decide { cloud, local, .. } => decision::fields(values, *cloud, *local),
+        // `receive` saved a close already: its form answers while Slack waits.
+        Request::CloseThread { .. } => return Err(AppError::Forbidden),
         Request::SharePrototype { .. } | Request::SendPrototypeLocal { .. } => unreachable!(),
         Request::ThreadComment { .. } | Request::MentionReply { .. } => {
             flexpane::comment_fields(values)
@@ -771,7 +793,9 @@ pub(crate) async fn submit(
         | Request::TelemetrySetUp { project, .. } => *project,
         // Only a cloud build is queued; a local send finished when the modal was submitted.
         Request::SendPrototypeLocal { project, .. } if fields["destination"] == "cloud" => *project,
-        Request::SharePrototype { .. } | Request::SendPrototypeLocal { .. } => return Ok(false),
+        Request::CloseThread { .. }
+        | Request::SharePrototype { .. }
+        | Request::SendPrototypeLocal { .. } => return Ok(false),
     };
     let user = &form.user;
     let grant = match grant(state, install.id, user, project, form.connection).await {
@@ -796,7 +820,9 @@ pub(crate) async fn submit(
         return Ok(true);
     }
     match form.request {
-        Request::Answer(_) | Request::SharePrototype { .. } => unreachable!(),
+        Request::Answer(_) | Request::CloseThread { .. } | Request::SharePrototype { .. } => {
+            unreachable!()
+        }
         Request::SendPrototypeLocal {
             media,
             title,
@@ -964,7 +990,8 @@ mod tests {
                 "value": thread_id.to_string()
             }]
         });
-        let parsed = parse(comment_click).expect("comment modal click parsed without top-level team.id");
+        let parsed =
+            parse(comment_click).expect("comment modal click parsed without top-level team.id");
         assert_eq!(parsed["action"], slack::FLEXPANE_THREAD_COMMENT_ACTION_ID);
         assert_eq!(parsed["team"], "T1");
 
@@ -977,7 +1004,8 @@ mod tests {
                 "value": format!("{project_id}:{incident_id}")
             }]
         });
-        let parsed = parse(incident_click).expect("incident modal click parsed without top-level team.id");
+        let parsed =
+            parse(incident_click).expect("incident modal click parsed without top-level team.id");
         assert_eq!(parsed["action"], slack::FLEXPANE_INCIDENT_CLOSE_ACTION_ID);
         assert_eq!(parsed["team"], "T1");
 
@@ -1008,20 +1036,36 @@ mod tests {
 
         // Field validation for Thread Comment modal.
         let empty_comment = json!({"comment":{"comment":{"value":"   "}}});
-        assert_eq!(flexpane::comment_fields(&empty_comment).unwrap_err().0, "comment");
+        assert_eq!(
+            flexpane::comment_fields(&empty_comment).unwrap_err().0,
+            "comment"
+        );
         let valid_comment = json!({"comment":{"comment":{"value":"Looks good, shipping now."}}});
         assert_eq!(
             flexpane::comment_fields(&valid_comment).unwrap()["text"],
             "Looks good, shipping now."
         );
         let too_long_comment = json!({"comment":{"comment":{"value":"x".repeat(crate::integrations::conversations::MESSAGE_MAX + 1)}}});
-        assert_eq!(flexpane::comment_fields(&too_long_comment).unwrap_err().0, "comment");
+        assert_eq!(
+            flexpane::comment_fields(&too_long_comment).unwrap_err().0,
+            "comment"
+        );
 
         // Field validation for Close Incident modal.
         let empty_reason = json!({"reason":{"reason":{"value":"  "}}});
-        assert_eq!(flexpane::close_incident_fields(&empty_reason).unwrap_err().0, "reason");
+        assert_eq!(
+            flexpane::close_incident_fields(&empty_reason)
+                .unwrap_err()
+                .0,
+            "reason"
+        );
         let too_long_reason = json!({"reason":{"reason":{"value":"r".repeat(2049)}}});
-        assert_eq!(flexpane::close_incident_fields(&too_long_reason).unwrap_err().0, "reason");
+        assert_eq!(
+            flexpane::close_incident_fields(&too_long_reason)
+                .unwrap_err()
+                .0,
+            "reason"
+        );
         let valid_reason = json!({"reason":{"reason":{"value":"Rolled back bad deploy."}}});
         assert_eq!(
             flexpane::close_incident_fields(&valid_reason).unwrap()["reason"],
@@ -1064,16 +1108,30 @@ mod tests {
             Some(&sync),
             Some(&sync.studio_url),
         );
-        assert!(receipt.contains("[Follow in Slack](https://slack.com/archives/CSYNC/p17000001)"), "{receipt}");
-        assert!(receipt.contains(&format!("[Open in {}]({})", studio_core::PRODUCT_NAME, sync.studio_url)), "{receipt}");
-        assert!(!receipt.contains("&lt;") && !receipt.contains("&gt;"), "{receipt}");
+        assert!(
+            receipt.contains("[Follow in Slack](https://slack.com/archives/CSYNC/p17000001)"),
+            "{receipt}"
+        );
+        assert!(
+            receipt.contains(&format!(
+                "[Open in {}]({})",
+                studio_core::PRODUCT_NAME,
+                sync.studio_url
+            )),
+            "{receipt}"
+        );
+        assert!(
+            !receipt.contains("&lt;") && !receipt.contains("&gt;"),
+            "{receipt}"
+        );
         assert_eq!(
             crate::chat::slack::markdown::find_quote_indent(&json!({"markdown_text": receipt})),
             None
         );
 
         // Slack Connect / external suppression passes None for both sync_link and studio_url.
-        let ext_receipt = decision::format_receipt("Cloud delivery queued on this thread.", None, None);
+        let ext_receipt =
+            decision::format_receipt("Cloud delivery queued on this thread.", None, None);
         assert!(!ext_receipt.contains("Follow in Slack"), "{ext_receipt}");
         assert!(!ext_receipt.contains("Open in "), "{ext_receipt}");
         assert_eq!(

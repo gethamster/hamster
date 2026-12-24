@@ -333,9 +333,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     ));
     let mut wrong = chief.clone();
     wrong.project_id = Some(Uuid::new_v4());
+    // Cross-project routing hides threads this conversation did not start.
     assert!(matches!(
         message_native(&state, &wrong, &adjustment).await,
-        Err(AppError::Forbidden)
+        Err(AppError::NotFound)
     ));
     wrong = chief.clone();
     wrong.actor_id = commenter;
@@ -588,11 +589,15 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     .fetch_one(pool)
     .await?;
     assert_eq!(answers, 1, "Answer retry queues only one continuation");
+    let unrelated = ExecutionContext {
+        project_id: Some(Uuid::new_v4()),
+        ..chief.clone()
+    };
+    assert!(matches!(
+        stop_native(&state, &unrelated, &stop).await,
+        Err(AppError::NotFound)
+    ));
     for invalid in [
-        ExecutionContext {
-            project_id: Some(Uuid::new_v4()),
-            ..chief.clone()
-        },
         ExecutionContext {
             actor_id: commenter,
             ..chief.clone()

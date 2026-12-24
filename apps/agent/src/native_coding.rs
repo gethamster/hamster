@@ -1,7 +1,6 @@
-//! The built-in coding session: a coding loop on the installation's own model, so a delivery
-//! thread can change code when no member has a coding subscription connected. It runs on the
-//! hosted model where the installation has one, and otherwise on the thread's Delivery model
-//! (an API key or a local model), as the delivery agent does ([`Route`]).
+//! The built-in coding session: a coding loop on the team's model for built-in coding
+//! (`coding_model`), so a delivery thread can change code when no member has a coding
+//! subscription connected. Its calls go where this sandbox's model calls go ([`Route`]).
 //!
 //! The coding supervisor (`coding::Harness::Native`) launches it as
 //! `system-agent coding-exec native (--session-id|--resume) <id> --state <dir> [--scope <json>] [--model <json>] -- <task>`,
@@ -30,7 +29,7 @@
 mod events;
 mod history;
 pub(crate) mod hosted;
-mod tools;
+pub(crate) mod tools;
 mod transcript;
 mod turn;
 
@@ -52,21 +51,22 @@ struct Arguments {
     resume: bool,
     state: PathBuf,
     scope: Option<Value>,
-    /// The thread's Delivery model on the [`Route::Delivery`] route, as the supervisor read it.
+    /// The model to run on, as the supervisor read it (`coding_model::read`).
     model: Option<Value>,
     prompt: String,
 }
 
-/// Where the session's model calls go, as the delivery agent's own calls go in this sandbox.
+/// Where the session's model calls go, as every model call of this sandbox goes. The route
+/// never says which model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Route {
-    /// The hosted model through the sandbox relay, reserved in Studio's coding class.
+    /// The model broker through the sandbox relay, reserved in Studio's coding class.
     Relay,
     /// The hosted Vertex model through OpenShell's Vertex provider (hosted instances).
     Gateway,
-    /// The thread's Delivery model with the credential the sandbox holds for it: a
-    /// self-hosted install's OpenRouter, Anthropic, OpenAI or OpenAI-compatible connection.
-    Delivery,
+    /// The provider itself with the credential the sandbox holds for it: a self-hosted
+    /// install's OpenRouter, Anthropic, OpenAI or OpenAI-compatible connection.
+    Direct,
 }
 
 /// The route of this sandbox, from the agent's environment (`read`).
@@ -78,7 +78,7 @@ pub(crate) fn route(read: impl Fn(&str) -> Option<String>) -> Route {
     {
         Route::Gateway
     } else {
-        Route::Delivery
+        Route::Direct
     }
 }
 
@@ -180,12 +180,10 @@ async fn run(arguments: Arguments, events: events::Events) -> i32 {
         Ok(started) => started,
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "the built-in coding session could not start");
-            events.failed(
-                Some(&arguments.session),
-                "The built-in coding session could not reach this thread's model (the Discovery \
-                 model). Connect a coding subscription in Settings → Personal → Inference, or ask an \
-                 organization admin to check the Discovery model in Settings → Instance → Inference → Models.",
-            );
+            let why = error
+                .downcast_ref::<hosted::Refused>()
+                .map_or(hosted::UNREACHABLE, |refused| refused.0.as_str());
+            events.failed(Some(&arguments.session), why);
             return 1;
         }
     };

@@ -998,6 +998,15 @@ CREATE TABLE public.build_runner_chunks (
 );
 
 --
+-- Name: build_runner_handouts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.build_runner_handouts (
+    operation_id uuid NOT NULL,
+    given bigint NOT NULL
+);
+
+--
 -- Name: build_runner_jobs; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1820,6 +1829,15 @@ CREATE TABLE public.email_confirmations (
     CONSTRAINT email_confirmations_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'confirmed'::text, 'declined'::text]))),
     CONSTRAINT email_confirmations_uid_check CHECK (((uid >= 1) AND (uid <= '4294967295'::bigint))),
     CONSTRAINT email_confirmations_uid_validity_check CHECK (((uid_validity >= 1) AND (uid_validity <= '4294967295'::bigint)))
+);
+
+--
+-- Name: evidence_recounts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.evidence_recounts (
+    kind text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL
 );
 
 --
@@ -3182,6 +3200,7 @@ CREATE TABLE public.memory_evidence (
     run_id uuid,
     attempts bigint DEFAULT 0 NOT NULL,
     outcome text,
+    unanswered bigint DEFAULT 0 NOT NULL,
     CONSTRAINT memory_evidence_excerpt_check CHECK (((excerpt IS NULL) OR (length(excerpt) <= 2000))),
     CONSTRAINT memory_evidence_source_kind_check CHECK ((source_kind = 'human_message'::text)),
     CONSTRAINT memory_evidence_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'claimed'::text, 'settled'::text, 'expired'::text, 'dropped'::text, 'revoked'::text, 'failed'::text])))
@@ -4452,6 +4471,8 @@ CREATE TABLE public.team_delivery_environments (
     retire_reason text,
     hosted_coding boolean DEFAULT false NOT NULL,
     stop_requested_at timestamp with time zone,
+    machine_wait_at timestamp with time zone,
+    machine_wait_kind text,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );
@@ -4476,6 +4497,7 @@ CREATE TABLE public.team_delivery_recoveries (
     capture_bound_seconds bigint NOT NULL,
     within_bound boolean NOT NULL,
     reconciled_at timestamp with time zone,
+    files text,
     CONSTRAINT team_delivery_recoveries_capture_bound_seconds_check CHECK ((capture_bound_seconds > 0)),
     CONSTRAINT team_delivery_recoveries_capture_window_seconds_check CHECK ((capture_window_seconds >= 0)),
     CONSTRAINT team_delivery_recoveries_check CHECK ((within_bound = ((capture_window_seconds IS NOT NULL) AND (capture_window_seconds <= capture_bound_seconds)))),
@@ -4730,7 +4752,8 @@ CREATE TABLE public.telemetry_incident_destinations (
     notify_admins boolean DEFAULT true NOT NULL,
     notify_adders boolean DEFAULT true NOT NULL,
     updated_by uuid,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    routes jsonb DEFAULT '[]'::jsonb NOT NULL
 );
 
 --
@@ -5066,6 +5089,7 @@ CREATE TABLE public.vocabulary_evidence (
     attempts bigint DEFAULT 0 NOT NULL,
     captured_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
+    unanswered bigint DEFAULT 0 NOT NULL,
     CONSTRAINT vocabulary_evidence_excerpt_check CHECK (((excerpt IS NULL) OR (length(excerpt) <= 4000))),
     CONSTRAINT vocabulary_evidence_reference_check CHECK (((length(reference) >= 1) AND (length(reference) <= 512))),
     CONSTRAINT vocabulary_evidence_source_check CHECK ((source = ANY (ARRAY['thread'::text, 'personal'::text, 'inventory'::text, 'knowledge'::text, 'question'::text, 'delivery'::text, 'correction'::text]))),
@@ -5703,6 +5727,13 @@ ALTER TABLE ONLY public.build_runner_chunks
     ADD CONSTRAINT build_runner_chunks_pkey PRIMARY KEY (operation_id, output, sha384, byte_offset);
 
 --
+-- Name: build_runner_handouts build_runner_handouts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_handouts
+    ADD CONSTRAINT build_runner_handouts_pkey PRIMARY KEY (operation_id);
+
+--
 -- Name: build_runner_jobs build_runner_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6050,7 +6081,7 @@ ALTER TABLE ONLY public.conversation_question_endings
 --
 
 ALTER TABLE public.conversation_question_endings
-    ADD CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text, 'ask_cancelled'::text]))) NOT VALID;
+    ADD CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text, 'ask_cancelled'::text, 'answer_not_sent'::text]))) NOT VALID;
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -6121,6 +6152,13 @@ ALTER TABLE ONLY public.email_confirmations
 
 ALTER TABLE ONLY public.email_confirmations
     ADD CONSTRAINT email_confirmations_pkey PRIMARY KEY (id);
+
+--
+-- Name: evidence_recounts evidence_recounts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.evidence_recounts
+    ADD CONSTRAINT evidence_recounts_pkey PRIMARY KEY (kind);
 
 --
 -- Name: external_decision_challenges external_decision_challenges_org_id_project_id_requester_ac_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -8517,6 +8555,12 @@ CREATE INDEX chat_unfurls_dirty_idx ON public.chat_unfurls USING btree (dirty_at
 CREATE INDEX chat_unfurls_expires_idx ON public.chat_unfurls USING btree (expires_at);
 
 --
+-- Name: conversation_events_naming; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX conversation_events_naming ON public.conversation_events USING btree (conversation_id) WHERE ((event ->> 'type'::text) = ANY (ARRAY['turn.completed'::text, 'input.requested'::text]));
+
+--
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9944,6 +9988,13 @@ ALTER TABLE ONLY public.build_runner_challenges
 
 ALTER TABLE ONLY public.build_runner_chunks
     ADD CONSTRAINT build_runner_chunks_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES public.build_runner_jobs(operation_id) ON DELETE CASCADE;
+
+--
+-- Name: build_runner_handouts build_runner_handouts_operation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.build_runner_handouts
+    ADD CONSTRAINT build_runner_handouts_operation_id_fkey FOREIGN KEY (operation_id) REFERENCES public.build_runner_jobs(operation_id) ON DELETE CASCADE;
 
 --
 -- Name: build_runner_jobs build_runner_jobs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

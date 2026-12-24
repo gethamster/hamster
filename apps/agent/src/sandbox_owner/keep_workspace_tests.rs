@@ -89,6 +89,34 @@ async fn a_workspace_that_finds_no_room_keeps_its_sandbox_past_the_start_deadlin
     assert!(!h.owner.start_waits.shown("project-1", Instant::now()));
 }
 
+/// The provider put the workspace's start to sleep: it refuses a stop and repeats the start.
+#[tokio::test]
+async fn a_workspace_whose_start_sleeps_is_started_again_in_its_own_sandbox() {
+    let mut h = Harness::thread(Some(Phase::Starting), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let env = lost_workspace();
+    // After two losses a workspace is rebooted, after three replaced.
+    h.owner
+        .counted_losses
+        .insert(key.clone(), (SANDBOX.into(), 3));
+    let starts = &h.placement.unschedulable_starts;
+    starts.lock().unwrap().insert("tw-project1".into());
+    // Between two of these the provider names no cause for about 30 s.
+    for asleep in [true, false, true, false] {
+        *h.placement.asleep.lock().unwrap() = asleep;
+        let _ = attempt(&mut h, &env).await;
+        assert!(h.owner.start_waits.for_room("project-1"));
+        assert_kept(&h, &key);
+    }
+    h.placement.unschedulable_starts.lock().unwrap().clear();
+    *h.placement.asleep.lock().unwrap() = true;
+    let _ = attempt(&mut h, &env).await;
+    assert_kept(&h, &key);
+    let calls = h.placement.calls();
+    let count = |verb: &str| calls.iter().filter(|call| call.starts_with(verb)).count();
+    assert_eq!((count("start "), count("stop ")), (5, 0), "{calls:?}");
+}
+
 #[tokio::test]
 async fn a_workspace_whose_start_times_out_says_so_and_keeps_its_sandbox() {
     let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
@@ -144,7 +172,12 @@ async fn a_workspace_the_cluster_lost_or_whose_disk_is_gone_is_replaced() {
             assert_eq!(class, "startup_failed");
             assert!(retry_at.is_some());
             assert_kept(&h, &key);
-            refused_for(&mut h, &key, 4);
+            // Refusals from before say nothing about the disk.
+            refused_for(&mut h, &key, 600);
+            let _ = attempt(&mut h, &lost_workspace()).await;
+            assert_kept(&h, &key);
+            let since = Instant::now() - Duration::from_secs(4 * 60);
+            h.owner.disk_lost.insert(key.clone(), (since, 9));
             // The provider refuses to stop a sandbox that waits to be placed.
             h.placement
                 .stop_denied_names
@@ -346,7 +379,7 @@ async fn alert_texts(signals: &MockServer, code: &str) -> Vec<String> {
 
 /// Hosted, December 2026: 4,604 old records in 15 workspaces have no sandbox any more, and
 /// each would have sent its own alert as it reached seven days. A disk whose sandbox is
-/// there still gets a person's look, and nothing is deleted.
+/// there is still named, and nothing is deleted.
 #[tokio::test]
 async fn hundreds_of_old_records_make_one_summary_and_disks_that_exist_are_named() {
     let (mut h, key, work, signals) = past_retention(false, true).await;
@@ -372,15 +405,11 @@ async fn hundreds_of_old_records_make_one_summary_and_disks_that_exist_are_named
     assert!(unchecked[0].starts_with("400 replaced"), "{unchecked:?}");
     let kept = alert_texts(&signals, "workspace_disk_uncopied").await;
     assert_eq!(kept.len(), 1, "{kept:?}");
-    // Only the disks a person must decide about open an incident.
+    // Neither opens an incident.
     let requests = signals.received_requests().await.unwrap();
-    for (code, health, count) in [
-        ("workspace_disk_unchecked", json!(null), "400"),
-        (
-            "workspace_disk_uncopied",
-            json!({"stringValue":"failed"}),
-            "4",
-        ),
+    for (code, count) in [
+        ("workspace_disk_unchecked", "400"),
+        ("workspace_disk_uncopied", "4"),
     ] {
         let sent = requests
             .iter()
@@ -388,11 +417,12 @@ async fn hundreds_of_old_records_make_one_summary_and_disks_that_exist_are_named
             .map(|log| log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0].clone())
             .find(|record| alert_value(record, "error.code")["stringValue"] == code)
             .unwrap();
-        assert_eq!(alert_value(&sent, "health.status"), health, "{code}");
+        assert_eq!(alert_value(&sent, "health.status"), Value::Null, "{code}");
+        assert_eq!(sent["severityText"], "WARN", "{code}");
         assert_eq!(alert_value(&sent, "affected.count")["intValue"], count);
     }
     let spans = requests.iter().filter(|r| r.url.path() == "/v1/traces");
-    assert_eq!(spans.count(), 1);
+    assert_eq!(spans.count(), 0);
     assert!(kept[0].starts_with("4 disk(s)"), "{kept:?}");
     for name in there.iter().map(String::as_str).chain(["tw-project1"]) {
         assert!(kept[0].contains(name), "{kept:?}");
@@ -410,6 +440,48 @@ async fn hundreds_of_old_records_make_one_summary_and_disks_that_exist_are_named
             .iter()
             .any(|(name, _)| name.starts_with("tw-gone-"))
     );
+}
+
+/// Hosted, December 2026: "files never copied" read as lost files and opened an incident.
+/// The disk is there, and it stays.
+#[tokio::test]
+async fn one_old_disk_is_told_as_kept_in_a_notice_and_nothing_is_deleted() {
+    let (mut h, key, work, signals) = past_retention(false, true).await;
+    for _ in 0..3 {
+        h.owner.kept_disks.age();
+        sweep(&mut h, &work).await;
+        h.owner.kept_disks.next_day();
+    }
+    let kept = "not copied into the new workspace; the old disk is kept";
+    let texts = alert_texts(&signals, "workspace_disk_uncopied").await;
+    assert_eq!(texts.len(), 1, "{texts:?}");
+    assert!(texts[0].contains(kept), "{texts:?}");
+    assert!(texts[0].contains("tw-project1"), "{texts:?}");
+    // One WARN log without a failed health, and no failed span: Signals opens nothing.
+    let requests = signals.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let log: Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let record = &log["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0];
+    assert_eq!(record["severityText"], "WARN");
+    assert_eq!(alert_value(record, "health.status"), Value::Null);
+    let journal = journal(&h);
+    let noted = events(&journal, "retained_workspace_uncopied_kept");
+    assert_eq!(noted.len(), 1);
+    assert_eq!(noted[0]["detail"], kept);
+    // The report marks no copy: that would let the owner delete the only one.
+    let replaced = h.owner.store.get(&key).unwrap().replaced.clone();
+    assert_eq!(replaced.len(), 1);
+    assert!(!cleanup::copied(&replaced[0]));
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tw-project1")
+    );
+    let calls = h.placement.calls();
+    assert!(!calls.iter().any(|call| call.starts_with("delete")));
+    assert!(events(&journal, "retained_workspace_deleted").is_empty());
 }
 
 /// The first summary covers the gone sandboxes that are not seven days old yet, so they do

@@ -237,7 +237,7 @@ async fn member(
         .or(ctx.project_id)
         .ok_or_else(|| AppError::Invalid("Choose a project first.".into()))?;
     let mut tx = state.pool.begin().await?;
-    store::guard(state, &mut tx, ctx, project_id, "read", true).await?;
+    store::guard_read(state, &mut tx, ctx, project_id, true).await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
             .bind(project_id)
@@ -543,6 +543,7 @@ async fn list_changes(state: &AppState, ctx: &ExecutionContext, args: Value) -> 
             "Provide optional projectId, states (array of state names), and limit (1-50).".into(),
         )
     })?;
+    crate::source::known_states(input.states.as_deref().unwrap_or_default())?;
     let limit = input
         .limit
         .unwrap_or(DEFAULT_CHANGES_LIMIT)

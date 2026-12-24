@@ -9,6 +9,7 @@ mod client_transport;
 pub mod conversation_auth;
 mod integration_config;
 mod session_proof;
+mod setup_help;
 
 pub mod capabilities;
 pub mod clock;
@@ -29,7 +30,9 @@ mod model_broker;
 mod model_rate_limit;
 mod model_relay;
 mod model_selection;
+mod model_window;
 pub mod provider_environment;
+mod safety_identifier;
 mod vertex;
 
 pub mod guidance;
@@ -43,12 +46,14 @@ pub mod external_native;
 pub mod code_checkpoint;
 pub mod coding;
 pub mod coding_auth;
+mod coding_model;
 pub mod conversation_sandbox;
 mod decisions_list;
 mod knowledge_dream;
 mod knowledge_elsewhere;
 pub mod knowledge_fetch;
 pub mod knowledge_files;
+mod knowledge_input;
 mod knowledge_io;
 mod knowledge_scan;
 mod knowledge_use;
@@ -72,6 +77,8 @@ pub mod vocabulary;
 pub mod web_research;
 
 pub mod telemetry;
+#[cfg(test)]
+mod tool_schemas;
 
 pub mod command_journal;
 pub mod redaction;

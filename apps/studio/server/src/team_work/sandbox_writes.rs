@@ -59,6 +59,8 @@ pub(super) async fn comment(
             "Write the comment in 1 to {COMMENT_CHARS} characters."
         )));
     }
+    // The sandbox knows no Studio address, so a Settings page it names is linked here.
+    let body = crate::system_mcp::links::linkify_settings(body, state.config.origin());
     let addressed = match input.notify.as_deref() {
         None => Vec::new(),
         Some("requester") => vec![requester(state, thread, context.actor_id).await?],
@@ -91,7 +93,7 @@ pub(super) async fn comment(
             kind: "comment",
             subject: None,
             addressed,
-            body: Some(body),
+            body: Some(body.as_str()),
             data,
             operation: format!("sandbox-comment:{thread}:{}", input.operation_id),
         },
@@ -118,7 +120,7 @@ fn size_label(size: &str) -> Option<&'static str> {
 pub(super) fn step_up_comment(step_up: &Value) -> Option<String> {
     let to = size_label(step_up["to"].as_str()?)?;
     (step_up["because"] == "out_of_memory")
-        .then(|| format!("Moved this sandbox up to {to} because the work ran out of memory."))
+        .then(|| format!("The work ran out of memory. This sandbox is moving up to {to}."))
 }
 
 /// Records the step-up comment on `thread`, written as the member the delivery acts for and
@@ -156,7 +158,7 @@ pub(super) async fn record_step_up(
             kind: "comment",
             subject: None,
             addressed: Vec::new(),
-            body: Some(&body),
+            body: Some(body.as_str()),
             data: json!({"agent": AGENT, "mediaIds": [], "stepUp": step_up}),
             operation: format!("sandbox-step-up:{thread}:{generation}"),
         },
@@ -492,11 +494,11 @@ mod tests {
         assert_eq!(
             step_up_comment(&json!({"from":"standard","to":"large","because":"out_of_memory"}))
                 .as_deref(),
-            Some("Moved this sandbox up to Large because the work ran out of memory.")
+            Some("The work ran out of memory. This sandbox is moving up to Large.")
         );
         assert_eq!(
             step_up_comment(&json!({"to":"extra-large","because":"out_of_memory"})).as_deref(),
-            Some("Moved this sandbox up to Extra large because the work ran out of memory.")
+            Some("The work ran out of memory. This sandbox is moving up to Extra large.")
         );
         assert!(step_up_comment(&json!({"to":"huge","because":"out_of_memory"})).is_none());
         assert!(step_up_comment(&json!({"to":"large","because":"docker"})).is_none());

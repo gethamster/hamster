@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::BTreeMap;
+use studio_core::restored::Restore;
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -253,6 +254,19 @@ fn seal_headers(
     Ok(Value::String(sealed))
 }
 
+/// Whether the row's columns do not open, whatever the reason. Logged once.
+fn unreadable(restore: &Restore, error: &AppError, row: &sqlx::postgres::PgRow) -> bool {
+    lost(restore, error, row);
+    matches!(error, AppError::Internal(_))
+}
+
+/// Whether the row's columns were sealed with a key that the restore of this workspace lost.
+fn lost(restore: &Restore, error: &AppError, row: &sqlx::postgres::PgRow) -> bool {
+    let updated_at: chrono::DateTime<chrono::Utc> = row.get("updated_at");
+    matches!(error, AppError::Internal(_))
+        && restore.lost("alert_destinations", updated_at.timestamp_millis())
+}
+
 fn open_headers(
     configured_secret: Option<&str>,
     id: Uuid,
@@ -283,13 +297,18 @@ pub(super) async fn list_for_with_secret(
     configured_secret: Option<&str>,
     actor: Uuid,
 ) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query("SELECT id,name,url,headers,body_template IS NOT NULL AS custom_body FROM alert_destinations WHERE actor_id=$1 ORDER BY name,id")
+    let rows = sqlx::query("SELECT id,name,url,headers,body_template IS NOT NULL AS custom_body,updated_at FROM alert_destinations WHERE actor_id=$1 ORDER BY name,id")
         .bind(actor).fetch_all(pool).await?;
+    let restore = Restore::read_from(pool, configured_secret).await?;
     rows.iter()
         .map(|row| {
             let id: Uuid = row.get("id");
             let url: String = row.get("url");
-            let headers = open_headers(configured_secret, id, actor, row.get("headers"))?;
+            // One whose headers do not open is still listed, so that it can be replaced.
+            let headers = match open_headers(configured_secret, id, actor, row.get("headers")) {
+                Err(error) if unreadable(&restore, &error, row) => BTreeMap::new(),
+                opened => opened?,
+            };
             let names: Vec<String> = headers.keys().cloned().collect();
             Ok(json!({
                 "id": id,
@@ -370,10 +389,12 @@ pub(crate) async fn list_for_test(state: &AppState, actor: Uuid) -> AppResult<Ve
 }
 
 pub(super) async fn load(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Option<Target>> {
-    let row = sqlx::query("SELECT url,headers,signing_secret,body_template,revision FROM alert_destinations WHERE id=$1 AND actor_id=$2")
+    let row = sqlx::query("SELECT url,headers,signing_secret,body_template,revision,updated_at FROM alert_destinations WHERE id=$1 AND actor_id=$2")
         .bind(id).bind(actor).fetch_optional(&state.pool).await?;
     let configured_secret = state.config.harness_service_secret.as_deref();
-    row.map(|row| {
+    let Some(row) = row else { return Ok(None) };
+    let restore = Restore::read_from(&state.pool, configured_secret).await?;
+    let target = || -> AppResult<Target> {
         let headers = open_headers(configured_secret, id, actor, row.get("headers"))?;
         let stored_secret: String = row.get("signing_secret");
         let secret = studio_core::column_seal::open(
@@ -391,8 +412,13 @@ pub(super) async fn load(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<O
             headers: headers.into_iter().collect(),
             body_template: row.get("body_template"),
         })
-    })
-    .transpose()
+    };
+    match target() {
+        Ok(target) => Ok(Some(target)),
+        // Nothing can be sent there until its owner saves it again.
+        Err(error) if lost(&restore, &error, &row) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 async fn create(
@@ -441,7 +467,7 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
         .bind(format!("alert-destinations:{actor}"))
         .execute(&mut *tx)
         .await?;
-    let previous = sqlx::query("SELECT actor_id,url,signing_secret,request_hash FROM alert_destinations WHERE id=$1 FOR UPDATE").bind(input.id).fetch_optional(&mut *tx).await?;
+    let previous = sqlx::query("SELECT actor_id,url,signing_secret,request_hash,updated_at FROM alert_destinations WHERE id=$1 FOR UPDATE").bind(input.id).fetch_optional(&mut *tx).await?;
     if previous
         .as_ref()
         .is_some_and(|v| v.get::<Uuid, _>("actor_id") != actor)
@@ -479,13 +505,17 @@ async fn save(state: &AppState, actor: Uuid, input: Input, replace: bool) -> App
     {
         Some(row) => {
             let stored: String = row.get("signing_secret");
-            Some(studio_core::column_seal::open_with(
+            let restore = Restore::read(&mut tx, Some(&seal_secret)).await?;
+            match studio_core::column_seal::open_with(
                 &seal_secret,
                 studio_core::column_seal::ALERT_DESTINATION_SIGNING_SECRET,
                 &input.id.to_string(),
                 &actor.to_string(),
                 &stored,
-            )?)
+            ) {
+                Err(error) if lost(&restore, &error, row) => None,
+                opened => Some(opened?),
+            }
         }
         None => None,
     };

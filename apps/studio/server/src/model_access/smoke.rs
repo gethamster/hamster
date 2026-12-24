@@ -403,6 +403,18 @@ async fn model_refusals_answer_their_code_and_sentence() {
             false,
             "I can't run this right now: the model chosen in personal settings is no longer offered.",
         ),
+        (
+            OutsideAgentNotAllowed,
+            "outside_agent_not_allowed",
+            false,
+            "This agent is not allowed to work here.",
+        ),
+        (
+            OutsideAgentCheckFailed,
+            "outside_agent_check_failed",
+            true,
+            "The check whether this agent may work here did not work. Send the message again.",
+        ),
     ];
     assert_eq!(
         pinned.iter().map(|row| row.0).collect::<Vec<_>>(),
@@ -2085,10 +2097,12 @@ async fn left(pool: &PgPool, permit: &Value) -> anyhow::Result<f64> {
     .await?)
 }
 
-/// Waits until `count` sessions wait on a lock (`advisory` only: on an advisory lock).
-async fn waiting(pool: &PgPool, count: i64, advisory: bool) -> anyhow::Result<()> {
-    let query = if advisory {
-        "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted"
+/// Waits until `count` sessions wait on a lock (`aggregate` only: on [`AGGREGATE_LOCK`], not on
+/// another advisory lock such as the line in front of the organization's row).
+async fn waiting(pool: &PgPool, count: i64, aggregate: bool) -> anyhow::Result<()> {
+    let query = if aggregate {
+        "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objsubid=1 \
+         AND ((classid::bigint<<32)|objid::bigint)=hashtextextended('tenant-fixture',713502332)"
     } else {
         "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND datname=current_database()"
     };

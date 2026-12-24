@@ -153,6 +153,15 @@ async fn check_poster(
 /// Decoding a large image for its preview can take a few hundred MiB: at most two at once.
 static DECODES: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(2));
 
+/// How large a preview is, and how large an image may be decoded to make it.
+pub(super) const PREVIEW_BOUNDS: jpeg::Bounds = jpeg::Bounds {
+    width: kind::PREVIEW_SIDE,
+    height: kind::PREVIEW_SIDE,
+    decode_width: kind::MAX_IMAGE_SIDE,
+    decode_height: kind::MAX_IMAGE_SIDE,
+    decode_alloc: (kind::MAX_IMAGE_SIDE as u64).pow(2) * 4 + (64 << 20),
+};
+
 /// An image's size in pixels and its preview JPEG.
 struct Still {
     width: u32,
@@ -178,15 +187,8 @@ async fn still(bytes: Vec<u8>, format: image::ImageFormat) -> AppResult<Still> {
         ));
     }
     let _permit = DECODES.acquire().await.map_err(anyhow::Error::from)?;
-    let bounds = jpeg::Bounds {
-        width: kind::PREVIEW_SIDE,
-        height: kind::PREVIEW_SIDE,
-        decode_width: kind::MAX_IMAGE_SIDE,
-        decode_height: kind::MAX_IMAGE_SIDE,
-        decode_alloc: u64::from(kind::MAX_IMAGE_SIDE).pow(2) * 4 + (64 << 20),
-    };
     let fitted = tokio::task::spawn_blocking(move || {
-        jpeg::fit_image(&bytes, format, &bounds, kind::PREVIEW_BYTES)
+        jpeg::fit_image(&bytes, format, &PREVIEW_BOUNDS, kind::PREVIEW_BYTES)
     })
     .await
     .map_err(anyhow::Error::from)?
@@ -199,8 +201,9 @@ async fn still(bytes: Vec<u8>, format: image::ImageFormat) -> AppResult<Still> {
     })
 }
 
-/// Renders a bounded JPEG preview for a poster-less HTML page (plain `<pre>` text dumps and
-/// styled HTML reports) under [`DECODES`] so Slack and Studio show an inline preview immediately.
+/// Renders a bounded JPEG preview for a poster-less HTML page (plain `<pre>` text dumps, styled
+/// HTML reports and pages of one embedded picture) under [`DECODES`] so Slack and Studio show an
+/// inline preview immediately.
 async fn html_text_preview(bytes: Vec<u8>, caption: String) -> AppResult<Option<Vec<u8>>> {
     let _permit = DECODES.acquire().await.map_err(anyhow::Error::from)?;
     tokio::task::spawn_blocking(move || super::text_preview::render(&bytes, &caption))
@@ -284,6 +287,7 @@ pub(crate) async fn finish(
         None => None,
     };
     let mut tx = state.pool.begin().await?;
+    access::lock_organization(&mut tx, &[media]).await?;
     // Lock separately so the next statement sees attachments committed while this one waits.
     sqlx::query("SELECT id FROM media WHERE id=$1 FOR UPDATE")
         .bind(media)

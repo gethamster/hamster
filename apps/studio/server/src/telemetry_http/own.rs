@@ -188,10 +188,19 @@ fn attribute(key: &str, value: &str) -> Value {
     json!({"key": key, "value": {"stringValue": value}})
 }
 
-fn resource(service: &str) -> Value {
+/// The resource of a record Studio itself makes: its service and, when known, its release.
+pub(crate) fn resource(service: &str) -> Value {
+    resource_at(
+        service,
+        crate::platform_telemetry::source_revision().as_deref(),
+    )
+}
+
+/// A resource with the source revision that made its records; none when it is not known.
+pub(crate) fn resource_at(service: &str, revision: Option<&str>) -> Value {
     let mut attributes = vec![attribute("service.name", service)];
-    if let Some(revision) = crate::platform_telemetry::source_revision() {
-        attributes.push(attribute("source.revision", &revision));
+    if let Some(revision) = revision {
+        attributes.push(attribute("source.revision", revision));
     }
     json!({ "attributes": attributes })
 }

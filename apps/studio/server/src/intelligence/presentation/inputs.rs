@@ -6,7 +6,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::{
         clients::{Clients, json_response},
-        conversations::{self, questions, summary},
+        conversations::{self, questions, summary, transcripts},
         operations,
     },
     intelligence::{ExecutionContext, browser_context, sources},
@@ -78,6 +78,9 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
             open|=unanswered;
             continue;
         }
+        // The history also holds what earlier sessions asked. This session never asked it, so it
+        // cannot take its answer, and who was asked can no longer be confirmed from its messages.
+        if questions::asked_by_ended_session(&state.pool,id,&request_id).await? {continue;}
         let event=native_request_event(events,&request_id)?;
         let routed=match crate::intelligence::outreach::respondent_for_request(state,conversation,&request,event).await {
             // A teammate's lapsed private route holds back only its own question, never the asker's conversation.
@@ -120,7 +123,7 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
         let mut tx=state.pool.begin().await?;
-        let revision:i64=sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE").bind(conversation.org).fetch_one(&mut *tx).await?;
+        let revision=crate::authz::share_organization(&mut tx,conversation.org).await?.ok_or(sqlx::Error::RowNotFound)?;
         if revision!=scoped.policy_revision {return Err(AppError::Forbidden);}
         let version:i64=sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE").bind(conversation.org).bind(target).fetch_one(&mut *tx).await?;
         let (snapshot,drifted)=match super::runtime_limits::capture(state,&mut tx,&scoped,conversation,&request).await? {
@@ -513,6 +516,8 @@ async fn input_reason(
     conversation: &conversations::Conversation,
     row: &PgRow,
 ) -> AppResult<Option<&'static str>> {
+    // Only reads. A reply checks again in the transaction that records it.
+    let state = &state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     let result = input_reason_in_connection(state, &mut tx, context, conversation, row).await?;
     tx.commit().await?;
@@ -731,16 +736,30 @@ async fn typed_refusal(
     }
 }
 
+/// How a refusal starts that is about the person's own answer, which is recorded.
+pub(crate) const YOUR_ANSWER: &str = "Your answer ";
+
+/// What a person hears whose answer is recorded and could not be sent yet.
+pub(crate) const SAVED: &str = "Your answer is saved. Chief gets it as soon as it can be reached.";
+
 /// The refusal of `actor`'s answer to a question that already has one.
 async fn already_answered(pool: &sqlx::PgPool, input: Uuid, actor: Uuid) -> AppResult<AppError> {
-    let (by, name): (Option<Uuid>, Option<String>) = sqlx::query_as(
-        "SELECT i.replied_by,NULLIF(btrim(u.name),'') FROM intelligence_native_inputs i LEFT JOIN users u ON u.id=i.replied_by WHERE i.id=$1",
+    let (by, name, waits, given): (Option<Uuid>, Option<String>, bool, Option<String>) = sqlx::query_as(
+        "SELECT i.replied_by,NULLIF(btrim(u.name),''),i.state='pending', \
+           coalesce((SELECT o->>'label' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(i.native_request->'options')='array' THEN i.native_request->'options' ELSE '[]' END) o \
+             WHERE o->>'id'=i.reply_value->>'optionId' LIMIT 1),i.reply_value->>'text') \
+         FROM intelligence_native_inputs i LEFT JOIN users u ON u.id=i.replied_by WHERE i.id=$1",
     )
     .bind(input)
     .fetch_one(pool)
     .await?;
     Ok(AppError::Conflict(if by == Some(actor) {
-        "You already answered this.".into()
+        match given {
+            Some(given) if waits => {
+                format!("{YOUR_ANSWER}\u{201c}{given}\u{201d} is saved and on its way to Chief.")
+            }
+            _ => "You already answered this.".into(),
+        }
     } else {
         format!(
             "{ANSWERED_BY}{}.",
@@ -1011,6 +1030,16 @@ async fn reply_in(
             return Err(AppError::Invalid(refusal.into()));
         }
     }
+    // Wait before anything is recorded: a person told that another answer is still being sent
+    // finds the question open, and one who closes the page while waiting leaves nothing behind.
+    let turn = Turn::wait(batch_key(conversation, &row), Patience::PERSON).await?;
+    let sends_now =
+        row.get::<String, _>("state") == "pending" && !routed::batch_waiting(state, &row).await?;
+    let hold = if sends_now {
+        Hold::Sender(turn.sender(&state.pool).await?)
+    } else {
+        Hold::Turn(turn)
+    };
     let payload = json!({"inputRequestId":input.input_request_id,"value":input.value,"sessionId":conversation.session});
     let lease = match operations::begin(
         state,
@@ -1027,13 +1056,16 @@ async fn reply_in(
         operations::Reservation::Held(lease) => lease,
     };
     let input_id: Uuid = row.get("id");
-    let already_frozen = row.get::<Option<String>, _>("reply_operation_id").is_some();
-    // Resolve the runtime route before freezing `reply_operation_id` when this reply will
-    // dispatch immediately, so cold-start or unavailable-route errors do not hide the
-    // undelivered question from `stored_channel_requests`.
-    let destination = if !routed::batch_waiting(state, &row).await? {
+    // An answer that goes now is recorded together with its last checks, so a refused one leaves
+    // the question open. The runtime route is resolved before either, so cold-start or
+    // unavailable-route errors do not hide the undelivered question from
+    // `stored_channel_requests`.
+    let first = if sends_now {
         match resolve_destination(state, conversation).await {
-            Ok(destination) => Some(destination),
+            Ok(destination) => Some(First {
+                destination,
+                value: &input.value,
+            }),
             Err(error) => {
                 let result = Err(error);
                 operations::finish(
@@ -1049,32 +1081,36 @@ async fn reply_in(
             }
         }
     } else {
+        let recorded = async {
+            let mut conn = state.pool.acquire().await?;
+            record_answer(
+                state,
+                &mut conn,
+                context,
+                input_id,
+                &input.operation_id,
+                &input.value,
+            )
+            .await
+        };
+        if let Err(error) = recorded.await {
+            let result = Err(AppError::Database(error));
+            operations::finish(
+                state,
+                conversation.org,
+                actor,
+                &input.operation_id,
+                &lease,
+                &result,
+            )
+            .await?;
+            return result;
+        }
         None
     };
-    let frozen=sqlx::query("UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(input_id).bind(&input.operation_id).bind(&input.value).bind(actor).execute(&state.pool).await;
-    if let Err(error) = frozen {
-        let result = Err(AppError::Database(error));
-        operations::finish(
-            state,
-            conversation.org,
-            actor,
-            &input.operation_id,
-            &lease,
-            &result,
-        )
-        .await?;
-        return result;
-    }
-    // A concurrent response may have won the freeze while this caller acquired its lease.
-    // Never report a different losing answer as held or dispatch it to the runtime. Two people
-    // who pick the same answer share its operation id, so the person must match as well.
-    let committed: (Option<String>, Option<Uuid>) = sqlx::query_as(
-        "SELECT reply_operation_id,replied_by FROM intelligence_native_inputs WHERE id=$1",
-    )
-    .bind(input_id)
-    .fetch_one(&state.pool)
-    .await?;
-    if committed != (Some(input.operation_id.clone()), Some(actor)) {
+    // A concurrent response may have been recorded while this caller acquired its lease.
+    // Never report a different losing answer as held or dispatch it to the runtime.
+    if first.is_none() && !answer_recorded(state, input_id, actor, &input.operation_id).await? {
         let result = Err(already_answered(&state.pool, input_id, actor).await?);
         operations::finish(
             state,
@@ -1087,7 +1123,7 @@ async fn reply_in(
         .await?;
         return result;
     }
-    if routed::batch_waiting(state, &row).await? {
+    if first.is_none() && routed::batch_waiting(state, &row).await? {
         let result = Ok(
             json!({"id":input_id,"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":input.operation_id,"state":"held"}),
         );
@@ -1109,34 +1145,79 @@ async fn reply_in(
         &row,
         &input.operation_id,
         &response,
-        destination,
+        first,
+        hold,
     )
     .await;
-    if let Err(ref failure) = dispatch
-        && !already_frozen
-        && (failure.pre_dispatch || crate::team_work::workspace::is_starting(&failure.error))
+    // The question takes no other answer once this one is recorded, so a failure of its send
+    // either ends the question or leaves the answer to be sent later.
+    let mut undecided = false;
+    if let Err(failure) = &dispatch
+        && answer_recorded(state, input_id, actor, &input.operation_id).await?
     {
-        clear_reply_freeze(&state.pool, input_id, &input.operation_id).await?;
+        undecided = !failure.is_final();
+        end_if_final(state, &row, failure).await?;
     }
-    let result: AppResult<Value> = dispatch.map_err(|failure| failure.error);
-    operations::finish(
-        state,
-        conversation.org,
-        actor,
-        &input.operation_id,
-        &lease,
-        &result,
-    )
-    .await?;
+    let mut result: AppResult<Value> = dispatch.map_err(|failure| failure.error);
+    // A teammate's refused private answer (`AgentSessionEnded`) changes nothing: they cannot carry
+    // the asker's conversation on.
+    if matches!(result, Err(AppError::AnswerSessionEnded))
+        && let Err(error) = end_refused_session(state, conversation, actor).await
+    {
+        result = Err(error);
+    }
+    if undecided {
+        // An agent that starts is waited for, so that reason stays.
+        result = result.map_err(|error| {
+            if crate::team_work::workspace::is_starting(&error) {
+                error
+            } else {
+                AppError::Unavailable(SAVED.into())
+            }
+        });
+        // The next one who opens the conversation sends it again.
+        operations::finish_as(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            "unknown",
+            None,
+        )
+        .await?;
+    } else {
+        operations::finish(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            &result,
+        )
+        .await?;
+    }
     if result.is_ok() {
         sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=$1").bind(input_id).execute(&state.pool).await?;
     }
     result
 }
 
+#[derive(Debug)]
 struct DispatchFailure {
     error: AppError,
     pre_dispatch: bool,
+}
+
+/// Why an answer waits: a role or a share changed between its checks. The next try checks again.
+const AUTHORITY_CHANGED: &str =
+    "Someone's access changed just now, so your answer was not recorded. Answer again.";
+
+/// A check before the send refused.
+impl From<AppError> for DispatchFailure {
+    fn from(error: AppError) -> Self {
+        Self::pre(error)
+    }
 }
 
 impl DispatchFailure {
@@ -1153,6 +1234,47 @@ impl DispatchFailure {
             pre_dispatch: false,
         }
     }
+
+    /// Whether sending the same answer again can never work. Studio's own checks decide that,
+    /// unless the access rules changed while they ran. A refusal by the agent can pass, for
+    /// example while it restarts or changes its version, unless its session ended or it cannot
+    /// read the answer.
+    fn is_final(&self) -> bool {
+        match &self.error {
+            AppError::AgentSessionEnded | AppError::AnswerSessionEnded | AppError::Invalid(_) => {
+                true
+            }
+            AppError::Conflict(reason) if reason == AUTHORITY_CHANGED => false,
+            error if crate::intelligence::knowledge::access_rules_changed(error) => false,
+            AppError::Conflict(_)
+            | AppError::ConflictWithRecovery { .. }
+            | AppError::Unauthorized
+            | AppError::Forbidden
+            | AppError::ForbiddenBecause(_)
+            | AppError::NotFound => self.pre_dispatch,
+            _ => false,
+        }
+    }
+}
+
+/// Ends the question of `row`, and those asked with it, when `failure` says that its recorded
+/// answer can never be sent, so that a message carries the conversation on. A session that ended
+/// has ended its questions already.
+async fn end_if_final(state: &AppState, row: &PgRow, failure: &DispatchFailure) -> AppResult<()> {
+    let session_ended = matches!(
+        failure.error,
+        AppError::AgentSessionEnded | AppError::AnswerSessionEnded
+    );
+    if session_ended || !failure.is_final() {
+        return Ok(());
+    }
+    questions::end_unsent(
+        &state.pool,
+        row.get("conversation_id"),
+        &row.get::<String, _>("session_id"),
+        &row.get::<String, _>("input_event_id"),
+    )
+    .await
 }
 
 async fn resolve_destination(
@@ -1169,19 +1291,74 @@ async fn resolve_destination(
     Ok(destination)
 }
 
-async fn clear_reply_freeze(pool: &sqlx::PgPool, id: Uuid, operation: &str) -> AppResult<()> {
-    sqlx::query(
-        "UPDATE intelligence_native_inputs \
-         SET reply_operation_id=NULL,reply_value=NULL,replied_by=NULL,replied_at=NULL \
-         WHERE id=$1 AND reply_operation_id=$2 AND state='pending'",
+/// The agent refused an answer because its session ended, which guarantees it took nothing, and
+/// the person can carry the conversation on with a message, which opens a new one. Studio keeps
+/// the session's transcript and ends it, as a refused message does (`send_upstream_once`), so its
+/// questions count as ended from now on.
+async fn end_refused_session(
+    state: &AppState,
+    conversation: &conversations::Conversation,
+    actor: Uuid,
+) -> AppResult<()> {
+    let Some(session) = conversation.session.as_deref() else {
+        return Ok(());
+    };
+    let destination = resolve_destination(state, conversation).await?;
+    transcripts::sync(state, &destination, conversation.session_actor(actor)).await?;
+    transcripts::end(
+        &state.pool,
+        conversation.id,
+        session,
+        transcripts::SESSION_ENDED,
     )
-    .bind(id)
-    .bind(operation)
-    .execute(pool)
-    .await?;
+    .await
+}
+
+/// The first try of an answer that goes at once: it is recorded only when its checks pass.
+struct First<'a> {
+    destination: conversations::Conversation,
+    value: &'a Value,
+}
+
+/// Records `value` as the answer of `context`'s actor, unless the question has one. The
+/// operation keeps the connection this answer was given over, for a later send of it.
+async fn record_answer(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    input: Uuid,
+    operation: &str,
+    value: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("WITH given AS (UPDATE backend_operations SET request=jsonb_set(request,'{connection}',$6) WHERE org_id=$5 AND actor_id=$4 AND operation_id=$2) UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL")
+        .bind(input)
+        .bind(operation)
+        .bind(value)
+        .bind(context.actor_id)
+        .bind(context.organization_id)
+        .bind(json!(state.authz.external_grant_id()))
+        .execute(conn)
+        .await?;
     Ok(())
 }
 
+/// Whether the question's answer is the one `actor` gave as `operation`. Two people who pick the
+/// same answer share its operation id, so the person must match as well.
+async fn answer_recorded(
+    state: &AppState,
+    input: Uuid,
+    actor: Uuid,
+    operation: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs WHERE id=$1 AND reply_operation_id=$2 AND replied_by=$3)")
+        .bind(input)
+        .bind(operation)
+        .bind(actor)
+        .fetch_one(&state.pool)
+        .await?)
+}
+
+/// Sends a recorded answer if nothing else is being sent now; otherwise it stays as it is.
 async fn dispatch_reply(
     state: &AppState,
     context: &ExecutionContext,
@@ -1189,12 +1366,22 @@ async fn dispatch_reply(
     row: &PgRow,
     operation: &str,
     response: &Value,
-) -> AppResult<Value> {
-    dispatch_reply_with(state, context, conversation, row, operation, response, None)
-        .await
-        .map_err(|failure| failure.error)
+) -> Result<Value, DispatchFailure> {
+    let turn = Turn::wait(batch_key(conversation, row), Patience::READ).await?;
+    dispatch_reply_with(
+        state,
+        context,
+        conversation,
+        row,
+        operation,
+        response,
+        None,
+        Hold::Turn(turn),
+    )
+    .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch_reply_with(
     state: &AppState,
     context: &ExecutionContext,
@@ -1202,38 +1389,150 @@ async fn dispatch_reply_with(
     row: &PgRow,
     operation: &str,
     response: &Value,
-    destination: Option<conversations::Conversation>,
+    first: Option<First<'_>>,
+    hold: Hold,
 ) -> Result<Value, DispatchFailure> {
-    let mut tx = state
-        .pool
-        .begin()
+    let sender = hold
+        .sender(&state.pool)
         .await
-        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
-    // One sender per batch: concurrent last answers must not both send it.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!(
-            "native-batch:{}:{}",
-            conversation.id,
-            row.get::<String, _>("input_event_id")
-        ))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("native-input:{}", row.get::<Uuid, _>("id")))
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
-    let revision: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(conversation.org)
-            .fetch_one(&mut *tx)
+        .map_err(DispatchFailure::pre)?;
+    let result = dispatch_as_sender(
+        state,
+        context,
+        conversation,
+        row,
+        operation,
+        response,
+        first,
+    )
+    .await;
+    // The answer's outcome is decided; a lock that fails to end closes with its connection.
+    if let Err(error) = sender.release().await {
+        tracing::warn!(conversation=%conversation.id, %error, "The answer's send lock did not end cleanly");
+    }
+    result
+}
+
+/// Names a batch for [`Turn`]. An older Studio locks the same name while it sends.
+fn batch_key(conversation: &conversations::Conversation, row: &PgRow) -> String {
+    format!(
+        "native-batch:{}:{}",
+        conversation.id,
+        row.get::<String, _>("input_event_id")
+    )
+}
+
+/// What the checks of an answer decide: it already went with its batch, or it goes now.
+enum Checked {
+    Sent(Value),
+    Send(Box<Outgoing>),
+}
+
+/// A checked answer, ready for the agent.
+struct Outgoing {
+    session: String,
+    body: Value,
+    /// Every question this send answers.
+    questions: Vec<Uuid>,
+    actor: Uuid,
+    external_grant: Option<Uuid>,
+    /// Whether it resumes someone else's private session.
+    resumes_asker: bool,
+}
+
+/// Checks the answer and sends it, as its batch's one sender. The checks hold the
+/// organization's row, which every guarded change waits for, and end before the agent is
+/// called: an agent may take over a minute. An access change made during the call finds the
+/// answer on its way, as it did when it waited for the call to end.
+async fn dispatch_as_sender(
+    state: &AppState,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    row: &PgRow,
+    operation: &str,
+    response: &Value,
+    first: Option<First<'_>>,
+) -> Result<Value, DispatchFailure> {
+    let value = first.as_ref().map(|first| first.value);
+    let checked = check_dispatch(
+        state,
+        context,
+        conversation,
+        row,
+        operation,
+        response,
+        value,
+    )
+    .await
+    .map_err(DispatchFailure::pre)?;
+    let outgoing = match checked {
+        Checked::Sent(receipt) => return Ok(receipt),
+        Checked::Send(outgoing) => outgoing,
+    };
+    let clients = Clients::configured(conversation.org).map_err(DispatchFailure::pre)?;
+    // Persisted question reads deliberately omit the runtime route. Resolve it only
+    // for an actual dispatch, after completed receipts have already returned.
+    let destination = match first {
+        Some(first) => first.destination,
+        None => resolve_destination(state, conversation)
             .await
-            .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
-    if revision != context.policy_revision {
-        return Err(DispatchFailure::pre(AppError::Conflict(
-            "The input authority changed.".into(),
+            .map_err(DispatchFailure::pre)?,
+    };
+    let request = clients
+        .conversation_request(
+            reqwest::Method::POST,
+            &["eve", "v1", "session", &outgoing.session],
+            &destination,
+            outgoing.actor,
+            outgoing.external_grant,
+        )
+        .map_err(DispatchFailure::pre)?;
+    let receipt = json_response(request.json(&outgoing.body).send().await)
+        .await
+        .map_err(|error| {
+            DispatchFailure::post(match error {
+                // The asker's conversation continues: an ordinary message opens a new session seeded
+                // with the transcript. A teammate cannot send into the asker's private session, so
+                // they keep the refusal as it is.
+                AppError::AgentSessionEnded if !outgoing.resumes_asker => {
+                    AppError::AnswerSessionEnded
+                }
+                error => error,
+            })
+        })?;
+    if receipt["sessionId"].as_str() != Some(outgoing.session.as_str()) {
+        return Err(DispatchFailure::post(AppError::Unavailable(
+            "The harness did not confirm the owning input session.".into(),
         )));
+    }
+    sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=ANY($1)")
+        .bind(&outgoing.questions)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| DispatchFailure::post(AppError::Database(e)))?;
+    Ok(
+        json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
+    )
+}
+
+/// Every check of an answer under today's authority, in one transaction that has ended when this
+/// returns. It writes only `first`, the value of an answer that is not recorded yet, and only when
+/// every check passes.
+async fn check_dispatch(
+    state: &AppState,
+    context: &ExecutionContext,
+    conversation: &conversations::Conversation,
+    row: &PgRow,
+    operation: &str,
+    response: &Value,
+    first: Option<&Value>,
+) -> AppResult<Checked> {
+    let mut tx = state.pool.begin().await?;
+    let revision = crate::authz::share_organization(&mut tx, conversation.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
+    if revision != context.policy_revision {
+        return Err(AppError::Conflict(AUTHORITY_CHANGED.into()));
     }
     let session_binding: Option<String> = sqlx::query_scalar(
         "SELECT harness_session_id FROM agent_conversations WHERE id=$1 AND org_id=$2 FOR SHARE",
@@ -1241,83 +1540,62 @@ async fn dispatch_reply_with(
     .bind(conversation.id)
     .bind(conversation.org)
     .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
+    .await?;
     if session_binding != conversation.session {
-        return Err(DispatchFailure::pre(AppError::Conflict(
-            "The input session changed.".into(),
-        )));
+        return Err(AppError::Conflict("The input session changed.".into()));
+    }
+    if let Some(value) = first {
+        record_answer(state, &mut tx, context, row.get("id"), operation, value).await?;
     }
     let current = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE id=$1 FOR UPDATE")
         .bind(row.get::<Uuid, _>("id"))
         .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
+        .await?;
     if current
         .get::<Option<String>, _>("reply_operation_id")
         .as_deref()
         != Some(operation)
         || current.get::<Option<Uuid>, _>("replied_by") != Some(context.actor_id)
     {
-        return Err(DispatchFailure::pre(AppError::Conflict(
-            "Native reply identity changed.".into(),
-        )));
+        if first.is_some() {
+            // Another answer was recorded while this one waited.
+            tx.rollback().await?;
+            return Err(already_answered(&state.pool, row.get("id"), context.actor_id).await?);
+        }
+        return Err(AppError::Conflict("Native reply identity changed.".into()));
     }
     // Already sent with its batch by the batch's last answer.
     if current.get::<String, _>("state") != "pending" {
-        return Ok(
+        return Ok(Checked::Sent(
             json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted"}),
-        );
+        ));
     }
     let version: i64 =
         sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE")
             .bind(context.organization_id)
             .bind(current.get::<Uuid, _>("target_id"))
             .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
-    let scoped = ExecutionContext {
-        audience: current.get("audience"),
-        ..context.clone()
-    };
-    if version != current.get::<i64, _>("target_version")
-        || !super::runtime_limits::valid(
-            state,
-            &mut tx,
-            &scoped,
-            conversation,
-            &current.get("native_request"),
-            &current.get("source_snapshot"),
-        )
-        .await
-        .map_err(DispatchFailure::pre)?
-    {
-        return Err(DispatchFailure::pre(AppError::Conflict(
-            "The input target or source changed.".into(),
-        )));
+            .await?;
+    if version != current.get::<i64, _>("target_version") {
+        return Err(AppError::Conflict("The input target changed.".into()));
     }
+    // Checks the question's sources too, for its whole audience, on this same row.
     if let Some(reason) =
-        input_reason_in_connection(state, &mut tx, context, conversation, &current)
-            .await
-            .map_err(DispatchFailure::pre)?
+        input_reason_in_connection(state, &mut tx, context, conversation, &current).await?
         && reason != "This question has already been answered."
     {
-        return Err(DispatchFailure::pre(AppError::Conflict(reason.into())));
+        return Err(AppError::Conflict(reason.into()));
     }
     if response["text"].is_string()
         && let Some(refusal) =
-            typed_refusal(state, &mut tx, context.actor_id, conversation, &current)
-                .await
-                .map_err(DispatchFailure::pre)?
+            typed_refusal(state, &mut tx, context.actor_id, conversation, &current).await?
     {
-        return Err(DispatchFailure::pre(AppError::Invalid(refusal.into())));
+        return Err(AppError::Invalid(refusal.into()));
     }
-    let session = conversation.session.as_deref().ok_or_else(|| {
-        DispatchFailure::pre(AppError::Conflict(
-            "The native session is unavailable.".into(),
-        ))
-    })?;
-    let clients = Clients::configured(conversation.org).map_err(DispatchFailure::pre)?;
+    let session = conversation
+        .session
+        .as_deref()
+        .ok_or_else(|| AppError::Conflict("The native session is unavailable.".into()))?;
     // This stable delivery ID is frozen locally before the harness sees the callback.
     let delivery = format!("studio-input:{}", row.get::<Uuid, _>("id"));
     let continuation = crate::intelligence::outreach::resume_identity_in_tx(
@@ -1326,8 +1604,7 @@ async fn dispatch_reply_with(
         row.get("id"),
         context.actor_id,
     )
-    .await
-    .map_err(DispatchFailure::pre)?;
+    .await?;
     // The answer continues the turn as the person who sent it, whoever gave the answer.
     let sender =
         if super::runtime_limits::ordinary_question(conversation, &current.get("native_request")) {
@@ -1338,9 +1615,7 @@ async fn dispatch_reply_with(
     let execution_actor = continuation
         .as_ref()
         .map_or(sender, |identity| identity.actor_id);
-    let batch = routed::held_batch(state, &mut tx, conversation, &current, response)
-        .await
-        .map_err(DispatchFailure::pre)?;
+    let batch = routed::held_batch(state, &mut tx, conversation, &current, response).await?;
     // In a batch with a private teammate route, every answer resumes the asker's session with
     // the asker's own connection, never the grant of whoever caused this send.
     let external_grant = match continuation
@@ -1353,65 +1628,25 @@ async fn dispatch_reply_with(
         None if conversation.thread.is_some() => None,
         None => Some(
             sender_connection(&mut tx, conversation.org, conversation.id, sender)
-                .await
-                .map_err(DispatchFailure::pre)?
-                .ok_or_else(|| DispatchFailure::pre(AppError::Conflict(SENDER_GONE.into())))?,
+                .await?
+                .ok_or_else(|| AppError::Conflict(SENDER_GONE.into()))?,
         ),
     };
-    let answered_by = answered_by(&mut tx, sender, &batch.answered)
-        .await
-        .map_err(|e| DispatchFailure::pre(AppError::Database(e)))?;
+    let answered_by = answered_by(&mut tx, sender, &batch.answered).await?;
     let (responses, sent) = (batch.responses, batch.ids);
     let mut body = json!({"deliveryId":delivery,"inputResponses":responses});
     if let Some(answered_by) = answered_by {
         body["context"] = json!([answered_by]);
     }
-    // Persisted question reads deliberately omit the runtime route. Resolve it only
-    // for an actual dispatch, after completed receipts have already returned.
-    let destination = match destination {
-        Some(destination) => destination,
-        None => resolve_destination(state, conversation)
-            .await
-            .map_err(DispatchFailure::pre)?,
-    };
-    let request = clients
-        .conversation_request(
-            reqwest::Method::POST,
-            &["eve", "v1", "session", session],
-            &destination,
-            execution_actor,
-            external_grant,
-        )
-        .map_err(DispatchFailure::pre)?;
-    let receipt = json_response(request.json(&body).send().await)
-        .await
-        .map_err(|error| {
-            DispatchFailure::post(match error {
-                // The asker's conversation continues: an ordinary message opens a new session seeded
-                // with the transcript. A teammate cannot send into the asker's private session, so
-                // they keep the refusal as it is.
-                AppError::AgentSessionEnded if continuation.is_none() => {
-                    AppError::AnswerSessionEnded
-                }
-                error => error,
-            })
-        })?;
-    if receipt["sessionId"].as_str() != Some(session) {
-        return Err(DispatchFailure::post(AppError::Unavailable(
-            "The harness did not confirm the owning input session.".into(),
-        )));
-    }
-    sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=ANY($1)")
-        .bind(&sent)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| DispatchFailure::post(AppError::Database(e)))?;
-    tx.commit()
-        .await
-        .map_err(|e| DispatchFailure::post(AppError::Database(e)))?;
-    Ok(
-        json!({"id":row.get::<Uuid,_>("id"),"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":operation,"state":"submitted","receipt":receipt}),
-    )
+    tx.commit().await?;
+    Ok(Checked::Send(Box::new(Outgoing {
+        session: session.to_owned(),
+        body,
+        questions: sent,
+        actor: execution_actor,
+        external_grant,
+        resumes_asker: continuation.is_some(),
+    })))
 }
 
 /// What Chief is told about the people behind `answers`, `(who answered, the question)`, when
@@ -1448,6 +1683,9 @@ async fn answered_by(
     ))
 }
 
+#[path = "answer_sender.rs"]
+mod answer_sender;
+use answer_sender::{Hold, Patience, Turn};
 #[path = "routed.rs"]
 mod routed;
 pub(crate) use routed::{
@@ -1457,6 +1695,8 @@ pub(crate) use routed::{
 /// Ordinary questions return a person's answer, not an artifact approval or grant.
 /// Recheck the owning session and current policy; the caller still checks the
 /// exact target, source versions, audience, respondent and comment permission.
+/// Anyone who may comment on a thread answers there as themselves, so their own
+/// context names them and not the person who started the conversation.
 async fn current_question_review(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
@@ -1474,18 +1714,36 @@ async fn current_question_review(
     {
         return Ok(false);
     }
+    let own_context = context.initiating_actor_id == context.actor_id;
+    let starter = if conversation.thread.is_some() && own_context {
+        conversation.creator
+    } else {
+        context.initiating_actor_id
+    };
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN organizations o ON o.id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.harness_session_id=$4 AND c.application_id='system-agent' AND c.application_revision IS NOT DISTINCT FROM $5 AND o.auth_revision=$6 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
-        .bind(conversation.id).bind(context.organization_id).bind(context.initiating_actor_id)
+        .bind(conversation.id).bind(context.organization_id).bind(starter)
         .bind(&conversation.session).bind(&conversation.application_revision)
         .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }
 
 #[cfg(test)]
+#[path = "answer_send_smoke.rs"]
+mod answer_send_smoke;
+#[cfg(test)]
+#[path = "answer_sources_smoke.rs"]
+mod answer_sources_smoke;
+#[cfg(test)]
 #[path = "ended_session_answer_smoke.rs"]
 mod ended_session_answer_smoke;
 #[cfg(test)]
+#[path = "history_smoke.rs"]
+mod history_smoke;
+#[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;
+#[cfg(test)]
+#[path = "teammate_question_smoke.rs"]
+mod teammate_question_smoke;
 
 /// Refuses `answers`, `(request, answer)` to questions of one conversation, when `actor` may not
 /// give one of them in their own words, so none of them is recorded.

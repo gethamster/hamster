@@ -162,14 +162,16 @@ export function deriveWhereWereAt(thread, milestones = []) {
   const pendingDecisions = remainingMilestones.filter(item => item.kind === 'decision').length;
 
   if (attention?.status?.closed) {
+    const { reason } = attention.status.closed;
+    const lead = `Thread ${reason || 'closed'}`;
     const settled = mergedChanges > 0
       ? `${plural(mergedChanges, 'change')} merged`
       : `${plural(doneMilestones.length, 'milestone')} settled`;
     return {
-      tone: 'done',
+      tone: reason === 'finished' ? 'done' : 'ended',
       sentence: doneMilestones.length > 0 || mergedChanges > 0
-        ? `Thread closed — ${settled}.`
-        : 'Thread closed.',
+        ? `${lead} — ${settled}.`
+        : `${lead}.`,
     };
   }
 
@@ -354,10 +356,11 @@ function themeRank(pairTheme, activeTheme) {
 }
 
 const PASS_GAP_MS = 15 * 60 * 1000;
-const CAPTION_BEFORE_PREFIX_RE = /^before(?:\s*(?:[:—–-]|·)\s*|\s+)/i;
-const CAPTION_AFTER_PREFIX_RE = /^after(?:\s*(?:[:—–-]|·)\s*|\s+)/i;
-const CAPTION_BEFORE_STRICT_RE = /^before\s*(?:[:—–-]|·)\s*/i;
-const CAPTION_AFTER_STRICT_RE = /^after\s*(?:[:—–-]|·)\s*/i;
+// A caption names its side as "Before: x" or, with a short note, "Before, live: x".
+const CAPTION_BEFORE_PREFIX_RE = /^before(?:(?:,[^:]{1,40}(?=:))?\s*(?:[:—–-]|·)\s*|\s+)/i;
+const CAPTION_AFTER_PREFIX_RE = /^after(?:(?:,[^:]{1,40}(?=:))?\s*(?:[:—–-]|·)\s*|\s+)/i;
+const CAPTION_BEFORE_STRICT_RE = /^before(?:,[^:]{1,40}(?=:))?\s*(?:[:—–-]|·)\s*/i;
+const CAPTION_AFTER_STRICT_RE = /^after(?:,[^:]{1,40}(?=:))?\s*(?:[:—–-]|·)\s*/i;
 const THEME_STRIP_RE = /\b(?:light|dark)(?:\s+(?:mode|theme))?\b/gi;
 const STOP_WORDS = new Set(['the', 'a', 'an', 'in', 'on', 'of', 'for', 'with', 'and', 'to', 'at', 'by', 'from', 'vs']);
 
@@ -773,8 +776,21 @@ function collapseLightDarkVariants(rawScenarios, activeTheme) {
 }
 
 /**
+ * Whether an HTML page is one side of a comparison made for a change, so As-built shows it as it shows a
+ * screenshot: it is evidence on a change, and its `side`, or else its caption, says before or after. Every other
+ * page stays out: reports (`isExcludedVisualArtifact`), pages that name no side, and pages on no change.
+ */
+function isPicturePage(item) {
+  return item.kind === 'html'
+    && Array.isArray(item.changes) && item.changes.length > 0
+    && !isExcludedVisualArtifact(item)
+    && extractSideAndStem(item).side !== null;
+}
+
+/**
  * Derive the latest visual aids (Proposed UX + change-scoped As-built UX gallery) from `thread.media`,
  * strictly excluding `evidence.html`, HTML verification reports, and standalone HTML posters from As-built.
+ * The only HTML As-built shows is a before or after page on a change (`isPicturePage`).
  */
 export function deriveVisualAids(thread, options = {}) {
   const rawMedia = Array.isArray(thread?.media) ? thread.media.filter(Boolean) : [];
@@ -807,7 +823,7 @@ export function deriveVisualAids(thread, options = {}) {
       }
     : null;
 
-  // 1. As-built artifact filtering: exclude all HTML, excluded artifacts, proposed_ux items,
+  // 1. As-built artifact filtering: exclude HTML other than picture pages, excluded artifacts, proposed_ux items,
   //    and images referenced as `posterId` of an excluded HTML item (only when standalone).
   const excludedHtmlPosterIds = new Set(
     rawMedia
@@ -816,7 +832,7 @@ export function deriveVisualAids(thread, options = {}) {
   );
 
   const asBuiltCandidates = rawMedia.filter(item => {
-    if (item.kind === 'html') return false;
+    if (item.kind === 'html' && !isPicturePage(item)) return false;
     if (isExcludedVisualArtifact(item)) return false;
     if (mediaTile(item) === null) return false;
     if (
@@ -985,7 +1001,7 @@ export function deriveVisualAids(thread, options = {}) {
   const byPair = new Map();
   const nonPairItems = [];
   for (const item of workingItems) {
-    if (item.kind === 'image' && item.pair && (item.side === 'before' || item.side === 'after')) {
+    if (item.kind !== 'video' && item.pair && (item.side === 'before' || item.side === 'after')) {
       const bucket = byPair.get(item.pair) ?? { id: item.pair, befores: [], afters: [] };
       if (item.side === 'before') bucket.befores.push(item);
       else bucket.afters.push(item);
@@ -1084,7 +1100,7 @@ export function deriveVisualAids(thread, options = {}) {
   );
 
   // 5. Unified Scenario Builder: explicit pairs + greedy 1:1 matched pairs + standalone images + videos.
-  const standaloneImages = latestStandalone.filter(item => item.kind === 'image');
+  const standaloneImages = latestStandalone.filter(item => item.kind !== 'video');
   const standaloneVideos = latestStandalone.filter(item => item.kind === 'video');
   const { matched: inferredPairs, unmatched: singleImages } = greedyMatchBeforeAfter(standaloneImages);
 

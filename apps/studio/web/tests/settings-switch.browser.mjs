@@ -25,6 +25,26 @@ try {
     assert.ok(Math.abs(geometry.gap - geometry.inset) <= 1, 'The switch stays at the right inset');
     assert.ok(geometry.labelRight < geometry.controlLeft && geometry.center < 1, 'A wrapping label stays beside its centered switch');
     assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+    const contrasts = await toggle.evaluate(control => {
+      const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      const luminance = (...colors) => {
+        for (const color of colors) { pen.fillStyle = color; pen.fillRect(0, 0, 1, 1); }
+        const [r, g, b] = [...pen.getImageData(0, 0, 1, 1).data].map(value => (value /= 255) <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      const probe = document.body.appendChild(document.createElement('i'));
+      const color = name => { probe.style.color = `var(${name})`; return getComputedStyle(probe).color; };
+      const track = luminance(getComputedStyle(control).backgroundColor);
+      const ratios = ['--surface-page', '--surface-panel', '--surface-control', '--surface-subtle', '--surface-selected'].flatMap(name =>
+        [[color(name)], [color(name), color('--hover')]].map(layers => {
+          const surface = luminance(...layers);
+          return [name, (Math.max(track, surface) + 0.05) / (Math.min(track, surface) + 0.05)];
+        }));
+      probe.remove();
+      return ratios;
+    });
+    for (const [surface, ratio] of contrasts) assert.ok(ratio >= 3, `An off switch stands out on ${surface} in ${dark ? 'dark' : 'light'}: ${ratio.toFixed(2)}`);
+    if (width === 1280) console.log(dark ? 'dark' : 'light', contrasts.map(([surface, ratio]) => `${surface} ${ratio.toFixed(2)}`).join(', '));
     await page.getByText('Allow a preview link when this project changes a web application', { exact: true }).click();
     assert.equal(await toggle.getAttribute('aria-checked'), 'true', 'The row label toggles the switch');
     await toggle.focus();

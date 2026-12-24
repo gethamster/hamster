@@ -299,6 +299,33 @@ function makeVideoThread() {
   };
 }
 
+const PICTURE_PAGES = [
+  ['Before, live: a finished thread reads Closed on the Slack card', '#71717a'],
+  ['After, live: the Slack card reads Finished', '#10b981'],
+  ['Before, live: the web thread page reads Closed', '#71717a'],
+  ['After, live: the web thread page reads Finished', '#10b981'],
+  ['After, live: Slack asks for the reason and the replacing thread', '#10b981'],
+  ['After, live: the Slack side panel after closing', '#10b981'],
+].map(([caption, accent], index) => {
+  const id = uuid(30 + index);
+  const picture = svgImage(caption.slice(0, 13), accent, [0.82, 0.68, 0.9, 0.56], { height: 1000 }).toString('base64');
+  MEDIA_PAYLOADS.set(id, { contentType: 'text/html; charset=utf-8', body: Buffer.from(`<!doctype html><title>${caption}</title><body style="margin:0;background:#111"><img alt="${caption}" style="max-width:100%" src="data:image/svg+xml;base64,${picture}"><script>new ResizeObserver(() => parent.postMessage({ hamsterMediaHeight: Math.ceil(document.documentElement.getBoundingClientRect().height) }, '*')).observe(document.documentElement)</script>`) });
+  return { id, kind: 'html', mediaType: 'text/html', caption, by: 'Jordan Lee', byId: 'u-jordan', at: t(90 + index / 10), changes: [{ changeId: 'chg-1', headSha: 'abc1234' }] };
+});
+
+/** A merged change whose evidence is six HTML pages that each hold one picture. */
+function makePicturePagesThread() {
+  const base = makeActiveThread();
+  return {
+    ...base,
+    version: 23,
+    title: 'Closed threads say why they closed',
+    conversation: [],
+    media: PICTURE_PAGES,
+    teamWork: { ...base.teamWork, questions: [], sourceChanges: [{ ...base.teamWork.sourceChanges[0], headSha: 'abc1234' }] },
+  };
+}
+
 let currentThread = makeActiveThread();
 const recordedCommands = [];
 
@@ -1015,6 +1042,36 @@ try {
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   await page.waitForFunction(id => document.activeElement?.getAttribute('data-artifact-thumb') === id, VIDEO_ID);
+
+  // 6. Evidence sent as HTML pages shows in the gallery, in pairs, and only the selected pair loads.
+  currentThread = makePicturePagesThread();
+  await page.goto('about:blank');
+  const loaded = [];
+  page.on('request', request => { if (request.url().includes('/api/v1/media/')) loaded.push(request.url()); });
+  await page.goto(`${base}/#thread=${THREAD_ID}`);
+  const pages = overview.locator('[data-visual-card="asbuilt"]');
+  await pages.locator('[data-html-frame="running"]').nth(1).waitFor();
+  assert.equal(await pages.locator('[data-gallery-scenario]').count(), 4);
+  assert.deepEqual(await pages.locator('[data-ba-pane]').evaluateAll(panes => panes.map(pane => pane.dataset.baPane)), ['before', 'after']);
+  assert.equal(new Set(loaded).size, 2, `Only the pair on screen loads: ${loaded.join(', ')}`);
+  for (const [name, width, height] of [['desktop', 1280, 900], ['narrow', 390, 844]]) {
+    await page.setViewportSize({ width, height });
+    for (const theme of ['light', 'dark']) {
+      await setTheme(page, theme);
+      await pages.scrollIntoViewIfNeeded();
+      await pages.locator('[data-html-frame="running"] iframe').first().waitFor();
+      await page.waitForTimeout(EVIDENCE_DIR ? 600 : 0);
+      await capture(page, `picture-pages-${name}-${theme}.png`);
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `No sideways scroll at ${width}`);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await pages.locator('[data-ba-toggle="stacked"]').click();
+  await pages.getByRole('button', { name: 'Show more' }).first().waitFor(); // The whole picture, never cut off.
+  await capture(page, 'picture-pages-stacked.png');
+  await pages.getByRole('button', { name: /^Expand After, live/ }).click();
+  await page.getByRole('dialog', { name: /After, live/ }).waitFor();
+  await page.keyboard.press('Escape');
 
   assert.deepEqual(consoleErrors, [], `Unexpected console errors: ${consoleErrors.join('; ')}`);
   console.log('PASS thread-visual-overview: Active & Heavy settled, Light & Dark, 1440px & 390px, cohesive visuals, Before/Split/After, Lightbox, expandable milestone artifacts, inline Discussion, and Jump to timeline.');

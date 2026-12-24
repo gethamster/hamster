@@ -40,6 +40,14 @@
       "reason": "The model refused this request.",
       "next": "Start a new conversation, or select another model."
     },
+    "conversation_too_long": {
+      "reason": "This conversation does not fit in the model's context.",
+      "next": "Start a new conversation with a short message, or select a model with a larger context."
+    },
+    "model_context_too_small": {
+      "reason": "This model's context is too small for Hamster.",
+      "next": "Select a model with a larger context."
+    },
     "model_configuration_invalid": {
       "reason": "The model settings on this installation are not valid.",
       "next": "Ask the people who run this Hamster installation to check the model settings."
@@ -47,6 +55,14 @@
     "model_access_refused": {
       "reason": "Hamster did not permit the model call.",
       "next": "Check the model access and its allowance, then send a message to continue."
+    },
+    "model_choice_failed": {
+      "reason": "Hamster could not choose the model for this conversation.",
+      "next": "The work before it stands. Send a message to continue."
+    },
+    "sandbox_files_not_written": {
+      "reason": "Hamster could not write its working files to its sandbox.",
+      "next": "The work before it stands. Send a message to continue."
     },
     "credential_unavailable": {
       "reason": "This installation’s model access was unavailable, so the work stopped.",

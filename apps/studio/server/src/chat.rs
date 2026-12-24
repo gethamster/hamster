@@ -61,6 +61,7 @@ pub mod comment_receipt;
 pub mod decision_view;
 pub mod feedback;
 pub mod incident_notice;
+pub(crate) mod incident_thread;
 pub mod ingress;
 pub mod link;
 pub mod media;
@@ -474,7 +475,8 @@ impl Provider {
         match self {
             Provider::Slack => {
                 let blocks = slack::note_blocks(text, button, show);
-                slack::api::post_blocks(&install.token, channel, thread, text, blocks).await
+                let notice = note_notice(text);
+                slack::api::post_blocks(&install.token, channel, thread, &notice, blocks).await
             }
         }
     }
@@ -492,7 +494,8 @@ impl Provider {
         match self {
             Provider::Slack => {
                 let blocks = slack::note_blocks(text, button, show);
-                slack::api::update_blocks(&install.token, conversation, ts, text, blocks).await
+                let notice = note_notice(text);
+                slack::api::update_blocks(&install.token, conversation, ts, &notice, blocks).await
             }
         }
     }
@@ -1182,9 +1185,148 @@ pub fn router() -> axum::Router<AppState> {
         .merge(mine::router())
 }
 
+/// What a phone or a screen reader says for a summary of what waits (`prompts::waiting`): its
+/// text without the marks Studio itself writes around the count on the first line and the "Stop
+/// these" line. Every other line, and any other note, stays as written.
+fn note_notice(text: &str) -> String {
+    let count = |line: &str| {
+        let bare = line.strip_prefix("**")?.strip_suffix("**")?;
+        (bare.ends_with(" waits for you") || bare.ends_with(" wait for you"))
+            .then(|| bare.to_owned())
+    };
+    let stop = |line: &str| {
+        let bare = line.strip_prefix('_')?.strip_suffix('_')?;
+        let rest = bare.strip_prefix("Stop these: `/hamster dm off`, or turn off ")?;
+        Some(format!("Stop these: /hamster dm off, or turn off {rest}"))
+    };
+    let mut lines = text.split('\n');
+    let Some(first) = lines.next().and_then(count) else {
+        return text.to_owned();
+    };
+    std::iter::once(first)
+        .chain(lines.map(|line| stop(line).unwrap_or_else(|| line.to_owned())))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Message, Named, Provider, app_label, app_name, named};
+
+    #[tokio::test]
+    async fn a_waiting_summary_notifies_in_clean_words_and_its_card_keeps_the_formatting() {
+        use std::{
+            collections::HashMap,
+            sync::{Arc, Mutex},
+        };
+        let _env_guard = super::slack::api::SLACK_API_URL_LOCK.lock().await;
+        let calls: Arc<Mutex<Vec<HashMap<String, String>>>> = Arc::default();
+        let seen = calls.clone();
+        let app = axum::Router::new().fallback(move |body: axum::body::Bytes| {
+            let call = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body)
+                .map(|fields| {
+                    let text = |v: &serde_json::Value| {
+                        v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+                    };
+                    fields.iter().map(|(k, v)| (k.clone(), text(v))).collect()
+                })
+                .unwrap_or_else(|_| url::form_urlencoded::parse(&body).into_owned().collect());
+            seen.lock().unwrap().push(call);
+            async { r#"{"ok":true,"channel":"D1","ts":"1.1"}"# }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &origin) };
+        let install = super::Install {
+            id: uuid::Uuid::nil(),
+            provider: Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: "fixture".into(),
+            app_version: 17,
+            managed: true,
+        };
+        let middle = "• Ana · 2 messages: “keep snake_case and 2 * 3”\n• [Decision](https://h.example/k/1): “Use **one** queue”";
+        let summary = format!(
+            "**2 messages · 1 decision wait for you**\n{middle}\n_Stop these: `/hamster dm off`, or turn off Slack direct messages in [Hamster](https://h.example)._"
+        );
+        // Not a summary: nothing in it is taken for the marks of one.
+        let other = "**All** caught up _today_";
+        for text in [&summary, other] {
+            Provider::Slack
+                .post_note(&install, "U1", None, text, None, None)
+                .await
+                .unwrap();
+            Provider::Slack
+                .update_note(&install, "D1", "1.1", text, None, None)
+                .await
+                .unwrap();
+        }
+        // SAFETY: serialized by SLACK_API_URL_LOCK across chat tests.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        for call in &calls[..2] {
+            assert_eq!(
+                call["text"],
+                "2 messages · 1 decision wait for you\n• Ana · 2 messages: “keep snake_case and 2 * 3”\n• Decision: “Use **one** queue”\nStop these: /hamster dm off, or turn off Slack direct messages in Hamster."
+            );
+            assert!(
+                call["blocks"].contains("*2 messages · 1 decision wait for you*"),
+                "{call:?}"
+            );
+            assert!(
+                call["blocks"].contains("_Stop these: `/hamster dm off`"),
+                "{call:?}"
+            );
+        }
+        for call in &calls[2..] {
+            assert_eq!(call["text"], other);
+        }
+        assert!(super::note_notice("**1 question waits for you**").starts_with("1 question"));
+    }
+
+    /// The summary comes from `prompts` itself, so a change to its copy that `note_notice` does
+    /// not follow fails here instead of bringing the marks back.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_the_summary_prompts_builds_notifies_in_clean_words() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests as events;
+        use uuid::Uuid;
+        studio_db::test_util::isolated("chat_summary_notice", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let bob = events::member(&state, "Bob").await?;
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3)")
+                .bind(install).bind(bob.org_id).bind(bob.project_id).execute(&pool).await?;
+            for count in ["1 question waits for you", "2 questions wait for you"] {
+                sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,detail) VALUES($1,$2,'UBOB','thread_question',$3,$4)")
+                    .bind(Uuid::new_v4()).bind(install).bind(Uuid::new_v4())
+                    .bind(serde_json::json!({"text": "Which file?"})).execute(&pool).await?;
+                let text = super::prompts::manual_waiting(&state, install, "UBOB", Uuid::nil(), &bob)
+                    .await?
+                    .text;
+                assert!(text.starts_with("**") && text.ends_with("._"), "{text}");
+                let notice = super::slack::api::plain(&super::note_notice(&text));
+                assert_eq!(notice.lines().next(), Some(count), "{text}");
+                assert_eq!(
+                    notice.lines().last().unwrap(),
+                    format!("Stop these: /hamster dm off, or turn off Slack direct messages in {}.", studio_core::PRODUCT_NAME)
+                );
+                assert!(!notice.contains(['*', '_', '`']), "{notice}");
+            }
+            anyhow::Ok(())
+        })
+        .await
+    }
 
     #[test]
     fn a_studio_link_in_card_text_stays_a_slack_link_and_others_stay_inert() {

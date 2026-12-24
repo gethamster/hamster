@@ -113,12 +113,11 @@ pub(super) async fn submit(
         receipt(state, install, event_id, grant, user, &message, false).await?;
         return Ok(true);
     }
-    let Some((org_id, project_id)): Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT org_id, project_id FROM resources WHERE id=$1 AND kind='thread'",
-    )
-    .bind(prompt.target)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some((org_id, project_id)): Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT org_id, project_id FROM resources WHERE id=$1 AND kind='thread'")
+            .bind(prompt.target)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         let message = "This thread is no longer available.";
         receipt(state, install, event_id, grant, user, message, false).await?;
@@ -134,8 +133,7 @@ pub(super) async fn submit(
     {
         Ok(()) => {}
         Err(AppError::Forbidden | AppError::NotFound) => {
-            let message =
-                "Hamster couldn't post your comment. Check your access to this thread.";
+            let message = "Hamster couldn't post your comment. Check your access to this thread.";
             receipt(state, install, event_id, grant, user, message, false).await?;
             return Ok(true);
         }

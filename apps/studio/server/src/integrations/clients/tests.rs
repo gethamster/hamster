@@ -415,6 +415,32 @@ fn telemetry_clients(origin: &str, private: bool) -> super::Clients {
     }
 }
 
+/// The public address and a project's own connection can name one Signals in different ways.
+/// Any other address is another Signals, whose tokens the public address would refuse.
+#[test]
+fn a_project_takes_public_telemetry_only_when_both_addresses_name_one_signals() {
+    for (own, same) in [
+        ("https://signals.example", true),
+        ("https://signals.example/", true),
+        ("https://Signals.Example:443/", true),
+        ("https://signals.example:8443", false),
+        ("https://signals-platform.example", false),
+        ("http://signals.default.svc.cluster.local", false),
+    ] {
+        let mut clients = telemetry_clients(own, true);
+        clients.signals = Some(url::Url::parse("https://signals.example").unwrap());
+        assert_eq!(
+            clients.takes_public_telemetry("project", "tenant").unwrap(),
+            same,
+            "{own}"
+        );
+        // Without an address of its own, a project uses the public one.
+        let mut shared = telemetry_clients(own, false);
+        shared.signals = clients.signals;
+        assert!(shared.takes_public_telemetry("project", "tenant").unwrap());
+    }
+}
+
 /// Clients of an instance whose only entry is its own Signals connection, for `project`.
 fn instance_clients(origin: &str, project: Uuid) -> super::Clients {
     let mut clients = telemetry_clients(origin, false).within_signals_project(project);
@@ -638,6 +664,54 @@ async fn customer_diagnosis_fails_before_mutation_on_an_old_signals_server() {
         );
     }
     assert_eq!(mutations.load(std::sync::atomic::Ordering::SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn only_an_older_signals_makes_error_details_unavailable() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            Router::new().fallback(|request: axum::extract::Request| async move {
+                let (status, error) = match request.uri().path() {
+                    path if path.contains("/busy") => (503, "telemetry_unavailable"),
+                    path if path.contains("/refused") => (400, "invalid_trace_query"),
+                    _ => (400, "invalid_trace_id"),
+                };
+                (
+                    StatusCode::from_u16(status).unwrap(),
+                    Json(json!({ "error": error })),
+                )
+            }),
+        )
+        .await
+        .unwrap();
+    });
+    let project = Uuid::new_v4();
+    let client = instance_clients(&origin, project);
+    let name = project.to_string();
+    let read = |segments: &'static [&'static str]| {
+        client.signals_read_query(&name, "workspace", segments, &[("scope", "product")])
+    };
+    let older = read(&["v1", "telemetry", "traces", "old", "errors"])
+        .await
+        .unwrap();
+    assert_eq!(older["available"], false);
+    assert!(matches!(
+        read(&["v1", "telemetry", "traces", "busy", "errors"]).await,
+        Err(super::AppError::Unavailable(_))
+    ));
+    for segments in [
+        &["v1", "telemetry", "traces", "refused", "errors"][..],
+        &["v1", "telemetry", "traces", "old"],
+    ] {
+        assert!(matches!(
+            read(segments).await,
+            Err(super::AppError::Invalid(_))
+        ));
+    }
     server.abort();
 }
 

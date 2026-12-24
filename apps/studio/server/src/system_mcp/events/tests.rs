@@ -3386,7 +3386,12 @@ async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     assert_eq!(forbidden_grant["isError"], true, "{forbidden_grant}");
     assert_eq!(
-        forbidden_grant["structuredContent"]["error"]["code"], "forbidden",
+        forbidden_grant["structuredContent"]["error"]["code"], "invalid_input",
+        "{forbidden_grant}"
+    );
+    assert_eq!(
+        forbidden_grant["structuredContent"]["error"]["message"],
+        "This would change your own access. Make that change yourself in Studio.",
         "{forbidden_grant}"
     );
     let saved = permission_mcp_call(
@@ -4726,7 +4731,7 @@ async fn postgres_chief_handoff_reaches_the_members_own_local_agent_once() -> an
         assert!(data["data"]["buildReceiver"].is_null());
         assert_eq!(
             data["respondWith"]["join"]["arguments"]["path"],
-            format!("threads/{thread}/participants?key=<key>&repository=<repository>&branch=<branch>")
+            format!("threads/{thread}/participants?key=<key>&repository=<fullName>&branch=<branch>")
         );
         Ok(())
     })

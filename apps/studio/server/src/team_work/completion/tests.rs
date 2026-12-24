@@ -766,6 +766,17 @@ async fn comments(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         shown,
         "Result test's delivery sandbox commented on the thread"
     );
+    // A Settings page the sandbox names is a link on the thread.
+    let page = json!({"operationId":"outbox-page","body":"Choose a model in Settings → Instance → Inference → Models.","_minionBinding":binding});
+    let page = super::super::native(state, &context, "team.comment", page).await?;
+    let shown: String = sqlx::query_scalar("SELECT body FROM thread_activity WHERE id=$1")
+        .bind(Uuid::parse_str(page["entryId"].as_str().unwrap())?)
+        .fetch_one(&state.pool)
+        .await?;
+    assert!(
+        shown.contains("/#settings/instance-inference?tab=models)"),
+        "{shown}"
+    );
     // Too long, or after the thread closed: refused, nothing written.
     let long = json!({"operationId":"outbox-2","body":"x".repeat(601),"_minionBinding":binding});
     assert!(matches!(

@@ -63,7 +63,8 @@ pub const SYSTEM_RELAY_PORT: u16 = 18786;
 pub const RESERVED_PREVIEW_PORTS: [u16; 2] = [AGENT_PORT, SYSTEM_RELAY_PORT];
 
 /// How long a sandbox may wait for a node, as while its node pool scales up, before
-/// the owner counts a loss. Its start window opens once a node takes it.
+/// the owner reports that it does not serve and alerts. The sandbox is kept and goes on
+/// waiting. Its start window opens once a node takes it.
 pub const SANDBOX_CAPACITY_WITHIN: Duration = Duration::from_secs(600);
 /// How long a started sandbox has to serve its agent before the owner counts a loss.
 pub const SANDBOX_START_WITHIN: Duration = Duration::from_secs(180);

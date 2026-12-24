@@ -378,6 +378,7 @@ pub(crate) fn only_tenant(broker: &mut Broker) -> &mut super::config::Tenant {
 pub(crate) const REFUSED: &str = "127.0.0.1:1";
 use sha2::Digest;
 pub(crate) const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
+const CHAT_REPLY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n";
 
 #[tokio::test]
 async fn compatible_endpoint_streams_chat_and_responses_and_settles_customer_usage() {
@@ -432,6 +433,221 @@ async fn compatible_endpoint_streams_chat_and_responses_and_settles_customer_usa
                 .is_none()
         );
     }
+}
+
+/// An agent from before it placed the identifier itself sends the harness's option name. The
+/// call goes through: OpenAI gets its own field name, and a compatible server gets none.
+#[tokio::test]
+async fn an_older_agents_safety_identifier_never_refuses_the_call() {
+    let digest = "a".repeat(64);
+    let tools = r#""tools":[{"type":"function","name":"b","parameters":{"z":1,"a":2}}]"#;
+    let chat_tools =
+        r#""tools":[{"type":"function","function":{"name":"b","parameters":{"z":1,"a":2}}}]"#;
+    for name in ["safetyIdentifier", "safety_identifier"] {
+        for (chat, endpoint) in [(true, true), (false, true), (false, false)] {
+            let mut f = Fixture::new().await;
+            only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+            let mut lease = f.lease();
+            let mut request = f.request();
+            if endpoint {
+                lease["provider_credential"] = json!("endpoint-only-key");
+                lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+                request
+                    .headers_mut()
+                    .insert("x-model-endpoint-capable", "1".parse().unwrap());
+            }
+            let (path, reply, rest) = if chat {
+                lease["provider"] = json!("openai.chat");
+                *request.uri_mut() = "/openai/v1/chat/completions".parse().unwrap();
+                (
+                    "/v1/chat/completions",
+                    CHAT_REPLY,
+                    format!(
+                        r#""model":"gpt-test","messages":[{{"role":"user","content":"hello"}}],{chat_tools},"stream":true,"max_completion_tokens":12,"stream_options":{{"include_usage":true}}"#
+                    ),
+                )
+            } else {
+                (
+                    "/v1/responses",
+                    TERMINAL,
+                    format!(
+                        r#""model":"gpt-test","input":"hello",{tools},"stream":true,"max_output_tokens":12,"store":false"#
+                    ),
+                )
+            };
+            *request.body_mut() = Body::from(format!(r#"{{"{name}":"{digest}",{rest}}}"#));
+            f.claim(lease).await;
+            f.completion().await;
+            Mock::given(method("POST"))
+                .and(wiremock::matchers::path(path))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream"))
+                .mount(&f.upstream)
+                .await;
+            let response = f.broker.clone().router().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{name} chat={chat} endpoint={endpoint}"
+            );
+            to_bytes(response.into_body(), 8192).await.unwrap();
+            f.receipt().await;
+            let sent = f.upstream.received_requests().await.unwrap()[0]
+                .body
+                .clone();
+            let sent = String::from_utf8(sent).unwrap();
+            // The tool schema reaches the model exactly as the agent wrote it.
+            assert!(sent.contains(r#"{"z":1,"a":2}"#), "{sent}");
+            assert!(!sent.contains("safetyIdentifier"), "{sent}");
+            let body: serde_json::Value = serde_json::from_str(&sent).unwrap();
+            if endpoint {
+                assert!(!sent.contains(&digest), "{sent}");
+            } else {
+                assert_eq!(body["safety_identifier"], digest);
+            }
+        }
+    }
+}
+
+/// A conversation of three messages, with a tool call in the second and reasoning before it, as
+/// the agent sends it with the fourth. OpenAI reads it as it is.
+const EARLIER_ITEMS: &str = r#"[{"role":"user","content":[{"type":"input_text","text":"one"}]},{"role":"assistant","content":[{"type":"output_text","text":"first"}]},{"role":"user","content":[{"type":"input_text","text":"two"}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"I need"},{"type":"summary_text","text":"the time"}],"encrypted_content":""},{"type":"function_call","call_id":"c1","name":"clock","arguments":"{\"z\":1, \"a\":2}"},{"type":"function_call_output","call_id":"c1","output":"noon"},{"role":"assistant","content":[{"type":"output_text","text":"noon"}],"phase":"final_answer"},{"role":"user","content":[{"type":"input_text","text":"three"}]}]"#;
+
+/// The rules by which llama.cpp's `server-chat.cpp` takes an input item. It refuses the whole
+/// call for one item it cannot name.
+fn llama_cpp_takes(item: &serde_json::Value) -> bool {
+    let text = |value: &serde_json::Value| value["text"].is_string();
+    match (item["role"].as_str(), item["type"].as_str()) {
+        (Some("user" | "system" | "developer"), _) => {
+            item["content"].is_string() || item["content"].is_array()
+        }
+        (Some("assistant"), Some("message")) => item["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().all(text)),
+        (None, Some("function_call")) => ["arguments", "call_id", "name"]
+            .iter()
+            .all(|name| item[*name].is_string()),
+        (None, Some("function_call_output")) => item["call_id"].is_string(),
+        (None, Some("reasoning")) => {
+            item["summary"].is_array()
+                && item["content"].as_array().is_some_and(|c| !c.is_empty())
+                && text(&item["content"][0])
+        }
+        _ => false,
+    }
+}
+
+/// A conversation goes on after its first message on a server that only speaks OpenAI's API:
+/// each earlier item says what it is. OpenAI itself gets the same request as before.
+#[tokio::test]
+async fn a_compatible_server_can_read_every_earlier_item() {
+    for endpoint in [true, false] {
+        let mut f = Fixture::new().await;
+        only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+        let mut lease = f.lease();
+        // Studio's claim takes the size of the body the broker sends.
+        lease["max_input_bytes"] = json!(4096);
+        let mut request = f.request();
+        if endpoint {
+            lease["provider_credential"] = json!("endpoint-only-key");
+            lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+            request
+                .headers_mut()
+                .insert("x-model-endpoint-capable", "1".parse().unwrap());
+        }
+        let wrote = format!(
+            r#"{{ "store":false,"stream":true,"max_output_tokens":12,"tools":[{{"type":"function","name":"clock","parameters":{{"z":1,"a":2}}}}],"input":{EARLIER_ITEMS},"model":"gpt-test"}}"#
+        );
+        *request.body_mut() = Body::from(wrote.clone());
+        f.claim(lease).await;
+        f.completion().await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(TERMINAL, "text/event-stream"))
+            .mount(&f.upstream)
+            .await;
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        let sent = f.upstream.received_requests().await.unwrap()[0]
+            .body
+            .clone();
+        let sent = String::from_utf8(sent).unwrap();
+        if !endpoint {
+            assert_eq!(sent, wrote);
+            continue;
+        }
+        assert!(sent.contains(r#"{"z":1,"a":2}"#), "{sent}");
+        let body: serde_json::Value = serde_json::from_str(&sent).unwrap();
+        let items = body["input"].as_array().unwrap();
+        for item in items {
+            assert!(llama_cpp_takes(item), "{item}");
+        }
+        let mut expected: serde_json::Value = serde_json::from_str(EARLIER_ITEMS).unwrap();
+        expected[1]["type"] = json!("message");
+        expected[6]["type"] = json!("message");
+        expected[3] = json!({"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"I need\nthe time"}]});
+        assert_eq!(body["input"], expected);
+    }
+}
+
+/// An ordinary OpenAI or OpenRouter connection gets the very bytes the agent wrote: the
+/// broker rewrites a body only to place an identifier that would refuse the call.
+#[tokio::test]
+async fn an_ordinary_connection_gets_the_request_byte_for_byte() {
+    let digest = "a".repeat(64);
+    let openai = r#""store":false,  "stream":true,"max_output_tokens":12,"input":"hello","tools":[{"type":"function","name":"b","parameters":{"z":1,"a":2}}],"model":"gpt-test""#;
+    for (route, path, sent) in [
+        (Route::OpenAiResponses, "/openai/v1/responses", format!("{{ {openai}}}")),
+        (
+            Route::OpenAiResponses,
+            "/openai/v1/responses",
+            format!(r#"{{ "safety_identifier":"{digest}",{openai}}}"#),
+        ),
+        (
+            Route::OpenRouter,
+            "/openrouter/v1/chat/completions",
+            r#"{ "stream_options":{"include_usage":true},  "stream":true,"max_completion_tokens":12,"tools":[{"type":"function","function":{"name":"b","parameters":{"z":1,"a":2}}}],"messages":[{"role":"user","content":"hello"}],"model":"gpt-test"}"#.into(),
+        ),
+    ] {
+        let mut f = Fixture::new().await;
+        let mut lease = f.lease();
+        let mut reply = TERMINAL;
+        if matches!(route, Route::OpenRouter) {
+            lease["provider"] = json!("openrouter.chat");
+            reply = CHAT_REPLY;
+        }
+        only_tenant(&mut f.broker).binding.connections[0].route = route;
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(reply).await;
+        let mut request = f.request();
+        *request.uri_mut() = path.parse().unwrap();
+        *request.body_mut() = Body::from(sent.clone());
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{sent}");
+        to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        let received = f.upstream.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(String::from_utf8_lossy(&received[0].body), sent);
+    }
+}
+
+/// Placing the identifier must not hide a repeated key from the strict check.
+#[tokio::test]
+async fn a_repeated_safety_identifier_is_still_refused() {
+    let f = Fixture::new().await;
+    for body in [
+        r#"{"safetyIdentifier":"a","safetyIdentifier":"b","model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}"#,
+        r#"{"safetyIdentifier":"a","model":"other","model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}"#,
+    ] {
+        let mut request = f.request();
+        *request.body_mut() = Body::from(body);
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(f.upstream.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]

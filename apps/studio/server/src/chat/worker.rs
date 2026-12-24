@@ -330,8 +330,10 @@ fn spawn_alignment_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "alignment card post stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::incident_notice::post_channel_next(&step).await })
-                .await
+            match tokio::spawn(
+                async move { super::incident_notice::post_channel_next(&step).await },
+            )
+            .await
             {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "incident channel post pending"),
@@ -649,7 +651,12 @@ pub(super) async fn list_comment(
     .await?
     .flatten();
     let Some(project) = thread_project else {
-        tell(install, message, &format!("This thread is no longer in {PRODUCT_NAME}.")).await?;
+        tell(
+            install,
+            message,
+            &format!("This thread is no longer in {PRODUCT_NAME}."),
+        )
+        .await?;
         return Ok(true);
     };
     let Some((_, grant)) =
@@ -1219,15 +1226,18 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     } else {
         MAX_ATTEMPTS
     };
-    let outcome = if attempts > hard_limit {
-        Err(AppError::Unavailable(
-            "The event stopped processing too many times.".into(),
-        ))
+    let (outcome, acted) = if attempts > hard_limit {
+        let stopped = AppError::Unavailable("The event stopped processing too many times.".into());
+        (Err(stopped), false)
     } else {
         let deferred =
             row.get::<Option<String>, _>("failure_code").as_deref() == Some(DEFERRED_BUSY_CODE);
-        act(state, install_id, &event_id, &envelope, deferred).await
+        crate::tenant_activity::scope_chat(Box::pin(act(
+            state, install_id, &event_id, &envelope, deferred,
+        )))
+        .await
     };
+    count_use(state, install_id, &event_id, &envelope, &outcome, acted).await;
     let starting = outcome
         .as_ref()
         .is_err_and(crate::team_work::workspace::is_starting);
@@ -1339,16 +1349,78 @@ async fn process_event(state: &AppState, row: sqlx::postgres::PgRow) -> AppResul
     Ok(true)
 }
 
+/// Counts the event as use of a hosted workspace when a linked member did something with it: a
+/// message that Chief or a delivery took (`acted`), or a button or form of theirs. An event that
+/// was ignored, waits its turn or was refused is not counted.
+async fn count_use(
+    state: &AppState,
+    install: Uuid,
+    event_id: &str,
+    envelope: &Value,
+    outcome: &AppResult<EventOutcome>,
+    acted: bool,
+) {
+    let handled = match outcome {
+        Ok(outcome) => matches!(outcome, EventOutcome::Done),
+        Err(_) => crate::tenant_activity::admitted(outcome),
+    };
+    if !handled || !crate::tenant_activity::enabled() {
+        return;
+    }
+    if acted || pressed_by_member(state, install, envelope).await {
+        crate::tenant_activity::chat_event(&state.pool, install, event_id).await;
+    }
+}
+
+/// Whether `envelope` is a click or a submitted form (`kind`) of a person linked to Hamster.
+async fn pressed_by_member(state: &AppState, install: Uuid, envelope: &Value) -> bool {
+    if !envelope["kind"].is_string() {
+        return false;
+    }
+    let Some(user) = [
+        "/user",
+        "/form/user",
+        "/interaction/user",
+        "/lifecycle/user",
+    ]
+    .into_iter()
+    .find_map(|at| envelope.pointer(at)?.as_str()) else {
+        return false;
+    };
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL)")
+        .bind(install)
+        .bind(user)
+        .fetch_one(&state.pool)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%install, %error, "chat click not checked for use");
+            false
+        })
+}
+
 /// Whether trying an event again can help: not when its input or state was refused (4xx).
 fn retryable(error: &AppError) -> bool {
-    !matches!(
-        error,
+    match error {
         AppError::Conflict(_)
-            | AppError::ConflictWithRecovery { .. }
-            | AppError::Forbidden
-            | AppError::NotFound
-            | AppError::Invalid(_)
-    )
+        | AppError::ConflictWithRecovery { .. }
+        | AppError::Unauthorized
+        | AppError::Forbidden
+        | AppError::ForbiddenBecause(_)
+        | AppError::ThreadMessagePermission { .. }
+        | AppError::NotFound
+        | AppError::NotFoundWithRecovery { .. }
+        | AppError::Invalid(_)
+        | AppError::InvalidCode { .. }
+        | AppError::SourceGitHubReach(_)
+        | AppError::MustLinkGitHub
+        | AppError::BinderWaiting(_)
+        | AppError::NotConfigured(_)
+        | AppError::SpeakerUnsupported
+        | AppError::AgentSessionEnded
+        | AppError::AnswerSessionEnded => false,
+        AppError::ModelRefusal(refusal) => refusal.retryable(),
+        _ => true,
+    }
 }
 
 /// Replaces the transient `:hourglass_flowing_sand: Asking Hamster…` note with an error status
@@ -1552,6 +1624,7 @@ fn failed_action_message(failure: &AppError) -> String {
             "That item is no longer available. Check the latest card before trying again."
                 .to_owned()
         }
+        refused if !retryable(refused) => refused.to_string(),
         _ => {
             format!("{PRODUCT_NAME} could not complete that button action. Try again in a moment.")
         }
@@ -1572,6 +1645,11 @@ fn failed_message(failure: &AppError) -> String {
             format!("You do not have permission to do that in {PRODUCT_NAME}.")
         }
         AppError::NotFound => "That item is no longer available.".to_owned(),
+        refused if !retryable(refused) => refused.to_string(),
+        // A typed answer that waits for the agent must not be sent again.
+        AppError::Unavailable(reason) if reason == crate::intelligence::presentation::SAVED => {
+            reason.clone()
+        }
         _ => format!("{PRODUCT_NAME} could not take this message. Send it again in a few minutes."),
     }
 }
@@ -1887,7 +1965,7 @@ async fn route_message(
     }
     // A new Slack DM has its own reply root. Replace the usual thread lookup
     // here, before streaming, and leave explicit replies and channels alone.
-    let (ask, recent_dm) =
+    let (mut ask, recent_dm) =
         if install.provider == super::Provider::Slack && message.direct && !message.in_thread {
             match dm_turn(&state.pool, install.id, &message, event_id).await? {
                 Some(row) if row.get("exact") => (Some(row), None),
@@ -1908,6 +1986,7 @@ async fn route_message(
         };
     let mut answered_by = None;
     let mut others_question = false;
+    let mut before_question = false;
     if let Some(row) = ask.as_ref().filter(|_| !message.direct) {
         // A message sent before Chief's question appeared cannot answer it: it is its own turn,
         // held until this one ends. The five-second retry also comes through here, before
@@ -1921,6 +2000,7 @@ async fn route_message(
         } {
             return Ok(EventOutcome::DeferredBusy);
         }
+        before_question = before == Some(true);
         if status != "waiting" {
             answered_by = row.get::<Option<String>, _>("answered_by");
         }
@@ -2030,9 +2110,11 @@ async fn route_message(
         && super::slack::assistant::is_suggested_ask(&message.text);
     const WAITING_FOR_ANSWER: &str =
         "Open a new message to ask this while this thread is waiting for an answer.";
-    // A reply under a prompt answers it, as the member who replied (`prompts`).
+    // A reply under a prompt answers it, as the member who replied (`prompts`). A message that
+    // waited since before the question appeared is not a reply to it.
     let mut card_project = None;
     if !suggested_ask
+        && !before_question
         && let Some(grant) = base_grant.as_ref()
         && let Some(sentence) = Box::pin(super::prompts::route_reply(
             state,
@@ -2054,6 +2136,21 @@ async fn route_message(
             say(install, &message, &sentence).await?;
         }
         return Ok(EventOutcome::Done);
+    }
+    // The words may have found that the question ended, so the ask no longer waits.
+    if ask
+        .as_ref()
+        .is_some_and(|row| row.get::<String, _>("state") == "waiting")
+    {
+        ask = thread_ask(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+            &message.user,
+            event_id,
+        )
+        .await?;
     }
     // "What's pending" in a direct message gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
@@ -2111,7 +2208,11 @@ async fn route_message(
             .await;
         }
     }
-    if suggested_ask && ask.as_ref().is_some_and(|row| row.get::<String, _>("state") == "waiting") {
+    if suggested_ask
+        && ask
+            .as_ref()
+            .is_some_and(|row| row.get::<String, _>("state") == "waiting")
+    {
         say(install, &message, WAITING_FOR_ANSWER).await?;
         return Ok(EventOutcome::Done);
     }
@@ -2123,14 +2224,16 @@ async fn route_message(
         .and_then(|row| row.get::<Option<Uuid>, _>("ask_project_id"))
         .or_else(|| alignment_card.as_ref().map(|card| card.project_id))
         .or(card_project);
+    let pinned_project = match pinned_project {
+        Some(project) => Some(project),
+        None => super::incident_thread::project_of(&state.pool, install, &message).await?,
+    };
     let renamed_project = if let Some(pinned) = pinned_project.filter(|_| card_project.is_none()) {
         let readable =
             super::project_routing::readable_rows(state, active.actor_id, active.org_id, None)
                 .await?;
         super::project_routing::bare_project_reply(&message.text, &readable)
-            .or_else(|| {
-                super::project_routing::explicit_project_override(&message.text, &readable)
-            })
+            .or_else(|| super::project_routing::explicit_project_override(&message.text, &readable))
             .map(|idx| &readable[idx])
             .filter(|named| named.id != pinned)
             .map(|named| (named.id, named.name.clone()))
@@ -2740,11 +2843,8 @@ pub(super) async fn route_chief_turn(
             home.redo.get_or_insert_with(|| readable[idx].name.clone());
             home.question = Some(question);
         } else if home.redo.is_none()
-            && let Some(answer) = super::telemetry_guess::unknown_name(
-                &message.text,
-                &readable,
-                message.direct,
-            )
+            && let Some(answer) =
+                super::telemetry_guess::unknown_name(&message.text, &readable, message.direct)
         {
             say(install, message, &answer).await?;
             return Ok(false);
@@ -2757,6 +2857,8 @@ pub(super) async fn route_chief_turn(
     let mut key = format!("chat:{event_id}");
     // The thread's ask continues only while the conversation's audience is the one its
     // reads were kept to; otherwise the turn starts a new ask.
+    // Nor does it continue while its unanswered question keeps it from taking a message.
+    let parked = ask.as_ref().is_some_and(|row| row.get::<bool, _>("parked"));
     let widened_or_narrowed = match &ask {
         Some(row)
             if row.get::<String, _>("last_event_id") != event_id
@@ -2785,6 +2887,7 @@ pub(super) async fn route_chief_turn(
     if let Some(row) = &ask
         && !row.get::<bool, _>("last_speaker")
         && !widened_or_narrowed
+        && !parked
         && renamed_project.is_none()
     {
         match continue_ask(
@@ -2801,7 +2904,9 @@ pub(super) async fn route_chief_turn(
         )
         .await
         {
-            Err(error @ (AppError::Forbidden | AppError::NotFound | AppError::SpeakerUnsupported)) => {
+            Err(
+                error @ (AppError::Forbidden | AppError::NotFound | AppError::SpeakerUnsupported),
+            ) => {
                 tracing::info!(install = %install.id, ?error, "teammate cannot open the thread's Chief conversation; starting their own ask");
                 // Its own key: the refused turn may have reserved this one in the shared
                 // conversation, and a retried event takes the same path again.
@@ -2901,10 +3006,12 @@ pub(super) async fn route_chief_turn(
         // Another participant who cannot open the thread's conversation spoke last, or the
         // audience moved: this turn is a new ask as the speaker, with the shared history
         // compacted to the thread's posted messages; the chat ask moves to it.
-        // A reply that names another project starts the ask there instead.
+        // A reply that names another project starts the ask there instead. So does a message
+        // after the thread stopped following an ask whose question nobody answered.
         Some(row)
             if !row.get::<bool, _>("last_speaker")
                 || widened_or_narrowed
+                || parked
                 || renamed_project.is_some() =>
         {
             let PreparedChief::Send {
@@ -3080,8 +3187,8 @@ async fn pinned_home(
         return Ok(home);
     }
     let readable = routing::readable_rows(state, active.actor_id, active.org_id, None).await?;
-    if let Some(idx) = routing::bare_project_reply(text, &readable)
-        .filter(|idx| readable[*idx].id == pinned)
+    if let Some(idx) =
+        routing::bare_project_reply(text, &readable).filter(|idx| readable[*idx].id == pinned)
     {
         home.fallback = false;
         home.guess = false;
@@ -3273,6 +3380,7 @@ async fn prepare_chief_message(
     }
     let mut chat = super::addressee::origin(state, install, &effective, grant.project_id).await;
     chat[super::telemetry_guess::EVENT] = json!(event_id);
+    super::incident_thread::mark(&mut chat, install, message);
     Ok(PreparedChief::Send {
         text,
         media_ids,
@@ -3326,7 +3434,8 @@ async fn chief_text_with_turns(
     if !(message.direct
         && install.provider == super::Provider::Slack
         && super::slack::assistant::is_suggested_ask(&message.text))
-        && let Some(context) = super::prompts::message_context(state, install, message, grant).await?
+        && let Some(context) =
+            super::prompts::message_context(state, install, message, grant).await?
     {
         return Ok(format!("{context}\n{text}"));
     }
@@ -3400,7 +3509,8 @@ const DM_TURN: &str = "
            (l.external_user_id=$4 OR EXISTS(
                SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id
                AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id
-               AND p.external_user_id=$4)) AS own
+               AND p.external_user_id=$4)) AS own,
+           false AS parked
     FROM roots r
     JOIN chat_asks a ON a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=r.thread_id
     JOIN chat_links l ON l.id=a.link_id
@@ -3440,9 +3550,12 @@ async fn thread_ask(
     event: &str,
 ) -> AppResult<Option<sqlx::postgres::PgRow>> {
     // `q` is the ask's latest question that anyone in the thread may answer, `sent` when the
-    // message `event` was written. `before_question` is null without an open question.
-    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
+    // message `event` was written. `before_question` is null without an open question. `parked`:
+    // the thread stopped following the ask, whose session still waits for an answer.
+    let open = crate::integrations::conversations::questions::open();
+    Ok(sqlx::query(&format!("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own,c.project_id AS ask_project_id, EXISTS(SELECT 1 FROM backend_operations op WHERE op.org_id=c.org_id AND op.resource_id=c.id AND op.action='agent_message' AND op.request->'chat'->>'homeFallback'='true') AS home_fallback,
           CASE WHEN q.open THEN sent.at<coalesce(q.shown_at,q.created_at) END AS before_question,coalesce(q.open,false) AS question_open,
+          a.state='failed' AND EXISTS(SELECT 1 FROM intelligence_native_inputs i WHERE i.conversation_id=a.invocation_id AND i.session_id=c.harness_session_id AND i.state='pending' AND {open}) AS parked,
           CASE WHEN sent.at>=coalesce(q.shown_at,q.created_at) AND sent.at<q.replied_at
             AND q.replied_by IS DISTINCT FROM (SELECT m.actor_id FROM chat_links m WHERE m.install_id=a.install_id AND m.external_user_id=$4 AND m.revoked_at IS NULL LIMIT 1)
             THEN coalesce((SELECT '<@'||m.external_user_id||'>' FROM chat_links m WHERE m.install_id=a.install_id AND m.actor_id=q.replied_by AND m.revoked_at IS NULL ORDER BY m.created_at DESC LIMIT 1),(SELECT NULLIF(btrim(u.name),'') FROM users u WHERE u.id=q.replied_by),'someone else') END AS answered_by
@@ -3450,14 +3563,14 @@ async fn thread_ask(
         LEFT JOIN chat_events e ON e.install_id=a.install_id AND e.event_id=$5
         CROSS JOIN LATERAL (SELECT CASE WHEN pg_input_is_valid(e.envelope->'event'->>'ts','double precision') THEN to_timestamp((e.envelope->'event'->>'ts')::double precision) ELSE coalesce(e.received_at,now()) END AS at) sent
         LEFT JOIN LATERAL (
-          SELECT n.created_at,n.replied_at,n.replied_by,n.state='pending' AND n.reply_operation_id IS NULL AS open,
+          SELECT i.created_at,CASE WHEN i.state<>'pending' OR ({open}) THEN i.replied_at END AS replied_at,i.replied_by,i.state='pending' AND i.reply_operation_id IS NULL AND {open} AS open,
             CASE WHEN pg_input_is_valid(coalesce(p.detail->>'cardTs',p.detail->>'textTs'),'double precision') THEN to_timestamp(coalesce(p.detail->>'cardTs',p.detail->>'textTs')::double precision) END AS shown_at
-          FROM intelligence_native_inputs n
-          LEFT JOIN chat_prompts p ON p.install_id=a.install_id AND p.kind='discovery_input' AND p.target_id=n.conversation_id AND p.request_id=n.input_request_id AND p.conversation_id=a.conversation_id AND p.message_ts=a.thread_id
-          WHERE n.conversation_id=a.invocation_id AND n.native_request->>'kind'='question' AND n.native_request->'action'->>'toolName'='ask_question'
-            AND NOT coalesce(n.native_request->'action'->'input' ? 'teammateRouteId',false)
-          ORDER BY (n.state='pending' AND n.reply_operation_id IS NULL) DESC,n.created_at DESC LIMIT 1) q ON true
-        WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+          FROM intelligence_native_inputs i
+          LEFT JOIN chat_prompts p ON p.install_id=a.install_id AND p.kind='discovery_input' AND p.target_id=i.conversation_id AND p.request_id=i.input_request_id AND p.conversation_id=a.conversation_id AND p.message_ts=a.thread_id
+          WHERE i.conversation_id=a.invocation_id AND i.native_request->>'kind'='question' AND i.native_request->'action'->>'toolName'='ask_question'
+            AND NOT coalesce(i.native_request->'action'->'input' ? 'teammateRouteId',false)
+          ORDER BY (i.state='pending' AND i.reply_operation_id IS NULL AND {open}) DESC,i.created_at DESC LIMIT 1) q ON true
+        WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3"))
         .bind(install)
         .bind(conversation)
         .bind(thread)
@@ -3816,7 +3929,17 @@ async fn answer_waiting_ask(
         }
         Err(error) => return Err(error),
     };
-    if current["status"].as_str() == Some("working") {
+    let request_ids: Vec<&str> = current["inputRequests"]
+        .as_object()
+        .map(|map| {
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            keys
+        })
+        .unwrap_or_default();
+    // Nothing waits for an answer: the ask still runs, or it finished. The answer lane says how it
+    // ended, and then this message runs as its own turn.
+    if current["status"].as_str() != Some("input_required") || request_ids.is_empty() {
         sqlx::query(
             "UPDATE chat_asks SET state='working', next_check_at=now(), updated_at=now() \
              WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='waiting'",
@@ -3829,18 +3952,11 @@ async fn answer_waiting_ask(
         wake_answers();
         return Ok(EventOutcome::DeferredBusy);
     }
-    let request_ids: Vec<&str> = current["inputRequests"]
-        .as_object()
-        .map(|map| {
-            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
-            keys.sort_unstable();
-            keys
-        })
-        .unwrap_or_default();
-    if current["status"].as_str() != Some("input_required") || request_ids.is_empty() {
-        say(install, message, &answer_in_studio(state, Some(invocation))).await?;
-        return Ok(EventOutcome::Done);
-    }
+    let names_choice = request_ids.iter().any(|request| {
+        current["inputRequests"][request]["options"]
+            .as_array()
+            .is_some_and(|options| super::prompts::chosen(options, reply_text).is_some())
+    });
     let shown_status = install
         .provider
         .show_working(
@@ -3878,8 +3994,29 @@ async fn answer_waiting_ask(
             .bind(event_id)
             .execute(&state.pool)
             .await?;
+            // Questions shown as text have their record too, which now says who answered.
+            if let Err(error) = super::prompts::answered_outside_slack(state, invocation).await {
+                tracing::warn!(conversation=%invocation, %error, "answered Slack questions not settled");
+            }
             wake_answers();
             Ok(EventOutcome::Done)
+        }
+        // The questions ended on the way to the agent, which took nothing: the ask waits for
+        // nothing, and the words run as an ordinary message at the next try.
+        Err(AppError::AnswerSessionEnded) if !names_choice => {
+            if shown_status {
+                clear_working_status(install, &message.conversation, &message.thread).await;
+            }
+            sqlx::query(
+                "UPDATE chat_asks SET state='answered', updated_at=now() \
+                 WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='waiting'",
+            )
+            .bind(install.id)
+            .bind(&message.conversation)
+            .bind(&message.thread)
+            .execute(&state.pool)
+            .await?;
+            Ok(EventOutcome::DeferredBusy)
         }
         Err(
             refused @ (AppError::NotFound
@@ -4455,7 +4592,7 @@ pub(super) async fn run(
     let guard = agent_access::operation_guard(state, grant.id).await?;
     // The dispatcher contains every operation. Keep it off the nested Slack
     // reply and decision futures, which otherwise overflow a Tokio worker stack.
-    Box::pin(external_agents::call(
+    let result = Box::pin(external_agents::call(
         state,
         guard,
         grant,
@@ -4464,7 +4601,9 @@ pub(super) async fn run(
         ASK_HOLD,
         |_, _| async {},
     ))
-    .await
+    .await;
+    crate::tenant_activity::note_chat(operation, &result);
+    result
 }
 
 /// A failed ask as the Slack thread reads it: what failed and what to do, from the ask's typed
@@ -5130,11 +5269,23 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     }
                     super::prompts::Asked::NotSingle => {
                         let text = questions(&result, state.config.origin(), invocation);
+                        let at = chrono::Utc::now();
                         ask.post_once(state, &install, "working", "waiting", &text)
+                            .await?;
+                        super::prompts::shown_as_text(&state.pool, ask.install, invocation, at)
                             .await?;
                     }
                 }
             }
+        }
+        // Chief put the question this thread waits on aside and asked another one, before the
+        // thread was read in between: text from Hamster does that. The next read asks it.
+        Some("input_required")
+            if ask.state == "waiting"
+                && super::prompts::unasked(&state.pool, &install, invocation, &result).await? =>
+        {
+            ask.set(state, "waiting", "working").await?;
+            notify_invocation_updated(&state.pool, invocation).await;
         }
         // Self-heal an ask stuck in `waiting` once Chief reports `working`.
         Some("working") if ask.state == "waiting" => {
@@ -5166,7 +5317,11 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
 
 /// Best-effort lookup of the inbound user message text for the current turn from `chat_events`.
 /// Returns `None` if the event row was pruned or absent (never blocks posting the answer).
-pub(super) async fn ask_prompt_text(state: &AppState, install: &Install, event_id: &str) -> Option<String> {
+pub(super) async fn ask_prompt_text(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+) -> Option<String> {
     let envelope: Value =
         sqlx::query_scalar("SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2")
             .bind(install.id)
@@ -5421,7 +5576,14 @@ async fn media_section(
                     &item.thread_ids,
                 )
                 .await;
-                (if inline { Reach::Readers } else { Reach::Shared }, false)
+                (
+                    if inline {
+                        Reach::Readers
+                    } else {
+                        Reach::Shared
+                    },
+                    false,
+                )
             } else {
                 let audience = match inline_conversation {
                     Some(audience) => audience,
@@ -5450,9 +5612,10 @@ async fn media_section(
             outside.push(reach == Reach::Shared || unlinked_human);
             with_reach.push((item, reach));
         }
-        let share_enabled = crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
-            .await
-            .unwrap_or(false);
+        let share_enabled =
+            crate::media::share_link::org_sharing_enabled(&state.pool, grant.org_id)
+                .await
+                .unwrap_or(false);
         match super::media::created_section(state, grant, &with_reach).await {
             Ok(Some(section)) => {
                 out.text.push_str(&section.text);
@@ -5510,13 +5673,14 @@ async fn media_section(
                 if eligible_ids.contains(&item.id)
                     && out.share_prototypes.len() < super::media::MAX_CREATED_MEDIA
                 {
-                    out.share_prototypes.push(super::media::SharePrototypeButton {
-                        project_id: grant.project_id,
-                        media_id: item.id,
-                        caption: item.caption.clone(),
-                        share_enabled,
-                        outside_readers: *outside_readers,
-                    });
+                    out.share_prototypes
+                        .push(super::media::SharePrototypeButton {
+                            project_id: grant.project_id,
+                            media_id: item.id,
+                            caption: item.caption.clone(),
+                            share_enabled,
+                            outside_readers: *outside_readers,
+                        });
                 }
             }
         }
@@ -6025,7 +6189,10 @@ async fn handle_assistant_status_shortcut(
         use super::prompts::{counted, message_link, pending_teammate_messages};
         match pending_teammate_messages(state, &grant).await {
             Ok(pending) => {
-                let messages = pending["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+                let messages = pending["messages"]
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_default();
                 teammate_count = messages.len();
                 more_messages = !pending["nextOffset"].is_null();
                 if let Some(title) = counted(
@@ -6034,9 +6201,15 @@ async fn handle_assistant_status_shortcut(
                     "teammate message",
                     "teammate messages",
                 ) {
-                    let url = messages.iter().map(|message| message_link(origin, message))
+                    let url = messages
+                        .iter()
+                        .map(|message| message_link(origin, message))
                         .find(|url| !url.is_empty());
-                    rows.push(StatusTableRow { title, url, detail: "Message".to_owned() });
+                    rows.push(StatusTableRow {
+                        title,
+                        url,
+                        detail: "Message".to_owned(),
+                    });
                 }
             }
             Err(error) => {
@@ -6087,7 +6260,10 @@ async fn handle_assistant_status_shortcut(
                 url,
                 detail,
             });
-            if can_decide && !has_revises && let Some(rev) = revision {
+            if can_decide
+                && !has_revises
+                && let Some(rev) = revision
+            {
                 actions.push(StatusQuickAction::AcceptDecision {
                     row_number,
                     title: title.to_owned(),
@@ -6155,7 +6331,8 @@ async fn handle_assistant_status_shortcut(
                 .or_else(|| change["head_sha"].as_str())
                 .map(str::trim)
                 .unwrap_or_default();
-            let url = (!origin.is_empty()).then(|| links::change(origin, target_project, change_id));
+            let url =
+                (!origin.is_empty()).then(|| links::change(origin, target_project, change_id));
             let row_number = rows.len() + 1;
             let detail = match mode {
                 StatusTableMode::WaitingOnMe => "Code change".to_owned(),
@@ -6310,9 +6487,7 @@ impl ChiefCardActionClick {
             title: envelope["title"].as_str().unwrap_or_default().to_owned(),
             link_url: envelope["linkUrl"].as_str().unwrap_or_default().to_owned(),
             acted_row: envelope["actedRow"].as_u64().map(|n| n as usize),
-            selected_option_value: envelope["selectedOptionValue"]
-                .as_str()
-                .map(str::to_owned),
+            selected_option_value: envelope["selectedOptionValue"].as_str().map(str::to_owned),
             message_blocks: envelope["messageBlocks"]
                 .as_array()
                 .cloned()
@@ -6379,8 +6554,7 @@ async fn chief_card_action_click(
     click: ChiefCardActionClick,
     event_id: &str,
 ) -> AppResult<bool> {
-    let preserve_table =
-        click.block_id == super::card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID;
+    let preserve_table = click.block_id == super::card_render::ASSISTANT_STATUS_ACTIONS_BLOCK_ID;
     let reply_thread = if !click.thread_ts.is_empty() {
         click.thread_ts.clone()
     } else {
@@ -6927,8 +7101,7 @@ async fn post_ask(
     }
     let kept = without_images(&blocks);
     let mut posted =
-        super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks)
-            .await;
+        super::slack::api::post_in_thread(&install.token, conversation, thread, body, blocks).await;
     if let (Err(error), Some(kept)) = (&posted, kept)
         && super::slack::refused_blocks(error)
     {
@@ -7257,7 +7430,9 @@ async fn share_nudges(
         return;
     }
     for proto in nudged {
-        let creator = match super::media::prototype_creator(&state.pool, install.id, proto.media_id).await {
+        let creator = match super::media::prototype_creator(&state.pool, install.id, proto.media_id)
+            .await
+        {
             Ok(Some(creator)) => creator,
             Ok(None) => continue,
             Err(error) => {
@@ -7573,8 +7748,11 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text =
-            super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
+        let text = super::failed_ask(
+            &serde_json::json!({"failure":failure.to_json()}),
+            false,
+            false,
+        );
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
@@ -7618,8 +7796,11 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text =
-            super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false, false);
+        let text = super::failed_ask(
+            &serde_json::json!({"failure":failure.to_json()}),
+            false,
+            false,
+        );
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
@@ -7661,7 +7842,8 @@ pub(in crate::chat) mod tests {
         let attached = "[Choose another provider](https://studio.example/#settings/instance-inference?tab=models)";
         let error = serde_json::json!({"message": format!("The team's model failed. {attached}")});
         let member = crate::provider_models::fallback::Offer {
-            text: "Only an admin can switch the team to another provider. I've told them: Ada.".into(),
+            text: "Only an admin can switch the team to another provider. I've told them: Ada."
+                .into(),
             admin: false,
         };
         let text = super::failed_reply(&error, Some(attached), false, Some(&member));
@@ -7793,8 +7975,20 @@ pub(in crate::chat) mod tests {
         ] {
             let line = line(Some(name));
             for live in [
-                "](", "://", "evil.example", "<", ">", "@channel", "@here", "@everyone", "*", "_",
-                "~", "`", "\\", "\n",
+                "](",
+                "://",
+                "evil.example",
+                "<",
+                ">",
+                "@channel",
+                "@here",
+                "@everyone",
+                "*",
+                "_",
+                "~",
+                "`",
+                "\\",
+                "\n",
             ] {
                 assert!(!line.contains(live), "{live:?} is live in {line:?}");
             }
@@ -10593,7 +10787,7 @@ pub(in crate::chat) mod tests {
         Ok((state, thread, install))
     }
 
-    /// A Slack 429 on a preview, a details panel or a live refresh queues the same work again no
+    /// A Slack 429 on a preview or a live refresh queues the same work again no
     /// sooner than its `Retry-After`; a short, malformed or missing header keeps today's delay,
     /// and the last allowed attempt still fails.
     #[tokio::test]
@@ -10698,7 +10892,8 @@ pub(in crate::chat) mod tests {
             let refused = Some("Slack refused chat.unfurl (429 Too Many Requests).".to_owned());
             let expected = [
                 ("unfurl 429 Retry-After 20", "queued", 20, None, 1),
-                ("details 429 Retry-After 20", "queued", 20, None, 1),
+                // The details trigger expires after three seconds, before a retry could run.
+                ("details 429 Retry-After 20", "ignored", 0, None, 1),
                 ("unfurl 429 Retry-After 1", "queued", 15, None, 1),
                 ("unfurl 429 Retry-After 3601", "queued", 3601, None, 1),
                 ("unfurl 429 Retry-After largest readable", "queued", 4294967295, None, 1),
@@ -11854,6 +12049,45 @@ pub(in crate::chat) mod tests {
         })
     }
 
+    /// A question under an incident message is about that incident's project, and the agent gets
+    /// the incident's link. Naming another project still moves the question there.
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_reply_under_an_incident_message_is_about_its_project() -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(|| async {
+            let api = coalesce_slack_api(Default::default());
+            super::slack_fixture::with_linked_member("incident_reply", api, move |member| async move {
+                let super::slack_fixture::Member { state, pool, harness, org, project: system, actor, install, .. } = member;
+                sqlx::query("UPDATE chat_installs SET project_id=$2 WHERE id=$1").bind(install).bind(system).execute(&pool).await?;
+                let zephyr = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Zephyr','zephyr')").bind(zephyr).bind(org).execute(&pool).await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(zephyr).bind(org).bind(actor).execute(&pool).await?;
+                sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,generation) VALUES($1,$2,'active',1)").bind(zephyr).bind(org).execute(&pool).await?;
+                sqlx::query("INSERT INTO team_workspace_bindings(id,project_id,generation,sandbox_id,sandbox_name,route_url) SELECT $1,$2,1,'test2','test2',route_url FROM team_workspace_bindings WHERE project_id=$3").bind(Uuid::new_v4()).bind(zephyr).bind(system).execute(&pool).await?;
+                let mut tx = pool.begin().await?;
+                state.authz.grant_owner_in_tx(&mut tx, org, zephyr, actor).await?;
+                tx.commit().await?;
+                for (n, (text, project)) in [("what happened here?", zephyr), ("what is broken in the System project?", system)].into_iter().enumerate() {
+                    let (id, incident, root) = (format!("incident-{n}"), Uuid::new_v4(), format!("2000.{n}"));
+                    sqlx::query("INSERT INTO chat_channel_posts(install_id,channel_id,kind,target_id,project_id,message_ts,state) VALUES($1,'C_TEAM','incident',$2,$3,$4,'posted')")
+                        .bind(install).bind(incident).bind(zephyr).bind(&root).execute(&pool).await?;
+                    let event = json!({"type": "event_callback", "team_id": "T_TEST", "api_app_id": "A_TEST", "event_id": id, "event_time": 1_800_000_000,
+                        "event": {"type": "app_mention", "channel": "C_TEAM", "user": "U_MEMBER", "text": format!("<@U_BOT> {text}"), "ts": format!("2001.{n}"), "thread_ts": root}});
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&id).bind(event).execute(&pool).await?;
+                    assert!(super::next_event(&state).await?);
+                    finish_open_asks(&state, &harness).await?;
+                    let home: Uuid = sqlx::query_scalar("SELECT c.project_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id WHERE a.last_event_id=$1")
+                        .bind(&id).fetch_one(&pool).await?;
+                    assert_eq!(home, project, "{text}");
+                    let sent = harness.messages.lock().unwrap().last().unwrap().to_string();
+                    assert!(sent.contains(&format!("/projects/{zephyr}/incidents/{incident}")), "{sent}");
+                }
+                Ok(())
+            }).await
+        })
+    }
+
     /// Mixed versions: Studio speaks the signed speaker, but the Chief workspace still runs an
     /// agent from before it, which would act on a teammate's turn as the starter. The turn is
     /// never sent there: in Slack it becomes the teammate's own ask, in their own session,
@@ -11936,8 +12170,18 @@ pub(in crate::chat) mod tests {
     }
 
     #[test]
+    fn a_saved_answer_is_not_asked_for_again() {
+        let saved = crate::intelligence::presentation::SAVED;
+        assert_eq!(
+            super::failed_message(&super::AppError::Unavailable(saved.into())),
+            saved
+        );
+    }
+
+    #[test]
     fn retryable_rejects_conflict_with_recovery_and_4xx() {
         use super::AppError;
+        use studio_core::error::ModelRefusal;
         assert!(!super::retryable(&AppError::Conflict(
             "already decided".into()
         )));
@@ -11948,6 +12192,36 @@ pub(in crate::chat) mod tests {
         assert!(!super::retryable(&AppError::Forbidden));
         assert!(!super::retryable(&AppError::NotFound));
         assert!(!super::retryable(&AppError::Invalid("bad input".into())));
+        for refused in [
+            AppError::AnswerSessionEnded,
+            AppError::AgentSessionEnded,
+            AppError::Unauthorized,
+            AppError::ForbiddenBecause("Ask an admin for access.".into()),
+            AppError::ThreadMessagePermission {
+                permission: None,
+                message_committed: false,
+            },
+            AppError::NotFoundWithRecovery {
+                message: "No such thread.".into(),
+                recovery: "List them.".into(),
+            },
+            AppError::InvalidCode {
+                code: "too_long",
+                message: "Too long.".into(),
+            },
+            AppError::SourceGitHubReach("Reconnect GitHub.".into()),
+            AppError::MustLinkGitHub,
+            AppError::NotConfigured("Not set up.".into()),
+            AppError::SpeakerUnsupported,
+            ModelRefusal::TeamModelKeyInvalid.into(),
+        ] {
+            assert!(!super::retryable(&refused), "{refused:?}");
+            let told = super::failed_message(&refused);
+            assert!(!told.contains("in a few minutes"), "{told}");
+        }
+        assert!(super::retryable(&ModelRefusal::TeamModelBusy.into()));
+        assert!(super::retryable(&AppError::AgentUnreachable));
+        assert!(super::retryable(&AppError::QuestionResponderUnavailable));
         assert!(super::retryable(&AppError::Unavailable(
             "temporarily down".into()
         )));
@@ -12575,9 +12849,11 @@ mod post_once_tests;
 #[cfg(test)]
 mod public_line_tests;
 #[cfg(test)]
+mod share_offer_tests;
+#[cfg(test)]
 #[allow(unsafe_code)]
 pub(in crate::chat) mod slack_fixture;
 #[cfg(test)]
-mod share_offer_tests;
+mod use_tests;
 #[cfg(test)]
 mod working_reply_tests;

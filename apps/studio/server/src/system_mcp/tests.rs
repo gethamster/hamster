@@ -1,6 +1,7 @@
 use super::*;
 use axum::body::Body;
 use serde_json::Value;
+use studio_db::test_util::access_rules;
 use tower::ServiceExt;
 
 pub(in crate::system_mcp) const ORIGIN: &str = "http://localhost:18420";
@@ -690,6 +691,9 @@ fn setup_at(label: &str, response: &Value) -> usize {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyhow::Result<()> {
+    // The offer must precede a real setup step. Hosted coding would complete setup here.
+    // SAFETY: the database runner gives this test its own process.
+    unsafe { std::env::set_var("STUDIO_HOSTED_CODING", "0") };
     studio_db::test_util::isolated("mcp_chatgpt_alert_offer", |pool| async move {
         use events::tests::{member, state_for};
         let state = state_for(pool.clone()).await?;
@@ -1073,7 +1077,7 @@ fn ontology_a_member_approves_their_own_github_code() {
 }
 
 #[tokio::test]
-#[ignore = "runs identity configuration cases in isolated child processes; no database required"]
+#[ignore = "requires TEST_DATABASE_URL; runs identity configuration cases in isolated child processes"]
 async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()
 -> anyhow::Result<()> {
     const CASE: &str = "SYSTEM_MCP_INVITATION_TEST_CASE";
@@ -1173,8 +1177,17 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         }
         return Ok(());
     };
-    let mut state = state().await?;
+    studio_db::test_util::isolated("mcp_invitation_case", |pool| invitation_case(pool, case)).await
+}
+
+/// One identity configuration of the test above, in its own process. The caller is an admin:
+/// only someone who may invite is given the steps.
+async fn invitation_case(pool: sqlx::PgPool, case: String) -> anyhow::Result<()> {
+    let mut state = events::tests::state_for(pool).await?;
+    let mut grant = events::tests::member(&state, "Owner").await?;
+    grant.client_id = "claude-code".into();
     let config = Arc::make_mut(&mut state.config);
+    config.public_origin = ORIGIN.into();
     if case == "tenant" {
         config.federation.mode = crate::auth::federation::config::Mode::Tenant;
     }
@@ -1182,7 +1195,6 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
     // A private link depends on local passwords, not federation or deployment mode.
-    let grant = grant_for("claude-code");
     if case.ends_with("_disabled") {
         let refused = call_as(
             state,
@@ -1252,6 +1264,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         error["message"].as_str().unwrap().contains("five minutes"),
         "{refused}"
     );
+    // Without a revocation guard no operation that needs one runs.
     for (verb, arguments) in [
         ("read", json!({"path":"members"})),
         (
@@ -2622,18 +2635,6 @@ async fn postgres_suspension_rules() -> anyhow::Result<()> {
     .await
 }
 
-/// The organization's authorization revision and its invalidation rows.
-async fn invalidations(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64)> {
-    let revision = "SELECT auth_revision FROM organizations WHERE id=$1";
-    let revision: i64 = sqlx::query_scalar(revision)
-        .bind(org)
-        .fetch_one(pool)
-        .await?;
-    let rows = "SELECT count(*) FROM authz_invalidation_outbox WHERE org_id=$1";
-    let rows: i64 = sqlx::query_scalar(rows).bind(org).fetch_one(pool).await?;
-    Ok((revision, rows))
-}
-
 /// A suspension or restoration repeated changes nothing: the first call bumps the
 /// organization's authorization once, the same call again returns the same result and
 /// bumps nothing.
@@ -2648,15 +2649,15 @@ async fn postgres_repeated_membership_change() -> anyhow::Result<()> {
         let target = teammate.actor_id;
         for (change, active) in [("suspension", false), ("restoration", true)] {
             let path = format!("members/{target}/{change}");
-            let (revision, rows) = invalidations(&pool, owner.org_id).await?;
+            let (revision, rows) = access_rules(&pool, owner.org_id).await?;
             let first = update_as(&state, &owner, path.clone()).await?;
-            let after_first = invalidations(&pool, owner.org_id).await?;
+            let after_first = access_rules(&pool, owner.org_id).await?;
             assert_eq!(after_first, (revision + 1, rows + 1), "{change}: {first}");
 
             let again = update_as(&state, &owner, path).await?;
             assert_eq!(again["structuredContent"], first["structuredContent"]);
             assert_eq!(again["structuredContent"]["active"], active, "{again}");
-            let after_again = invalidations(&pool, owner.org_id).await?;
+            let after_again = access_rules(&pool, owner.org_id).await?;
             assert_eq!(after_again, after_first, "{change} again: {again}");
             assert_eq!(membership_active(&pool, &teammate).await?, active);
         }
@@ -2787,7 +2788,7 @@ async fn in_group(
 
 /// The organization's revision and invalidation rows, and its `group.membership` audit events.
 async fn group_effects(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64, i64)> {
-    let (revision, rows) = invalidations(pool, org).await?;
+    let (revision, rows) = access_rules(pool, org).await?;
     let audit = "SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='group.membership'";
     let audited: i64 = sqlx::query_scalar(audit).bind(org).fetch_one(pool).await?;
     Ok((revision, rows, audited))
@@ -6723,6 +6724,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             .env(CHILD, "1")
             .env("RUST_MIN_STACK", "33554432")
             .env("STUDIO_SANDBOX_ACCESS_TENANT", "project-pages-fixture")
+            // Start unconfigured (503). The test adds a URL later to exercise missing service identity (401).
+            .env_remove("STUDIO_HARNESS_URL")
             .status()?;
         anyhow::ensure!(
             status.success(),
@@ -6790,6 +6793,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(status.as_u16(), 503, "Signals is not configured here, so the page shows the rest: {credentials}");
         signals["credentials"] = json!(null);
         signals["handoff"] = page(format!("{telemetry}/handoff")).await?;
+        signals["incidentDestinations"] = page(format!("{telemetry}/incident-destinations")).await?;
+        assert!(signals["incidentDestinations"]["routes"].is_array(), "{signals}");
         let mut access = page(format!("{admin}/access-options")).await?;
         access["access"] = page(format!("/api/v1/admin/organizations/{org}/resources/{project}/access")).await?;
         for (name, read) in [("delivery", &delivery), ("build", &build), ("source", &source), ("telemetry", &signals), ("access", &access)] {
@@ -8047,7 +8052,9 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         status.as_object_mut().unwrap().remove("provider");
         assert_eq!(value, status);
         assert_eq!(agents["value"]["install"]["workspaceName"], "Agents workspace");
-        assert_eq!(agents["value"]["install"]["projectId"], json!(owner.project_id));
+        // One workspace install can now serve several projects.
+        assert_eq!(agents["value"]["install"]["workspaceId"], "T1");
+        assert!(agents["value"]["install"].get("projectId").is_none());
         assert!(!agents.to_string().contains(TOKEN) && !agents.to_string().contains(&reference), "{agents}");
         assert_eq!(agents["url"], format!("{}/#settings/organization-agents?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
 

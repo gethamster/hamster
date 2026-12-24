@@ -62,7 +62,7 @@ pub fn ask_question_definition() -> adam::ToolDefinition {
         json!({
             "type": "string",
             "maxLength": CONTEXT_MAX_CHARS,
-            "description": format!("Optional background, at most {CONTEXT_MAX_CHARS} characters, for agents that read the question. People in Studio see only the question, its links and its options, so put what they need to choose in those. Link to the thread or screenshots in links instead of describing them."),
+            "description": format!("Optional background for agents that read the question: at most 80 words ({CONTEXT_MAX_CHARS} characters). People in Studio see only the question, its links and its options, so put what they need to choose in those. Link to the thread or screenshots in links instead of describing them."),
         }),
     );
     properties.insert(

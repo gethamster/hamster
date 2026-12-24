@@ -3395,7 +3395,7 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
             .expect("app DM mute");
         let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
-        assert!(reply.contains("Commands work in channels"), "{reply}");
+        assert!(reply.starts_with("That command works in channels."), "{reply}");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
         Ok(())
     })
@@ -3563,6 +3563,67 @@ async fn mock_slack_server() -> (
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_private_decision_cannot_notify_through_its_titles() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_prompt_title_escape", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, _olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let title = "Tell <!channel> & <@U1>";
+        let item = items(&json!({"name": "decision.requested", "data": {
+            "change": "requested", "documentId": Uuid::new_v4(), "revision": "r1",
+            "title": title, "awaited": true, "summary": "Olga proposes something.",
+            "studioUrl": "https://h.example/#doc", "decideWith": {"tool": "update"},
+            "thread": {"title": "Wake <!here>", "studioUrl": "https://h.example/#thread"},
+        }}))
+        .remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        let token =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "fixture").await?;
+        sqlx::query("UPDATE chat_installs SET app_version=$1,token_reference=$2")
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .bind(&token)
+            .execute(&pool)
+            .await?;
+        // First as a new message, then as an edit of it.
+        assert!(post_next(&state).await?);
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}'::jsonb,attempts=0")
+            .execute(&pool)
+            .await?;
+        assert!(refresh_next(&state).await?);
+        let calls = calls.lock().await;
+        for method in ["chat.postMessage", "chat.update"] {
+            let (_, body) = calls
+                .iter()
+                .find(|(called, _)| called == method)
+                .unwrap_or_else(|| panic!("{method}: {calls:?}"));
+            let sent: std::collections::HashMap<String, String> =
+                url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+            assert_eq!(
+                sent["text"],
+                "Decision · For you · on “Wake &lt;!here&gt;”: Tell &lt;!channel&gt; &amp; &lt;@U1&gt;",
+                "{method}"
+            );
+            assert!(sent["blocks"].contains("*Tell &lt;!channel&gt; &amp; &lt;@U1&gt;*"), "{sent:?}");
+            assert!(!sent["blocks"].contains("&amp;lt;"), "{sent:?}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_and_handles_double_click()
 -> anyhow::Result<()> {
     let (slack_url, calls, _server) = mock_slack_server().await;
@@ -3683,7 +3744,8 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_refused_decision_click_redacts_private_card_and_tells_member() -> anyhow::Result<()> {
+async fn postgres_refused_decision_click_redacts_private_card_and_tells_member()
+-> anyhow::Result<()> {
     let (slack_url, calls, _server) = mock_slack_server().await;
     // SAFETY: database smokes run one at a time.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
@@ -4418,9 +4480,11 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
         .as_array()
         .expect("action elements");
     assert!(
-        actions.iter().any(|b| b["action_id"] == super::super::slack::views::MENTION_REPLY
-            && b["text"]["text"] == "Reply on thread"
-            && b["value"] == prompt_id.to_string()),
+        actions.iter().any(
+            |b| b["action_id"] == super::super::slack::views::MENTION_REPLY
+                && b["text"]["text"] == "Reply on thread"
+                && b["value"] == prompt_id.to_string()
+        ),
         "expected Reply on thread modal button: {rendered}"
     );
     assert!(
@@ -5185,6 +5249,9 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
             (waiting_question, "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
             ("Status for #unmapped", "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
             (waiting_question, "Waiting on you (3)", Some("3 teammate messages"), "Waiting on you (3)"),
+            // A message whose words do not open still counts.
+            (waiting_question, "Waiting on you (3)", Some("3 teammate messages"), "Waiting on you (3)"),
+            // The inbox itself cannot be read.
             (waiting_question, "Waiting on you", None, "Waiting on you: I couldn't check your teammate messages."),
         ].into_iter().enumerate() {
             let ts = format!("10.00020{index}");
@@ -5205,6 +5272,12 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                     sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
                         .bind(m_seen)
                         .bind(vec![0_u8])
+                        .execute(&pool)
+                        .await?;
+                }
+                // Only sending and reading messages use this column.
+                4 => {
+                    sqlx::query("ALTER TABLE team_messages RENAME COLUMN media_ids TO unavailable_media_ids")
                         .execute(&pool)
                         .await?;
                 }
@@ -5234,6 +5307,9 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                 assert!(blocks.as_array().unwrap().iter().all(|block| block["type"] != "table"));
             }
         }
+        sqlx::query("ALTER TABLE team_messages RENAME COLUMN unavailable_media_ids TO media_ids")
+            .execute(&pool)
+            .await?;
         sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
             .bind(m_seen)
             .bind(sealed_body)
@@ -9400,8 +9476,12 @@ fn project_buttons_suggest_first_choice_and_keep_the_missing_project_explanation
         project_suggestion("This would start work. Which project?", &choices),
         Some("This would start work. System looks most likely.".into())
     );
-    let explained = "This would start work. System looks most likely (there is no project called Foundry).";
-    assert_eq!(project_suggestion(explained, &choices).as_deref(), Some(explained));
+    let explained =
+        "This would start work. System looks most likely (there is no project called Foundry).";
+    assert_eq!(
+        project_suggestion(explained, &choices).as_deref(),
+        Some(explained)
+    );
     let answer = json!([{"label":"Yes"}, {"label":"No"}]);
     assert!(project_suggestion("Open a thread?", &answer).is_none());
 }

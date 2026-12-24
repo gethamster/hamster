@@ -6,6 +6,7 @@
 use super::worker::{event_head, event_page, project_binding};
 use crate::{
     AppState,
+    chat::incident_notice,
     error::{AppError, AppResult},
     integrations::clients::Clients,
     repeated_warning::Repeats,
@@ -71,7 +72,7 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
             }
         }
     }
-    crate::chat::incident_notice::prune(&state.pool).await?;
+    incident_notice::prune(&state.pool).await?;
     Ok(())
 }
 
@@ -171,9 +172,6 @@ async fn read_project(state: &AppState, org: Uuid, project: Uuid) -> AppResult<(
         Ok(false) | Err(AppError::Forbidden) => return Ok(()),
         enabled => enabled?,
     };
-    if !client.product_telemetry(&backend, &tenant)? {
-        return Ok(());
-    }
     let Some(mut held) = claim(state, &client, (&tenant, &backend), project).await? else {
         return Ok(());
     };
@@ -231,7 +229,7 @@ async fn read_pages(
             if !advance(state, project, held, &cursor).await? {
                 return Ok(());
             }
-            crate::chat::incident_notice::notify(state, org, project, &incident).await?;
+            incident_notice::notify(state, org, project, &incident).await?;
         }
         if !advance(state, project, held, &page.next_cursor).await? {
             return Ok(());
