@@ -6978,7 +6978,10 @@ async fn post_ask(
             }));
         }
         // Chief's steps stay above the answer that replaces the streamed text.
-        let steps = streaming::cards(install, conversation, thread, edit.ts).await;
+        let mut steps = streaming::cards(install, conversation, thread, edit.ts).await;
+        if let Some(title) = edit.finished {
+            streaming::settle(&mut steps, title);
+        }
         blocks.splice(0..0, steps);
         if let Some(url) = &edit.conversation_url {
             let link_block = json!({"type":"context","elements":[
@@ -7206,6 +7209,7 @@ impl Ask {
                 install,
                 stream.as_deref().map(|ts| streaming::Edit {
                     ts,
+                    finished: (to == "answered").then_some("Answer ready"),
                     conversation_url: (!overflow.is_empty()
                         || continuation_media.is_some_and(|m| {
                             !m.text.is_empty()
