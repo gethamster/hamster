@@ -262,8 +262,10 @@ try {
   // and Dismiss removes it.
   {
     const line = page.locator('p.thread-uncertain[role="alert"]');
-    // The menu stays open after a refusal, to try another thread.
+    // The menu stays open after a refusal, to try another thread. After any other outcome it closes, and while it
+    // fades out it is still on the page but takes no click: wait until it is gone, then open it again.
     const forward = async () => {
+      await page.locator('.thread-send-menu[data-closed]').waitFor({ state: 'detached' });
       const target = page.getByRole('option', { name: 'Launch notes', exact: true });
       if (!await target.isVisible()) await panel('forward').getByRole('button', { name: 'Send to thread', exact: true }).click();
       await target.click();
