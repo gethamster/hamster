@@ -20,7 +20,14 @@ import { Kbd } from "@/components/ui/kbd";
 import { EvidenceDisclosure } from "../components/EvidenceDisclosure";
 import { useLocalDraft } from "../components/useLocalDraft";
 import { liftToastsAbove } from "../components/toast-lift";
-import { beginInputFlight, endInputFlight } from "../IntelligenceInbox";
+import {
+  beginInputFlight,
+  endInputFlight,
+  isAnswerSaved,
+  noteSavedAnswer,
+  SavedAnswerNote,
+  SEND_SAVED_ANSWER,
+} from "../IntelligenceInbox";
 import {
   allowsOtherOption,
   answerForQuestion,
@@ -158,6 +165,9 @@ export function AskQuestionsFlow({
   const hasPendingRetry = inputs.some((q) =>
     Boolean(pendingOperation(`native-input:${conversationId}:${q.inputRequestId}`)),
   );
+  // An answer the server recorded and could not send yet: a state, not a failure.
+  const answerSaved =
+    !submitting && inputs.some((q) => isAnswerSaved(`native-input:${conversationId}:${q.inputRequestId}`, q));
   const optionRetryId = currentCached?.value.value.optionId;
   const textRetryPending = hasCurrentPendingRetry && currentCached?.value.value.text !== undefined;
   const showSubmitButton = total > 1 ? isLastStep : rich || choice?.kind === "other" || textOnly || hasPendingRetry;
@@ -203,7 +213,7 @@ export function AskQuestionsFlow({
           dispatch({ type: "refused", question });
           setRefused((reasons) => ({ ...reasons, [question.inputRequestId]: userMessage(cause) }));
         } else {
-          setError(userMessage(cause));
+          if (!noteSavedAnswer(identity, cause)) setError(userMessage(cause));
           failed = true;
           endInputFlight(identity);
           break;
@@ -569,10 +579,14 @@ export function AskQuestionsFlow({
         </div>
       )}
 
-      {shownError && (
-        <p role="alert" className="m-0 text-xs text-destructive">
-          {shownError}
-        </p>
+      {answerSaved ? (
+        <SavedAnswerNote />
+      ) : (
+        shownError && (
+          <p role="alert" className="m-0 text-xs text-destructive">
+            {shownError}
+          </p>
+        )
       )}
 
       {/* Footer: held notice / navigation / submit */}
@@ -622,13 +636,15 @@ export function AskQuestionsFlow({
             >
               {submitting
                 ? "Sending…"
-                : hasPendingRetry
-                  ? total > 1
-                    ? "Retry answers"
-                    : "Retry answer"
-                  : total > 1
-                    ? "Submit answers"
-                    : "Submit"}
+                : answerSaved
+                  ? SEND_SAVED_ANSWER
+                  : hasPendingRetry
+                    ? total > 1
+                      ? "Retry answers"
+                      : "Retry answer"
+                    : total > 1
+                      ? "Submit answers"
+                      : "Submit"}
             </Button>
           )}
         </div>
