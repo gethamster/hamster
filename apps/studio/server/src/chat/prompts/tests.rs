@@ -3402,6 +3402,35 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
     .await
 }
 
+/// `/hamster ambient` alone asks what a channel does. A direct message has no ambient mode, so it
+/// says so instead of suggesting a command it would then refuse.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("chat_dm_ambient", |pool| async move {
+        use super::super::command::run;
+        use super::super::Provider;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        let say = async |conversation: &str, text: &str| {
+            run(&state, Provider::Slack, install, bob.org_id, conversation, "U1", text).await
+        };
+        for text in ["ambient", " Ambient ", "ambient off"] {
+            assert_eq!(
+                say("D0123ABC", text).await?,
+                "That command works in channels. In a direct message I answer every message.",
+                "{text:?}"
+            );
+        }
+        let status = say("C1", "ambient").await?;
+        assert!(status.contains("in this channel") && status.contains("`/hamster ambient off`"), "{status}");
+        Ok(())
+    })
+    .await
+}
+
 #[test]
 fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_action() {
     use super::super::slack::{PromptProgress, note_progress_blocks, progress_blocks};
