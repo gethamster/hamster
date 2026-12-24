@@ -221,6 +221,45 @@ async fn postgres_a_check_inside_another_passes_the_change_that_waits_between_th
     .await
 }
 
+/// A slow transaction shares the row and a change waits behind it. A request that makes several
+/// checks meanwhile is held up once, not once for each check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_change_behind_a_slow_check_holds_a_request_up_only_once() -> anyhow::Result<()>
+{
+    on_studio_pool("access_lock_slow", 12, |world| async move {
+        let authz = world.state.authz.sharing_revision();
+        let mut slow = world.state.pool.begin().await?;
+        check(&authz, &world, &mut slow).await?;
+        let waiting = change(&world);
+        tokio::time::sleep(HELD).await;
+        let at = Instant::now();
+        for _ in 0..5 {
+            let mut tx = world.state.pool.begin().await?;
+            tokio::time::timeout(Duration::from_secs(5), check(&authz, &world, &mut tx))
+                .await
+                .context("a check waited for the slow transaction")??;
+            tx.commit().await?;
+        }
+        let waited = at.elapsed();
+        println!("MEASURE five checks behind a waiting change and a slow check: {waited:?}");
+        anyhow::ensure!(
+            !waiting.is_finished(),
+            "a change passed a check in progress"
+        );
+        anyhow::ensure!(
+            waited < Duration::from_secs(2),
+            "five checks waited {waited:?}"
+        );
+        slow.commit().await?;
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .context("the change did not get its turn")???;
+        Ok(())
+    })
+    .await
+}
+
 /// A transaction that wrote before its check already holds the organization's row, by the
 /// foreign key of what it wrote. A change that waits for it must not make it wait in turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
