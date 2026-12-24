@@ -9398,13 +9398,10 @@ pub(crate) mod tests {
                 assert_eq!(posted.len(), 1);
                 assert_eq!(posted[0].0, "chat.postMessage");
                 let blocks = parse_blocks(&posted[0].1);
-                assert!(
-                    blocks[0]["text"]["text"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Check this detail"),
-                    "mixed comment must preserve body text"
-                );
+                assert_eq!(blocks[0]["type"], "context");
+                assert_eq!(blocks[1]["type"], "section");
+                assert_eq!(blocks[1]["text"]["text"], "Check this detail");
+                assert_eq!(blocks[2]["type"], "image");
             }
             assert!(
                 row(&pool, install_id, thread_id).await?.expect("row").last_media_group.is_none(),
@@ -12853,7 +12850,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
             std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
             std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-gcp-project");
-            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "test-multi-secret");
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
         }
 
         let result = studio_db::test_util::isolated("slack_thread_list_multi_project", |pool| {
@@ -13111,6 +13108,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 );
 
                 // 4. Configure valid per-project overrides: Platform -> CPLAT, Platform Operations -> Off.
+                calls.lock().unwrap().clear();
                 let _ = set(
                     State(state.clone()),
                     admin_user,
@@ -13146,7 +13144,24 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     "Off project must not treat default channel as active"
                 );
 
-                calls.lock().unwrap().clear();
+                // Changing the channel posts an introduction and moves the open Platform
+                // thread in the background. Observe both before measuring the next sweep.
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !row(&pool, install_id, t_plat).await?.is_some_and(|p| p.channel_id == "CPLAT") {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    AppResult::Ok(())
+                }).await??;
+                {
+                    let moved = std::mem::take(&mut *calls.lock().unwrap());
+                    assert_eq!(moved.len(), 2, "{moved:?}");
+                    for (method, fields) in &moved {
+                        assert_eq!(method, "chat.postMessage");
+                        assert_eq!(fields["channel"], "CPLAT");
+                    }
+                    assert!(moved[0].1["markdown_text"].contains("This channel stays in sync both ways"));
+                    assert!(moved[1].1["text"].contains("Platform thread"));
+                }
                 let t_sys_2 =
                     create_thread(&state, &pool, org, owner, sys_project, "System thread 2").await?;
                 let t_plat_2 = create_thread(
@@ -14857,8 +14872,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
                         .expect("expected chat.postMessage fallback");
                     let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
-                    assert_eq!(blocks[1]["type"], "image");
-                    assert!(blocks[1]["image_url"].as_str().unwrap().contains("/preview/"));
+                    assert_eq!(blocks[0]["type"], "context");
+                    assert_eq!(blocks[1]["type"], "section");
+                    assert_eq!(blocks[2]["type"], "image");
+                    assert!(blocks[2]["image_url"].as_str().unwrap().contains("/preview/"));
                 }
 
                 // 4. Failure fallback when files.getUploadURLExternal returns missing_scope or upload POST fails.
@@ -14904,7 +14921,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
                         .expect("missing_scope must fall back to chat.postMessage");
                     let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
-                    assert_eq!(blocks[1]["type"], "image");
+                    assert_eq!(blocks[0]["type"], "context");
+                    assert_eq!(blocks[1]["type"], "section");
+                    assert_eq!(blocks[2]["type"], "image");
                 }
 
                 calls.lock().unwrap().clear();
@@ -15047,17 +15066,15 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         !log.iter().any(|(m, _)| m.starts_with("files.")),
                         "nothing uploads: {log:?}"
                     );
-                    assert!(
-                        log.iter().any(|(m, f)| m == "chat.postMessage"
-                            && f.get("text").is_some_and(|t| t
-                                .contains(&format!("/threads/{thread_id}|Walkthrough>")))),
-                        "the video links its thread page: {log:?}"
-                    );
                     let image_post = log
                         .iter()
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
                         .expect("image keeps its image_url block");
                     let blocks: Value = serde_json::from_str(image_post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[0]["text"]["type"], "mrkdwn");
+                    assert!(blocks[0]["text"]["text"].as_str().unwrap()
+                        .contains(&format!("/threads/{thread_id}|Walkthrough>")),
+                        "the video links its thread page: {blocks}");
                     assert!(
                         blocks.as_array().unwrap().iter().any(|b| b["type"] == "image"),
                         "image block expected: {blocks}"

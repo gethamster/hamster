@@ -2065,7 +2065,8 @@ async fn our_git_change(
 
 /// A change as a thread's status carries it: its identity, state and what the member may
 /// do, with per-file line counts in place of the diff. A GitHub pull request has no submit
-/// step; approving it takes `manage_org`.
+/// step; approving it takes `git_merge` and write access to the repository on GitHub, or
+/// `manage_org`.
 fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     let files = change.files.unwrap_or_default();
     let total = |key: &str| {
@@ -2795,7 +2796,7 @@ mod tests {
 
     /// A thread's change carries line counts, never the diff, and what the member may do:
     /// on Our Git their own write and merge; on GitHub no submit step, and approval with
-    /// `manage_org`.
+    /// `git_merge` and write access to the repository there, or `manage_org`.
     #[test]
     fn a_thread_change_summary_is_counts_and_access_without_the_diff() {
         let files: Vec<Value> = (0..60)
