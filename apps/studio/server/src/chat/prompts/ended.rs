@@ -22,6 +22,12 @@ pub(super) const CARRIED_ON: &str =
 pub(super) const ENDED: &str =
     "This question ended before it was answered, so it can no longer be answered here.";
 
+/// What the person is told beside the [`ENDED`] card, where a message carries the conversation on.
+const NOT_SENT: &str = "This question ended, so your answer was not sent. Send it as a message in this thread to carry on.";
+
+/// As [`NOT_SENT`], where Slack cannot carry the conversation on.
+const NOT_SENT_HERE: &str = "This question ended, so your answer was not sent.";
+
 /// Whether `prompt` is an open Chief question that can no longer be answered.
 pub(super) async fn is_ended(state: &AppState, prompt: &Prompt) -> AppResult<bool> {
     if prompt.kind != "discovery_input" || prompt.state != "open" {
@@ -194,9 +200,10 @@ pub(super) async fn carry_on(
             return Ok(String::new());
         }
     }
-    let sent = carries_on(prompt)
-        && follow_up(state, install, grant, prompt, message, words, event_id).await?;
-    let (card, reply) = notes(sent);
+    let carries = carries_on(prompt);
+    let sent =
+        carries && follow_up(state, install, grant, prompt, message, words, event_id).await?;
+    let (card, reply) = notes(sent, carries);
     if sent {
         sqlx::query("UPDATE chat_prompts SET detail=jsonb_set(detail,'{outcome,note}',to_jsonb($2::text)) WHERE id=$1")
             .bind(prompt.id)
@@ -211,12 +218,14 @@ pub(super) async fn carry_on(
 }
 
 /// What the card says and what the person is told, once it is known whether the answer went on
-/// as a follow-up. The two never disagree: a follow-up that was not sent reads as ended on both.
-fn notes(sent: bool) -> (&'static str, &'static str) {
-    if sent {
-        (CARRIED_ON, "")
-    } else {
-        (ENDED, ENDED)
+/// as a follow-up (`carries`: a message in this thread can still carry it on). The two never
+/// disagree and never repeat each other: the card says the question ended, the person hears what
+/// became of their answer.
+fn notes(sent: bool, carries: bool) -> (&'static str, &'static str) {
+    match (sent, carries) {
+        (true, _) => (CARRIED_ON, ""),
+        (false, true) => (ENDED, NOT_SENT),
+        (false, false) => (ENDED, NOT_SENT_HERE),
     }
 }
 
@@ -277,8 +286,10 @@ mod tests {
     #[test]
     fn a_follow_up_that_was_not_sent_never_reads_as_carried_on() {
         // `worker::carry_on` returned Ok(false), e.g. a turn already running in the thread.
-        assert_eq!(notes(false), (ENDED, ENDED));
-        assert_eq!(notes(true), (CARRIED_ON, ""));
+        assert_eq!(notes(false, true), (ENDED, NOT_SENT));
+        assert_eq!(notes(true, true), (CARRIED_ON, ""));
+        // A teammate's question, or one asked in Hamster: no step that Slack cannot take.
+        assert_eq!(notes(false, false), (ENDED, NOT_SENT_HERE));
     }
 
     #[test]

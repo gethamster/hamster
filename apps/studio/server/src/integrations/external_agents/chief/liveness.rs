@@ -348,7 +348,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     if facts.restarted.is_some_and(|at| at >= last_activity) {
         return failed(
             "session_ended",
-            "Chief's session restarted before it answered this ask. Follow up in this conversation to continue.".into(),
+            "Chief's session restarted before it answered this ask.".into(),
             ASK_AGAIN,
         );
     }

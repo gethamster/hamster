@@ -4627,7 +4627,13 @@ fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
         let reason = error["message"].as_str().unwrap_or("It stopped.");
         let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
         if !streamed {
-            text.push_str(" Reply in this thread to continue it.");
+            // An answer to a session that ended carries on as a message by itself, so the step
+            // must not ask for another reply.
+            text.push_str(if error["reason"] == "session_ended" {
+                " A message in this thread carries it on."
+            } else {
+                " Reply in this thread to continue it."
+            });
         }
         return text;
     };
@@ -7886,6 +7892,11 @@ pub(in crate::chat) mod tests {
         assert_eq!(
             super::failed_ask(&liveness, false, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
+        );
+        let ended = serde_json::json!({"reason":"session_ended","message":"Chief's session ended before it answered."});
+        assert_eq!(
+            super::failed_ask(&ended, false, false),
+            "Hamster could not finish this ask. Chief's session ended before it answered. A message in this thread carries it on."
         );
     }
 
@@ -12389,6 +12400,11 @@ pub(in crate::chat) mod tests {
             super::failed_message(&super::AppError::Unavailable(saved.into())),
             saved
         );
+        // The web app shows it as a state, not as a failure, by this code.
+        let code =
+            |reason: &str| super::AppError::Unavailable(reason.into()).answer().1["code"].clone();
+        assert_eq!(code(saved), "answer_saved");
+        assert_eq!(code("Something else."), serde_json::Value::Null);
     }
 
     #[test]

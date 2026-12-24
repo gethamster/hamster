@@ -353,14 +353,14 @@ async fn lost(pool: sqlx::PgPool) -> anyhow::Result<()> {
             WITHDRAW,
             REJOIN,
             fixture.members[4],
-            "The audience changed.",
+            READERS_CHANGED,
         ),
         (
             "the person who answers",
             WITHDRAW,
             REJOIN,
             actor,
-            "The audience changed.",
+            READERS_CHANGED,
         ),
     ] {
         let conversation = conversations::load(state, actor, id, "comment").await?;
