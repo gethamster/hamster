@@ -50,15 +50,21 @@ struct LoopbackServer {
     host: Arc<Mutex<MockHost>>,
 }
 
-fn run_git(dir: &FsPath, args: &[&str]) -> String {
-    let out = StdCommand::new("git")
-        .current_dir(dir)
+/// `git` in `dir` with the tests' own identity, whatever the machine has configured.
+fn git_in(dir: &FsPath) -> StdCommand {
+    let mut git = StdCommand::new("git");
+    git.current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "Test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com");
+    git
+}
+
+fn run_git(dir: &FsPath, args: &[&str]) -> String {
+    let out = git_in(dir)
         .args(args)
         .output()
         .expect("git command should run");
@@ -183,10 +189,7 @@ async fn list_pulls(State(srv): State<LoopbackServer>) -> impl IntoResponse {
     (StatusCode::OK, Json(Value::Array(open))).into_response()
 }
 
-async fn get_pull(
-    State(srv): State<LoopbackServer>,
-    Path(number): Path<String>,
-) -> impl IntoResponse {
+async fn get_pull(State(srv): State<LoopbackServer>, Path(number): Path<u64>) -> impl IntoResponse {
     let state = srv.host.lock().unwrap();
     if let Some(forced) = state.force_get_status {
         return (forced, Json(json!({"message": "forced error"}))).into_response();
@@ -220,7 +223,7 @@ async fn open_pull(
 
 async fn patch_pull(
     State(srv): State<LoopbackServer>,
-    Path(number): Path<String>,
+    Path(number): Path<u64>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let mut state = srv.host.lock().unwrap();
@@ -915,10 +918,9 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
                 &format!("refs/heads/{branch}:refs/heads/{branch}"),
             ],
         );
-        let _ = StdCommand::new("git")
-            .current_dir(&work)
-            .args(["merge", &branch])
-            .output();
+        let merge = git_in(&work).args(["merge", &branch]).output()?;
+        assert!(!merge.status.success(), "the merge meets the conflict");
+        run_git(&work, &["rev-parse", "--verify", "MERGE_HEAD"]);
         std::fs::write(work.join("README.md"), "resolved\n")?;
         run_git(&work, &["add", "README.md"]);
         run_git(&work, &["commit", "-m", "resolve conflict"]);

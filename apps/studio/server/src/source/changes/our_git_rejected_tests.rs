@@ -126,9 +126,16 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     commit(&repo, "main.md", "main moved")?;
 
     // Fifty newer changes push the rejection out of the most recent submissions the list reads.
+    // All of it is in the past, so what the test does next is newer again.
+    sqlx::query(
+        "UPDATE source_submissions SET updated_at=now()-interval '1 hour' WHERE thread_id=$1",
+    )
+    .bind(rejected)
+    .execute(&pool)
+    .await?;
     let busy = thread_on("A busy thread").await?;
     for n in 0..50 {
-        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,rejected_by,rejected_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$5,'rejected',$7,$7,now(),now()+make_interval(secs=>$8))")
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,rejected_by,rejected_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$5,'rejected',$7,$7,now(),now()-make_interval(secs=>$8))")
             .bind(Uuid::new_v4()).bind(project).bind(busy).bind(repository)
             .bind(format!("{:040x}", n + 1)).bind(format!("{:040x}", n + 1000)).bind(actor).bind(f64::from(n + 1))
             .execute(&pool).await?;

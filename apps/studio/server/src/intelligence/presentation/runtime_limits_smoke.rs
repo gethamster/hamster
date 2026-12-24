@@ -70,7 +70,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     assert!(
         matches!(
             inputs_for(state, actor, id).await,
-            Err(AppError::Unavailable(_))
+            Err(AppError::QuestionResponderUnavailable)
         ),
         "An internal callback with no committed emitting proof has no human delivery authority"
     );

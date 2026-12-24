@@ -1743,6 +1743,27 @@ async fn view_assets_are_served_cross_origin() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// OpenAI's device sign-in on a loopback port: it issues a code nobody approves. Returns its
+/// address.
+async fn codex_sign_in() -> anyhow::Result<String> {
+    let code = || async {
+        axum::Json(json!({"device_auth_id":"card-tools","user_code":"CARD-TOOL","interval":"5"}))
+    };
+    let app = axum::Router::new()
+        .route(
+            "/api/accounts/deviceauth/usercode",
+            axum::routing::post(code),
+        )
+        .route(
+            "/api/accounts/deviceauth/token",
+            axum::routing::post(|| async { StatusCode::FORBIDDEN }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(address)
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
@@ -1760,6 +1781,9 @@ async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
         // SAFETY: as above. Coding subscriptions are read in this installation's tenant.
         unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "card-tools-test") };
     }
+    let codex = codex_sign_in().await?;
+    // SAFETY: as above. The Codex sign-in below starts here, not at OpenAI.
+    unsafe { std::env::set_var("STUDIO_CODEX_ISSUER", &codex) };
     studio_db::test_util::isolated("mcp_card_tools", card_paths).await
 }
 
@@ -1920,7 +1944,9 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert!(
-        text["structuredContent"]["authorizationUrl"].is_string(),
+        text["structuredContent"]["authorizationUrl"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("/codex/device")),
         "{text}"
     );
 
