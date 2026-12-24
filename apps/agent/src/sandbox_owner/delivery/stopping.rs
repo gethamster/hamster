@@ -210,7 +210,8 @@ impl Owner {
         let (deletion, over) = match self.ending.get(key) {
             Some(Ending::Deletion(task)) => (true, task.is_finished()),
             Some(Ending::Pause(task)) => (false, task.is_finished()),
-            None => (self.store.records.get(key)?.retires(), true),
+            None if self.store.records.get(key)?.retires() => (true, true),
+            None => return None,
         };
         if !over {
             return Some(Err(under_way()));
