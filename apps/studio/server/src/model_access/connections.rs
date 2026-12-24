@@ -123,8 +123,8 @@ pub(super) async fn authorized(
     // lock in the same transaction made two concurrent claims each wait for the other's
     // share, and Postgres ended one as a deadlock (a 500 instead of the claim).
     let authz = crate::authz::Authorization::new(state.pool.clone()).await?;
-    let authz = if state.authz.callback_reads() {
-        authz.for_callback_reads()
+    let authz = if state.authz.shares_revision() {
+        authz.sharing_revision()
     } else {
         authz
     };

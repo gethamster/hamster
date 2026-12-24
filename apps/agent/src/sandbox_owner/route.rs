@@ -131,7 +131,7 @@ fn refuse(status: StatusCode) -> Response<Body> {
 fn version() -> Response<Body> {
     use system_service_lifecycle::version::Version;
     static VERSION: std::sync::OnceLock<Version> = std::sync::OnceLock::new();
-    let version = VERSION.get_or_init(|| Version::of("thread-owner", option_env!("GIT_SHA")));
+    let version = VERSION.get_or_init(|| Version::of("thread-owner", None));
     let mut response = Response::new(
         Full::new(Bytes::from(serde_json::to_vec(version).unwrap_or_default()))
             .map_err(|never| match never {})

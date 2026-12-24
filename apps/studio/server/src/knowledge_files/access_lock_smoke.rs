@@ -1,0 +1,245 @@
+//! What sharing the organization's revision row keeps: access cannot change under a check in
+//! progress, and a check that comes after a withdrawal is refused.
+use super::connections_smoke::{World, on_studio_pool};
+use super::*;
+use crate::authz::Authorization;
+use std::time::{Duration, Instant};
+
+const HELD: Duration = Duration::from_millis(400);
+
+/// Withdraws the owner's membership, as Settings > People does for another member.
+async fn withdraw(world: &World) -> AppResult<()> {
+    let mut tx = world.state.pool.begin().await?;
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(world.org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+        .bind(world.org)
+        .bind(world.owner)
+        .execute(&mut *tx)
+        .await?;
+    Authorization::bump_in_tx(
+        &mut tx,
+        world.org,
+        world.owner,
+        world.org,
+        "membership.suspended",
+        json!({}),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn check(authz: &Authorization, world: &World, tx: &mut sqlx::PgConnection) -> AppResult<()> {
+    authz
+        .check_in_tx(tx, world.owner, world.org, world.project, "edit")
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_withdrawn_member_is_refused_at_the_same_moment_with_either_lock()
+-> anyhow::Result<()> {
+    for shared in [false, true] {
+        on_studio_pool("access_lock", 12, |world| async move {
+            let authz = if shared {
+                world.state.authz.sharing_revision()
+            } else {
+                Authorization::clone(&world.state.authz)
+            };
+            // A write in progress, checked before the withdrawal, holds it off until it commits.
+            let mut write = world.state.pool.begin().await?;
+            check(&authz, &world, &mut write).await?;
+            let withdrawal = tokio::spawn({
+                let world = world.clone();
+                async move {
+                    let result = withdraw(&world).await;
+                    (result, Instant::now())
+                }
+            });
+            tokio::time::sleep(HELD).await;
+            anyhow::ensure!(
+                !withdrawal.is_finished(),
+                "access changed in the middle of a write (shared: {shared})"
+            );
+            check(&authz, &world, &mut write).await?;
+            let committed = Instant::now();
+            write.commit().await?;
+            let (result, withdrawn) = withdrawal.await?;
+            result?;
+            anyhow::ensure!(withdrawn >= committed);
+            // The next write is refused, on its own check.
+            let mut next = world.state.pool.begin().await?;
+            anyhow::ensure!(
+                matches!(
+                    check(&authz, &world, &mut next).await,
+                    Err(AppError::Forbidden)
+                ),
+                "a withdrawn member could still write (shared: {shared})"
+            );
+            Ok(())
+        })
+        .await?;
+        on_studio_pool("access_lock_after", 12, |world| async move {
+            let authz = if shared {
+                world.state.authz.sharing_revision()
+            } else {
+                Authorization::clone(&world.state.authz)
+            };
+            // A withdrawal in progress: the write waits for it, and is refused once it commits.
+            let mut withdrawal = world.state.pool.begin().await?;
+            sqlx::query("UPDATE memberships SET active=false WHERE org_id=$1 AND user_id=$2")
+                .bind(world.org)
+                .bind(world.owner)
+                .execute(&mut *withdrawal)
+                .await?;
+            Authorization::bump_in_tx(
+                &mut withdrawal,
+                world.org,
+                world.owner,
+                world.org,
+                "membership.suspended",
+                json!({}),
+            )
+            .await?;
+            let write = tokio::spawn({
+                let (world, authz) = (world.clone(), authz.clone());
+                async move {
+                    let mut tx = world.state.pool.begin().await?;
+                    check(&authz, &world, &mut tx).await
+                }
+            });
+            tokio::time::sleep(HELD).await;
+            anyhow::ensure!(
+                !write.is_finished(),
+                "a write passed a withdrawal in progress"
+            );
+            withdrawal.commit().await?;
+            anyhow::ensure!(
+                matches!(write.await?, Err(AppError::Forbidden)),
+                "a write that waited for the withdrawal was let through (shared: {shared})"
+            );
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(())
+}
+
+/// Shared checks let each other through. A stream of them must still let a withdrawal in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_stream_of_shared_checks_does_not_keep_a_withdrawal_waiting()
+-> anyhow::Result<()> {
+    on_studio_pool("access_lock_stream", 12, |world| async move {
+        let authz = world.state.authz.sharing_revision();
+        let mut first = world.state.pool.begin().await?;
+        check(&authz, &world, &mut first).await?;
+        let mut second = world.state.pool.begin().await?;
+        let at = Instant::now();
+        check(&authz, &world, &mut second).await?;
+        anyhow::ensure!(at.elapsed() < Duration::from_secs(1), "one check waited for another");
+        first.commit().await?;
+        second.commit().await?;
+
+        let readers: Vec<_> = (0..9)
+            .map(|_| {
+                let (world, authz) = (world.clone(), authz.clone());
+                tokio::spawn(async move {
+                    let mut checks = 0;
+                    loop {
+                        let mut tx = world.state.pool.begin().await?;
+                        match check(&authz, &world, &mut tx).await {
+                            Ok(()) => checks += 1,
+                            Err(AppError::Forbidden) => return Ok::<_, AppError>(checks),
+                            Err(error) => return Err(error),
+                        }
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                        tx.commit().await?;
+                    }
+                })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let at = Instant::now();
+        tokio::time::timeout(Duration::from_secs(9), withdraw(&world)).await??;
+        let waited = at.elapsed();
+        let mut checks = 0;
+        for reader in readers {
+            checks += reader.await??;
+        }
+        println!("MEASURE a withdrawal beside nine members checking without a pause ({checks} checks): {waited:?}");
+        anyhow::ensure!(waited < Duration::from_secs(2), "the withdrawal waited {waited:?}");
+        Ok(())
+    })
+    .await
+}
+
+/// A publication staged on a head that has moved publishes nothing, and staged again it does so
+/// once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires isolated TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; run alone"]
+async fn postgres_s3_a_moved_head_means_a_new_try_never_a_lost_or_doubled_publish()
+-> anyhow::Result<()> {
+    on_studio_pool("staged_head", 12, |world| async move {
+        world.publish("first").await?;
+        let storage = Storage::configured()?;
+        let upserts = || {
+            vec![(
+                Uuid::from_u128(7),
+                "notes/staged.md".to_owned(),
+                "---\ntype: note\ntitle: \"Staged\"\n---\nStaged.\n".to_owned(),
+            )]
+        };
+        let stage = async || {
+            let on = head(&world.state, world.project).await?;
+            stage_system(
+                &world.state,
+                world.project,
+                world.owner,
+                "staged-once",
+                on,
+                upserts(),
+                &storage,
+            )
+            .await
+        };
+        let old = stage().await?;
+        world.publish("second").await?;
+        let moved = head(&world.state, world.project).await?;
+        let mut tx = world.state.pool.begin().await?;
+        anyhow::ensure!(commit_staged_tx(&mut tx, &old).await?.is_none());
+        tx.commit().await?;
+        anyhow::ensure!(
+            head(&world.state, world.project).await? == moved,
+            "published over a newer head"
+        );
+
+        let (one, two) = (stage().await?, stage().await?);
+        let mut tx = world.state.pool.begin().await?;
+        let (revision, replayed) = commit_staged_tx(&mut tx, &one)
+            .await?
+            .expect("the head is current");
+        tx.commit().await?;
+        anyhow::ensure!(!replayed);
+        let mut tx = world.state.pool.begin().await?;
+        let again = commit_staged_tx(&mut tx, &two).await?;
+        tx.commit().await?;
+        anyhow::ensure!(
+            again == Some((revision, true)),
+            "the same change published twice"
+        );
+        let files = load_unchecked(&world.state, world.project, None, &storage)
+            .await?
+            .files;
+        anyhow::ensure!(
+            files.len() == 5,
+            "both earlier publications and this one: {}",
+            files.len()
+        );
+        Ok(())
+    })
+    .await
+}
