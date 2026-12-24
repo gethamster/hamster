@@ -550,3 +550,131 @@ async fn postgres_s3_vocabulary_set_aside_starts_no_run_and_is_bounded() -> anyh
     })
     .await
 }
+
+/// What the model gets of a tool result: all of it up to 64 KiB, else the first half of that
+/// (`bounded` in apps/agent/src/redaction.rs).
+fn as_the_model_gets_it(result: &Value) -> String {
+    let mut text = result.to_string();
+    if text.len() > 64 * 1024 {
+        let end = (0..=32 * 1024)
+            .rev()
+            .find(|at| text.is_char_boundary(*at))
+            .unwrap_or(0);
+        text.truncate(end);
+    }
+    text
+}
+
+/// In a project with 400 documents, mostly terms, a run is given every text it is to learn from,
+/// the terms those texts name, and a way to read the terms that were left out.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_of_400_documents_still_learns_from_every_text() -> anyhow::Result<()>
+{
+    isolated("vocabulary_large", |w| async move {
+        const FIRST: [&str; 20] = [
+            "Billing", "Release", "Customer", "Support", "Invoice", "Shipping", "Access", "Partner",
+            "Storage", "Payroll", "Audit", "Booking", "Pricing", "Contract", "Harvest", "Garden",
+            "Library", "Museum", "Theatre", "Kitchen",
+        ];
+        const SECOND: [&str; 20] = [
+            "window", "ticket", "queue", "ledger", "profile", "batch", "review", "token", "route",
+            "bundle", "alert", "policy", "owner", "draft", "folder", "summary", "counter", "marker",
+            "outline", "basket",
+        ];
+        let mut head = None;
+        for first in FIRST {
+            let mut files = Vec::new();
+            for second in SECOND {
+                let id = Uuid::new_v4();
+                let spec = terms::Draft {
+                    preferred: format!("{first} {second}"),
+                    definition: format!(
+                        "The {second} the {first} team keeps for one account, from the day it is opened until the day it is closed."
+                    ),
+                    ..terms::Draft::default()
+                }
+                .spec(knowledge_files::okf::Origin::Learned);
+                let content = terms::render(terms::Render {
+                    id,
+                    previous: None,
+                    spec: &spec,
+                    status: knowledge_files::okf::Status::Accepted,
+                    sources: &["seed:test".to_owned()],
+                    note: "Test vocabulary.",
+                    capture_id: None,
+                })?;
+                let path = format!("vocabulary/{first}-{second}.md").to_lowercase();
+                files.push((id, path, content));
+            }
+            let mut tx = w.state.pool.begin().await?;
+            settings::ensure(&mut tx, w.org, w.project).await?;
+            head = Some(
+                terms::apply(
+                    &mut tx,
+                    w.org,
+                    w.project,
+                    None,
+                    terms::system_actor(),
+                    head,
+                    &format!("test-terms-{first}"),
+                    "Test vocabulary.",
+                    files,
+                    &[],
+                )
+                .await?,
+            );
+            tx.commit().await?;
+        }
+        let thread = w.conversation(w.alice, true).await?;
+        for at in 0..9 {
+            let told = format!("Note {at} about the week. ").repeat(30);
+            w.say(w.alice, thread, &told).await?;
+        }
+        w.say(w.alice, thread, "A crew is the group that ships a slice. It opens the Museum ledger.").await?;
+
+        let run = w.claim().await?;
+        let snapshot = w.snapshot(run.id).await?;
+        let given = as_the_model_gets_it(&snapshot);
+        let evidence: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE run_id=$1")
+            .bind(run.id).fetch_all(&w.state.pool).await?;
+        assert_eq!(evidence.len(), 10);
+        for id in &evidence {
+            assert!(
+                given.contains(&format!("\"evidenceId\":\"{id}\"")),
+                "the model is not given text {id}; the snapshot has {} bytes", snapshot.to_string().len()
+            );
+        }
+        assert!(given.contains("A crew is the group that ships a slice."), "the last text is given");
+        assert!(given.contains("\"proposalShape\""), "the model is told how to answer");
+
+        // The term a text names is there in full, and the ones left out are named and can be read.
+        let full = |answer: &Value, name: &str| {
+            answer["terms"].as_array().into_iter().flatten().find(|t| t["preferred"] == name).cloned()
+        };
+        let named = full(&snapshot, "Museum ledger").context("the term a text names")?;
+        assert!(named["expectedSha"].is_string() && named["definition"].is_string(), "{named}");
+        let left_out = snapshot["moreTerms"]["names"].as_array().context("names of the other terms")?;
+        let shown = snapshot["terms"].as_array().map_or(0, Vec::len);
+        let unlisted = snapshot["moreTerms"]["notListed"].as_u64().unwrap_or(0) as usize;
+        assert_eq!(shown + left_out.len() + unlisted, 400, "no term is left out in silence");
+        let other = left_out[0].as_str().context("a name")?;
+        let answer = dreaming::snapshot(
+            &w.state,
+            &w.direct().await?,
+            &json!({"runId":run.id,"terms":[other, "No such term"]}),
+        )
+        .await?;
+        assert!(full(&answer, other).is_some_and(|t| t["expectedSha"].is_string()), "{answer}");
+        assert_eq!(answer["notFound"], json!(["No such term"]));
+
+        // What it learns from the last text is applied.
+        let crew = World::evidence_id(&snapshot, "A crew is");
+        let applied = w.propose(json!({"runId":run.id,"operations":[
+            {"op":"createTerm","term":{"preferred":"Crew","definition":"The group that ships a slice."},"evidence":[crew]}]})).await?;
+        assert_eq!(applied["outcome"], "applied", "{applied}");
+        assert!(w.term("Crew").await?.is_some());
+        Ok(())
+    })
+    .await
+}
