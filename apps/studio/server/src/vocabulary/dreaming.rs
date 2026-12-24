@@ -9,7 +9,7 @@
 //! that author's private items (plus shared ones) and runs in the author's own run
 //! conversation.
 use super::{
-    evidence, inventory, settings,
+    evidence, inventory, run_snapshot, settings,
     terms::{self, Applied, Suppression},
     verify::{self, Current, Evidence, Neighbour, Proposal, REVIEW_SLICE, RunContext},
 };
@@ -34,21 +34,6 @@ pub const BATCH: i64 = 20;
 pub const MAX_ATTEMPTS: i64 = 3;
 /// Runs a project may start in a day to drain a backlog early; beyond it, the schedule.
 pub const DRAIN_RUNS_PER_DAY: i64 = 24;
-/// Characters of evidence text one snapshot shows, shared equally by its items.
-const SNAPSHOT_EVIDENCE_CHARS: usize = 24_000;
-/// Characters of each existing term's definition a snapshot shows.
-const TERM_DEFINITION_SHOWN: usize = 200;
-
-/// `text` cut to `limit` characters, marked when cut.
-fn shown(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    let mut cut: String = text.chars().take(limit).collect();
-    cut.push_str(" …");
-    cut
-}
-
 /// Candidate anchors a snapshot offers.
 const CANDIDATES: usize = 120;
 /// Capabilities only a vocabulary run's own conversation holds.
@@ -620,6 +605,9 @@ async fn load_run_for_update(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunRef {
     run_id: Uuid,
+    /// Names, IDs or paths of terms the snapshot named without their details.
+    #[serde(default)]
+    terms: Vec<String>,
 }
 
 fn sha(content: &str) -> String {
@@ -921,71 +909,28 @@ pub async fn snapshot(
             "This vocabulary run is no longer active.".into(),
         ));
     }
+    run_snapshot::check_asked(&input.terms)?;
     let (context, _graph) = context(state, &run, input.run_id).await?;
+    let run_id = input.run_id;
+    if !input.terms.is_empty() {
+        return Ok(tokio::task::spawn_blocking(move || {
+            run_snapshot::details(&context, run_id, &input.terms)
+        })
+        .await
+        .map_err(anyhow::Error::from)?);
+    }
     // What an earlier run over this same evidence had refused, so a resubmission can drop it
     // (suppressions keep only digests, so the wording itself is not otherwise visible). A run
     // over other evidence never sees it: it would read as "do not try".
     let leased: Vec<Uuid> = context.evidence.iter().map(|e| e.id).collect();
     let refused: Option<Value> = sqlx::query_scalar("SELECT COALESCE(outcome->'reasons',outcome->'dropped') FROM vocabulary_runs WHERE project_id=$1 AND id<>$2 AND evidence_ids && $3 AND (state='rejected' OR outcome ? 'dropped') AND created_at>now()-interval '1 day' ORDER BY created_at DESC LIMIT 1")
-        .bind(run.project).bind(input.run_id).bind(&leased).fetch_optional(&state.pool).await?.flatten();
-    let run_id = input.run_id;
+        .bind(run.project).bind(run_id).bind(&leased).fetch_optional(&state.pool).await?.flatten();
     let revision = run.revision;
-    let payload = tokio::task::spawn_blocking(move || {
-        let identifiers: Vec<&String> = {
-            let text = context
-                .evidence
-                .iter()
-                .map(|e| e.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-                .to_lowercase();
-            context
-                .inventories
-                .iter()
-                .flat_map(|i| i.identifiers.keys())
-                .filter(|p| {
-                    text.contains(p.as_str())
-                        || p.split(' ').any(|w| w.len() > 3 && text.contains(w))
-                })
-                .take(200)
-                .collect()
-        };
-        // The whole snapshot must fit one tool result: documents make evidence long, so each item
-        // is shown in an equal share of a fixed budget (the verifier still checks the full text).
-        let per_item = SNAPSHOT_EVIDENCE_CHARS / context.evidence.len().max(1);
-        json!({
-            "runId": run_id,
-            "revision": revision,
-            "terms": context.terms.values().map(|t| json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
-                "preferred":t.spec.preferred,"aliases":t.spec.aliases,"avoid":t.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
-                "definition":shown(&t.spec.definition, TERM_DEFINITION_SHOWN),"represents":t.spec.represents,
-                "relations":t.spec.relations,
-                "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),"withdrawnOnly":context.withdrawn.contains(&t.id)})).collect::<Vec<_>>(),
-            "otherProjects": context.neighbours.iter().map(|n| json!({"project":n.project,"projectName":n.project_name,"id":n.id,"names":n.names})).collect::<Vec<_>>(),
-            "review": context.review,
-            "evidence": context.evidence.iter().map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":shown(&e.text, per_item)})).collect::<Vec<_>>(),
-            "codeIdentifiers": identifiers,
-            "candidateAnchors": context.candidates,
-            "suppressions": context.suppressions.len(),
-            "lastRefusal": refused,
-            "limits": {"maxOperations":verify::MAX_OPERATIONS,"maxAliases":crate::knowledge_files::okf::MAX_ALIASES,"maxName":crate::knowledge_files::okf::MAX_NAME,"maxDefinition":crate::knowledge_files::okf::MAX_DEFINITION},
-            "proposalShape": {
-                "operations":[
-                    {"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":["candidate anchor"]},"evidence":["evidenceId"]},
-                    {"op":"reviseTerm","target":"termId","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
-                    {"op":"mergeTerms","keep":"termId","retire":"termId","evidence":["evidenceId"]},
-                    {"op":"dropAnchor","target":"termId","expectedSha":"…","anchor":"anchor dangling twice"},
-                    {"op":"retireTerm","target":"termId","expectedSha":"…","reason":"…"},
-                    {"op":"resolveClash","keep":"termId","other":"termId","phrase":"shared alias","evidence":["evidenceId"]},
-                    {"op":"relateTerms","term":"termId","expectedSha":"…","rel":"kind_of | part_of | same_as_in","target":"termId","project":"otherProjects project, for same_as_in only","evidence":["evidenceId"]},
-                    {"op":"reviewed","term":"termId"}],
-                "noChange":{"reason":"why nothing changes"}
-            },
-        })
+    Ok(tokio::task::spawn_blocking(move || {
+        run_snapshot::render(&context, run_id, revision, refused)
     })
     .await
-    .map_err(anyhow::Error::from)?;
-    Ok(payload)
+    .map_err(anyhow::Error::from)?)
 }
 
 pub async fn propose(

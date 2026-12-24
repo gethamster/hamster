@@ -56,7 +56,9 @@ leaves the current knowledge (retired, rejected or removed) has its evidence wit
 
 A run leases up to 20 evidence items: shared items, plus at most one author's private
 items, and runs in that author's isolated `vocabulary-dream:<project>` conversation. The
-agent reads `vocabulary_dream_snapshot`, proposes once with
+agent reads `vocabulary_dream_snapshot` (always small enough to reach the model whole: in a
+large vocabulary the texts and the terms they name come in full, the other terms by name, and
+a second read with `terms` gives any of those in full), proposes once with
 `vocabulary_dream_propose`, and Studio checks each operation (see ADR 0012). Refused
 operations are dropped with their reasons and the rest applies as accepted by **System
 vocabulary**; evidence only dropped operations cited returns to the queue (three attempts).
