@@ -48,9 +48,12 @@ function ResultIcon({ label }: { label: string }) {
   return <Icon aria-hidden size={14} className={color(label)} />;
 }
 
-/** The way on when this change's check can never run again and the project enforces Verdict. */
-function NextStep({ project, text }: { project: string; text: string }) {
-  return <p className="max-w-prose text-xs text-foreground">{text} <a className={link} href={variables(project)}>Open Verdict settings</a></p>;
+/** The way on when this change's check can never run again and the project requires checks. */
+function NextStep({ project, text, note }: { project: string; text: string; note?: string }) {
+  return <div className="grid max-w-prose gap-1">
+    <p className="text-sm text-foreground">{text}</p>
+    {note && <p className="text-xs text-muted-foreground">{note} <a className={`${link} whitespace-nowrap`} href={variables(project)}>Open project variables</a></p>}
+  </div>;
 }
 
 function VerdictMode({ project, enforce }: { project: string; enforce: boolean }) {
@@ -143,7 +146,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, b
   const guidance = !stale && !history && !prompt && (label !== 'Passed' || (!baseChanged && obligations.every(c=>result(c)==='Passed')))
     ? checkGuidance(change,retry) : '';
   const step = stale ? undefined : change.verdict?.next_step;
-  const mode = step ? <NextStep project={project} text={step} /> : <VerdictMode project={project} enforce={enforce || blocked} />;
+  const mode = step ? <NextStep project={project} text={step} note={change.verdict?.settings_note} /> : <VerdictMode project={project} enforce={enforce || blocked} />;
   if (onOpen) return <section className="grid min-w-0 gap-3 px-2" aria-label="Verdict">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
       <span className="inline-flex items-center gap-1.5"><ResultIcon label={label} />Verdict: {label}</span>

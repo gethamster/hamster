@@ -309,7 +309,9 @@ async fn thread_review(
             .await
             .ok();
         if let Some(detail) = &detail {
-            blocks.extend(crate::chat::card_render::verdict::review_blocks(detail));
+            blocks.extend(crate::chat::card_render::verdict::review_blocks(
+                origin, detail,
+            ));
             if let Some(description) = word(&detail["description"]) {
                 blocks.push(
                     json!({"type":"section","text":mrkdwn(&escape(&cut(description, 2500)))}),

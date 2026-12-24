@@ -171,9 +171,13 @@ fn value(check: &Value, status: &str) -> Value {
 }
 
 /// What people can do about a change that Verdict keeps from merging when its check can never
-/// run again, because its thread's sandbox is deleted. Surfaces add the link to the settings
-/// page (`mode.settings_url`).
-const NO_SANDBOX_NEXT_STEP: &str = "Ask Chief to start a new thread that brings this change in again. Or ask an organization admin to set VERDICT_MODE to report until this change is merged.";
+/// run again, because its thread's sandbox is deleted.
+const NO_SANDBOX_NEXT_STEP: &str =
+    "Ask Chief to start a new thread that brings this change in again.";
+/// Who owns the rule that blocks it. Surfaces show this less prominently than the next step,
+/// with a link to `mode.settings_url`.
+const WHO_REQUIRES_CHECKS: &str =
+    "An organization admin can change whether this project requires checks to pass.";
 
 fn summary(verdict: &str, counts: &Value, running: &Value, installed: bool) -> String {
     let count = |s: &str| counts[s].as_u64().unwrap_or(0);
@@ -444,6 +448,7 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
         "merge":merge,"actions":actions});
     if can_request && enforce && sandbox_deleted {
         status["next_step"] = json!(NO_SANDBOX_NEXT_STEP);
+        status["settings_note"] = json!(WHO_REQUIRES_CHECKS);
     }
     if historical.is_none()
         && matches!(
@@ -471,10 +476,14 @@ pub fn status(change: &Value, scope: &str) -> Option<Value> {
 pub fn text(status: &Value) -> String {
     let mut lines = vec![status["summary"].as_str().unwrap_or_default().to_owned()];
     if let Some(step) = status["next_step"].as_str() {
+        lines.push(step.to_owned());
+    }
+    if let Some(note) = status["settings_note"].as_str() {
+        // An agent needs the variable's exact name; people get the link alone.
         let settings = status["mode"]["settings_url"].as_str();
         lines.push(match settings.filter(|url| !url.is_empty()) {
-            Some(url) => format!("{step} Verdict settings: {url}"),
-            None => step.to_owned(),
+            Some(url) => format!("{note} Open project variables (VERDICT_MODE): {url}"),
+            None => format!("{note} The project variable is VERDICT_MODE."),
         });
     }
     for report in status["behavior"].as_array().into_iter().flatten() {

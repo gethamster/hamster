@@ -727,6 +727,7 @@ function verdictPanel(data, studioOrigin) {
     retryUrl: evidence && actions.includes("try_again") ? `${evidence}&action=refresh` : "",
     reviseUrl: evidence && actions.includes("revise_contract") ? `${evidence}&action=revise_contract` : "",
     followUpUrl: url(object(merge.follow_up_thread).url),
+    settingsNote: text(status.settings_note), settingsUrl: url(object(status.mode).settings_url),
   };
 }
 
@@ -852,7 +853,7 @@ export const THREAD_WORDS = {
     followUp: "If you merge now, Chief stops the fixes and opens a follow-up thread.",
     waits: "Merge waits for the contract to pass.", openFollowUp: "Open follow-up thread",
     title: "Verdict", contract: "Contract", locked: "Locked", open: "Open in Studio", evidence: "Open evidence",
-    revise: "Revise contract", request: "Ask for more evidence", retry: "Try again",
+    revise: "Revise contract", request: "Ask for more evidence", retry: "Try again", openVariables: "Open project variables",
   },
   delivered: "Delivered",
   media: (images, videos) => [images > 0 && `${images} ${images === 1 ? "image" : "images"}`, videos > 0 && `${videos} ${videos === 1 ? "video" : "videos"}`].filter(Boolean).join(" · "),
