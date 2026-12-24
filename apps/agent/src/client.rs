@@ -32,10 +32,11 @@ impl std::error::Error for CapabilityError {}
 
 /// Studio's codes for a tool call it refused, kept for telemetry
 /// (`telemetry::failures::code`). Any other code of a non-admission call is dropped.
-const TOOL_REASONS: [&str; 3] = [
+const TOOL_REASONS: [&str; 4] = [
     "project_unclear",
     "search_query_missing",
     "search_query_too_long",
+    "verdict_contract_incomplete",
 ];
 
 impl CapabilityError {

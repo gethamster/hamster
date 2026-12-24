@@ -9,7 +9,7 @@
 //! that author's private items (plus shared ones) and runs in the author's own run
 //! conversation.
 use super::{
-    evidence, inventory, settings,
+    evidence, inventory, settings, term_refs,
     terms::{self, Applied, Suppression},
     verify::{self, Current, Evidence, Neighbour, Proposal, REVIEW_SLICE, RunContext},
 };
@@ -972,7 +972,7 @@ pub async fn snapshot(
             "proposalShape": {
                 "operations":[
                     {"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":["candidate anchor"]},"evidence":["evidenceId"]},
-                    {"op":"reviseTerm","target":"termId","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
+                    {"op":"reviseTerm","target":"id of a term in terms, never its path or name","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
                     {"op":"mergeTerms","keep":"termId","retire":"termId","evidence":["evidenceId"]},
                     {"op":"dropAnchor","target":"termId","expectedSha":"…","anchor":"anchor dangling twice"},
                     {"op":"retireTerm","target":"termId","expectedSha":"…","reason":"…"},
@@ -993,8 +993,42 @@ pub async fn propose(
     ctx: &crate::intelligence::ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
+    let identified;
+    let args = if term_refs::needs_terms(args) {
+        let run = args["runId"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| AppError::Invalid("Provide runId.".into()))?;
+        let run = load_run_read(&state.pool, ctx, run).await?;
+        let graph = knowledge_files::system_graph(state, run.project).await?;
+        let vocabulary = graph.vocabulary();
+        let terms: Vec<term_refs::Named<'_>> = vocabulary
+            .entries
+            .values()
+            .map(|term| term_refs::Named {
+                id: term.id,
+                path: &term.path,
+                spec: &term.spec,
+            })
+            .collect();
+        // After a merge a name it used means no term any more. Say that the run ended, not that
+        // nothing was recorded.
+        identified = term_refs::identify(args, &terms).map_err(|refusal| {
+            if run.outcome.is_some() && run.state != "proposing" {
+                AppError::Conflict(format!(
+                    "This vocabulary run already ended as {}.",
+                    run.state
+                ))
+            } else {
+                refusal
+            }
+        })?;
+        &identified
+    } else {
+        args
+    };
     let proposal: Proposal = serde_json::from_value(args.clone())
-        .map_err(|error| AppError::Invalid(format!("Invalid vocabulary proposal: {error}")))?;
+        .map_err(|error| term_refs::unreadable(args, &error))?;
     let fingerprint = sha(&serde_json::to_string(&proposal).map_err(anyhow::Error::from)?);
     // Phase 1 (outside any DB transaction): check run state, load context (storage + graph +
     // inventories), and run CPU-bound verification off Tokio workers without holding row locks.
