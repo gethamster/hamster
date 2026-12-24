@@ -91,6 +91,7 @@ mod tests {
             phase,
             unschedulable: false,
             asleep: false,
+            coming_up: false,
             trouble: None,
         }))
     }
@@ -160,6 +161,7 @@ mod tests {
                 phase,
                 unschedulable: true,
                 asleep: false,
+                coming_up: false,
                 trouble: Some(trouble),
             };
             classify(Some("a"), Ok(Some(found)))
@@ -190,6 +192,7 @@ mod tests {
                     phase,
                     unschedulable: true,
                     asleep: false,
+                    coming_up: false,
                     trouble: None,
                 })),
             )
@@ -211,6 +214,7 @@ mod tests {
                     // What the scheduler last said of the pod that is gone.
                     unschedulable: true,
                     asleep: true,
+                    coming_up: false,
                     trouble,
                 })),
             )

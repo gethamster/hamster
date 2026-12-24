@@ -56,6 +56,9 @@ pub struct Sandbox {
     /// The provider put its start to sleep: nothing of it runs or asks for a node until
     /// it is started again, although it is still reported as starting.
     pub asleep: bool,
+    /// The provider says that its start is under way, from the request until it is up. It
+    /// ends one that takes too long by itself.
+    pub coming_up: bool,
     /// What the provider says went wrong, when it says so in a form the owner acts on.
     pub trouble: Option<Trouble>,
 }

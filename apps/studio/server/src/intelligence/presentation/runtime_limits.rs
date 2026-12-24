@@ -69,11 +69,9 @@ pub(super) async fn current_policy_review(
     if !eligible(conn, context, conversation, request).await? {
         return Ok(false);
     }
-    let current: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(context.organization_id)
-            .fetch_one(&mut *conn)
-            .await?;
+    let current = crate::authz::share_organization(conn, context.organization_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     Ok(current == context.policy_revision)
 }
 

@@ -1270,18 +1270,16 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             recovery(AppError::Forbidden),
             (json!(false), json!(forbidden))
         );
-        // A pull request's approval needs an admin of this instance, as the card says.
+        // A pull request's approval also needs write access on GitHub, as the card says.
         let pull_request = action.outcome(true, Err(AppError::Forbidden));
         fits(&pull_request);
         assert_eq!(
             pull_request["structuredContent"]["error"]["recovery"],
             match action {
                 ChangeAction::Approve => {
-                    json!(concat!(
-                        "Approving a pull request here needs an admin of this instance in ",
-                        studio_core::product_name!(),
-                        "."
-                    ))
+                    json!(
+                        "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it."
+                    )
                 }
                 _ => json!(forbidden),
             }

@@ -1,6 +1,9 @@
 //! Shared record guards and receipts for private memory, retained sources and presentation.
 //! Team knowledge, goals and their relationships live in OKF files (`knowledge_files`).
-use super::ExecutionContext;
+use super::{
+    ExecutionContext,
+    ancestry::{Ancestry, Follow},
+};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -51,7 +54,7 @@ pub(crate) async fn guard(
     guard_with_authz(&state.authz, tx, ctx, resource, action, audience).await
 }
 
-/// Side-effect-free read guard: takes `FOR SHARE` on `organizations` instead of `FOR UPDATE`,
+/// Side-effect-free read guard: shares the `organizations` row instead of locking it alone,
 /// staying linearizable with revocations while letting concurrent live callbacks run in parallel.
 pub(crate) async fn guard_read(
     state: &AppState,
@@ -226,45 +229,31 @@ pub(crate) async fn project(
         json!({"id":row.get::<Uuid,_>("id"),"kind":row.get::<String,_>("kind"),"parentId":row.get::<Option<Uuid>,_>("parent_id"),"version":row.get::<i64,_>("version"),"data":row.get::<Value,_>("data"),"title":row.get::<String,_>("title"),"body":row.get::<String,_>("body"),"sourceResourceId":row.get::<Option<Uuid>,_>("source_resource_id"),"sourceVersion":row.get::<Option<i64>,_>("source_version"),"supersedesId":row.get::<Option<Uuid>,_>("supersedes_id"),"deleted":row.get::<bool,_>("deleted")}),
     )
 }
+/// Whether `resource` is current knowledge whose every source may still be read.
 pub(crate) async fn source_visible(
     state: &AppState,
     tx: &mut PgConnection,
     ctx: &ExecutionContext,
     resource: Uuid,
 ) -> AppResult<bool> {
-    let mut current = resource;
-    let mut expected = None;
-    let mut seen = std::collections::HashSet::new();
-    for depth in 0..16 {
-        if !seen.insert(current) || !accessible(state, tx, ctx, current).await? {
-            return Ok(false);
-        }
-        let row=sqlx::query("SELECT r.version,k.resource_id IS NOT NULL AS knowledge,k.source_resource_id,k.source_version,k.supersedes_id,k.tombstoned_at IS NOT NULL AS deleted,EXISTS(SELECT 1 FROM intelligence_records n WHERE n.supersedes_id=r.id AND n.tombstoned_at IS NULL) AS superseded FROM resources r LEFT JOIN intelligence_records k ON k.resource_id=r.id WHERE r.id=$1 AND r.org_id=$2").bind(current).bind(ctx.organization_id).fetch_optional(&mut *tx).await?;
-        let Some(row) = row else { return Ok(false) };
-        if let Some(old) = row.get::<Option<Uuid>, _>("supersedes_id")
-            && !accessible(state, tx, ctx, old).await?
-        {
-            return Ok(false);
-        }
-        if expected.is_some_and(|v| v != row.get::<i64, _>("version"))
-            || row.get::<bool, _>("deleted")
-            || row.get::<bool, _>("superseded")
-            || (depth == 0 && !row.get::<bool, _>("knowledge"))
-        {
-            return Ok(false);
-        }
-        let source: Option<Uuid> = row.get("source_resource_id");
-        let Some(source) = source else {
-            return Ok(true);
-        };
-        current = source;
-        expected = row.get::<Option<i64>, _>("source_version");
-        if expected.is_none() {
-            return Ok(false);
-        }
-    }
-    // Unbounded chains and cycles cannot be used to evade a source permission.
-    Ok(false)
+    Ok(source_visible_among(state, tx, ctx, &[resource])
+        .await?
+        .contains(&resource))
+}
+/// Those of `resources` for which [`source_visible`] says yes, asked together.
+pub(crate) async fn source_visible_among(
+    state: &AppState,
+    tx: &mut PgConnection,
+    ctx: &ExecutionContext,
+    resources: &[Uuid],
+) -> AppResult<HashSet<Uuid>> {
+    let behind = Ancestry::load(tx, ctx.organization_id, resources, Follow::Sources).await?;
+    let accessible = behind.accessible(state, tx, ctx).await?;
+    Ok(resources
+        .iter()
+        .copied()
+        .filter(|&id| behind.current(id, &accessible))
+        .collect())
 }
 pub(crate) async fn expected(
     tx: &mut Transaction<'_, Postgres>,
@@ -299,6 +288,31 @@ pub(crate) async fn valid_source(
     } else {
         accessible(state, tx, ctx, resource).await
     }
+}
+/// Those of `resources` for which [`valid_source`] says yes, asked together.
+pub(crate) async fn valid_among(
+    state: &AppState,
+    tx: &mut PgConnection,
+    ctx: &ExecutionContext,
+    resources: &[Uuid],
+) -> AppResult<HashSet<Uuid>> {
+    let derived: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT resource_id FROM intelligence_records WHERE resource_id=ANY($1)",
+    )
+    .bind(resources)
+    .fetch_all(&mut *tx)
+    .await?;
+    let known: HashSet<Uuid> = derived.iter().copied().collect();
+    let plain: Vec<Uuid> = resources
+        .iter()
+        .copied()
+        .filter(|id| !known.contains(id))
+        .collect();
+    let mut valid = accessible_among(state, tx, ctx, &plain).await?;
+    if !derived.is_empty() {
+        valid.extend(source_visible_among(state, tx, ctx, &derived).await?);
+    }
+    Ok(valid)
 }
 pub(crate) async fn receipt(
     tx: &mut Transaction<'_, Postgres>,

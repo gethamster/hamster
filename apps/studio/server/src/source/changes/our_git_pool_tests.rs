@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 use uuid::Uuid;
 
+#[path = "approval_turn_tests.rs"]
+mod approval_turn_tests;
 #[path = "verdict_claim_tests.rs"]
 mod verdict_claim_tests;
 
