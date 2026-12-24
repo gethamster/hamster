@@ -89,6 +89,34 @@ async fn a_workspace_that_finds_no_room_keeps_its_sandbox_past_the_start_deadlin
     assert!(!h.owner.start_waits.shown("project-1", Instant::now()));
 }
 
+/// The provider put the workspace's start to sleep: it refuses a stop and repeats the start.
+#[tokio::test]
+async fn a_workspace_whose_start_sleeps_is_started_again_in_its_own_sandbox() {
+    let mut h = Harness::thread(Some(Phase::Starting), vec![]).await;
+    let key = standard_workspace(&mut h);
+    let env = lost_workspace();
+    // After two losses a workspace is rebooted, after three replaced.
+    h.owner
+        .counted_losses
+        .insert(key.clone(), (SANDBOX.into(), 3));
+    let starts = &h.placement.unschedulable_starts;
+    starts.lock().unwrap().insert("tw-project1".into());
+    // Between two of these the provider names no cause for about 30 s.
+    for asleep in [true, false, true, false] {
+        *h.placement.asleep.lock().unwrap() = asleep;
+        let _ = attempt(&mut h, &env).await;
+        assert!(h.owner.start_waits.for_room("project-1"));
+        assert_kept(&h, &key);
+    }
+    h.placement.unschedulable_starts.lock().unwrap().clear();
+    *h.placement.asleep.lock().unwrap() = true;
+    let _ = attempt(&mut h, &env).await;
+    assert_kept(&h, &key);
+    let calls = h.placement.calls();
+    let count = |verb: &str| calls.iter().filter(|call| call.starts_with(verb)).count();
+    assert_eq!((count("start "), count("stop ")), (5, 0), "{calls:?}");
+}
+
 #[tokio::test]
 async fn a_workspace_whose_start_times_out_says_so_and_keeps_its_sandbox() {
     let mut h = Harness::thread(Some(Phase::Failed), vec![]).await;
@@ -144,7 +172,12 @@ async fn a_workspace_the_cluster_lost_or_whose_disk_is_gone_is_replaced() {
             assert_eq!(class, "startup_failed");
             assert!(retry_at.is_some());
             assert_kept(&h, &key);
-            refused_for(&mut h, &key, 4);
+            // Refusals from before say nothing about the disk.
+            refused_for(&mut h, &key, 600);
+            let _ = attempt(&mut h, &lost_workspace()).await;
+            assert_kept(&h, &key);
+            let since = Instant::now() - Duration::from_secs(4 * 60);
+            h.owner.disk_lost.insert(key.clone(), (since, 9));
             // The provider refuses to stop a sandbox that waits to be placed.
             h.placement
                 .stop_denied_names

@@ -459,7 +459,8 @@ impl Owner {
         // of the workspace and the copy is compared with the source before it commits,
         // so what the cut copy left cannot reach the result. Reuse needs all of:
         // - this target's identity is recorded, and the provider shows that identity
-        //   under its name, placed and not failed, completed or deleting;
+        //   under its name, placed and not failed, completed or deleting. A thread's
+        //   target whose start deadline passed while it waited is started again;
         // - no deletion of it is journaled, since the provider may have accepted one;
         // - it was planned for the image the owner now installs;
         // - no copy into it has failed (`PromotionCreate::reusable`).
@@ -469,14 +470,18 @@ impl Owner {
             && source.pending_deletion.is_none()
             && intent.create.as_ref().is_some_and(|create| create.reusable)
             && observed.as_ref().is_some_and(|target| {
+                let start_timed_out = !workspace
+                    && target.phase == super::placement::Phase::Failed
+                    && target.trouble == Some(super::placement::Trouble::StartTimedOut);
                 intent.target_id.as_deref() == Some(target.id.as_str())
-                    && matches!(
-                        target.phase,
-                        super::placement::Phase::Provisioning
-                            | super::placement::Phase::Starting
-                            | super::placement::Phase::Ready
-                            | super::placement::Phase::Stopped
-                    )
+                    && (start_timed_out
+                        || matches!(
+                            target.phase,
+                            super::placement::Phase::Provisioning
+                                | super::placement::Phase::Starting
+                                | super::placement::Phase::Ready
+                                | super::placement::Phase::Stopped
+                        ))
             });
         let discard_target = !reusable
             && (observed.is_some()
@@ -806,21 +811,31 @@ impl Owner {
         Ok(())
     }
 
-    /// Whether an attempt whose target waits for a node still leaves the target usable:
-    /// for [`CAPACITY_WINDOW`] from the first such attempt, while the cluster adds a
+    /// Whether an attempt whose target waits for a node still leaves the target usable. A
+    /// thread's always does: a wait is no failed copy, and three failed copies cost the
+    /// thread its source, which holds its files. Its move ends after `MOVE_WAIT` instead,
+    /// and the source stays (`Owner::end_waiting_move`). A workspace's image update
+    /// waits for [`CAPACITY_WINDOW`] from the first such attempt, while the cluster adds a
     /// node. Hosted p55f, 1 Dec 2026: three targets in a row waited for a node the
     /// autoscaler was still adding, each counted as a failed copy, and the update gave
     /// up. Past the window the wait counts as a failed copy into that target. Any other
-    /// outcome ends the wait. The start of the wait is saved in the move, so an owner
-    /// restart (one that runs out of memory restarts every minute) cannot extend it.
-    fn bound_capacity_wait(&mut self, key: &str, intent: &Promotion, result: &Result<()>) -> bool {
+    /// outcome ends the wait; for a thread only one that got past the target's start does,
+    /// so that a source or a gateway that was busy in between cannot extend it. The start
+    /// of the wait is saved in the move, so an owner restart (one that runs out of memory
+    /// restarts every minute) cannot extend it either.
+    pub(super) fn bound_capacity_wait(
+        &mut self,
+        key: &str,
+        intent: &Promotion,
+        result: &Result<()>,
+    ) -> bool {
         let Some(target) = intent.target_id.clone() else {
             return true;
         };
-        let waiting = result
-            .as_ref()
-            .err()
-            .is_some_and(super::backoff::awaiting_capacity);
+        let waiting = result.as_ref().err().is_some_and(|error| {
+            super::backoff::awaiting_capacity(error)
+                || error.downcast_ref::<super::backoff::StartWait>().is_some()
+        });
         let saved = self
             .store
             .records
@@ -830,23 +845,35 @@ impl Owner {
             .and_then(|planned| planned.capacity_wait.clone())
             .filter(|wait| wait.target_id == target);
         let now = super::workspace::image::now();
+        let workspace = key.starts_with("workspace:");
+        // An attempt that leaves the target usable failed before or at its start, or was
+        // refused for the calls of that minute.
+        let kept = waiting || (!workspace && result.is_err());
         let since = match (&saved, waiting) {
-            (_, false) => None,
-            (Some(wait), true) => Some(wait.since),
+            (Some(wait), _) if kept => Some(wait.since),
             (None, true) => Some(now),
+            _ => None,
         };
         if saved.as_ref().map(|wait| wait.since) != since {
             self.save_capacity_wait(key, &target, since);
         }
-        let Some(since) = since else {
+        let Some(since) = since.filter(|_| waiting) else {
             return true;
         };
         let waited = now.saturating_sub(since);
-        let within = waited < super::CAPACITY_WINDOW.as_secs();
+        let window = if workspace {
+            super::CAPACITY_WINDOW
+        } else {
+            super::delivery::docker_move::MOVE_WAIT
+        };
+        let within = waited < window.as_secs();
         self.store
             .record(json!({"event": "promotion_target_waiting_for_capacity",
             "subject": key, "sandboxName": intent.target_name, "sandboxId": target,
             "waitedSeconds": waited, "withinWindow": within}));
+        if !workspace {
+            return true;
+        }
         if !within {
             self.save_capacity_wait(key, &target, None);
         }

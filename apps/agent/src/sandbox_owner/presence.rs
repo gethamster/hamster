@@ -16,6 +16,9 @@ pub enum Presence {
     /// The sandbox exists but waits for a node to take it, as while its node pool
     /// scales up.
     Unschedulable,
+    /// The provider put its start to sleep, as after five minutes without a node. It
+    /// refuses to stop it, and takes another start of the same sandbox.
+    Asleep,
     /// The sandbox cannot be placed: the volume behind its disk no longer exists.
     DiskLost,
     /// The exact recorded sandbox reached the provider's Error phase. Whether it can
@@ -69,6 +72,7 @@ pub fn classify(recorded: Option<&str>, lookup: Result<Option<Sandbox>, String>)
                 None => Failure::Other,
             }),
             _ if sandbox.trouble == Some(Trouble::DiskLost) => Presence::DiskLost,
+            _ if sandbox.asleep => Presence::Asleep,
             _ if sandbox.unschedulable => Presence::Unschedulable,
             other => Presence::Starting(format!("{other:?}")),
         },
@@ -86,6 +90,7 @@ mod tests {
             id: id.into(),
             phase,
             unschedulable: false,
+            asleep: false,
             trouble: None,
         }))
     }
@@ -154,6 +159,7 @@ mod tests {
                 id: "a".into(),
                 phase,
                 unschedulable: true,
+                asleep: false,
                 trouble: Some(trouble),
             };
             classify(Some("a"), Ok(Some(found)))
@@ -183,6 +189,7 @@ mod tests {
                     id: "a".into(),
                     phase,
                     unschedulable: true,
+                    asleep: false,
                     trouble: None,
                 })),
             )
@@ -191,5 +198,24 @@ mod tests {
         assert_eq!(unplaced(Phase::Starting), Presence::Unschedulable);
         assert_eq!(unplaced(Phase::Ready), Presence::Ready);
         assert_eq!(unplaced(Phase::Failed), Presence::Failed(Failure::Other));
+    }
+
+    #[test]
+    fn a_start_put_to_sleep_is_told_from_one_that_asks_for_a_node() {
+        let asleep = |trouble| {
+            classify(
+                Some("a"),
+                Ok(Some(Sandbox {
+                    id: "a".into(),
+                    phase: Phase::Starting,
+                    // What the scheduler last said of the pod that is gone.
+                    unschedulable: true,
+                    asleep: true,
+                    trouble,
+                })),
+            )
+        };
+        assert_eq!(asleep(None), Presence::Asleep);
+        assert_eq!(asleep(Some(Trouble::DiskLost)), Presence::DiskLost);
     }
 }

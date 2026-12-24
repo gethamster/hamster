@@ -116,14 +116,18 @@ pub(super) fn trigger(lost_reason: &str) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-/// Whether recovery `r`'s lost generation ended in a move to Docker.
-const MOVED: &str = "EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker') AS moved";
+/// Whether recovery `r`'s lost generation ended for a move to Docker: `moved`, or
+/// `move_ended` when the thread came back in the sandbox it had, so the move did not
+/// take place (no machine for it was free, or the thread was stopped meanwhile).
+const MOVED: &str = "(NOT r.restarted AND EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker')) AS moved,(r.restarted AND EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker')) AS move_ended";
 
 /// One recovery a continuation reports.
 pub(super) struct Reported {
     pub lost_generation: i64,
     /// The lost generation ended in a planned move to Docker (`MOVED_TO_DOCKER`).
     pub moved: bool,
+    /// It ended for such a move, which then did not take place.
+    pub move_ended: bool,
     pub lost_sandbox: Option<String>,
     pub restarted: bool,
     pub lost_reason: Option<String>,
@@ -242,6 +246,9 @@ impl Fold {
         if newest.restarted {
             files.push("The sandbox restarted in place, so its files are kept, but the turn in progress when it stopped was interrupted: check the state of your work on disk and rerun validation before completing.".to_owned());
         }
+        if newest.move_ended {
+            files.push("The planned move to a sandbox that can run Docker did not take place, so docker commands cannot run here for now. Do what you can without Docker, and record with team_progress what you could not check because of it.".to_owned());
+        }
         let what = if newest.moved {
             "moved this thread's environment to a Docker-capable sandbox after generation"
         } else if newest.restarted {
@@ -251,6 +258,8 @@ impl Fold {
         };
         let why = if newest.moved {
             "as planned"
+        } else if newest.move_ended {
+            "paused for a planned move"
         } else {
             "stopped serving"
         };
@@ -291,6 +300,9 @@ impl Fold {
         }
         if newest.restarted {
             outcome.push("the restarted sandbox's files were kept".to_owned());
+        }
+        if newest.move_ended {
+            outcome.push("its move to a sandbox that can run Docker did not take place".to_owned());
         }
         let head = if newest.restarted {
             format!(
@@ -374,6 +386,7 @@ pub(super) async fn folded<'e>(
             .map(|r| Reported {
                 lost_generation: r.get("lost_generation"),
                 moved: r.get("moved"),
+                move_ended: r.get("move_ended"),
                 lost_sandbox: r.get("lost_sandbox_id"),
                 restarted: r.get("restarted"),
                 lost_reason: r.get("lost_reason"),
@@ -661,6 +674,7 @@ mod tests {
         Reported {
             lost_generation,
             moved: false,
+            move_ended: false,
             lost_sandbox: Some(format!("sandbox-{lost_generation}")),
             restarted,
             lost_reason: Some("sandbox deleted".into()),
@@ -758,6 +772,30 @@ mod tests {
         assert_eq!(
             after_loss.progress(),
             "Delivery sandbox moved to Docker after generation 2, following the earlier loss of generation 1; a lost sandbox had no code checkpoint, so its files were not recovered; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
+        );
+    }
+
+    /// A move whose new sandbox found no machine ends, and the thread goes on in the
+    /// sandbox it had: nothing says it moved, and the agent hears that Docker is not there.
+    #[test]
+    fn a_move_that_did_not_take_place_is_said_as_a_restart() {
+        let back = Reported {
+            move_ended: true,
+            lost_reason: Some("Docker capability requested".into()),
+            ..reported(4, true, None, Some(0))
+        };
+        let fold = Fold::new(vec![back]).unwrap();
+        let notice = fold.notice("none", "");
+        assert!(
+            notice.starts_with("System restarted this thread's environment after generation 4 (sandbox-4) paused for a planned move: Docker capability requested.")
+                && notice.contains("restarted in place, so its files are kept")
+                && notice.contains("Do what you can without Docker")
+                && !notice.contains("moved this thread's environment"),
+            "{notice}"
+        );
+        assert_eq!(
+            fold.progress(),
+            "Delivery sandbox restarted in place after generation 4 stopped serving; the restarted sandbox's files were kept; its move to a sandbox that can run Docker did not take place. Capture window: 0s of work could have been lost, within the agreed 120s bound."
         );
     }
 
