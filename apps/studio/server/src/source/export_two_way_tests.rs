@@ -50,15 +50,21 @@ struct LoopbackServer {
     host: Arc<Mutex<MockHost>>,
 }
 
-fn run_git(dir: &FsPath, args: &[&str]) -> String {
-    let out = StdCommand::new("git")
-        .current_dir(dir)
+/// `git` in `dir` with the tests' own identity, whatever the machine has configured.
+fn git_in(dir: &FsPath) -> StdCommand {
+    let mut git = StdCommand::new("git");
+    git.current_dir(dir)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_AUTHOR_NAME", "Test")
         .env("GIT_AUTHOR_EMAIL", "test@example.com")
         .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com");
+    git
+}
+
+fn run_git(dir: &FsPath, args: &[&str]) -> String {
+    let out = git_in(dir)
         .args(args)
         .output()
         .expect("git command should run");
@@ -183,10 +189,7 @@ async fn list_pulls(State(srv): State<LoopbackServer>) -> impl IntoResponse {
     (StatusCode::OK, Json(Value::Array(open))).into_response()
 }
 
-async fn get_pull(
-    State(srv): State<LoopbackServer>,
-    Path(number): Path<String>,
-) -> impl IntoResponse {
+async fn get_pull(State(srv): State<LoopbackServer>, Path(number): Path<u64>) -> impl IntoResponse {
     let state = srv.host.lock().unwrap();
     if let Some(forced) = state.force_get_status {
         return (forced, Json(json!({"message": "forced error"}))).into_response();
@@ -220,7 +223,7 @@ async fn open_pull(
 
 async fn patch_pull(
     State(srv): State<LoopbackServer>,
-    Path(number): Path<String>,
+    Path(number): Path<u64>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
     let mut state = srv.host.lock().unwrap();
@@ -577,6 +580,87 @@ async fn two_way_fast_forward_pull_back_closes_the_mirrored_change_and_does_not_
     .await
 }
 
+/// A repository with no merge recorded in Hamster is copied once, and again once after a direct
+/// push. A recorded merge is due at once, without the periodic check.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
+async fn a_push_without_a_recorded_merge_is_copied_once() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("export_copied_once", |pool| async move {
+        let env = start_env().await?;
+        let (state, org, project, owner) = setup_member(&pool).await?;
+        let our_bare = init_bare_repo(&env.git_root, "ours/app.git");
+        let remote_bare = init_bare_repo(&env.git_root, "remote/app.git");
+        let work = env._tmp.path().join("work");
+        std::fs::create_dir_all(&work)?;
+        run_git(&work, &["init", "-b", "main"]);
+        let push = |content: &str| {
+            let tip = commit_file(&work, "README.md", content, content);
+            run_git(
+                &work,
+                &["push", our_bare.to_str().unwrap(), "main:refs/heads/main"],
+            );
+            tip
+        };
+        let copied = || run_git(&remote_bare, &["rev-parse", "refs/heads/main"]);
+        let wake = Notify::new();
+
+        let first = push("first");
+        let repo_id = insert_repo(
+            &pool,
+            org,
+            project,
+            owner,
+            "ours/app",
+            &format!("{}/ours/app.git", env.origin),
+            &format!("{}/remote/app.git", env.origin),
+            SyncMode::MirrorOnly,
+        )
+        .await?;
+        export::reconcile(&state).await?;
+        assert_eq!(copied(), first);
+        assert!(
+            export::claim_base(&state).await?.is_none(),
+            "the first copy is not due again"
+        );
+
+        // Nobody recorded a merge for this push: the periodic check finds it.
+        let direct = push("direct");
+        assert_eq!(export::check_out_of_band_pushes(&state, &wake).await?, 1);
+        export::reconcile(&state).await?;
+        assert_eq!(copied(), direct);
+        assert!(
+            export::claim_base(&state).await?.is_none(),
+            "a direct push is copied once"
+        );
+        assert_eq!(export::check_out_of_band_pushes(&state, &wake).await?, 0);
+
+        // A merge in Hamster needs no periodic check.
+        let merged = push("merged");
+        revisions::record(
+            &pool,
+            project,
+            &revisions::Observation {
+                provider: Provider::OurGit,
+                repository_id: repo_id.to_string(),
+                branch_ref: "refs/heads/main".into(),
+                commit_sha: merged.clone(),
+                tree_sha: run_git(&work, &["rev-parse", "HEAD^{tree}"]),
+                approval_reference: format!("our_git:{}", Uuid::new_v4()),
+                merged_at: Utc::now(),
+            },
+        )
+        .await?;
+        export::reconcile(&state).await?;
+        assert_eq!(copied(), merged);
+        assert!(
+            export::claim_base(&state).await?.is_none(),
+            "a merge is copied once"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// Test 2 (Spec §8.2): Layer B squash merge closes only its own change, plus negative variants.
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL"]
@@ -915,10 +999,9 @@ async fn a_conflict_records_the_paths_and_a_branch_and_changes_nothing() -> anyh
                 &format!("refs/heads/{branch}:refs/heads/{branch}"),
             ],
         );
-        let _ = StdCommand::new("git")
-            .current_dir(&work)
-            .args(["merge", &branch])
-            .output();
+        let merge = git_in(&work).args(["merge", &branch]).output()?;
+        assert!(!merge.status.success(), "the merge meets the conflict");
+        run_git(&work, &["rev-parse", "--verify", "MERGE_HEAD"]);
         std::fs::write(work.join("README.md"), "resolved\n")?;
         run_git(&work, &["add", "README.md"]);
         run_git(&work, &["commit", "-m", "resolve conflict"]);
@@ -1505,12 +1588,12 @@ async fn sync_mode_and_import_over_http() -> anyhow::Result<()> {
             .bind(repo_id)
             .execute(&pool)
             .await?;
-        let mode_res = agent::export_mode(&state, admin, org, project, "two_way").await?;
-        assert_eq!(mode_res["syncMode"], "two_way");
-        assert!(matches!(
-            agent::export_mode(&state, admin, org, project, "bogus").await,
-            Err(AppError::Invalid(_))
-        ));
+        for mode in ["two_way", "bogus"] {
+            assert!(matches!(
+                agent::export_mode(&state, admin, org, project, mode).await,
+                Err(AppError::Invalid(_))
+            ));
+        }
         Ok(())
     })
     .await

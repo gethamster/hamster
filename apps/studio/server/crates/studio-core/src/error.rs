@@ -11,6 +11,11 @@ pub type AppResult<T> = Result<T, AppError>;
 const INVITATION_LINK_DEAD: &str = "This invitation link no longer works. Sign in if you \
     already joined, or ask an administrator for a new invitation.";
 
+/// What a person hears whose answer to Chief is recorded and could not be sent yet. It is an
+/// [`AppError::Unavailable`] whose body also carries the code `answer_saved`, so the web app
+/// shows it as a state and not as a failure.
+pub const ANSWER_SAVED: &str = "Your answer is saved. Chief gets it as soon as it can be reached.";
+
 /// Why a GitHub repository waits for its binder, the member who chose it.
 /// Callers that skip a waiting repository match this, never its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,20 +222,19 @@ model_refusals! {
     /// procedure changes which connections exist.
     PlatformConnectionNotAdded: "platform_connection_not_added", false,
         concat!(crate::product_name!(), " can’t use this organization’s AI model connection. Ask the people who run this ", crate::product_name!(), " installation.");
-    /// The conversation's own window. It ends `duration_seconds` after its first call, and
-    /// the next call opens a new one for the same conversation, so a later try works.
+    /// The window of built-in coding on one thread. It ends `duration_seconds` after its
+    /// first call, and the next call opens a new one, so a later try works. A conversation's
+    /// own calls are counted and never refused; an earlier Studio refused them with this too.
     ConversationModelBudgetUsed: "conversation_model_budget_used", true,
-        "This conversation has used its model allowance for now. Try again later.";
-    /// The instance's aggregate window, shared by every conversation. Its length is
-    /// configurable, so the sentence names none; the operator sets its size.
+        "This work reached its model limit for the hour. Try again later.";
+    /// The instance's count of built-in coding calls, shared by every thread. An earlier
+    /// Studio also answered a conversation's call with it.
     InstanceModelBudgetUsed: "instance_model_budget_used", true,
-        concat!("This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this ", crate::product_name!(), " installation to raise it.");
-    /// A request no call, window or policy can admit. Its input holds the conversation's
-    /// history, the tool results of the turn and any files sent with the message. No step
-    /// helps on every surface (only a message to Chief inside a thread carries files), so
-    /// none is named.
+        "This installation reached its model limit for the hour. Try again later.";
+    /// A request no call or policy can admit. Its input holds the conversation's history, the
+    /// tool results of the turn and any files sent with the message.
     ModelRequestTooLarge: "model_request_too_large", false,
-        "This message and the conversation before it are too large for one model call.";
+        "This conversation is too large for the model. Start a new one to continue.";
     /// The agent's own reason, never Studio's answer: the model provider still rate limited
     /// the call after the agent waited it out (`model_rate_limit::exhausted`). A later
     /// message can succeed without anyone changing anything.
@@ -239,27 +243,43 @@ model_refusals! {
     /// The agent's own reason: the team's share of the model broker still turned the call
     /// away after the agent waited it out.
     TeamModelCallsFull: "team_model_calls_full", true,
-        "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.";
+        "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.";
+    /// The agent's own reason: calls that still run held the rest of the credit until the
+    /// agent's wait was over. It comes back when they end.
+    InstallationCreditHeld: "installation_credit_held", true,
+        "I can't run this right now: the questions already running in your team are using the rest of your credit. Try again in a few minutes.";
     TeamModelOutOfCredit: "team_model_out_of_credit", false,
         "I can't run this right now: the team's model account is out of credit.";
     TeamModelKeyInvalid: "team_model_key_invalid", false,
         "I can't run this right now: the team's model key no longer works.";
     TeamModelBusy: "team_model_busy", true,
-        "I can't run this right now: the model is busy.";
+        "I can't run this right now: the model is busy. Try again in a few minutes.";
     TeamModelProviderProblems: "team_model_provider_problems", true,
-        "I can't run this right now: the model provider is having problems.";
+        "I can't run this right now: the model provider is having problems. Try again in a few minutes.";
     TeamModelNotOffered: "team_model_not_offered", false,
         "I can't run this right now: the team's chosen model is no longer offered.";
     TeamModelUnreachable: "team_model_unreachable", true,
-        "I can't run this right now: I can't reach the model.";
+        "I can't run this right now: I can't reach the model. Try again in a few minutes.";
+    /// The organization's credit for hosted models. The next step depends on who reads it
+    /// (`provider_models::outage::credit_line`).
     InstallationModelBilling: "installation_model_billing", false,
-        "I can't run this right now: this installation's model billing refused the call.";
+        "I can't run this right now: your organization has no credit left.";
+    /// Billing ended for an instance that still runs. Adding credit changes nothing
+    /// (`provider_models::outage::ended_line` names the step that does).
+    InstallationBillingEnded: "installation_billing_ended", false,
+        "I can't run this right now: billing has ended for this instance.";
     PersonalModelOutOfCredit: "personal_model_out_of_credit", false,
         "I can't run this right now: the personal model provider used for this is out of credit.";
     PersonalModelKeyInvalid: "personal_model_key_invalid", false,
         "I can't run this right now: the key for the personal model provider used for this no longer works.";
     PersonalModelNotOffered: "personal_model_not_offered", false,
         "I can't run this right now: the model chosen in personal settings is no longer offered.";
+    /// The agent's own reasons about an outside agent's message: Studio did not admit the
+    /// connection, or gave the agent no answer about it. The model was not asked.
+    OutsideAgentNotAllowed: "outside_agent_not_allowed", false,
+        "This agent is not allowed to work here.";
+    OutsideAgentCheckFailed: "outside_agent_check_failed", true,
+        "The check whether this agent may work here did not work. Send the message again.";
 }
 
 impl std::fmt::Display for ModelRefusal {
@@ -286,6 +306,9 @@ impl ModelRefusal {
         "This organization has no AI model selected. Ask the people who run this Studio installation.",
         "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
         "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+        "This conversation has used its model allowance for now. Try again later.",
+        "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Hamster installation to raise it.",
+        "This message and the conversation before it are too large for one model call.",
     ];
 
     /// A model call refused inside the agent's environment because the model credential it
@@ -306,6 +329,15 @@ impl ModelRefusal {
             .iter()
             .copied()
             .find(|refusal| refusal.code() == code)
+    }
+
+    /// The refusal whose sentence is exactly `sentence`, for a failed turn that carries the
+    /// sentence and no code.
+    pub fn from_sentence(sentence: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|refusal| refusal.sentence() == sentence)
     }
 
     /// The sentence for a failed turn's event (`turn.failed`, `session.failed`): a failed model
@@ -434,6 +466,9 @@ impl AppError {
         if matches!(self, Self::AgentSessionStarting) {
             body["code"] = json!("agent_session_starting");
             body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::Unavailable(message) if message == ANSWER_SAVED) {
+            body["code"] = json!("answer_saved");
         }
         if matches!(self, Self::AgentUnreachable) {
             body["code"] = json!("agent_unreachable");

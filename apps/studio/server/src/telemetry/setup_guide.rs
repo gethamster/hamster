@@ -1,13 +1,22 @@
 //! One setup receipt for Chief, MCP `read signals`, `not_configured` recovery, and the
 //! Telemetry page. It never carries a token: env lines use the placeholder `<your token>`.
+use super::sending::{self, Application, Status};
 use crate::{
     AppState,
+    chat::incident_notice::{self, Told},
     error::AppResult,
     integrations::clients::Clients,
     system_mcp::links::{self, ProjectSettingsPage},
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
+
+/// Seen on Vercel: the trace came 11 ms after the response, and the log 5 seconds later.
+macro_rules! flush {
+    () => {
+        "On a serverless host such as Vercel, flush both traces and logs at the end of each request, because the host can pause the app before they are sent."
+    };
+}
 
 const TOKEN_PLACEHOLDER: &str = "<your token>";
 const APP_PLACEHOLDER: &str = "<your app>";
@@ -41,6 +50,8 @@ impl SetupState {
 #[derive(Clone, Debug)]
 pub(crate) struct GuideFacts {
     pub state: SetupState,
+    /// Each live application, from [`sending::applications`].
+    pub applications: Vec<Application>,
     pub project_name: String,
     pub link: String,
     pub signals_link: String,
@@ -49,13 +60,12 @@ pub(crate) struct GuideFacts {
     pub can_add: bool,
     /// Up to three admin names; empty when the audience cannot read or no admin has a name.
     pub who_can_add: Vec<String>,
-    pub offer_thread: bool,
-    pub repository: Option<String>,
+    pub repository: RepositoryChoice,
     pub audience_can_read: bool,
-    /// Who a production incident DMs now, by name, when the audience can read the project.
-    pub incident_dms: Vec<String>,
-    /// The private channel a production incident is posted in, when one is chosen and live.
-    pub incident_channel: Option<String>,
+    /// Who hears about a production incident now, when the audience can read the project.
+    pub told: Told,
+    /// Only the asker reads the answer, so it may name them.
+    pub names_told: bool,
 }
 
 impl GuideFacts {
@@ -77,8 +87,8 @@ pub(crate) enum KnownCredentials<'a> {
     Unreachable,
 }
 
-/// Build the setup guide for one actor and audience. A DM uses the asker alone.
-pub(crate) async fn setup_guide(
+#[cfg(test)]
+async fn setup_guide(
     state: &AppState,
     actor: Uuid,
     audience: &[Uuid],
@@ -92,11 +102,17 @@ pub(crate) async fn setup_guide(
         org,
         project,
         KnownCredentials::Fetch,
+        None,
+        true,
     )
     .await
 }
 
-/// [`setup_guide`] with credentials the caller already read.
+/// Build the setup guide for one actor and audience. A DM uses the asker alone. `credentials`
+/// are what the caller already read, `named` the repository the person named. `only_asker` is
+/// whether the asker alone is certain to read the answer: `audience` cannot tell, as it leaves
+/// out people Hamster does not know.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn setup_guide_with(
     state: &AppState,
     actor: Uuid,
@@ -104,6 +120,8 @@ pub(crate) async fn setup_guide_with(
     org: Uuid,
     project: Uuid,
     credentials: KnownCredentials<'_>,
+    named: Option<&str>,
+    only_asker: bool,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "read").await?;
     let audience_can_read = audience_reads_project(state, actor, audience, org, project).await?;
@@ -116,7 +134,7 @@ pub(crate) async fn setup_guide_with(
             .await
             .map(|perms| perms.allows("manage_access"))
             .unwrap_or(false);
-    let facts = gather(
+    let mut facts = gather(
         state,
         actor,
         org,
@@ -126,6 +144,11 @@ pub(crate) async fn setup_guide_with(
         credentials,
     )
     .await?;
+    facts.names_told = only_asker && asker_alone;
+    if facts.actionable() {
+        let repositories = connected_repositories(&state.pool, org, project).await?;
+        facts.repository = RepositoryChoice::of(&repositories, named);
+    }
     Ok(receipt(&facts))
 }
 
@@ -195,9 +218,10 @@ async fn gather(
     });
     let endpoint = endpoints["endpoint"].as_str().unwrap_or("").to_owned();
     let grpc_endpoint = endpoints["grpc_endpoint"].as_str().unwrap_or("").to_owned();
-    let setup_state = detect_state(state, actor, org, project, credentials).await;
+    let (setup_state, applications) = detect_state(state, actor, org, project, credentials).await;
     let mut facts = GuideFacts {
         state: setup_state,
+        applications,
         project_name: if audience_can_read {
             project_name
         } else {
@@ -209,85 +233,75 @@ async fn gather(
         grpc_endpoint,
         can_add: false,
         who_can_add: vec![],
-        offer_thread: false,
-        repository: None,
+        repository: RepositoryChoice::None,
         audience_can_read,
-        incident_dms: vec![],
-        incident_channel: None,
+        told: Told::default(),
+        names_told: false,
     };
     if facts.actionable() {
         facts.can_add = can_manage;
         facts.who_can_add = admin_names(&state.pool, org, project).await;
-        facts.repository = connected_repository(&state.pool, org, project).await?;
-        facts.offer_thread = facts.repository.is_some();
-        facts.incident_dms =
-            crate::chat::incident_notice::recipient_names(&state.pool, org, project).await?;
-        facts.incident_channel = crate::chat::incident_notice::channel(&state.pool, project)
-            .await?
-            .live()
-            .map(|(_, c)| c.name.unwrap_or_else(|| "a private channel".into()));
+        facts.told = incident_notice::told(&state.pool, org, project).await?;
     }
     Ok(facts)
 }
 
+/// The project's state and, when Signals answered, its live applications.
 async fn detect_state(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
     credentials: KnownCredentials<'_>,
-) -> SetupState {
+) -> (SetupState, Vec<Application>) {
+    let none = |state| (state, vec![]);
     let Ok((tenant, backend)) =
         crate::integrations::telemetry_scope(&state.pool, org, project).await
     else {
-        return SetupState::NotConnected;
+        return none(SetupState::NotConnected);
     };
     let Ok(clients) = Clients::configured(org) else {
-        return SetupState::NotConnected;
+        return none(SetupState::NotConnected);
     };
     let clients = clients.within_signals_project(project);
     if !matches!(clients.signals_read_enabled(&backend, &tenant), Ok(true)) {
-        return SetupState::NotConnected;
+        return none(SetupState::NotConnected);
     }
-    match clients.uses_private_signals(&backend, &tenant) {
-        Ok(true) => return SetupState::PlatformSource,
-        Ok(false) => {}
-        Err(_) => return SetupState::Unreachable,
+    match super::add_refusal(&clients, &backend, &tenant) {
+        Ok(Some(_)) => return none(SetupState::PlatformSource),
+        Ok(None) => {}
+        Err(_) => return none(SetupState::Unreachable),
     }
-    match credentials {
-        KnownCredentials::Read(items) => classify_credentials(items),
-        KnownCredentials::Unreachable => SetupState::Unreachable,
+    let fetched;
+    let items = match credentials {
+        KnownCredentials::Read(items) => items,
+        KnownCredentials::Unreachable => return none(SetupState::Unreachable),
         KnownCredentials::Fetch => {
             match super::records(state, actor, org, project, Some("credentials")).await {
-                Ok(items) => classify_credentials(&items),
-                Err(_) => SetupState::Unreachable,
+                Ok(items) => {
+                    fetched = items;
+                    &fetched
+                }
+                Err(_) => return none(SetupState::Unreachable),
             }
         }
-    }
+    };
+    let applications = sending::applications(items, chrono::Utc::now());
+    (classify(&applications), applications)
 }
 
-pub(crate) fn classify_credentials(items: &[Value]) -> SetupState {
-    let live: Vec<&Value> = items
+/// The project's setup state. `Sending` means that some application sent a batch once; which one
+/// sends now is in the applications themselves.
+fn classify(applications: &[Application]) -> SetupState {
+    if applications.is_empty() {
+        SetupState::NoApplication
+    } else if applications
         .iter()
-        .filter(|item| {
-            item["revoked_at"].is_null()
-                || item["revoked_at"]
-                    .as_str()
-                    .is_some_and(|value| value.is_empty())
-        })
-        .collect();
-    if live.is_empty() {
-        return SetupState::NoApplication;
-    }
-    if live.iter().any(|item| {
-        !item["last_received_at"].is_null()
-            && item["last_received_at"]
-                .as_str()
-                .is_none_or(|value| !value.is_empty())
-    }) {
-        SetupState::Sending
-    } else {
+        .all(|app| app.state == Status::NeverSent)
+    {
         SetupState::WaitingFirstBatch
+    } else {
+        SetupState::Sending
     }
 }
 
@@ -310,7 +324,70 @@ impl Repository {
     }
 }
 
-/// Every repository connected to the project, Our Git first: the Set it up dialog's choices.
+/// The repository a setup uses. Only the person can say which of several their app runs from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RepositoryChoice {
+    /// None is connected.
+    None,
+    /// The one the person named, or the only one.
+    One(Repository),
+    /// The person chooses: several are connected, and they named none, or a name several share.
+    Several,
+    /// The name they gave matches no connected repository, so they choose. Never a guess, even
+    /// when only one is connected.
+    Unmatched,
+}
+
+impl RepositoryChoice {
+    /// By its full name, or else its short one.
+    pub(crate) fn of(repositories: &[Repository], named: Option<&str>) -> Self {
+        let named = named
+            .map(|name| name.trim().trim_matches('`'))
+            .filter(|name| !name.is_empty());
+        let matches = |test: &dyn Fn(&Repository) -> bool| -> Vec<&Repository> {
+            repositories.iter().filter(|repo| test(repo)).collect()
+        };
+        let found = match named {
+            None => matches(&|_| true),
+            Some(name) => {
+                let full = matches(&|repo| repo.full_name.eq_ignore_ascii_case(name));
+                if full.is_empty() {
+                    matches(&|repo| {
+                        repo.full_name
+                            .rsplit('/')
+                            .next()
+                            .is_some_and(|short| short.eq_ignore_ascii_case(name))
+                    })
+                } else {
+                    full
+                }
+            }
+        };
+        match found[..] {
+            _ if repositories.is_empty() => Self::None,
+            [] => Self::Unmatched,
+            [repo] => Self::One(repo.clone()),
+            _ => Self::Several,
+        }
+    }
+}
+
+/// Two repositories people would read as the same one show their full names.
+fn distinct(mut repositories: Vec<Repository>) -> Vec<Repository> {
+    let mut seen = std::collections::HashMap::<String, usize>::new();
+    for repo in &repositories {
+        *seen.entry(repo.label.clone()).or_default() += 1;
+    }
+    for repo in &mut repositories {
+        if seen[&repo.label] > 1 {
+            repo.label.clone_from(&repo.full_name);
+        }
+    }
+    repositories
+}
+
+/// Every repository connected to the project: the Set it up dialog's choices. A selected
+/// Our Git repository leaves the GitHub links out, as `source::project_sources` does.
 pub(crate) async fn connected_repositories(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -322,45 +399,46 @@ pub(crate) async fn connected_repositories(
            UNION
            SELECT r.full_name, false FROM project_repositories r
            JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id
-           WHERE r.project_id=$1 AND r.org_id=$2) repos
-         ORDER BY our_git DESC, full_name LIMIT 100",
+           WHERE r.project_id=$1 AND r.org_id=$2
+             AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected)) repos
+         ORDER BY full_name",
     )
     .bind(project)
     .bind(org)
     .fetch_all(pool)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(full_name, our_git)| Repository::new(full_name, our_git))
-        .collect())
-}
-
-/// The readable name of the first connected repository, Our Git first.
-async fn connected_repository(
-    pool: &sqlx::PgPool,
-    org: Uuid,
-    project: Uuid,
-) -> AppResult<Option<String>> {
-    Ok(connected_repositories(pool, org, project)
-        .await?
-        .into_iter()
-        .next()
-        .map(|repo| repo.label))
+    Ok(distinct(
+        rows.into_iter()
+            .map(|(full_name, our_git)| Repository::new(full_name, our_git))
+            .collect(),
+    ))
 }
 
 /// Named project admins only. A failed query is logged; the copy then says "A project admin".
 pub(crate) async fn admin_names(pool: &sqlx::PgPool, org: Uuid, project: Uuid) -> Vec<String> {
+    names_with(pool, org, project, &["manage_access"], NAMED_ADMINS).await
+}
+
+/// Named members who hold every one of `actions` on the project, at most `limit`.
+pub(crate) async fn names_with(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    project: Uuid,
+    actions: &[&str],
+    limit: i64,
+) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT btrim(u.name) FROM users u
          JOIN memberships m ON m.user_id=u.id
          WHERE m.org_id=$1 AND m.active AND u.active AND NULLIF(btrim(u.name), '') IS NOT NULL
          AND authz_member_valid($1,u.id)
-         AND authz_permission_valid($1,u.id,$2,'manage_access',false,ARRAY[]::uuid[])
+         AND (SELECT bool_and(authz_permission_valid($1,u.id,$2,action,false,ARRAY[]::uuid[])) FROM unnest($4::text[]) action)
          ORDER BY btrim(u.name),u.id LIMIT $3",
     )
     .bind(org)
     .bind(project)
-    .bind(NAMED_ADMINS)
+    .bind(limit)
+    .bind(actions)
     .fetch_all(pool)
     .await
     .unwrap_or_else(|error| {
@@ -394,8 +472,13 @@ pub(crate) fn answer_above_card(guide: &Value, direct: bool) -> String {
     } else {
         "A project admin can use"
     };
+    let choose = if guide["chooseRepository"] == true {
+        " and choose the repository your app runs from"
+    } else {
+        ""
+    };
     format!(
-        "{}\n\nHamster can set it up from here. {who} the button below.\n\nTo do it by hand, open {}.",
+        "{}\n\nHamster can set it up from here. {who} the button below{choose}.\n\nTo do it by hand, open {}.",
         guide["summary"].as_str().unwrap_or_default(),
         md_link(
             "Settings → Telemetry",
@@ -412,13 +495,13 @@ pub(crate) fn full_answer_if_short(guide: &Value) -> Option<String> {
     (guide["answer"].as_str()? != full).then_some(full)
 }
 
-/// Takes the thread offer, always the last step, out of a full guide.
+/// Takes the thread offer, or the question which repository it is for, out of a full guide. It
+/// is always the last step.
 pub(crate) fn drop_thread_offer(guide: &mut Value) {
-    if guide["offerThread"] != true {
+    if guide["offerThread"] != true && guide["chooseRepository"] != true {
         return;
     }
-    let mut steps: Vec<String> =
-        serde_json::from_value(guide["steps"].clone()).unwrap_or_default();
+    let mut steps: Vec<String> = serde_json::from_value(guide["steps"].clone()).unwrap_or_default();
     steps.pop();
     guide["answer"] = json!(numbered(
         guide["summary"].as_str().unwrap_or_default(),
@@ -427,6 +510,7 @@ pub(crate) fn drop_thread_offer(guide: &mut Value) {
     guide["steps"] = json!(steps);
     guide["offerThread"] = json!(false);
     guide["threadBrief"] = Value::Null;
+    guide["chooseRepository"] = json!(false);
 }
 
 /// The summary, three numbered steps, then the thread offer when there is one.
@@ -446,10 +530,16 @@ fn numbered(summary: &str, steps: &[String]) -> String {
 /// and endpoints in the application states, `threadBrief` only with `offerThread`.
 pub(crate) fn receipt(facts: &GuideFacts) -> Value {
     let actionable = facts.actionable();
-    let offer_thread = actionable && facts.offer_thread;
+    let repository = match &facts.repository {
+        RepositoryChoice::One(repo) if actionable => Some(repo.label.as_str()),
+        _ => None,
+    };
     let copy = copy_for(facts);
     json!({
         "state": facts.audience_can_read.then_some(facts.state.as_str()),
+        "applications": actionable
+            .then(|| facts.applications.iter().map(Application::json).collect::<Vec<_>>()),
+        "productionState": actionable.then(|| sending::production_state(&facts.applications)),
         "link": facts.link,
         "studioUrl": facts.link,
         "endpoint": actionable.then_some(&facts.endpoint),
@@ -457,8 +547,10 @@ pub(crate) fn receipt(facts: &GuideFacts) -> Value {
         "envLines": actionable.then(|| env_lines(&facts.endpoint)),
         "canAdd": actionable && facts.can_add,
         "whoCanAdd": if actionable { facts.who_can_add.clone() } else { vec![] },
-        "offerThread": offer_thread,
-        "threadBrief": offer_thread.then(|| thread_brief(facts)),
+        "offerThread": repository.is_some(),
+        "threadBrief": repository.map(thread_brief),
+        "chooseRepository": actionable
+            && matches!(facts.repository, RepositoryChoice::Several | RepositoryChoice::Unmatched),
         "title": "Set up error telemetry",
         "summary": copy.summary,
         "steps": copy.steps,
@@ -523,10 +615,10 @@ fn copy_for(facts: &GuideFacts) -> Copy {
         ),
         SetupState::PlatformSource => Copy::single(
             format!(
-                "{} gets its telemetry from a platform source, so no application can be added to it. To send telemetry from your own app, a project admin adds an application in another project. {telemetry} shows this project's state.",
+                "{} keeps its telemetry in a separate Signals, which your app cannot reach. To send telemetry from your own app, a project admin adds an application in another project. {telemetry} shows this project's state.",
                 facts.project_name
             ),
-            "A platform source does not take an added application.",
+            "An application added here could not send telemetry.",
         ),
         SetupState::Unreachable => Copy::single(
             format!(
@@ -553,36 +645,28 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
             who_phrase(facts)
         )
     };
-    let (summary, first_step) = match facts.state {
-        SetupState::WaitingFirstBatch => (
-            format!(
-                "{} has an application waiting for its first telemetry batch. Hamster takes standard OpenTelemetry (OTLP); you need no special library.",
-                facts.project_name
-            ),
-            format!(
-                "Last received on {telemetry} confirms the first batch. Do not paste a token here."
-            ),
-        ),
-        SetupState::Sending => (
-            format!(
-                "{} is sending telemetry. Hamster takes standard OpenTelemetry (OTLP); you need no special library.",
-                facts.project_name
-            ),
-            format!("See last received on {telemetry}."),
-        ),
-        _ => (
-            format!(
-                "{} has no application sending telemetry yet. Hamster takes standard OpenTelemetry (OTLP); you need no special library.",
-                facts.project_name
-            ),
-            if facts.can_add {
-                format!(
-                    "Add an application in {telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
-                )
-            } else {
-                permission_note.clone()
-            },
-        ),
+    let status = if facts.applications.is_empty() {
+        format!(
+            "{} has no application sending telemetry yet.",
+            facts.project_name
+        )
+    } else {
+        sending::summary(&facts.project_name, &facts.applications, telemetry)
+    };
+    let summary = format!(
+        "{status} Hamster takes standard OpenTelemetry (OTLP); you need no special library."
+    );
+    let silent = |app: &Application| app.state == Status::NeverSent;
+    let first_step = if facts.applications.iter().any(silent) {
+        format!("Last received on {telemetry} confirms the first batch. Do not paste a token here.")
+    } else if !facts.applications.is_empty() {
+        format!("See Last received for each application on {telemetry}.")
+    } else if facts.can_add {
+        format!(
+            "Add an application in {telemetry}. It shows a token once. Copy it into your own secret store. Do not paste it here."
+        )
+    } else {
+        permission_note.clone()
     };
     let telemetry_page = md_link("Telemetry", &facts.link);
     let traces = md_link(
@@ -592,22 +676,21 @@ fn application_copy(facts: &GuideFacts, telemetry: &str) -> Copy {
             .replacen("&view=incidents&", "&view=traces&", 1),
     );
     let env_step = format!(
-        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):{env_block}After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
-        facts.grpc_endpoint
+        "Set these where your app runs (for OTLP gRPC, use `{}` and protocol `grpc`):{env_block}{} After deploying, make one request, wait a minute, reload {telemetry_page} for Last received, then find the service or trace ID in {traces}. If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings.",
+        facts.grpc_endpoint,
+        flush!()
     );
-    let incident_step = crate::chat::incident_notice::guide_line(
-        &facts.incident_dms,
-        facts.incident_channel.as_deref(),
-        telemetry,
-        &signals,
-    );
+    let incident_step =
+        incident_notice::guide_line(&facts.told, facts.names_told, telemetry, &signals);
     let mut steps = vec![first_step.clone(), env_step, incident_step];
-    if facts.offer_thread {
-        let repo = facts.repository.as_deref().unwrap_or("this repository");
-        let offer = format!(
-            "Want me to open a thread that adds OpenTelemetry to `{repo}`? It reads the endpoint and token from environment variables."
-        );
-        steps.push(offer);
+    match &facts.repository {
+        RepositoryChoice::One(repo) => steps.push(format!(
+            "Want me to open a thread that adds OpenTelemetry to `{}`? It reads the endpoint and token from environment variables.",
+            repo.label
+        )),
+        RepositoryChoice::Several => steps.push("This project has several repositories. Tell me which one your app runs from, and I can open a thread that adds OpenTelemetry to it.".into()),
+        RepositoryChoice::Unmatched => steps.push("The name you gave matches no repository connected to this project. Tell me which connected repository your app runs from, and I can open a thread that adds OpenTelemetry to it.".into()),
+        RepositoryChoice::None => {}
     }
     Copy {
         answer: numbered(&summary, &steps),
@@ -627,10 +710,16 @@ pub(crate) fn merge_order_ask() -> String {
     format!("Put this line in the pull request description: \"{MERGE_ORDER}\"")
 }
 
-fn thread_brief(facts: &GuideFacts) -> String {
-    let repo = facts.repository.as_deref().unwrap_or("this repository");
+/// What every telemetry thread is told. A plain read of a repository can miss an exporter, and
+/// two of them send everything twice.
+pub(crate) const CHECK_FIRST: &str = concat!(
+    "The repository may already have OpenTelemetry code. First check what exists and what it sends. Extend it, and never add a second exporter. ",
+    flush!()
+);
+
+fn thread_brief(repo: &str) -> String {
     format!(
-        "Add OpenTelemetry to {repo}. Read the endpoint and token from environment variables. Never put a token in code, logs or the thread. {}",
+        "Add OpenTelemetry to {repo}. {CHECK_FIRST} Read the endpoint and token from environment variables. Never put a token in code, logs or the thread. {}",
         merge_order_ask()
     )
 }
@@ -666,11 +755,22 @@ mod tests {
         SetupState::Sending,
     ];
 
+    fn applications(state: SetupState) -> Vec<Application> {
+        let received = match state {
+            SetupState::WaitingFirstBatch => json!(""),
+            SetupState::Sending => json!(chrono::Utc::now()),
+            _ => return vec![],
+        };
+        let item = json!({"name":"shop","environment":"production","last_received_at":received});
+        sending::applications(&[item], chrono::Utc::now())
+    }
+
     /// Facts as `gather` would build them. The receipt gates itself too, so tests
     /// also pass values `gather` would never combine.
     fn facts(state: SetupState, can_add: bool, audience: bool) -> GuideFacts {
         GuideFacts {
             state,
+            applications: applications(state),
             project_name: "Foundry".into(),
             link: LINK.into(),
             signals_link: "https://foundry.tryhamster.com/#signals&view=incidents&project=00000000-0000-0000-0000-000000000001".into(),
@@ -678,11 +778,10 @@ mod tests {
             grpc_endpoint: "https://foundry.tryhamster.com".into(),
             can_add,
             who_can_add: vec!["Maya Lee".into()],
-            offer_thread: true,
-            repository: Some("gethamster/foundry".into()),
+            repository: RepositoryChoice::One(Repository::new("gethamster/foundry".into(), false)),
             audience_can_read: audience,
-            incident_dms: vec![],
-            incident_channel: None,
+            told: Told::default(),
+            names_told: false,
         }
     }
 
@@ -790,7 +889,7 @@ mod tests {
                         .contains(&format!("\"{}\"", super::MERGE_ORDER))
                 );
                 let mut no_offer = facts(state, can_add, true);
-                no_offer.offer_thread = false;
+                no_offer.repository = RepositoryChoice::None;
                 let guide = receipt(&no_offer);
                 assert!(guide["threadBrief"].is_null());
                 assert!(
@@ -801,6 +900,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_named_repository_is_used_only_when_it_matches_one() {
+        let ours = |name: &str| Repository::new(name.into(), true);
+        let github = |name: &str| Repository::new(name.into(), false);
+        let all = distinct(vec![
+            ours("team-1/shop"),
+            ours("team-1/api"),
+            github("acme/web"),
+            github("other/web"),
+            github("acme/API"),
+        ]);
+        let chosen = |named: Option<&str>| match RepositoryChoice::of(&all, named) {
+            RepositoryChoice::One(repo) => Some(repo.full_name),
+            _ => None,
+        };
+        assert_eq!(chosen(Some(" `Shop` ")).as_deref(), Some("team-1/shop"));
+        assert_eq!(chosen(Some("other/web")).as_deref(), Some("other/web"));
+        for (ask, choice) in [
+            (None, RepositoryChoice::Several),
+            (Some(""), RepositoryChoice::Several),
+            (Some("web"), RepositoryChoice::Several),
+            (Some("api"), RepositoryChoice::Several),
+            (Some("sho"), RepositoryChoice::Unmatched),
+        ] {
+            assert_eq!(RepositoryChoice::of(&all, ask), choice, "{ask:?}");
+        }
+        // The only repository is used without a name, never in place of another name.
+        assert_eq!(
+            RepositoryChoice::of(&all[..1], None),
+            RepositoryChoice::One(all[0].clone())
+        );
+        assert_eq!(
+            RepositoryChoice::of(&all[..1], Some("gone")),
+            RepositoryChoice::Unmatched
+        );
+        assert_eq!(
+            RepositoryChoice::of(&[], Some("shop")),
+            RepositoryChoice::None
+        );
+        let same = distinct(vec![ours("team-1/shop"), ours("team-2/shop")]);
+        assert_eq!(
+            [&same[0].label, &same[1].label],
+            ["team-1/shop", "team-2/shop"]
+        );
+        assert_eq!(all[0].label, "shop");
+    }
+
+    #[test]
+    fn several_repositories_offer_no_thread_until_the_person_chooses() {
+        for state in ACTIONABLE {
+            for choice in [RepositoryChoice::Several, RepositoryChoice::Unmatched] {
+                let mut asks = facts(state, true, true);
+                asks.repository = choice;
+                let mut guide = receipt(&asks);
+                assert_eq!(guide["chooseRepository"], true);
+                assert_eq!(guide["offerThread"], false);
+                assert!(guide["threadBrief"].is_null());
+                assert_eq!(guide["steps"].as_array().unwrap().len(), 4);
+                drop_thread_offer(&mut guide);
+                assert_eq!(guide["steps"].as_array().unwrap().len(), 3);
+            }
+        }
+    }
+
+    /// Seen on Vercel: the trace came 11 ms after the response, and the log 5 seconds later.
+    #[test]
+    fn a_coding_agent_is_told_to_flush_traces_and_logs_on_a_serverless_host() {
+        let flush = "On a serverless host such as Vercel, flush both traces and logs at the end of each request";
+        for state in ACTIONABLE {
+            let guide = receipt(&facts(state, true, true));
+            for field in ["answer", "threadBrief"] {
+                let text = guide[field].as_str().unwrap();
+                assert_eq!(text.matches(flush).count(), 1, "{state:?} {field}: {text}");
+            }
+        }
+        // The brief of a thread that Set it up opens.
+        let brief = crate::chat::slack::views::telemetry_setup::thread_brief("shop", "shop");
+        assert_eq!(brief.matches(flush).count(), 1, "{brief}");
     }
 
     #[test]
@@ -815,7 +994,7 @@ mod tests {
         assert_eq!(blocks[0]["type"], "markdown");
         let traces = "https://foundry.tryhamster.com/#signals&view=traces&project=00000000-0000-0000-0000-000000000001";
         let check = format!(
-            "After deploying, make one request, wait a minute, reload [Telemetry]({LINK}) for Last received, then find the service or trace ID in [Traces]({traces}). If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings."
+            "On a serverless host such as Vercel, flush both traces and logs at the end of each request, because the host can pause the app before they are sent. After deploying, make one request, wait a minute, reload [Telemetry]({LINK}) for Last received, then find the service or trace ID in [Traces]({traces}). If Last received stays empty, check the endpoint, the protocol and the token in the exporter settings."
         );
         for text in [answer, slack] {
             assert!(text.contains(&format!(
@@ -879,7 +1058,7 @@ mod tests {
         assert!(answer.contains(&format!("[Settings → Telemetry]({LINK}) shows the state.")));
         let platform = receipt(&facts(SetupState::PlatformSource, false, true));
         let answer = platform["answer"].as_str().unwrap();
-        assert!(answer.contains("platform source"));
+        assert!(answer.contains("separate Signals"));
         assert!(!answer.contains("Add one"));
         assert!(answer.contains("a project admin adds an application in another project"));
         let unreachable = receipt(&facts(SetupState::Unreachable, false, true));
@@ -891,22 +1070,56 @@ mod tests {
         );
     }
 
+    /// The project's state keeps its meaning for the agents that read it: `sending` once any
+    /// application sent a batch.
     #[test]
-    fn classify_credentials_states() {
-        assert_eq!(classify_credentials(&[]), SetupState::NoApplication);
+    fn the_project_state_keeps_its_meaning() {
+        let state = |items: &[Value]| classify(&sending::applications(items, chrono::Utc::now()));
+        assert_eq!(state(&[]), SetupState::NoApplication);
         assert_eq!(
-            classify_credentials(&[json!({"revoked_at":"2026-01-01T00:00:00Z"})]),
+            state(&[json!({"revoked_at":"2026-01-01T00:00:00Z"})]),
             SetupState::NoApplication
         );
+        assert_eq!(state(&[json!({"id":"one"})]), SetupState::WaitingFirstBatch);
         assert_eq!(
-            classify_credentials(&[json!({"id":"one"})]),
-            SetupState::WaitingFirstBatch
-        );
-        assert_eq!(
-            classify_credentials(&[json!({"id":"one","last_received_at":"2026-01-01T00:00:00Z"})]),
+            state(&[json!({"id":"one","last_received_at":"2026-01-01T00:00:00Z"})]),
             SetupState::Sending
         );
     }
+
+    /// The fault: a development application that sent data hid the silent production one.
+    #[test]
+    fn a_silent_production_application_is_said_first() {
+        let now: chrono::DateTime<chrono::Utc> = "2026-12-23T15:00:00Z".parse().unwrap();
+        let mut facts = facts(SetupState::Sending, true, true);
+        facts.project_name = "System".into();
+        facts.applications = sending::applications(
+            &[
+                json!({"name":"system-dev","environment":"development","revoked_at":"","last_received_at":"2026-12-23T14:02:00.5Z"}),
+                json!({"name":"foundry","environment":"production","revoked_at":"","last_received_at":""}),
+            ],
+            now,
+        );
+        let guide = receipt(&facts);
+        for text in [&guide["summary"], &guide["answer"]] {
+            let text = text.as_str().unwrap();
+            assert!(text.starts_with("In System, `foundry` (production) has not sent any telemetry yet, so Hamster cannot open production incidents for it. `system-dev` (development) is sending telemetry, last received 23 Dec 2026, 14:02 UTC. "), "{text}");
+        }
+        assert_eq!(guide["state"], "sending");
+        assert_eq!(guide["productionState"], "never_sent");
+        assert_eq!(
+            guide["applications"],
+            json!([
+                {"name":"foundry","environment":"production","state":"never_sent","lastReceivedAt":null},
+                {"name":"system-dev","environment":"development","state":"sending","lastReceivedAt":"2026-12-23T14:02:00.500Z"},
+            ])
+        );
+        facts.audience_can_read = false;
+        let hidden = receipt(&facts);
+        assert!(hidden["applications"].is_null() && hidden["productionState"].is_null());
+        assert!(!hidden.to_string().contains("foundry`"), "{hidden}");
+    }
+
     #[test]
     fn people_read_the_repository_name_not_the_internal_our_git_owner() {
         let our_git = super::Repository::new(
@@ -996,6 +1209,8 @@ mod postgres_tests {
             project,
             false,
             None,
+            None,
+            true,
         )
         .await?;
         let grant = crate::agent_access::Grant {
@@ -1005,7 +1220,7 @@ mod postgres_tests {
             project_id: project,
             client_id: "parity".into(),
         };
-        let mcp = crate::system_mcp::signals::sources(state, &grant).await?;
+        let mcp = crate::system_mcp::signals::sources(state, &grant, None).await?;
         let (Value::Object(a), Value::Object(b)) = (&chief, &mcp) else {
             anyhow::bail!("both surfaces answer with an object");
         };
@@ -1056,6 +1271,8 @@ mod postgres_tests {
                 project,
                 false,
                 Some(asker),
+                None,
+                true,
             )
             .await?;
             // `setUp` decides whether there is a card at all, `sees_set_up` whether it has the
@@ -1099,6 +1316,8 @@ mod postgres_tests {
                 is_admin: true,
                 keeps_tokens: true,
             }),
+            None,
+            true,
         )
         .await?;
         assert!(guessed["setUp"].is_null());
@@ -1108,7 +1327,184 @@ mod postgres_tests {
         let answer = guessed["answer"].as_str().unwrap_or_default();
         assert!(answer.starts_with(named["answer"].as_str().unwrap_or("no answer")));
         assert!(!answer.contains("Want me to"), "{answer}");
+        assert!(!answer.contains("Tell me which"), "{answer}");
         Ok(chief)
+    }
+
+    /// The setup answer names the people an incident reaches, and its private channel, only
+    /// where the asker alone reads it. In a Slack channel, and wherever that is not certain, it
+    /// gives a count. `context.audience` is the asker alone in every case: a channel with one
+    /// linked member looks like that too, so it cannot decide.
+    async fn assert_names_only_in_a_private_answer(
+        state: &AppState,
+        org: Uuid,
+        project: Uuid,
+        admin: Uuid,
+        member: Uuid,
+    ) -> anyhow::Result<()> {
+        const NAMED: &str = "I will DM Riley Chen and post in #secret-ops.";
+        const COUNTED: &str =
+            "I will send a direct message to 1 person and post in the project's incident channel.";
+        // Services with their own alerts follow the same rule.
+        const OWN_NAMED: &str = "for `billing` I will DM Riley Chen and post in #secret-ops; for `jobs` I will DM Riley Chen.";
+        const OWN_COUNTED: &str = "for `billing` I will send a direct message to 1 person and post in the project's incident channel; for `jobs` I will send a direct message to 1 person.";
+        let pool = &state.pool;
+        let install = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
+            .bind(install).bind(org).bind(project).execute(pool).await?;
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',$1::text,now()+interval '1 hour')")
+            .bind(connection).bind(member).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'URILEY',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(member).bind(connection).execute(pool).await?;
+        sqlx::query("INSERT INTO telemetry_applications(credential_id,project_id,environment,created_by) VALUES($1,$2,'production',$3)")
+            .bind(Uuid::new_v4()).bind(project).bind(member).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C7','secret-ops')")
+            .bind(install).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,routes) VALUES($1,$2)")
+            .bind(project)
+            .bind(json!([
+                {"service": "billing", "people": [member], "channel": true},
+                {"service": "jobs", "people": [member], "channel": false},
+            ]))
+            .execute(pool)
+            .await?;
+
+        // (case, where the latest message came from, what else is on record, names shown)
+        for (case, place, record, named) in [
+            ("a direct message", Some("direct"), "", true),
+            ("a web chat of one person", None, "", true),
+            ("a channel", Some("channel"), "", false),
+            ("the sync channel", Some("sync"), "", false),
+            (
+                "typed in Hamster, answered in the channel too",
+                Some("hamster"),
+                "",
+                false,
+            ),
+            (
+                "a place this code does not know",
+                Some("elsewhere"),
+                "",
+                false,
+            ),
+            (
+                "a channel thread continued elsewhere",
+                None,
+                "origin",
+                false,
+            ),
+            (
+                "a channel ask with no origin on record",
+                None,
+                "audience",
+                false,
+            ),
+            ("a chat with an added reader", None, "reader", false),
+            (
+                "a message in another person's chat",
+                Some("direct"),
+                "starter",
+                false,
+            ),
+            ("no conversation", None, "none", false),
+        ] {
+            let id = Uuid::new_v4();
+            let creator = if record == "starter" { member } else { admin };
+            sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$2,$3,'conversation',true,$4)")
+                .bind(id).bind(org).bind(project).bind(creator).execute(pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$1::text)")
+                .bind(id).bind(org).bind(project).bind(creator).execute(pool).await?;
+            let chat = place.map_or(json!({}), |place| json!({"chat":{"place":place}}));
+            sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,$2::text,'agent_message','h',$4,'complete')")
+                .bind(org).bind(id).bind(admin).bind(chat).execute(pool).await?;
+            match record {
+                "origin" => {
+                    sqlx::query("INSERT INTO chat_ask_origins(agent_conversation_id,install_id,conversation_id,thread_id,continued_elsewhere_at) VALUES($1,$2,'C1','1.1',now())")
+                        .bind(id).bind(install).execute(pool).await?;
+                }
+                "audience" => {
+                    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience) VALUES($1,$2,$3,ARRAY[$2])")
+                        .bind(org).bind(admin).bind(id.to_string()).execute(pool).await?;
+                }
+                "reader" => {
+                    sqlx::query("INSERT INTO agent_conversation_readers(conversation_id,member_id,org_id,added_by) VALUES($1,$2,$3,$4)")
+                        .bind(id).bind(member).bind(org).bind(admin).execute(pool).await?;
+                }
+                _ => {}
+            }
+            let help = crate::intelligence::workspace::setup_help::execute(
+                state,
+                &crate::intelligence::ExecutionContext {
+                    organization_id: org,
+                    actor_id: admin,
+                    initiating_actor_id: admin,
+                    conversation_id: (record != "none").then_some(id),
+                    audience: vec![admin],
+                    project_id: Some(project),
+                    resource_id: None,
+                    policy_revision: 1,
+                    external_grant_id: None,
+                    capabilities: vec![],
+                },
+                json!({"topic": "telemetry"}),
+            )
+            .await?;
+            let answer = help["answer"].as_str().unwrap_or_default();
+            let (usual, own) = match named {
+                true => (NAMED, OWN_NAMED),
+                false => (COUNTED, OWN_COUNTED),
+            };
+            assert!(
+                answer.contains(usual) && answer.contains(own),
+                "{case}: {answer}"
+            );
+            // The whole result, not only the answer: the agent reads all of it.
+            if !named {
+                let all = help.to_string();
+                assert!(
+                    !all.contains("Riley") && !all.contains("secret-ops"),
+                    "{case}: {all}"
+                );
+            }
+        }
+        // A connected agent answers its own person.
+        let grant = crate::agent_access::Grant {
+            id: Uuid::new_v4(),
+            actor_id: admin,
+            org_id: org,
+            project_id: project,
+            client_id: "names".into(),
+        };
+        let mcp = crate::system_mcp::signals::sources(state, &grant, None).await?;
+        let answer = mcp["answer"].as_str().unwrap();
+        assert!(
+            answer.contains(NAMED) && answer.contains(OWN_NAMED),
+            "{mcp}"
+        );
+
+        // A service with its own alerts is named with its own people, not the project's.
+        let connection = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',$1::text,now()+interval '1 hour')")
+            .bind(connection).bind(admin).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'UMAYA',$3,$4)")
+            .bind(Uuid::new_v4()).bind(install).bind(admin).bind(connection).execute(pool).await?;
+        sqlx::query(
+            "UPDATE telemetry_incident_destinations SET notify_adders=false WHERE project_id=$1",
+        )
+        .bind(project)
+        .execute(pool)
+        .await?;
+        for actor in [admin, member] {
+            let guide = assert_parity(state, org, project, actor).await?;
+            let answer = guide["answer"].as_str().unwrap();
+            assert!(
+                answer.contains("When one opens, I will DM Maya Lee and post in #secret-ops. Some services have their own alerts instead: ")
+                    && answer.contains(OWN_NAMED),
+                "{answer}"
+            );
+        }
+        Ok(())
     }
 
     async fn start_signals(fixture: Fixture) -> String {
@@ -1338,6 +1734,46 @@ mod postgres_tests {
             covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
         }
 
+        // A second repository: the person chooses, and nothing names either one.
+        let second = Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token','our-git-second','organization',$2,'our-git-second','our-git-second','our-git-second','active')")
+            .bind(second)
+            .bind(org)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'gethamster/a-library','main',true)")
+            .bind(second)
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        for actor in [admin, member] {
+            let several = assert_parity(&state, org, project, actor).await?;
+            assert_eq!(several["chooseRepository"], true);
+            assert_eq!(several["setUp"], json!({"projectId": project}));
+            let text = several.to_string();
+            assert!(
+                !text.contains("a-library") && !text.contains("`foundry`"),
+                "{text}"
+            );
+            let named = setup_guide_with(
+                &state,
+                actor,
+                &[actor],
+                org,
+                project,
+                KnownCredentials::Fetch,
+                Some("a-library"),
+                true,
+            )
+            .await?;
+            assert_eq!(named["chooseRepository"], false);
+            let brief = named["threadBrief"].as_str().unwrap_or_default();
+            assert!(brief.contains("a-library"), "{brief}");
+        }
+        sqlx::query("DELETE FROM our_git_repositories WHERE full_name='gethamster/a-library'")
+            .execute(&pool)
+            .await?;
+
         *fixture.items.lock().unwrap() = vec![json!({
             "id": "cred-1",
             "name": "checkout",
@@ -1364,6 +1800,40 @@ mod postgres_tests {
             covered.push(assert_parity(&state, org, project, actor).await?["state"].clone());
         }
 
+        // An application that stopped, then a silent production one next to one that sends: the
+        // same words and facts on every surface, and the setup button stays.
+        let stopped = assert_parity(&state, org, project, admin).await?;
+        assert_eq!(stopped["productionState"], "stopped");
+        let answer = stopped["answer"].as_str().unwrap();
+        assert!(
+            answer
+                .contains("`checkout` (production) has sent nothing since 1 Jan 2026, 00:00 UTC."),
+            "{answer}"
+        );
+        {
+            let mut items = fixture.items.lock().unwrap();
+            let mut dev = items[0].clone();
+            dev["name"] = json!("checkout-dev");
+            dev["environment"] = json!("development");
+            dev["last_received_at"] = json!(chrono::Utc::now());
+            items[0]["last_received_at"] = json!("");
+            items.insert(0, dev);
+        }
+        for actor in [admin, member] {
+            let silent = assert_parity(&state, org, project, actor).await?;
+            assert_eq!(silent["productionState"], "never_sent");
+            assert_eq!(silent["setUp"], json!({"projectId": project}));
+            let answer = silent["answer"].as_str().unwrap();
+            assert!(
+                answer.starts_with(
+                    "In Foundry, `checkout` (production) has not sent any telemetry yet"
+                ),
+                "{answer}"
+            );
+        }
+
+        assert_names_only_in_a_private_answer(&state, org, project, admin, member).await?;
+
         fixture.down.store(true, Ordering::SeqCst);
         let unreachable = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(unreachable["state"], "unreachable");
@@ -1376,7 +1846,28 @@ mod postgres_tests {
         }
         fixture.down.store(false, Ordering::SeqCst);
 
+        // Its own connection to the Signals the public address feeds: as in any project.
         configure_signals(org, project, &url, true);
+        for actor in [admin, member] {
+            assert_eq!(
+                assert_parity(&state, org, project, actor).await?["state"],
+                "sending"
+            );
+        }
+        let own = setup_guide(&state, admin, &[admin], org, project).await?;
+        assert_eq!(own["canAdd"], true);
+        for item in fixture.items.lock().unwrap().iter_mut() {
+            item["scope"] = json!("system");
+        }
+        let installer = setup_guide(&state, admin, &[admin], org, project).await?;
+        assert_eq!(installer["state"], "no_application");
+
+        // A separate Signals: the public address cannot take a token from it.
+        // SAFETY: this ignored probe owns process configuration for its run.
+        #[allow(unsafe_code)]
+        unsafe {
+            std::env::set_var("STUDIO_SIGNALS_URL", "http://127.0.0.1:1")
+        };
         let platform_admin = setup_guide(&state, admin, &[admin], org, project).await?;
         assert_eq!(platform_admin["state"], "platform_source");
         assert_eq!(platform_admin["canAdd"], false);

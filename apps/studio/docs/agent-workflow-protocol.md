@@ -223,8 +223,8 @@ audited as an agent operation (`system_mcp/people.rs`):
 - `create grants?role=<roleId>&member=<memberId>` (or `&group=<groupId>`, and
   `&resource=<resourceId>`, this project by default) and `update grants/<grantId>/removal` grant and
   remove a role (`authz::create_grant_as`, `authz::remove_grant_as`: Manage access and the
-  right to delegate each of the role's actions on the resource). Studio has no single role per
-  member, so a role change is a grant and a removal.
+  right to delegate each of the role's actions on the resource). Granting Admin, Contributor or
+  Read only replaces the one the member already holds there; a custom role adds to it.
 
 The guidance sends agents to the Settings rows for these changes, because the rows keep the
 pages' rules: a change the page doesn't offer the person is refused, a change to the
@@ -252,10 +252,10 @@ their own `personal` choice. The `instance` scope needs the installation adminis
 not the page's current-session match. Others get `forbidden` with recovery to `scope=personal`.
 The guidance sends agents to `settings/personal/inference/models` and
 `settings/instance/inference/models` (`inference/models/default`, `inference/models/reasoning`,
-and on the personal page `inference/models/coding-agent`) instead; the `models` paths stay as
-working aliases. In the same way, project delivery settings are `settings/project/delivery/general`
-(alias: `read delivery`, `update delivery`), and project variables and secrets are the rows
-`settings/project/variables/<variableId>` (aliases: `read variables`, `update variables/<variableId>`,
+and on the personal page `inference/models/coding-agent`) instead; the `models` paths still
+work, with their own requests and answers. In the same way, project delivery settings are `settings/project/delivery/general`
+(older: `read delivery`, `update delivery`), and project variables and secrets are the rows
+`settings/project/variables/<variableId>` (older: `read variables`, `update variables/<variableId>`,
 its `removal` and `update secrets/<secretId>/removal`; creating a variable stays `create variables`).
 
 Other verbs on `invitations` return `method_not_allowed` with recovery to `read invitations`.
@@ -453,11 +453,13 @@ thread (`kind: knowledge_acceptance`) it also lists their `documentIds`. `involv
 the thread's members and the local sessions working on it.
 
 A local session (a member's own Claude Code or Codex) joins a thread record with
-`create threads/<threadId>/participants?key=<key>[&repository=<repository>][&branch=<branch>]`,
-with what it works on as an optional body. Joining needs only `read` on the thread: it
+`create threads/<threadId>/participants?key=<key>[&repository=<fullName>][&branch=<branch>]`,
+with what it works on as an optional body. Use the checkout's `fullName` from `read source`, not its `repositoryId`.
+If no repository matches, use the checkout folder name from the kit's join line if it gives one; otherwise omit `repository`.
+Omit `repository` if the name is over 200 bytes; never shorten it. Joining needs only `read` on the thread: it
 lists the member as a participant with role `member` (an owner or reviewer keeps their
 role), writes no grant, and records "<name> is working on this from a local session on
-<repository> <branch>" as an audit event (`local_session`); the thread shows each
+<repository> <branch>" (leaving out either field if it was not sent) as an audit event (`local_session`); the thread shows each
 member's newest one in `involved.localSessions` (and `localSessions` in Studio's thread
 detail). A retry with the same key applies once. Joining starts no agent work.
 

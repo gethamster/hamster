@@ -58,12 +58,16 @@ mod tests {
         let reported = body(&response);
         assert_eq!(
             reported,
-            serde_json::json!({"bindingId": binding.binding_id, "generation": 4})
+            serde_json::json!({"bindingId": binding.binding_id, "generation": 4, "runningCommands": 0})
         );
         assert_eq!(
             serde_json::from_value::<Health>(reported).unwrap(),
             Health::from(&binding)
         );
+        // An agent from before 24 December 2026 does not count its commands.
+        let earlier = serde_json::json!({"bindingId": binding.binding_id, "generation": 4});
+        let earlier: Health = serde_json::from_value(earlier).unwrap();
+        assert_eq!(earlier.running_commands, None);
     }
 
     #[test]

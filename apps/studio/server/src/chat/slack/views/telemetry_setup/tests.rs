@@ -1,4 +1,5 @@
 use super::*;
+use crate::chat::incident_notice::{Told, routes::Reached};
 
 const KEY: &str = "Zm9vYmFyLXNlY3JldC1rZXktdGhhdC1tdXN0LW5vdC1sZWFr";
 
@@ -6,7 +7,11 @@ fn facts(direct: bool, admin: bool) -> CardFacts {
     CardFacts {
         project: Uuid::new_v4(),
         project_name: "Payments".into(),
-        repository: Some("acme/card-check".into()),
+        repository: RepositoryChoice::of(
+            &[telemetry::Repository::new("acme/card-check".into(), false)],
+            None,
+        ),
+        named: false,
         admins: vec!["Maya Lee".into(), "Sam Ortiz".into()],
         asker: Asker {
             direct,
@@ -179,7 +184,10 @@ fn the_button_names_the_project_and_fits_slack() {
     assert_eq!(label("Payments").1, "Set up in Payments");
     let long = label(&"é".repeat(90)).1;
     assert_eq!(long.chars().count(), 75);
-    assert!(long.starts_with("Set up in é") && long.ends_with('…'), "{long}");
+    assert!(
+        long.starts_with("Set up in é") && long.ends_with('…'),
+        "{long}"
+    );
     // The sentence is mrkdwn, so a name there cannot mention anyone.
     let (offer, _) = label("<!channel>");
     assert!(offer.contains("&lt;!channel&gt;"), "{offer}");
@@ -199,7 +207,128 @@ fn reply(host: Option<&Host>, github: bool) -> String {
         ),
         key_link: "https://h.example/#settings/projects/p/telemetry",
         endpoint: "https://h.example/otlp",
+        told: None,
     })
+}
+
+/// Who hears about an incident, after Set it up: people by name only in a direct message.
+#[test]
+fn the_reply_says_who_is_told_and_names_nobody_in_a_channel() {
+    let said = |environment: &str, direct: bool, names: &[&str], channel: Option<&str>| {
+        told::line(
+            "card-check",
+            environment,
+            direct,
+            Some(&Told {
+                names: names.iter().map(|name| (*name).to_owned()).collect(),
+                channel: channel.map(str::to_owned),
+                routes: vec![],
+            }),
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+        .expect("a line")
+    };
+    let opens = "When errors repeat in *card-check*, I open an incident";
+    let change = "Change this in [Settings → Telemetry](https://h.example/t).";
+    let two = ["Maya Lee", "Sam Ortiz"];
+    for (direct, names, channel, told) in [
+        (true, &two[..], None, "DM Maya Lee and Sam Ortiz"),
+        (
+            true,
+            &two[..],
+            Some("ops"),
+            "DM Maya Lee and Sam Ortiz and post in #ops",
+        ),
+        (true, &two[..1], None, "DM Maya Lee"),
+        (true, &[], Some("ops"), "post in #ops"),
+        (false, &two[..], None, "send a direct message to 2 people"),
+        (
+            false,
+            &two[..1],
+            Some("ops"),
+            "send a direct message to 1 person and post in the project's incident channel",
+        ),
+        (
+            false,
+            &[],
+            Some("ops"),
+            "post in the project's incident channel",
+        ),
+    ] {
+        assert_eq!(
+            said("production", direct, names, channel),
+            format!("{opens} and {told}. {change}")
+        );
+    }
+    for direct in [true, false] {
+        assert_eq!(
+            said("prod", direct, &[], None),
+            format!(
+                "{opens}, but nobody gets a message about it now. Choose who is told in [Settings → Telemetry](https://h.example/t)."
+            )
+        );
+        assert_eq!(
+            said("staging", direct, &two, Some("ops")),
+            "I send messages only about production incidents. Incidents in staging show on [Signals](https://h.example/s)."
+        );
+    }
+    // The application may report as a service with its own alerts: the line says these differ.
+    for (names, start) in [
+        (
+            &two[..1],
+            "When errors repeat in *card-check*, I open an incident and DM Maya Lee. Change",
+        ),
+        (
+            &[][..],
+            "When errors repeat in *card-check*, I open an incident, but nobody gets a message",
+        ),
+    ] {
+        let told = Told {
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+            channel: None,
+            routes: vec![Reached {
+                service: "billing".into(),
+                people: vec!["Zoe Park".into()],
+                channel: true,
+            }],
+        };
+        let line = told::line(
+            "card-check",
+            "production",
+            true,
+            Some(&told),
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+        .expect("a line");
+        assert!(line.starts_with(start), "{line}");
+        assert!(
+            line.ends_with(
+                "/t). A service with its own alerts tells the people chosen for it instead."
+            ),
+            "{line}"
+        );
+    }
+    // A name is words, never a link or a mention.
+    let odd = said("production", true, &["<!channel> [x](https://e)"], None);
+    assert!(
+        odd.contains(r"DM \<!channel\> \[x\]\(https://e\). Change"),
+        "{odd}"
+    );
+    // Not readable: no line, and never "nobody".
+    let unread = |environment| {
+        told::line(
+            "card-check",
+            environment,
+            true,
+            None,
+            "https://h.example/t",
+            "https://h.example/s",
+        )
+    };
+    assert_eq!(unread("production"), None);
+    assert!(unread("staging").is_some());
 }
 
 #[test]
@@ -244,7 +373,9 @@ fn setup() -> Setup {
             "Vercel → card-check → Environment Variables".into(),
             "https://vercel.com/d?to=x".into(),
         )),
+        repository: None,
         thread: None,
+        revoked: false,
         install: Some(Uuid::new_v4()),
         channel: "C1".into(),
         thread_ts: "1.0".into(),
@@ -264,6 +395,42 @@ fn after_the_timeout_hamster_names_causes_and_offers_check_again_and_a_confirmed
     let revoke = &blocks[1]["elements"][1];
     assert_eq!(revoke["confirm"]["confirm"]["text"], "Revoke token");
     assert_eq!(revoke["value"], setup_id_of(&blocks));
+}
+
+/// With no thread, nothing waits on a thread's change: the existing code may not cover the app,
+/// and the person can still open one.
+#[test]
+fn after_the_timeout_an_app_without_a_thread_can_open_one() {
+    let mut setup = setup();
+    setup.repository = Some("internal/shop".into());
+    let (text, blocks) = watch::timed_out(&setup, "https://h.example/t");
+    assert!(!text.contains("the thread's change"), "{text}");
+    assert!(
+        text.contains("the repository has no OpenTelemetry code for this app"),
+        "{text}"
+    );
+    assert_eq!(actions(&blocks), [CHECK, OPEN_THREAD, REVOKE]);
+
+    setup.thread = Some(Uuid::new_v4());
+    let (text, blocks) = watch::timed_out(&setup, "https://h.example/t");
+    assert!(text.contains("the thread's change"), "{text}");
+    assert_eq!(actions(&blocks), [CHECK, REVOKE]);
+
+    // After a press the link follows those buttons.
+    let line = "Opened thread: [Send x](https://h.example/x).";
+    let (text, blocks) = watch::with_thread(&setup, "https://h.example/t", line);
+    let line = "Opened thread: <https://h.example/x|Send x>.";
+    assert_eq!(actions(&blocks), [CHECK, REVOKE]);
+    assert!(text.ends_with(line), "{text}");
+    assert_eq!(blocks.last().unwrap()["text"]["text"], line);
+}
+
+#[test]
+fn existing_export_code_is_named_without_a_promise() {
+    let text = already_exports("foundry", "oss-system");
+    assert!(text.contains("in `oss-system`, so I opened no thread."));
+    assert!(text.contains("I can't tell from the code whether it sends the errors of foundry."));
+    assert!(text.contains("replacing them moves that telemetry here"));
 }
 
 /// Signals' record decides the setup: a revoke ends it even after a batch, a batch is the
@@ -339,6 +506,9 @@ fn the_thread_brief_asks_for_the_merge_order_line() {
         "\"Safe to merge before the key is set; telemetry starts once the OTEL_* variables are set.\""
     ));
     assert!(brief.contains("pull request description"));
+    // A plain read can miss an exporter, so every thread checks the code first.
+    assert!(brief.contains("First check what exists"), "{brief}");
+    assert!(brief.contains("never add a second exporter"), "{brief}");
 }
 
 /// The first-batch reply shows Signals' time in each reader's own time zone, never raw RFC 3339.
@@ -441,6 +611,12 @@ fn the_dialog_refuses_a_missing_name_and_an_unknown_environment() {
     assert_eq!(
         fields(&values("app", "staging")).unwrap()["repository"],
         Value::Null
+    );
+    let mut unchosen = values("app", "staging");
+    unchosen["repository"] = json!({"repository": {"selected_option": null}});
+    assert_eq!(
+        fields(&unchosen).unwrap_err(),
+        ("repository", "Choose the repository your app runs from.")
     );
 }
 
@@ -759,8 +935,8 @@ async fn postgres_a_reply_that_failed_after_its_claim_is_retried_once() -> anyho
     result
 }
 
-/// What the card fixture's Signals and Slack answer, every card edit and reply, and the
-/// applications Signals added.
+/// What the card fixture's Signals and Slack answer, every card edit and reply, the
+/// applications Signals added, and the requests to an Our Git repository.
 #[derive(Clone, Default)]
 struct CardWire {
     signals_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -768,6 +944,7 @@ struct CardWire {
     edits: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     replies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     added: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    git_reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 async fn card_wire(
@@ -781,6 +958,10 @@ async fn card_wire(
         .map(|(key, value)| format!("{key}{value}"))
         .collect::<String>();
     let path = uri.path();
+    if path.starts_with("/git/") {
+        wire.git_reads.fetch_add(1, SeqCst);
+        return (StatusCode::NOT_FOUND, Json(json!({})));
+    }
     if path.starts_with("/v1/") {
         if wire.signals_down.load(SeqCst) {
             return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
@@ -838,6 +1019,7 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         "STUDIO_SIGNALS_URL",
         "STUDIO_PROJECT_SECRETS_GCLOUD",
         "STUDIO_PROJECT_SECRETS_PROJECT",
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
     ]);
     let temporary = tempfile::tempdir()?;
     let secrets = temporary.path().join("secret-fixture");
@@ -858,6 +1040,7 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &secrets);
         std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "local-fixture");
         std::env::set_var("STUDIO_HARNESS_URL", &url);
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "card-fixture");
         std::env::set_var(
             "STUDIO_SECRETS_KEYS",
             "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
@@ -866,7 +1049,7 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
     let result = studio_db::test_util::isolated("telemetry_setup_card", |pool| async move {
         crate::variables::sealed::register(&pool);
         let state = events::state_for(pool.clone()).await?;
-        let (owner, _) = events::decider_and_editor(&state).await?;
+        let (owner, editor) = events::decider_and_editor(&state).await?;
         let project = owner.project_id;
         // SAFETY: as above.
         unsafe {
@@ -928,14 +1111,16 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         let shown = edits();
         assert_eq!(shown.len(), 2, "{shown:?}");
         assert!(shown.iter().all(|edit| edit.contains("2.0")
-            && edit.contains("Signals is on for")
+            && !edit.contains("I can add an application")
             && !edit.contains(SET_UP)
             && !edit.contains(NOT_NOW)
             && !edit.contains(KEY)), "{shown:?}");
         assert!(shown[0].contains("Setting up noodler (production)..."));
         assert!(shown[1].contains("Set up by <@U1>: noodler (production)."));
         assert!(shown[1].contains("|Settings → Telemetry>"), "{shown:?}");
-        assert!(replies()[0].contains("Two steps left"));
+        let sent = replies();
+        assert!(sent[0].contains("Two steps left"));
+        assert!(sent[0].contains("send a direct message to 1 person. Change this in"), "{sent:?}");
         assert_eq!(added(), 1);
 
         // Not now from a client that still shows the buttons leaves that card, and works on
@@ -952,6 +1137,101 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
         let metadata: Value =
             serde_json::from_str(view["private_metadata"].as_str().expect("metadata"))?;
         assert_eq!(metadata["request"]["TelemetrySetUp"]["card"], "2.0");
+
+        // Another environment replaces the incident choices with one line, and production
+        // brings them back. The rest of the dialog stays.
+        replies();
+        let blocks = |view: &Value| view["blocks"].as_array().expect("blocks").clone();
+        let change = |view: &Value, environment: &str| {
+            let mut open = view.clone();
+            open["id"] = json!("V0");
+            json!({"view":open,"actions":[{"action_id":ENVIRONMENT,
+                "selected_option":{"value":environment}}]})
+        };
+        assert!(json!(blocks(&view)).to_string().contains("Analyze new incidents"));
+        environment_changed(&state, &loaded, "U1", &change(&view, "staging")).await?;
+        let shown = replies();
+        assert!(shown.len() == 1 && shown[0].contains("Only incidents of production applications are analyzed.")
+            && !shown[0].contains("Analyze new incidents") && shown[0].contains("never in Slack"), "{shown:?}");
+        environment_changed(&state, &loaded, "U1", &change(&view, "production")).await?;
+        assert!(replies()[0].contains("Analyze new incidents"));
+        assert!(environment_changed(&state, &loaded, "U2", &change(&view, "staging")).await.is_err());
+        assert!(replies().is_empty());
+
+        // The name is always the person's. One repository is selected; with two they choose.
+        let click_block = |block: &Value| {
+            let mut raw = click("2.0");
+            raw["actions"][0]["block_id"] = block.clone();
+            raw
+        };
+        let fields_of = async |raw: Value| -> anyhow::Result<(Value, Value)> {
+            let view = form(&state, &loaded, "U1", &person, &raw).await?;
+            let element = |id: &str| {
+                view["blocks"].as_array().unwrap().iter()
+                    .find(|block| block["block_id"] == id)
+                    .map(|block| block["element"].clone())
+                    .unwrap_or_default()
+            };
+            Ok((
+                element("name")["initial_value"].clone(),
+                element("repository")["initial_option"]["value"].clone(),
+            ))
+        };
+        let connect = async |name: &str| -> anyhow::Result<()> {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token',$3,'organization',$2,$3,$3,$3,'active')")
+                .bind(id).bind(owner.org_id).bind(id.to_string()).execute(&pool).await?;
+            sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'o/'||$3,'main',true)")
+                .bind(id).bind(project).bind(name).execute(&pool).await?;
+            Ok(())
+        };
+        // The project moved here from GitHub: the old link stays, and is no second choice.
+        sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,91,'fixture','Organization')")
+            .bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,91,92,'old/card-check','main')")
+            .bind(project).bind(owner.org_id).execute(&pool).await?;
+        assert_eq!(fields_of(click("2.0")).await?, (Value::Null, json!("old/card-check")));
+        connect("card-check").await?;
+        assert_eq!(fields_of(click("2.0")).await?, (Value::Null, json!("o/card-check")));
+        sqlx::query("DELETE FROM project_repositories WHERE project_id=$1")
+            .bind(project).execute(&pool).await?;
+        // The card the person's words make, and the repository its button selects.
+        let offer = async |named: &str| -> anyhow::Result<(String, Value)> {
+            let offered = json!({"projectId": project, "repository": named});
+            let (text, blocks, _) = reply_card(&state, &loaded, &owner, "C1", &offered).await?;
+            let block = &blocks[1]["block_id"];
+            assert!(block.as_str().is_some_and(|id| id.len() <= 255), "{block}");
+            Ok((text, fields_of(click_block(block)).await?.1))
+        };
+        // A name that is not connected asks, also when only one repository is.
+        let (text, selected) = offer("gone").await?;
+        assert!(text.contains("is not connected") && !text.contains("card-check"), "{text}");
+        assert_eq!(selected, Value::Null);
+        connect("a-library").await?;
+        assert_eq!(fields_of(click("2.0")).await?, (Value::Null, Value::Null));
+        let (text, selected) = offer("card-check").await?;
+        assert!(text.contains("`card-check`"), "{text}");
+        assert_eq!(selected, "o/card-check");
+        // Slack takes 100 options of 150 characters: the named one is among them.
+        let long = format!("z{}", "y".repeat(180));
+        connect(&long).await?;
+        for n in 0..100 {
+            connect(&format!("r{n}")).await?;
+        }
+        assert_eq!(offer(&long).await?.1, json!(option_value(&format!("o/{long}"))));
+        let block = json!(format!("{CARD_BLOCK} {}", option_value(&format!("o/{long}"))));
+        let view = form(&state, &loaded, "U1", &person, &click_block(&block)).await?;
+        let menu = &view["blocks"][3]["element"];
+        let options = menu["options"].as_array().expect("options");
+        assert_eq!(options.len(), SLACK_SELECT_MAX_OPTIONS);
+        assert!(options.iter().all(|o| o["value"].as_str().is_some_and(|v| v.len() <= 150)));
+        assert_eq!(menu["initial_option"], options[0]);
+        assert_eq!(options[0]["value"], json!(option_value(&format!("o/{long}"))));
+        assert!(view.to_string().contains("shows 100 of 103 repositories"), "{view}");
+        sqlx::query("DELETE FROM our_git_repositories WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
 
         // Another form from that card adds nothing and leaves the card.
         submit("V2", Some("2.0"), owner.id).await?;
@@ -1076,6 +1356,305 @@ async fn the_card_follows_its_form() -> anyhow::Result<()> {
                 .fetch_one(&pool)
                 .await?;
         assert_eq!(unfinished, 0);
+
+        // The application was added and its repository already exports telemetry: no thread yet.
+        let setup: Uuid = sqlx::query_scalar(
+            "UPDATE telemetry_setups SET repository='o/shop' WHERE operation=$1 RETURNING id",
+        )
+        .bind(operation(install, "view:V9"))
+        .fetch_one(&pool)
+        .await?;
+        connect("shop").await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'U2',$3,$4)")
+            .bind(Uuid::new_v4())
+            .bind(install)
+            .bind(editor.actor_id)
+            .bind(editor.id)
+            .execute(&pool)
+            .await?;
+        let slack = crate::chat::install(&state, install).await?.expect("install");
+        post_reply(&state, &slack, "view:V9", "C1", "1.1", "Added noodler.").await?;
+        assert!(replies()[0].contains(OPEN_THREAD), "a retried reply keeps its button");
+
+        let raw = json!({"team":{"id":"T1"},"channel":{"id":"C1"},
+            "message":{"ts":"9.0","thread_ts":"1.1","text":"Added noodler.","blocks":[
+                {"type":"markdown","text":"Added noodler."},
+                {"type":"actions","elements":[button("Open a thread", OPEN_THREAD, &setup.to_string())]}]},
+            "actions":[{"value":setup.to_string()}]});
+        // Signals' own "Telemetry investigations" thread comes with the first application.
+        let threads = async || -> anyhow::Result<i64> {
+            Ok(sqlx::query_scalar("SELECT count(*) FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE r.project_id=$1 AND t.title LIKE 'Send % errors to %'")
+                .bind(project)
+                .fetch_one(&pool)
+                .await?)
+        };
+        act(&state, &slack, "U2", OPEN_THREAD, &raw).await?;
+        assert!(replies()[0].contains("Only a project admin can set this up."));
+        assert_eq!((threads().await?, edits().len()), (0, 0));
+
+        // Two presses at once open one thread, and both messages link to it. So does a third,
+        // from the other message.
+        let press = || act(&state, &slack, "U1", OPEN_THREAD, &raw);
+        let (one, two) = tokio::join!(press(), press());
+        one?;
+        two?;
+        press().await?;
+        assert_eq!(threads().await?, 1);
+        let thread = setups::by_id(&state, setup).await?.expect("setup").thread.expect("thread");
+        let shown = edits();
+        assert_eq!(shown.len(), 3, "{shown:?}");
+        assert!(shown.iter().all(|edit| edit.contains(&thread.to_string())
+            && !edit.contains(OPEN_THREAD)), "{shown:?}");
+        assert!(replies().is_empty());
+
+        // The 24-hour message is built anew, not from the blocks of the click. An edit Slack
+        // refuses still leaves the link in the thread.
+        let mut late = raw.clone();
+        late["actions"][0]["block_id"] = json!(watch::BLOCK);
+        act(&state, &slack, "U1", OPEN_THREAD, &late).await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains(CHECK) && shown[0].contains(REVOKE)
+            && shown[0].contains(&thread.to_string()) && !shown[0].contains(OPEN_THREAD), "{shown:?}");
+        fixture.edits_refused.store(true, SeqCst);
+        act(&state, &slack, "U1", OPEN_THREAD, &late).await?;
+        fixture.edits_refused.store(false, SeqCst);
+        assert!(replies()[0].contains(&thread.to_string()));
+
+        // Revoked by another admin while the thread's work starts: the message gets no buttons.
+        let reset = "UPDATE telemetry_setups SET thread_id=NULL,revoked_at=NULL WHERE id=$1";
+        sqlx::query(reset).bind(setup).execute(&pool).await?;
+        sqlx::raw_sql("CREATE FUNCTION revoke_now() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.revoked_at=now(); RETURN NEW; END'; \
+            CREATE TRIGGER revoke_now BEFORE UPDATE OF thread_id ON telemetry_setups FOR EACH ROW WHEN (NEW.thread_id IS NOT NULL) EXECUTE FUNCTION revoke_now()")
+            .execute(&pool)
+            .await?;
+        act(&state, &slack, "U1", OPEN_THREAD, &late).await?;
+        sqlx::raw_sql("DROP TRIGGER revoke_now ON telemetry_setups").execute(&pool).await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains(&thread.to_string())
+            && !shown[0].contains(CHECK) && !shown[0].contains(REVOKE), "{shown:?}");
+
+        // Revoked while a press waits for the setup's lock: nothing opens, and no buttons.
+        sqlx::query(reset).bind(setup).execute(&pool).await?;
+        let mut held = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("telemetry-setup-thread:{setup}"))
+            .execute(&mut *held)
+            .await?;
+        let revoke = async {
+            while !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype='advisory' AND NOT l.granted AND a.datname=current_database())")
+                .fetch_one(&pool)
+                .await?
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            setups::mark_revoked(&state, setup).await?;
+            held.commit().await?;
+            anyhow::Ok(())
+        };
+        let (pressed, revoked) = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            async { tokio::join!(act(&state, &slack, "U1", OPEN_THREAD, &late), revoke) },
+        )
+        .await?;
+        pressed?;
+        revoked?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains("was revoked, so I opened no thread")
+            && !shown[0].contains(CHECK) && !shown[0].contains(REVOKE), "{shown:?}");
+        assert!(setups::by_id(&state, setup).await?.expect("setup").thread.is_none());
+
+        // Revoked since: nothing opens.
+        press().await?;
+        let shown = edits();
+        assert!(shown.len() == 1 && shown[0].contains("was revoked, so I opened no thread"), "{shown:?}");
+        assert_eq!(threads().await?, 1);
+
+        // The project has repositories now. A form without one, from before they were connected,
+        // and one with a repository that is gone add nothing and say what to do. A chosen one
+        // is used.
+        connect("a-library").await?;
+        let choose = async |view: &str, repository: Value| -> anyhow::Result<()> {
+            submit(view, Some("9.5"), owner.id).await?;
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{fields,repository}',$2) WHERE event_id=$1")
+                .bind(format!("view:{view}"))
+                .bind(repository)
+                .execute(&pool)
+                .await?;
+            run().await
+        };
+        choose("V20", Value::Null).await?;
+        let sent = replies();
+        assert!(sent[0].contains("has a connected repository now"), "{sent:?}");
+        assert_eq!((added(), edits().len()), (0, 0), "the card keeps its buttons");
+        choose("V21", json!("o/gone")).await?;
+        let sent = replies();
+        assert!(
+            sent[0].contains("no longer connected") && sent[0].contains("/source"),
+            "{sent:?}"
+        );
+        assert_eq!((added(), edits().len()), (0, 0));
+        // The editor, now an admin, may read the code here, but not in the project the
+        // repository moves from.
+        let granted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Admin'")
+            .bind(Uuid::new_v4()).bind(owner.org_id).bind(project).bind(editor.actor_id).execute(&pool).await?;
+        assert_eq!(granted.rows_affected(), 1);
+        sqlx::query("UPDATE provider_connections SET tenant_id=$1,public_config=jsonb_build_object('remote',$2::text) WHERE id=(SELECT id FROM our_git_repositories WHERE full_name='o/a-library')")
+            .bind(studio_core::env::var("STUDIO_SANDBOX_ACCESS_TENANT").unwrap_or_default())
+            .bind(format!("{url}/git/o/a-library.git"))
+            .execute(&pool)
+            .await?;
+        let may = async |actor: Uuid, repo: &str| {
+            may_read(&state, actor, owner.org_id, project, repo).await
+        };
+        assert!(may(editor.actor_id, "o/a-library").await?);
+        assert!(!may(owner.actor_id, "o/gone").await?);
+        let other = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Private','private')")
+            .bind(other).bind(owner.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(other).bind(owner.org_id).bind(owner.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE our_git_repositories SET access_project_id=$1 WHERE full_name='o/a-library'")
+            .bind(other).execute(&pool).await?;
+        assert!(may(owner.actor_id, "o/a-library").await?);
+        assert!(!may(editor.actor_id, "o/a-library").await?);
+        choose("V22", json!("o/a-library")).await?;
+        assert_eq!(added(), 1);
+        let sent = replies();
+        assert!(sent[0].contains("I could not check `a-library` for OpenTelemetry code."), "{sent:?}");
+        let used: Option<String> =
+            sqlx::query_scalar("SELECT repository FROM telemetry_setups WHERE operation=$1")
+                .bind(operation(install, "view:V22"))
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(used.as_deref(), Some("o/a-library"));
+        assert_eq!(threads().await?, 2, "its code cannot be read, so a thread checks first");
+        let reads = || fixture.git_reads.swap(0, SeqCst);
+        assert!(reads() > 0, "the owner may read it, so it was asked");
+
+        // The editor submits the same form: the same reply, and the repository is never asked.
+        submit("V23", Some("9.8"), editor.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(envelope,'{fields,repository}','\"o/a-library\"'),'{form,user}','\"U2\"') WHERE event_id='view:V23'")
+            .execute(&pool)
+            .await?;
+        run().await?;
+        assert_eq!((added(), reads()), (1, 0));
+        let sent = replies();
+        assert!(sent[0].contains("I could not check `a-library` for OpenTelemetry code."), "{sent:?}");
+
+        // Both incident choices: on as the person who submitted, who alone reads it. The
+        // application's reply is the usual one.
+        let edit_form = async |view: &str, change: Value| -> anyhow::Result<()> {
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(envelope,'{fields,incidents}',$2),'{form,request,TelemetrySetUp,source}',$3) WHERE event_id=$1")
+                .bind(format!("view:{view}"))
+                .bind(&change["incidents"])
+                .bind(&change["source"])
+                .execute(&pool)
+                .await?;
+            Ok(())
+        };
+        let handoff = async || -> anyhow::Result<Option<(Uuid, bool)>> {
+            Ok(sqlx::query_as("SELECT updated_by,start_work FROM signals_discovery_settings WHERE project_id=$1")
+                .bind(project)
+                .fetch_optional(&pool)
+                .await?)
+        };
+        edits();
+        replies();
+        assert_eq!(handoff().await?, None, "the forms before chose nothing");
+        let both = json!({"analyze":true,"fix":true});
+        submit("V30", Some("9.6"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{fields,repository}','\"o/a-library\"') WHERE event_id='view:V30'")
+            .execute(&pool)
+            .await?;
+        edit_form("V30", json!({"incidents":both,"source":["C1","1.1"]})).await?;
+        run().await?;
+        assert_eq!(handoff().await?, Some((owner.actor_id, true)));
+        let sent = replies();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent[0].contains("channelU1") && sent[0].contains("starts work on fixes"),
+            "{sent:?}"
+        );
+        assert!(
+            sent[1].contains("channelC1") && !sent[1].contains("incidents in"),
+            "{sent:?}"
+        );
+        assert_eq!(added(), 1);
+
+        // Turned off since: the same form, tried again, does not turn it on.
+        sqlx::query("DELETE FROM signals_discovery_settings WHERE project_id=$1")
+            .bind(project)
+            .execute(&pool)
+            .await?;
+        sqlx::query("UPDATE chat_events SET state='queued',envelope=envelope-'receipt'-'receiptTarget' WHERE event_id='view:V30'")
+            .execute(&pool)
+            .await?;
+        again("V30").await?;
+        assert_eq!((handoff().await?, added()), (None, 0));
+        assert!(replies()[0].contains("did not turn on"));
+
+        // In a direct message there is one reply, with the line in it.
+        submit("V31", Some("9.7"), owner.id).await?;
+        sqlx::query("UPDATE chat_events SET envelope=jsonb_set(envelope,'{fields,repository}','\"o/a-library\"') WHERE event_id='view:V31'")
+            .execute(&pool)
+            .await?;
+        edit_form("V31", json!({"incidents":{"analyze":true,"fix":false},"source":["D1","1.1"]})).await?;
+        run().await?;
+        assert_eq!(handoff().await?, Some((owner.actor_id, false)));
+        let sent = replies();
+        assert!(
+            sent.len() == 1 && sent[0].contains("now analyzes new production incidents"),
+            "{sent:?}"
+        );
+
+        // The reply says who the alerts reach now. The editor, linked and an adder, is one of them.
+        let people = crate::chat::incident_notice::recipient_names(&pool, owner.org_id, project).await?;
+        assert_eq!(people.len(), 2, "{people:?}");
+        sqlx::query("INSERT INTO chat_project_channels(install_id,project_id,purpose,channel_id,channel_name) VALUES($1,$2,'incidents','C7','secret-ops')")
+            .bind(install).bind(project).execute(&pool).await?;
+        let telemetry_page = format!("/#settings/projects/{project}/telemetry)");
+        let told = async |view: &str, place: &str, environment: &str| -> anyhow::Result<String> {
+            submit(view, None, owner.id).await?;
+            sqlx::query("UPDATE chat_events SET envelope=jsonb_set(jsonb_set(jsonb_set(envelope,'{fields,repository}','\"o/a-library\"'),'{fields,environment}',to_jsonb($2::text)),'{form,request,TelemetrySetUp,source}',$3) WHERE event_id=$1")
+                .bind(format!("view:{view}"))
+                .bind(environment)
+                .bind(json!([place, "1.1"]))
+                .execute(&pool)
+                .await?;
+            run().await?;
+            let sent = replies();
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert!(sent[0].contains("Two steps left") && sent[0].contains("I'll reply here when"), "{sent:?}");
+            Ok(sent[0].clone())
+        };
+        let direct = told("V40", "D1", "production").await?;
+        assert!(direct.contains(&format!("DM {} and {} and post in #secret-ops. Change this in", people[0], people[1])), "{direct}");
+        assert!(direct.contains(&telemetry_page), "{direct}");
+        let shared = told("V41", "C1", "production").await?;
+        assert!(shared.contains("send a direct message to 2 people and post in the project's incident channel. Change"), "{shared}");
+        assert!(shared.contains(&telemetry_page), "{shared}");
+        assert!(!shared.contains("secret-ops") && people.iter().all(|name| !shared.contains(name.as_str())), "{shared}");
+        let staging = told("V42", "D1", "staging").await?;
+        assert!(staging.contains("Incidents in staging show on [Signals]"), "{staging}");
+        assert!(!staging.contains("When errors repeat"), "{staging}");
+        sqlx::query("DELETE FROM chat_project_channels").execute(&pool).await?;
+        sqlx::query("INSERT INTO telemetry_incident_destinations(project_id,notify_admins,notify_adders) VALUES($1,false,false)")
+            .bind(project).execute(&pool).await?;
+        let nobody = told("V43", "D1", "production").await?;
+        assert!(nobody.contains("but nobody gets a message about it now. Choose who is told in"), "{nobody}");
+        assert!(!nobody.contains("its own alerts"), "{nobody}");
+        sqlx::query("UPDATE telemetry_incident_destinations SET routes=$1")
+            .bind(json!([{"service": "jobs", "people": [owner.actor_id], "channel": false}]))
+            .execute(&pool)
+            .await?;
+        let routed = told("V45", "D1", "production").await?;
+        assert!(routed.contains("A service with its own alerts tells the people chosen for it instead."), "{routed}");
+        // The list cannot be read: the application is added and its reply goes out without the line.
+        sqlx::query("ALTER TABLE telemetry_incident_destinations RENAME TO unreadable").execute(&pool).await?;
+        added();
+        let unread = told("V44", "D1", "production").await?;
+        assert!(!unread.contains("open an incident") && !unread.contains("nobody"), "{unread}");
+        assert_eq!(added(), 1);
         Ok(())
     })
     .await;

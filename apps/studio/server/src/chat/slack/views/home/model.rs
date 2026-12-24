@@ -104,6 +104,8 @@ pub(super) struct Row {
     pub(super) older: bool,
     /// A change's head commit when Home read it: what Approve & merge approves.
     pub(super) head: Option<String>,
+    /// Whether the member can request changes from here: never on a GitHub pull request.
+    pub(super) can_reject: bool,
 }
 
 impl Row {
@@ -129,6 +131,7 @@ impl Row {
             tag: None,
             older: false,
             head: None,
+            can_reject: false,
         }
     }
 }

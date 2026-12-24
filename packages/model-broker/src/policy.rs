@@ -1,9 +1,14 @@
 use anyhow::{bail, ensure};
-use serde_json::Value;
+use axum::body::Bytes;
+use serde_json::{Value, value::RawValue};
+use std::collections::BTreeMap;
 
 pub(crate) const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 pub(crate) const MAX_OUTPUT_TOKENS: u64 = 64_000;
+/// The longest a call may run. Its credit is held after the lease is checked against this,
+/// and billing frees a hold it heard nothing about after 35 minutes (`OVER_AFTER_MINUTES`
+/// in oss-dashboard's `billing/model_holds.rs`). Raise that first.
 pub(crate) const MAX_LEASE_MS: u64 = 30 * 60 * 1000;
 
 const SAFE_IMAGE_MIME_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
@@ -393,6 +398,36 @@ fn clean_inline_images(input: &mut Value, route: &str) -> anyhow::Result<()> {
         _ => {}
     }
     Ok(())
+}
+
+/// Places the caller's safety identifier as the server takes it, so it never refuses a call.
+/// An older agent sends it under its harness's option name. OpenAI gets it as
+/// `safety_identifier`; an `endpoint` that only speaks OpenAI's API gets none, as it may
+/// refuse a field it does not know. Every other member keeps its exact bytes.
+pub(crate) fn place_safety_identifier(
+    route: &str,
+    endpoint: bool,
+    bytes: Bytes,
+) -> anyhow::Result<Bytes> {
+    const HARNESS: &str = "safetyIdentifier";
+    const OPENAI: &str = "safety_identifier";
+    if !matches!(route, "openai.chat" | "openai.responses") || bytes.len() > MAX_INPUT_BYTES {
+        return Ok(bytes);
+    }
+    // A repeated key must be refused here: the map below would keep only one of them.
+    let present = |input: &Value, name| input.get(name).is_some();
+    let input = parse_strict_json(&bytes)?;
+    if !present(&input, HARNESS) && !(endpoint && present(&input, OPENAI)) {
+        return Ok(bytes);
+    }
+    let mut members: BTreeMap<String, Box<RawValue>> = serde_json::from_slice(&bytes)?;
+    let identifier = members.remove(HARNESS);
+    if endpoint {
+        members.remove(OPENAI);
+    } else if let Some(identifier) = identifier {
+        members.entry(OPENAI.into()).or_insert(identifier);
+    }
+    Ok(serde_json::to_vec(&members)?.into())
 }
 
 /// Pilot accepts stateless text, strictly validated inline raster images, and caller-executed
@@ -835,6 +870,7 @@ fn reject_content(value: &Value, depth: usize) -> anyhow::Result<()> {
                             "output_text",
                             "text",
                             "reasoning",
+                            "reasoning_text",
                             "summary_text",
                             "function_call",
                             "function_call_output",

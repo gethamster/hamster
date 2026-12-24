@@ -1,7 +1,7 @@
-//! The session's model calls, by [`super::Route`]: the hosted model through the sandbox relay,
-//! each reserved in Studio's `coding` budget class (`model_broker::coding_stream`); the
-//! hosted model through OpenShell's Vertex provider; or the thread's Delivery model with the
-//! credential the sandbox holds for it.
+//! The session's model calls, by [`super::Route`]: through the sandbox relay, each reserved in
+//! Studio's `coding` budget class (`model_broker::coding_stream`); through OpenShell's Vertex
+//! provider; or to the provider with the credential the sandbox holds for it. The model is the
+//! team's Default, else the installation's own.
 use crate::client::StudioClient;
 use crate::execution::ModelProvider;
 use crate::model_broker::{self, CodingFailure};
@@ -34,10 +34,40 @@ pub(crate) const NO_CREDIT: &str = "The organization has no hosted model credit 
 /// Studio takes a coding session's calls only while it is the conversation's current
 /// session on the thread's active sandbox.
 pub(crate) const REPLACED: &str = "Studio no longer takes this built-in coding session's \
-    model calls: a newer session or sandbox replaced it, or the thread's model \
-    changed. The session stopped. Start a new round of delivery.";
+    model calls: a newer session or sandbox replaced it, or the model for built-in \
+    coding changed. The session stopped. Start a new round of delivery.";
 pub(crate) const TOO_LARGE: &str = "The built-in coding session's conversation is too large for \
     one model call, so it stopped. Start a new round of delivery with a smaller task.";
+
+pub(crate) const OUT_OF_CREDIT: &str = "The account that pays for the built-in coding model is \
+    out of credit. Ask an admin to add credit with the provider or to choose another Default model in \
+    Settings → Instance → Inference → Models, or connect a coding subscription in \
+    Settings → Personal → Inference.";
+pub(crate) const KEY_REFUSED: &str = "The key for the built-in coding model no longer works. Ask \
+    an admin to replace it in Settings → Instance → Inference → Connections, or connect a coding \
+    subscription in Settings → Personal → Inference.";
+pub(crate) const NOT_OFFERED: &str = "The built-in coding model is no longer offered by its \
+    provider, or not with tool calls. Ask an admin to choose another Default model in Settings → Instance → \
+    Inference → Models, or connect a coding subscription in Settings → Personal → Inference.";
+const BILLING_REFUSED: &str = "This installation's model billing refused the built-in coding \
+    call. Ask an admin to check billing, or connect a coding subscription in \
+    Settings → Personal → Inference.";
+/// The session's model could not be set up, for a cause the log holds.
+pub(crate) const UNREACHABLE: &str = "The built-in coding session could not reach its model. Ask an \
+    instance administrator to check the Default model in Settings → Instance → Inference → \
+    Models, or connect a coding subscription in Settings → Personal → Inference.";
+
+/// Studio's reason why no session can run on the team's model, written for the thread.
+#[derive(Debug)]
+pub(crate) struct Refused(pub(crate) String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
 
 /// Studio's refusals that name a used budget window: the session waits for it to reopen.
 const BUDGET_REASONS: &[&str] = &[
@@ -54,20 +84,26 @@ pub(crate) trait Hosted: Send + Sync {
 
 /// What a failed call means for the session.
 pub(crate) fn classify(error: ModelError) -> Failure {
+    if let ModelError::AdmissionRefused { reason, .. } = &error
+        && let Some(sentence) = lasting(reason)
+    {
+        return Failure::End(sentence.into());
+    }
     match error {
         ModelError::AdmissionRefused { reason, .. }
             if BUDGET_REASONS.contains(&reason.as_str()) =>
         {
             Failure::Budget
         }
-        // The provider or the team's broker share limits calls: a throttle, which the session
-        // waits out like any other.
+        // The provider, the team's broker share or credit that running calls hold limits calls:
+        // a throttle, which the session waits out like any other.
         ModelError::AdmissionRefused {
             reason, message, ..
         } if matches!(
             reason.as_str(),
             "model_provider_rate_limited"
                 | "team_model_calls_full"
+                | "installation_credit_held"
                 | "team_model_busy"
                 | "team_model_provider_problems"
                 | "team_model_unreachable"
@@ -91,9 +127,29 @@ pub(crate) fn classify(error: ModelError) -> Failure {
             status: 403,
             ..
         } if provider == "studio" => Failure::End(REPLACED.into()),
+        // Without the broker the provider's own status arrives here.
+        ModelError::ApiCall { status: 402, .. } => Failure::End(OUT_OF_CREDIT.into()),
+        ModelError::ApiCall { status: 401, .. } => Failure::End(KEY_REFUSED.into()),
+        ModelError::ApiCall { status: 404, .. } => Failure::End(NOT_OFFERED.into()),
+        ModelError::ApiCall {
+            status: 400 | 413,
+            message,
+            ..
+        } if over_context(&message) => Failure::TooLarge,
         ModelError::Aborted => Failure::Stopped,
         // Throttles, overloads and transport failures (408, 429, 5xx, network).
-        other if other.is_retryable() => Failure::Transient(other.to_string()),
+        // The provider's own words stay in the log; Hamster's own sentence is kept.
+        other if other.is_retryable() => {
+            tracing::warn!(error = %other, "a coding model call failed");
+            Failure::Transient(match (other.status_code(), other) {
+                (_, ModelError::CallFailed { message, .. }) => message,
+                (Some(429), _) => "The model is busy.".into(),
+                (Some(status), _) => {
+                    format!("The model provider is having problems (status {status}).")
+                }
+                (None, _) => "The connection to the model failed.".into(),
+            })
+        }
         ModelError::CallFailed {
             effect: adam_protocol::FailureEffect::Unknown,
             ..
@@ -118,6 +174,41 @@ pub(crate) fn classify(error: ModelError) -> Failure {
             })
         }
     }
+}
+
+/// What the person can do about a provider's answer that no retry changes, by the broker's class.
+fn lasting(reason: &str) -> Option<&'static str> {
+    match reason {
+        "team_model_out_of_credit" => Some(OUT_OF_CREDIT),
+        "team_model_key_invalid" => Some(KEY_REFUSED),
+        "team_model_not_offered" => Some(NOT_OFFERED),
+        "installation_model_billing" => Some(BILLING_REFUSED),
+        _ => None,
+    }
+}
+
+/// Whether a provider says that the request is longer than the model reads.
+fn over_context(message: &str) -> bool {
+    let message = message.to_lowercase();
+    [
+        "context length",
+        "context_length",
+        "context window",
+        "prompt is too long",
+    ]
+    .iter()
+    .any(|phrase| message.contains(phrase))
+}
+
+/// Whether a request of `bytes` leaves room for the reply in a model that reads `window`
+/// tokens. Code has about three bytes to a token. An unknown window is the provider's to say.
+fn fits(window: Option<u64>, bytes: usize) -> bool {
+    window.is_none_or(|window| {
+        bytes as u64
+            <= window
+                .saturating_sub(super::turn::OUTPUT_TOKENS)
+                .saturating_mul(3)
+    })
 }
 
 const REFUSED: &str = "The model refused the built-in coding session's request, so the \
@@ -163,27 +254,52 @@ pub(crate) fn named_adapter(provider: Option<&str>) -> Result<Adapter, &'static 
         .and_then(adapter)
 }
 
-/// The configured hosted model through the relay, as the supervisor's own calls go.
+/// The session's model through the relay, as the supervisor's own calls go.
 pub(crate) struct Relay<'a> {
     config: &'a model_broker::Config,
     client: StudioClient,
     model: SharedModel,
+    /// Studio named this model, so its reservations must match the team's current choice.
+    chosen: bool,
+    window: Option<u64>,
 }
 
 impl<'a> Relay<'a> {
-    /// The relay this sandbox serves, the model the supervisor runs on, and a Studio client
-    /// for the turn's `scope`. Fails when this process may not send hosted calls.
-    pub(crate) fn from_environment(scope: Option<&Value>) -> anyhow::Result<Self> {
+    /// The relay this sandbox serves, the `model` Studio chose or else the installation's, and
+    /// a Studio client for the turn's `scope`. Fails when this process may not send hosted calls.
+    pub(crate) fn from_environment(
+        scope: Option<&Value>,
+        model: Option<&Value>,
+    ) -> anyhow::Result<Self> {
         model_broker::configure().map_err(anyhow::Error::msg)?;
         let config = model_broker::relay_config()
             .context("This sandbox does not send hosted model calls through its relay")?;
-        let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").ok();
-        let adapter = named_adapter(provider.as_deref()).map_err(anyhow::Error::msg)?;
-        let model_id =
-            std::env::var("SYSTEM_AGENT_MODEL_ID").context("No hosted model is named")?;
         let client =
             StudioClient::for_coding_session(scope.context("The coding session has no scope")?)?;
+        if let Some(model) = model.filter(|model| is_chosen(model)) {
+            return Self::chosen(config, client, model);
+        }
+        let provider = std::env::var("SYSTEM_AGENT_MODEL_PROVIDER").ok();
+        let adapter = named_adapter(provider.as_deref())
+            .map_err(|why| anyhow::Error::new(Refused(why.into())))?;
+        let model_id =
+            std::env::var("SYSTEM_AGENT_MODEL_ID").context("No hosted model is named")?;
         Ok(Self::new(config, client, &model_id, adapter))
+    }
+
+    /// The model Studio named for built-in coding, on any provider the broker carries.
+    pub(crate) fn chosen(
+        config: &'a model_broker::Config,
+        client: StudioClient,
+        selection: &Value,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            config,
+            client,
+            model: crate::model_selection::brokered_coding_model(selection)?,
+            chosen: true,
+            window: selection["contextWindowTokens"].as_u64(),
+        })
     }
 
     pub(crate) fn new(
@@ -212,8 +328,14 @@ impl<'a> Relay<'a> {
             config,
             client,
             model,
+            chosen: false,
+            window: None,
         }
     }
+}
+
+fn is_chosen(model: &Value) -> bool {
+    model["chosen"] == true
 }
 
 #[async_trait::async_trait]
@@ -226,18 +348,22 @@ impl Hosted for Box<dyn Hosted> {
     }
 }
 
-/// The session's model in this sandbox, by [`super::route`]: the relay where the sandbox has
-/// one, OpenShell's Vertex provider on hosted instances, else the thread's Delivery model
-/// (`model`, which the supervisor reads from Studio for this route).
+/// The session's model in this sandbox, by [`super::route`]. `model` is what the supervisor
+/// read from Studio (`coding_model::read`).
 pub(crate) fn from_environment(
     scope: Option<&Value>,
     model: Option<&Value>,
 ) -> anyhow::Result<Box<dyn Hosted>> {
+    if let Some(why) = model.and_then(|model| model["refusal"].as_str()) {
+        return Err(anyhow::Error::new(Refused(why.into())));
+    }
     match super::route(|name| std::env::var(name).ok()) {
-        super::Route::Relay => Ok(Box::new(Relay::from_environment(scope)?)),
-        super::Route::Gateway => Ok(Box::new(Gateway::from_environment()?)),
-        super::Route::Delivery => Ok(Box::new(Gateway::delivery(
-            model.context("The supervisor named no Delivery model")?,
+        super::Route::Relay => Ok(Box::new(Relay::from_environment(scope, model)?)),
+        super::Route::Gateway if !model.is_some_and(is_chosen) => {
+            Ok(Box::new(Gateway::from_environment()?))
+        }
+        super::Route::Gateway | super::Route::Direct => Ok(Box::new(Gateway::direct(
+            model.context("The supervisor named no model")?,
         )?)),
     }
 }
@@ -246,12 +372,13 @@ pub(crate) fn from_environment(
 const GATEWAY_CALL: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// A model whose credential the gateway puts on the request outside the sandbox: the hosted
-/// model through OpenShell's Vertex provider (hosted instances), or the thread's Delivery
-/// model through its OpenShell provider (self-hosted installs).
+/// model through OpenShell's Vertex provider (hosted instances), or a connected provider's
+/// through its OpenShell provider (self-hosted installs).
 // ponytail: no Studio reservation on these routes, as the supervisor's own calls have none
 // here; reserve `class: "coding"` when they get native budgets.
 pub(crate) struct Gateway {
     model: SharedModel,
+    window: Option<u64>,
     web_search: Option<adam::model::ToolSpec>,
 }
 
@@ -268,14 +395,16 @@ impl Gateway {
             crate::vertex::gateway_model(&model_id).map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok(Self {
             model,
+            window: None,
             web_search: None,
         })
     }
 
-    /// The thread's Delivery model, as Studio's `model.selection` names it.
-    pub(crate) fn delivery(selection: &Value) -> anyhow::Result<Self> {
+    /// The model Studio's `model.selection` names, with the sandbox's credential for it.
+    pub(crate) fn direct(selection: &Value) -> anyhow::Result<Self> {
         Ok(Self {
             model: crate::model_selection::coding_model(selection)?,
+            window: selection["contextWindowTokens"].as_u64(),
             web_search: crate::web_research::native_tool(
                 selection["provider"].as_str().unwrap_or(""),
                 selection["webSearch"] == true,
@@ -296,6 +425,12 @@ impl Hosted for Gateway {
         {
             request.tools.retain(|tool| !matches!(tool, adam::model::ToolSpec::Function { name, .. } if name == "search_web"));
             request.tools.push(tool.clone());
+        }
+        if self.window.is_some()
+            && let Ok(bytes) = crate::budgets::request_bytes(&request, None)
+            && !fits(self.window, bytes.len())
+        {
+            return Err(Failure::TooLarge);
         }
         let call = async {
             let stream = self.model.stream(request).await?;
@@ -325,20 +460,31 @@ impl Hosted for Relay<'_> {
                     .into(),
             )
         })?;
-        let stream =
-            model_broker::coding_stream(self.config, &self.client, &self.model, &request, &bytes)
-                .await
-                .map_err(|failure| match failure {
-                    CodingFailure::Unavailable => Failure::Transient(
-                        "Studio or the hosted model broker did not take the call.".into(),
-                    ),
-                    CodingFailure::Failed(error) => classify(error),
-                })?;
+        // Refused here, because the broker does not say why a provider refused a request.
+        if !fits(self.window, bytes.len()) {
+            return Err(Failure::TooLarge);
+        }
+        let stream = model_broker::coding_stream(
+            self.config,
+            &self.client,
+            &self.model,
+            &request,
+            &bytes,
+            self.chosen,
+        )
+        .await
+        .map_err(|failure| match failure {
+            CodingFailure::Unavailable(why) => Failure::Transient(why),
+            CodingFailure::Failed(error) => classify(error),
+        })?;
         adam::model::collect_stream(stream)
             .await
             .map_err(|error| match error {
                 // Inside a stream, `Other` is only the provider's own error event.
-                ModelError::Other(message) => Failure::Interrupted(message),
+                ModelError::Other(message) => {
+                    tracing::warn!(%message, "the provider broke off a coding model call");
+                    Failure::Interrupted("The model provider broke off its answer.".into())
+                }
                 error => classify(error),
             })
     }
@@ -363,6 +509,7 @@ mod web_search_tests {
             .mount(&server).await;
         let gateway = Gateway {
             model: Arc::new(OpenAiChatModel::new("test", "unused").with_base_url(server.uri())),
+            window: None,
             web_search: crate::web_research::native_tool("openrouter", true),
         };
         gateway.generate(ModelRequest::default()).await.unwrap();

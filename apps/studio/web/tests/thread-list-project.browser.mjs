@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { waitForThreads } from './thread-rows.mjs';
 
 const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -13,7 +14,7 @@ const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(10000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,value)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(value)}).catch(()=>{});
-const closedStatus={key:'closed',label:'Closed',detail:'Finished',waitingOn:null,action:null};
+const closedStatus={key:'closed',label:'Finished',detail:'Finished',waitingOn:null,action:null,closed:{reason:'finished',note:null}};
 const summary=(index,projectId)=>{
  const closed=projectId==='project-1'&&index%3===0;
  return {id:`${projectId}-t${index}`,orgId:'org-1',projectId,project:projectId==='project-1'?'System':'Operations',version:1,runId:null,
@@ -38,7 +39,7 @@ await page.route(url=>url.pathname==='/api/v1/threads',route=>{
 const rows=page.locator('.thread-list tbody tr.list-row');
 const thread=(name,index)=>page.getByRole('button',{name:new RegExp(`^${name} thread ${index}\\b`)});
 try {
- await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html`);
+ await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html#threads`);
  await thread('System',1).waitFor();
  assert.equal(lists[0].get('projectId'),'project-1','the list asks for the open project only');
  assert.equal(lists[0].get('limit'),'50');
@@ -48,14 +49,14 @@ try {
  await page.keyboard.press('Escape');
  await thread('System',49).waitFor();
  assert.equal(await page.getByRole('button',{name:/^Ops thread/}).count(),0,'another project\'s threads are not listed');
- assert.ok(await page.locator('.thread-list').getByText('Closed',{exact:true}).count()>0,'All statuses lists Closed threads');
+ assert.ok(await page.locator('.thread-list').getByText('Finished',{exact:true}).count()>0,'All statuses lists Closed threads');
  console.log(`First page: ${await rows.count()} System threads with Closed ones, none from the other project.`);
 
  // The rest of the project loads by cursor, to the last thread.
  const loadMore=page.getByRole('button',{name:'Load more threads'});
  for(let tries=0;tries<20&&await loadMore.count();tries++){await loadMore.click().catch(()=>{});await page.waitForTimeout(150);}
- await thread('System',119).waitFor();
- assert.equal(await rows.count(),120,'every one of the project\'s 120 threads is listed');
+ const listed=await waitForThreads(page,120,'every one of the project\'s 120 threads is listed');
+ assert.deepEqual(listed,Array.from({length:120},(_,i)=>`System thread ${i}`),'the project\'s own threads, newest first');
  assert.ok(lists.every(params=>params.get('projectId')==='project-1'),'every page and poll asks for the open project');
  console.log('Load more: all 120 System threads listed; every request named the project.');
 

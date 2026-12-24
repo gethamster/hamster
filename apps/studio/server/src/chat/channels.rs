@@ -3,7 +3,9 @@
 //! A channel is `on` unless an operator sets it. `off` keeps the bot out of ambient engagement
 //! (no buffering, no decisions); `shadow` runs every decision and records it but posts nothing;
 //! `on` posts. A mute does the same as `off` for one channel or one thread, for a while or for
-//! good. Mentions and direct messages are answered in every mode and under every mute.
+//! good, and each person who mentions the bot there gets one private note per mute. Mentions are
+//! answered in every mode, direct messages in every mode and under every mute. Delivery cards
+//! (`notice`) post under both.
 use super::{Provider, setup};
 use crate::{
     AppState,

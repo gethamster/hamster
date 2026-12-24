@@ -33,3 +33,11 @@ after restarting the Mac.
 Repeat the first command. The next service start uses the replacement.
 Keychain may ask you to approve access again. For an early release, use
 `SYSTEM_TRACK=early-release sh` in place of `sh` after the pipe.
+
+## If the Mac takes no build
+
+The runner writes the reason to the system log. This shows the last hour:
+
+```sh
+log show --last 1h --predicate 'process == "logger" AND eventMessage BEGINSWITH "Hamster build runner"'
+```

@@ -11,6 +11,7 @@ use std::{
     sync::Mutex,
 };
 use system_identity::test_util::IdentityFixture;
+use test_ports::free_port;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_partial_json, method, path},
@@ -38,8 +39,13 @@ struct Scripted {
     unreachable: Mutex<bool>,
     /// The provider has no node for the sandbox yet, as during a node scale-up.
     unschedulable: Mutex<bool>,
+    /// The provider put the start of a starting sandbox to sleep, until it takes another.
+    asleep: Mutex<bool>,
     /// Sandboxes, by name, whose start waits for a node no cluster has yet.
     unschedulable_starts: Mutex<std::collections::HashSet<String>>,
+    /// Sandboxes, by name, whose start the gateway answers with this status, and the phase
+    /// they are in after it.
+    start_errors: Mutex<HashMap<String, (Phase, tonic::Status)>>,
     /// A provider start leaves the sandbox failed.
     start_fails: Mutex<bool>,
     /// A failing start also leaves access unreachable, as under a 429 burst.
@@ -49,6 +55,8 @@ struct Scripted {
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
     create_refused: Mutex<bool>,
+    /// Sandboxes, by name, whose creation Studio refuses, as it does for a finished thread.
+    create_denied: Mutex<std::collections::HashSet<String>>,
     /// The gateway refuses a replay of a request it admitted whose answer was lost.
     create_uncertain: Mutex<bool>,
     lookup_denied: Mutex<bool>,
@@ -122,6 +130,12 @@ struct Scripted {
     forward_health: bool,
     stop_gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     stop_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// Holds up the deletion of a sandbox, by name.
+    delete_gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// A sandbox port answers health checks and never closes a connection by itself, as the
+    /// agent does. Access lets no deletion through while one is open (its `fences.rs`).
+    forward_keeps_alive: Mutex<bool>,
+    streams: Arc<std::sync::atomic::AtomicUsize>,
     stop_refused: Mutex<bool>,
     stop_observation: Mutex<Option<(String, Phase)>>,
     stop_denied_names: Mutex<std::collections::HashSet<String>>,
@@ -364,6 +378,8 @@ impl Placement for Scripted {
                 id: id.clone(),
                 phase: *phase,
                 unschedulable: *self.unschedulable.lock().unwrap(),
+                asleep: *phase == Phase::Starting && *self.asleep.lock().unwrap(),
+                coming_up: false,
                 trouble: *self.trouble.lock().unwrap(),
             }))
     }
@@ -439,6 +455,12 @@ impl Placement for Scripted {
                     "request is admitted but has no confirmed replayable success; \
                      reconcile effects before starting a new request",
                 ),
+            ));
+        }
+        if self.create_denied.lock().unwrap().contains(spec.name) {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::permission_denied("sandbox access denied"),
             ));
         }
         if *self.create_refused.lock().unwrap() {
@@ -527,7 +549,16 @@ impl Placement for Scripted {
         }
         self.log(format!("start {name}"));
         if self.unschedulable_starts.lock().unwrap().contains(name) {
+            *self.asleep.lock().unwrap() = false;
             return Err(backoff::no_capacity("OpenShell readiness wait returned"));
+        }
+        let refused = self.start_errors.lock().unwrap().get(name).cloned();
+        if let Some((phase, status)) = refused {
+            self.set(name, id, phase)?;
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &status,
+            ));
         }
         let gate = self.start_gates.lock().unwrap().get(name).cloned();
         if let Some(gate) = gate {
@@ -624,12 +655,21 @@ impl Placement for Scripted {
             id,
             phase,
             unschedulable: false,
+            asleep: false,
+            coming_up: false,
             trouble: None,
         })
     }
     async fn delete(&self, _: &Authority, name: &str, _: &str) -> Result<()> {
         self.admit()?;
         self.log(format!("delete {name}"));
+        let gate = self.delete_gates.lock().unwrap().get(name).cloned();
+        if let Some(gate) = gate {
+            gate.notified().await;
+        }
+        while self.streams.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         ensure!(
             !*self.delete_fails.lock().unwrap(),
             "previous driver operation is still pending; retry and deletion are blocked"
@@ -788,8 +828,23 @@ impl Placement for Scripted {
         _: &str,
         _: &str,
         _: u16,
-        _: adam::BoxStream<'static, bytes::Bytes>,
+        input: adam::BoxStream<'static, bytes::Bytes>,
     ) -> Result<Inbound> {
+        if *self.forward_keeps_alive.lock().unwrap() {
+            let open = OpenStream::new(&self.streams);
+            return Ok(Box::pin(futures::stream::unfold(
+                (input, open),
+                |(mut input, open)| async move {
+                    if futures::StreamExt::next(&mut input).await.is_none() {
+                        std::future::pending::<()>().await;
+                    }
+                    let answer = bytes::Bytes::from_static(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
+                    );
+                    Some((Ok(answer), (input, open)))
+                },
+            )));
+        }
         if self.forward_health {
             return Ok(Box::pin(futures::stream::once(async {
                 Ok(bytes::Bytes::from_static(
@@ -801,20 +856,20 @@ impl Placement for Scripted {
     }
 }
 
-/// A free port the owner can count up from: workspace ports start
-/// `WORKSPACE_PORT_OFFSET` above it, so an ephemeral port near 65535 is skipped.
-fn first_port() -> u16 {
-    std::iter::repeat_with(free_port)
-        .find(|port| *port <= u16::MAX - 1024)
-        .unwrap()
+/// Counts one open connection into a sandbox until it is dropped.
+struct OpenStream(Arc<std::sync::atomic::AtomicUsize>);
+
+impl OpenStream {
+    fn new(streams: &Arc<std::sync::atomic::AtomicUsize>) -> Self {
+        streams.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(streams.clone())
+    }
 }
 
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 struct Harness {
@@ -965,8 +1020,8 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         ingress_listen: "127.0.0.1:0".parse().unwrap(),
         ingress_url: "http://127.0.0.1:1".into(),
         vault_dir: root.join("oauth-vault"),
-        first_port: first_port(),
-        relay_first_port: first_port(),
+        first_port: free_port(),
+        relay_first_port: free_port(),
         interval_ms: 100,
         identity_file: identity.to_owned(),
         identity: system_identity::ServiceClient::load(identity).unwrap(),
@@ -1468,10 +1523,10 @@ async fn a_waking_thread_waits_for_its_own_sandbox_to_be_placed() {
     assert!(record.replaced.is_empty());
 }
 
-/// The wait is bounded: a launch past its capacity or startup window is replaced
-/// as before.
+/// A launch that waits for a node keeps its place however long that takes. One that never
+/// booted and stays starting on its node holds nobody's files: it is replaced.
 #[tokio::test]
-async fn a_launch_past_its_window_is_still_replaced() {
+async fn a_launch_past_its_startup_window_is_replaced_and_one_without_a_node_is_not() {
     for unschedulable in [true, false] {
         let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
         let mut first = desired("run", "requested");
@@ -1503,6 +1558,11 @@ async fn a_launch_past_its_window_is_still_replaced() {
             tonic::Code::FailedPrecondition,
         ));
         let _ = h.owner.converge(&first).await;
+        if unschedulable {
+            assert_eq!(h.placement.calls(), [format!("create {NAME}")]);
+            assert_eq!(h.owner.store.records[THREAD].name, NAME);
+            continue;
+        }
         assert_eq!(
             h.placement.calls(),
             [
@@ -1510,12 +1570,11 @@ async fn a_launch_past_its_window_is_still_replaced() {
                 format!("stop {NAME}"),
                 format!("delete {NAME}"),
                 "create tm-thread1-1".into()
-            ],
-            "unschedulable: {unschedulable}"
+            ]
         );
         let record = &h.owner.store.records[THREAD];
         assert_eq!(record.name, "tm-thread1-1");
-        assert_eq!(record.replaced.len(), 1, "unschedulable: {unschedulable}");
+        assert_eq!(record.replaced.len(), 1);
     }
 }
 
@@ -1967,7 +2026,11 @@ async fn a_sandbox_without_a_node_is_lost_after_the_capacity_window() {
         h.sent("lost").await[0]["reason"],
         "sandbox stayed unschedulable beyond the capacity window"
     );
-    assert_eq!(h.owner.losses(THREAD), 1, "recovery escalates on repeats");
+    assert_eq!(
+        h.owner.losses(THREAD),
+        0,
+        "no room is not the sandbox's fault"
+    );
 }
 
 #[tokio::test]
@@ -1982,12 +2045,12 @@ async fn repeated_counted_losses_delay_the_next_boot_and_then_park_the_thread() 
             !h.owner.backoff.ready(THREAD, Instant::now()),
             "loss {loss} waits before the next boot"
         );
-        assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+        assert!(!h.owner.backoff.parked(THREAD, "\"run\":\"lost\":3"));
     }
     h.owner
         .lose(THREAD, &record, 3, "agent did not answer", Loss::Counted)
         .await;
-    assert!(h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    assert!(h.owner.backoff.parked(THREAD, "\"run\":\"lost\":3"));
     let reasons: Vec<_> = h.sent("lost").await;
     let last = reasons.last().unwrap()["reason"].as_str().unwrap();
     // Studio parses this exact wording (`stopped_restarting` in
@@ -1997,8 +2060,10 @@ async fn repeated_counted_losses_delay_the_next_boot_and_then_park_the_thread() 
         "restarts stopped after 8 failed tries; last cause: agent did not answer"
     );
     // An explicit change of state, such as a person's retry, starts it over.
-    h.owner.backoff.resume_if_changed(THREAD, "\"requested\":3");
-    assert!(!h.owner.backoff.parked(THREAD, "\"lost\":3"));
+    h.owner
+        .backoff
+        .resume_if_changed(THREAD, "\"run\":\"requested\":3");
+    assert!(!h.owner.backoff.parked(THREAD, "\"run\":\"lost\":3"));
 }
 
 /// Studio parses the park reason's fixed prefix, so a long cause is what gets cut.
@@ -3163,10 +3228,10 @@ async fn a_workspace_auth_loop_keeps_its_backoff_park_and_operator_status() {
                 !h.owner.backoff.ready("project-1", Instant::now()),
                 "loss {loss} must pace recovery"
             );
-            assert!(!h.owner.backoff.parked("project-1", "\"lost\":3"));
+            assert!(!h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
         }
     }
-    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    assert!(h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
     // A readiness failure settled after the same loss must not advertise a retry.
     assert_eq!(
         h.owner.settled(
@@ -3178,7 +3243,7 @@ async fn a_workspace_auth_loop_keeps_its_backoff_park_and_operator_status() {
         ),
         Some(("startup_failed", None))
     );
-    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    assert!(h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
     let last = h.sent("workspace_lost").await.pop().unwrap();
     assert!(
         last["reason"].as_str().unwrap().starts_with(
@@ -3231,7 +3296,7 @@ async fn a_workspace_auth_loop_keeps_its_backoff_park_and_operator_status() {
         result = h.owner.converge_forever() => panic!("owner stopped: {result:?}"),
         result = tokio::time::timeout(Duration::from_secs(5), observed_polls) => result.unwrap(),
     }
-    assert!(h.owner.backoff.parked("project-1", "\"lost\":3"));
+    assert!(h.owner.backoff.parked("project-1", "\"run\":\"lost\":3"));
     assert!(
         h.placement.calls().is_empty(),
         "polling during a park makes no stop/start calls"
@@ -3756,6 +3821,7 @@ async fn newer_workspace_image_replaces_only_the_uncommitted_target() {
                 sandbox_id: "tw-project1-4-id".into(),
                 request_id: "earlier-target-cleanup".into(),
                 acknowledged: true,
+                retires: false,
             });
             record
         })
@@ -4124,7 +4190,7 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
         lost[0]["reason"]
             .as_str()
             .unwrap()
-            .starts_with("The sandbox ran out of memory and moved up to Large")
+            .starts_with("The sandbox ran out of memory and moves up to Large")
     );
     let intent = h
         .owner
@@ -4165,6 +4231,11 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
     );
     let activate = h.sent("activate").await;
     assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    // Studio hears that the files came along, so the agent is not told that they are lost.
+    assert_eq!(
+        activate[0]["disk"],
+        json!({"origin": "copied", "from": SANDBOX})
+    );
     // A step-up keeps its runtime: its start never reads as a move to Docker.
     assert_eq!(activate[0]["startImage"]["promoted"], false);
     // Large is the ceiling for now: running out of memory again moves nothing.
@@ -4739,6 +4810,7 @@ async fn a_new_sandbox_activates_with_the_start_image_access_reported() {
     let _ = h.owner.converge(&desired("run", "lost")).await;
     let activate = h.sent("activate").await;
     assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(activate[0]["disk"], json!({"origin": "empty"}));
     assert_eq!(
         activate[0]["startImage"],
         json!({"report": stale_base_report(), "promoted": false})
@@ -4826,6 +4898,10 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
     let _ = converge_complete(&mut h, &work).await;
     let activate = h.sent("activate").await;
     assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    assert_eq!(
+        activate[0]["disk"],
+        json!({"origin": "copied", "from": SANDBOX})
+    );
     assert_eq!(
         activate[0]["startImage"],
         json!({"report": served, "promoted": true})
@@ -6581,6 +6657,7 @@ async fn prior_allocation_cleanup_requires_confirmed_absence() {
                 sandbox_id: "old-sandbox".into(),
                 request_id: "original-cleanup".into(),
                 acknowledged: true,
+                retires: false,
             });
             record
         })
@@ -7116,7 +7193,7 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
         ("authoritative-source-4".into(), Phase::Ready),
     );
     h.owner.config.retain_replaced_workspaces = true;
-    h.owner.backoff.park("project-1", "\"lost\":3");
+    h.owner.backoff.park("project-1", "\"run\":\"lost\":3");
     *h.placement.stop_refused.lock().unwrap() = true;
     let mut env = active_workspace();
     env["phase"] = json!("lost");
@@ -7461,6 +7538,15 @@ mod replaced_release_tests;
 
 #[path = "parked_report_tests.rs"]
 mod parked_report_tests;
+
+#[path = "delivery/stopping_tests.rs"]
+mod stopping_tests;
+
+#[path = "delivery/start_wait_tests.rs"]
+mod start_wait_tests;
+
+#[path = "tunnel_port_tests.rs"]
+mod tunnel_port_tests;
 
 #[tokio::test]
 async fn capability_preflight_rejection_preserves_source_without_fencing() {
@@ -7942,6 +8028,9 @@ async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
 
 #[path = "workspace/image_tests.rs"]
 mod workspace_image_tests;
+
+#[path = "workspace/running_commands_tests.rs"]
+mod running_commands_tests;
 
 /// The docker gate in the sandbox only words the refusal; something in the sandbox can call
 /// the request wrapper past it. That request must not move the sandbox either.

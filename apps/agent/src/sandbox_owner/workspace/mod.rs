@@ -5,7 +5,9 @@
 pub(super) mod image;
 pub(super) mod lifecycle;
 pub(super) mod ready_watch;
+pub(super) mod running_commands;
 pub(super) mod start_wait;
+pub(super) mod takeover;
 
 use super::*;
 
@@ -176,6 +178,7 @@ impl Owner {
         let mut allow_wake = true;
         let mut running = false;
         let mut failed = false;
+        let mut asleep = false;
         if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
             let presence = if record.pending_deletion.is_some() {
                 Presence::Deleting
@@ -187,15 +190,20 @@ impl Owner {
                 presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
-            failed = presence == Presence::Failed(Failure::Other) && !record.agent_update;
+            // Or it is about to sleep: the provider names no cause for about 30 s.
+            asleep = presence == Presence::Asleep
+                || (matches!(presence, Presence::Starting(_))
+                    && self.start_waits.falls_asleep(project, Instant::now()));
+            failed = presence == Presence::Failed(Failure::Other)
+                && !record.agent_update
+                && takeover::due(record);
+            self.note_presence_disk(&key, &presence);
             match presence {
                 Presence::Unschedulable => {
                     return Err(backoff::no_capacity("OpenShell placement returned"));
                 }
-                Presence::DiskLost
-                    if !self.start_keeps_failing(&key, Instant::now(), STARTUP_WINDOW) =>
-                {
-                    return Err(backoff::StartWait { room: false }.into());
+                Presence::DiskLost if !self.disk_stays_lost(&key, Instant::now()) => {
+                    return Err(backoff::StartWait::DiskLost.into());
                 }
                 Presence::DiskLost | Presence::Failed(Failure::Gone) => {
                     self.store
@@ -291,6 +299,8 @@ impl Owner {
             // losses alone do not prove its durable sandbox is lost. Replacement
             // also requires a provider-confirmed failure.
             let mode = match self.in_place(&key, running) {
+                // The provider refuses to stop it and repeats its start.
+                _ if asleep => InPlace::Start,
                 InPlace::Replace if !failed => InPlace::Reboot,
                 mode => mode,
             };
@@ -329,8 +339,9 @@ impl Owner {
     /// that is allowed only when
     /// - the cluster no longer has the sandbox,
     /// - the volume behind its disk no longer exists, for STARTUP_WINDOW, or
-    /// - it fails to start for another cause for UNSTARTABLE_AFTER, and no agent update
-    ///   is under way that could be that cause.
+    /// - it fails to start for another cause for UNSTARTABLE_AFTER, no agent update is
+    ///   under way that could be that cause, and the last takeover is long enough ago
+    ///   (`takeover::due`).
     ///
     /// No room and a start that timed out are waited out on the same sandbox
     /// (`start_wait`). A still-starting sandbox may have an admitted driver operation
@@ -350,23 +361,32 @@ impl Owner {
             .downcast_ref::<tonic::Status>()
             .is_some_and(|status| status.code() == tonic::Code::DeadlineExceeded);
         let now = Instant::now();
+        let project = key.strip_prefix("workspace:").unwrap_or(key);
         match presence {
             Presence::Missing(_) | Presence::Failed(Failure::Gone) => Ok(()),
-            Presence::DiskLost if self.start_keeps_failing(key, now, STARTUP_WINDOW) => Ok(()),
+            Presence::DiskLost if self.disk_stays_lost(key, now) => Ok(()),
             Presence::Failed(Failure::Other)
                 if self.start_keeps_failing(key, now, UNSTARTABLE_AFTER)
-                    && !record.agent_update =>
+                    && !record.agent_update
+                    && takeover::due(&record) =>
             {
                 Ok(())
             }
             Presence::Unschedulable => Err(backoff::no_capacity("OpenShell placement returned")),
-            Presence::Failed(Failure::StartTimedOut) => {
-                let project = key.strip_prefix("workspace:").unwrap_or(key);
-                let room = self.start_waits.for_room(project);
-                Err(backoff::StartWait { room }.into())
+            Presence::Asleep => Err(self.start_waits.asleep(project)),
+            Presence::Starting(_) if self.start_waits.falls_asleep(project, now) => {
+                Err(backoff::falling_asleep())
             }
-            Presence::DiskLost => Err(backoff::StartWait { room: false }.into()),
-            Presence::Starting(_) if slow => Err(backoff::StartWait { room: false }.into()),
+            Presence::Failed(Failure::StartTimedOut) => {
+                let wait = if self.start_waits.for_room(project) {
+                    backoff::StartWait::Room
+                } else {
+                    backoff::StartWait::Slow
+                };
+                Err(wait.into())
+            }
+            Presence::DiskLost => Err(backoff::StartWait::DiskLost.into()),
+            Presence::Starting(_) if slow => Err(backoff::StartWait::Slow.into()),
             other => {
                 Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
             }
@@ -440,7 +460,8 @@ impl Owner {
 
     /// A running team workspace moves to a newly installed agent once its agent has
     /// made no call through this owner for [`AGENT_UPGRADE_QUIET`]. An in-flight call
-    /// always defers the upgrade. Its generation ends uncounted; the in-place reboot that
+    /// always defers the upgrade, and so does a running command (`running_commands`). Its
+    /// generation ends uncounted; the in-place reboot that
     /// follows keeps its files, starts the installed agent and takes the current
     /// execution grant. Threads keep their agent until their next start: they are
     /// short and stop when settled. A generation with no recorded agent digest runs an
@@ -464,16 +485,14 @@ impl Owner {
             .config
             .sandbox_agent
             .as_ref()
-            .map(|agent| &agent.digest);
+            .map(|agent| agent.digest.clone());
         if record.kind.as_deref() != Some("workspace")
             || env["phase"] != "active"
             || record.generation != Some(generation)
         {
             return false;
         }
-        if record.agent_digest.is_none()
-            || installed.is_none()
-            || record.agent_digest.as_ref() == installed
+        if record.agent_digest.is_none() || installed.is_none() || record.agent_digest == installed
         {
             // A generation on the installed agent starts no clock.
             if record.agent_behind_since.is_some() {
@@ -500,10 +519,26 @@ impl Owner {
             .activity
             .get(key)
             .and_then(|activity| activity.quiet_seconds());
-        let quiet = self
-            .quiet(key)
-            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
-        if !quiet {
+        if self.busy(key, &record, generation).await {
+            return false;
+        }
+        // Without this mark a new agent that does not start would cost the workspace its
+        // files, so the generation ends only once the mark is saved.
+        if let Err(error) = self.mark_agent_update(key, &record) {
+            tracing::error!(subject = key, %error, "agent update waits: its mark was not saved");
+            self.store
+                .record(json!({"event": "agent_upgrade_deferred", "subject": key,
+                "generation": generation, "error": format!("{error:#}")}));
+            return false;
+        }
+        // Asked again as the last step before the end: a turn may have begun a command.
+        if self.busy(key, &record, generation).await {
+            // A mark that stays when this is not saved only keeps the sandbox from being
+            // replaced by an empty one, until an update succeeds.
+            let _ = self.store.update(key, |saved| Record {
+                agent_update: record.agent_update,
+                ..saved
+            });
             return false;
         }
         self.store
@@ -512,37 +547,34 @@ impl Owner {
             "quietSeconds": env["quietSeconds"], "agentQuietSeconds": agent_quiet,
             "behindSeconds": behind}));
         let reason = "installed agent changed while the workspace was quiet";
-        let ended = self
-            .lose(key, &record, generation, reason, Loss::Uncounted)
+        // The mark stays whatever Studio answers: a lost answer can hide an accepted end,
+        // and the next start moves to the installed agent in any case.
+        self.lose(key, &record, generation, reason, Loss::Planned)
             .await;
-        if ended {
-            let _ = self.store.update(key, |record| Record {
-                agent_update: true,
-                ..record
-            });
-        }
         true
     }
 
-    /// Reports a workspace that starts empty although its predecessor held files. A
-    /// predecessor that never ran an agent held none.
-    fn report_empty_replacement(&self, key: &str, prior: Option<&Record>, name: &str) {
-        let Some(prior) = prior.filter(|p| p.agent_digest.is_some() || p.generation.is_some())
-        else {
-            return;
-        };
-        self.store
-            .record(json!({"event": "workspace_replaced_empty", "subject": key,
-            "sandboxName": name, "replacedName": prior.name,
-            "replacedSandboxId": prior.sandbox_id}));
-        self.alerts.send(
-            "workspace_replaced_empty",
-            key,
-            &format!(
-                "an empty team workspace ({name}) takes over from sandbox {}, whose files were not copied; its disk is not deleted",
-                prior.name
-            ),
-        );
+    /// Whether a new agent must wait: the agent made a call within
+    /// [`AGENT_UPGRADE_QUIET`], or runs a command.
+    async fn busy(&mut self, key: &str, record: &Record, generation: i64) -> bool {
+        let quiet = self.quiet(key);
+        quiet.is_none_or(|quiet| quiet < AGENT_UPGRADE_QUIET.as_secs() as i64)
+            || self.waits_for_command(key, record, generation, quiet).await
+    }
+
+    /// Saves that the workspace moves to another agent. A mark that was not saved is not
+    /// kept in memory either: it would be gone after an owner restart.
+    fn mark_agent_update(&mut self, key: &str, record: &Record) -> Result<()> {
+        let saved = self.store.update(key, |record| Record {
+            agent_update: true,
+            ..record
+        });
+        if saved.is_err()
+            && let Some(kept) = self.store.records.get_mut(key)
+        {
+            kept.agent_update = record.agent_update;
+        }
+        saved
     }
 
     pub(super) async fn create_workspace(
@@ -570,7 +602,7 @@ impl Owner {
                 let replaced: Vec<Value> = match &prior {
                     Some(prior) => {
                         self.unforward(&key).await;
-                        self.start_failing.remove(&key);
+                        self.forget_refusals(&key);
                         // A fresh create copies nothing: the predecessor is never
                         // deleted when its successor serves (`delete_replaced`).
                         let retired = serde_json::to_value(Record {
@@ -606,6 +638,8 @@ impl Owner {
                     workspace_image_revision: self.config.workspace_image_revision.clone(),
                     replaced,
                     model_provider: Some(self.model_provider().is_some()),
+                    never_started: true,
+                    takeovers: takeover::series(prior.as_ref()),
                     ..Record::default()
                 }
             };
@@ -615,7 +649,7 @@ impl Owner {
         };
         self.store.put(&key, record.clone())?;
         if !uncertain {
-            self.report_empty_replacement(&key, prior.as_ref(), &record.name);
+            self.report_takeover(&key, prior.as_ref(), &record);
         }
         // The predecessor is already revoked and journaled. Preserve its disk,
         // but release its compute before asking the provider for another slot.
@@ -774,7 +808,7 @@ impl Owner {
         let record = self.store.get(&key)?.clone();
         // Its sandbox runs: whatever kept it from starting is over.
         self.start_waits.over(project);
-        self.start_failing.remove(&key);
+        self.forget_refusals(&key);
         self.forward(&key).await?;
         let grant = boot::Grant::read(&self.config.root);
         let revision = grant

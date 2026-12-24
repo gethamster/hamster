@@ -69,12 +69,21 @@ pub(crate) fn unknown_project(text: &str, readable: &[ProjectCandidate]) -> Opti
 
 /// The name after "project", "project called" or "project named": the first word, then each
 /// following word that starts with a capital letter or digit. `None` when no project is named.
+/// A name never runs over a line break.
 fn named_project(text: &str) -> Option<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    text.lines().find_map(named_project_in_line)
+}
+
+fn named_project_in_line(line: &str) -> Option<String> {
+    let words: Vec<&str> = line.split_whitespace().collect();
     for (i, word) in words.iter().enumerate() {
         if !word
             .trim_matches(|c: char| !c.is_alphanumeric())
             .eq_ignore_ascii_case("project")
+            // The next word starts a new sentence, so it is not this project's name.
+            || word
+                .trim_start_matches(|c: char| !c.is_alphanumeric())
+                .contains(['.', '!', '?', '…', '？'])
         {
             continue;
         }
@@ -88,6 +97,11 @@ fn named_project(text: &str) -> Option<String> {
         }
         let mut name: Vec<&str> = Vec::new();
         for (n, w) in rest.iter().enumerate() {
+            // Slack writes a mention as `<@U0ABC>`. A person can type `<Foundry>`.
+            let start = w.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '<');
+            if ["<@", "<#", "<!"].iter().any(|e| start.starts_with(e)) {
+                break;
+            }
             let clean = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
             if clean
                 .chars()
@@ -103,7 +117,7 @@ fn named_project(text: &str) -> Option<String> {
                 break;
             }
             name.push(clean);
-            if w.ends_with(['.', ',', ';', ':', '!', '?']) {
+            if w.ends_with(['.', ',', ';', ':', '!', '?', '…', '？']) {
                 break;
             }
         }
@@ -176,7 +190,10 @@ mod tests {
         assert_eq!(unknown.options.len(), 3);
         assert_eq!(
             unknown.note(),
-            format!("There is no project called Foundry, so I used {}.", unknown.closest())
+            format!(
+                "There is no project called Foundry, so I used {}.",
+                unknown.closest()
+            )
         );
         let close = unknown_project("open a thread in the project Platfrm", &readable()).unwrap();
         assert_eq!(close.closest(), "Platform");
@@ -227,6 +244,107 @@ mod tests {
                 .to_string()
                 .contains("Secret")
         );
+    }
+
+    #[test]
+    fn the_sentence_after_project_is_not_its_name() {
+        for text in [
+            "What changed in this project? Titles only.",
+            "Look at this project. Titles only.",
+            "I love this project! Titles only.",
+            "What changed (in this project?) Titles only.",
+        ] {
+            assert_eq!(unknown_project(text, &readable()), None, "{text}");
+        }
+        // A name later in the message still counts, and so does one after a colon.
+        assert_eq!(
+            named_project("What changed in this project? Use the project Foundry.").as_deref(),
+            Some("Foundry")
+        );
+        for text in [
+            "Project: Foundry",
+            "!Project Foundry",
+            "...Project: Foundry",
+            "(project Foundry)",
+        ] {
+            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_line_break_ends_a_project_name() {
+        for text in [
+            "What changed in this project\nTitles only",
+            "What changed in this project\r\nTitles only",
+            "Look at the project called\nTitles only",
+        ] {
+            assert_eq!(named_project(text), None, "{text:?}");
+        }
+        for text in [
+            "Alerts for the project Foundry\nTitles only",
+            "What changed in this project\nUse the project Foundry",
+        ] {
+            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text:?}");
+        }
+    }
+
+    /// The message text as it arrives from Slack, where a typed `<` comes as `&lt;`.
+    fn from_slack(text: &str) -> String {
+        let event = json!({"type": "app_mention", "user": "U1", "channel": "C1", "ts": "1.1",
+            "text": format!("<@UBOT> {text}")});
+        let message = crate::chat::slack::message(&json!({"event": event}), "UBOT");
+        message.expect("a message").text
+    }
+
+    #[test]
+    fn a_mention_is_not_a_project_name() {
+        for text in [
+            "Who owns this project <@U0ABC>",
+            "Who owns this project (<@U0ABC>)",
+            "Who owns this project <@U0ABC|Jo Smith>",
+            "Post about this project <#C0ABC|general>",
+            "Tell the project called <!here>",
+            "Look at this project <https://example.com/a|Titles>",
+        ] {
+            assert_eq!(named_project(&from_slack(text)), None, "{text}");
+        }
+        for text in [
+            "Alerts for the project Red Team <@U0ABC>",
+            "Alerts for the project Red Team <https://example.com|Titles>",
+            "<@U0ABC> alerts for the project Red Team",
+        ] {
+            let name = named_project(&from_slack(text));
+            assert_eq!(name.as_deref(), Some("Red Team"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_typed_in_angle_brackets_is_still_a_project_name() {
+        for (text, name) in [
+            ("Look at the project &lt;Platfrm&gt;", "Platfrm"),
+            ("Look at the project named &lt;Platfrm&gt;", "Platfrm"),
+            ("Look at the project &lt;Red Team&gt; <@U0ABC>", "Red Team"),
+        ] {
+            let found = unknown_project(&from_slack(text), &readable()).expect(text);
+            assert_eq!(found.name, name, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_ellipsis_or_a_full_width_question_mark_ends_a_project_name() {
+        for text in [
+            "Look at this project… Titles only",
+            "What changed in this project？ Titles only",
+        ] {
+            assert_eq!(named_project(text), None, "{text}");
+        }
+        for text in [
+            "…project Foundry",
+            "Alerts for the project Foundry… Titles only",
+            "Alerts for the project Foundry？ Titles only",
+        ] {
+            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text}");
+        }
     }
 
     #[test]

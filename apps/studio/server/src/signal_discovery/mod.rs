@@ -1,9 +1,9 @@
 //! Studio-owned Signals analysis jobs and the links from their evidence to Threads.
 pub(crate) mod github;
-mod handoff;
-pub mod incident_reader;
+pub(crate) mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+pub mod incident_reader;
 mod worker;
 
 use crate::{
@@ -164,23 +164,24 @@ pub(crate) async fn start_suggested(
     project: Uuid,
     id: Uuid,
 ) -> AppResult<Value> {
+    state.authz.check(actor, org, project, "create").await?;
+    // Before the transaction: whether the member may see the evidence is read over connections
+    // of its own, and may ask Signals. A suggestion's kind and reference never change.
+    let suggested = suggestion(&state.pool, org, project, id, "").await?;
+    if !job_visible(state, &suggested).await? {
+        return Err(AppError::NotFound);
+    }
     let mut tx = state.pool.begin().await?;
     state
         .authz
+        .sharing_revision()
         .check_in_tx(&mut tx, actor, org, project, "create")
         .await?;
-    let job = sqlx::query_as::<_, Job>(&format!(
-        "{SUGGESTION} WHERE id=$1 AND org_id=$2 AND project_id=$3
-         AND kind<>'incident' FOR UPDATE"
-    ))
-    .bind(id)
-    .bind(org)
-    .bind(project)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::NotFound)?;
-    if !job_visible(state, &job).await? {
-        return Err(AppError::NotFound);
+    let job = suggestion(&mut *tx, org, project, id, "FOR UPDATE").await?;
+    if job.analysis_input.is_some() && job.analysis_input != suggested.analysis_input {
+        return Err(AppError::Conflict(
+            "This evidence changed. Refresh it before starting a Thread.".into(),
+        ));
     }
     if job.state == "started" {
         tx.commit().await?;
@@ -209,6 +210,26 @@ pub(crate) async fn start_suggested(
     start_thread(state, &job, starter).await?;
     let completed = load_job(state, id).await?;
     projection_for(state, actor, &completed).await
+}
+
+/// The suggestion `id` of the project, read with `lock`.
+async fn suggestion(
+    db: impl sqlx::PgExecutor<'_>,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    lock: &str,
+) -> AppResult<Job> {
+    sqlx::query_as::<_, Job>(&format!(
+        "{SUGGESTION} WHERE id=$1 AND org_id=$2 AND project_id=$3
+         AND kind<>'incident' {lock}"
+    ))
+    .bind(id)
+    .bind(org)
+    .bind(project)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::NotFound)
 }
 
 fn private(value: Value) -> Response {

@@ -40,7 +40,7 @@ pub struct TermDraft {
 pub struct Correction {
     /// A stable ID for this one correction; retry with the same ID.
     pub operation_id: String,
-    /// The term being corrected; omit to name a new concept.
+    /// The ID (a UUID) of the term being corrected, never its name; omit to name a new concept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub term_id: Option<String>,
     pub preferred: String,
@@ -48,7 +48,8 @@ pub struct Correction {
     pub aliases: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub avoid: Vec<AvoidName>,
-    /// The person's own words for what it means; may be empty when only names change.
+    /// The person's own words for what it means; may be empty when only names change. A new
+    /// concept needs it.
     #[serde(default)]
     pub definition: String,
     /// How to write about the concept, in the person's own words (at most 300 characters):
@@ -89,6 +90,10 @@ pub struct Relation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RunRef {
     pub run_id: String,
+    /// Only when the snapshot has `moreTerms`: up to 20 names or IDs of those terms, to read them
+    /// in full. Leave it out on the first call.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms: Vec<String>,
 }
 
 /// Changes to an existing term.
@@ -119,54 +124,71 @@ pub enum Operation {
     #[serde(rename_all = "camelCase")]
     CreateTerm {
         term: TermDraft,
+        /// `evidenceId` values from the snapshot, copied whole.
         evidence: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     ReviseTerm {
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         target: String,
         expected_sha: String,
         patch: Patch,
+        /// `evidenceId` values from the snapshot, copied whole.
         evidence: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     MergeTerms {
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         keep: String,
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         retire: String,
+        /// `evidenceId` values from the snapshot, copied whole.
         evidence: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
     DropAnchor {
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         target: String,
         expected_sha: String,
         anchor: String,
     },
     #[serde(rename_all = "camelCase")]
     RetireTerm {
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         target: String,
         expected_sha: String,
         reason: String,
     },
     #[serde(rename_all = "camelCase")]
     ResolveClash {
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         keep: String,
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         other: String,
         phrase: String,
+        /// `evidenceId` values from the snapshot, copied whole.
         evidence: Vec<String>,
     },
     /// One sentence of the cited evidence says this term is a kind of, or part of, another
     /// term, or the same concept as a term listed in otherProjects (same_as_in, with project).
     #[serde(rename_all = "camelCase")]
     RelateTerms {
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
         term: String,
         expected_sha: String,
         rel: RelationKind,
+        /// The other term's `id` (a UUID): from `terms`, or from `otherProjects` for same_as_in.
         target: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         project: Option<String>,
+        /// `evidenceId` values from the snapshot, copied whole.
         evidence: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]
-    Reviewed { term: String },
+    Reviewed {
+        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
+        term: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -179,6 +201,7 @@ pub struct NoChange {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Proposal {
+    /// The run's ID from this conversation's System message.
     pub run_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub operations: Vec<Operation>,
@@ -268,4 +291,20 @@ pub async fn check(
             serde_json::json!({"operationId":input.operation_id,"generation":binding.generation,"added":added,"revisions":revisions,"startedAt":now,"finishedAt":now}),
         )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A first read sends what every Studio takes; only a later read names terms.
+    #[test]
+    fn a_snapshot_read_names_terms_only_when_it_asks_for_some() {
+        let first: RunRef = serde_json::from_value(json!({"runId":"r"})).unwrap();
+        assert_eq!(serde_json::to_value(first).unwrap(), json!({"runId":"r"}));
+        let more = json!({"runId":"r","terms":["Billing window"]});
+        let read: RunRef = serde_json::from_value(more.clone()).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), more);
+    }
 }

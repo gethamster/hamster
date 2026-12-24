@@ -9,13 +9,14 @@
 //! that author's private items (plus shared ones) and runs in the author's own run
 //! conversation.
 use super::{
-    evidence, inventory, settings,
+    evidence, inventory, run_snapshot, settings, term_refs,
     terms::{self, Applied, Suppression},
     verify::{self, Current, Evidence, Neighbour, Proposal, REVIEW_SLICE, RunContext},
 };
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    evidence_support::readable,
     knowledge_files::{self, okf::Status},
 };
 use serde::Deserialize;
@@ -29,26 +30,11 @@ use uuid::Uuid;
 pub const LEASE_SECONDS: i32 = 900;
 /// Concurrent vocabulary runs across the installation: separate from private dreaming.
 pub const MAX_ACTIVE: i64 = 1;
-/// Evidence items one run reads.
+/// Most evidence items one run reads: fewer when their text is long ([`readable`]).
 pub const BATCH: i64 = 20;
 pub const MAX_ATTEMPTS: i64 = 3;
 /// Runs a project may start in a day to drain a backlog early; beyond it, the schedule.
 pub const DRAIN_RUNS_PER_DAY: i64 = 24;
-/// Characters of evidence text one snapshot shows, shared equally by its items.
-const SNAPSHOT_EVIDENCE_CHARS: usize = 24_000;
-/// Characters of each existing term's definition a snapshot shows.
-const TERM_DEFINITION_SHOWN: usize = 200;
-
-/// `text` cut to `limit` characters, marked when cut.
-fn shown(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_owned();
-    }
-    let mut cut: String = text.chars().take(limit).collect();
-    cut.push_str(" …");
-    cut
-}
-
 /// Candidate anchors a snapshot offers.
 const CANDIDATES: usize = 120;
 /// Capabilities only a vocabulary run's own conversation holds.
@@ -81,22 +67,70 @@ pub async fn tick(state: &AppState) -> AppResult<()> {
     Ok(())
 }
 
-async fn release(
-    tx: &mut Transaction<'_, Postgres>,
-    run: Uuid,
-    count_attempt: bool,
-) -> AppResult<()> {
-    sqlx::query("UPDATE vocabulary_evidence SET attempts=attempts+$2,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'expired' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed'")
-        .bind(run).bind(i64::from(count_attempt)).bind(MAX_ATTEMPTS).execute(&mut **tx).await?;
+/// How a run ended for the evidence it leased and did not use.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// The model answered and its proposal was judged: an attempt, and the last one deletes
+    /// the text.
+    Judged,
+    /// Nobody could send it, it ran out of time or a restart ended it. That says nothing about
+    /// the evidence, so its text is kept; after repeated runs like this it is set aside.
+    Unanswered,
+    /// Knowledge moved meanwhile, so the proposal was not judged.
+    Stale,
+}
+
+async fn release(tx: &mut Transaction<'_, Postgres>, run: Uuid, ended: Ended) -> AppResult<()> {
+    let judged = i64::from(ended == Ended::Judged);
+    let unanswered = i64::from(ended == Ended::Unanswered);
+    let tried: Vec<(i64, Uuid)> = sqlx::query_as("UPDATE vocabulary_evidence SET attempts=attempts+$2,unanswered=unanswered+$4,run_id=NULL,state=CASE WHEN attempts+$2>=$3 THEN 'expired' ELSE 'pending' END,excerpt=CASE WHEN attempts+$2>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' RETURNING attempts+unanswered,project_id")
+        .bind(run).bind(judged).bind(MAX_ATTEMPTS).bind(unanswered).fetch_all(&mut **tx).await?;
+    let set_aside = tried.iter().filter(|(n, _)| *n >= MAX_ATTEMPTS).count();
+    if let (Ended::Unanswered, 1.., Some(&(_, project))) = (ended, set_aside, tried.first()) {
+        tracing::warn!(%run, set_aside, "Evidence is set aside after runs that gave no answer; its text is kept");
+        evidence::drop_over_limit(tx, project, &aside()).await?;
+    }
     Ok(())
+}
+
+/// Evidence a run may lease: waiting, and not set aside. Evidence is tried at most
+/// `MAX_ATTEMPTS` times in all. What only judged proposals used up is deleted; what other runs
+/// used up is set aside with its text until its retention ends.
+pub(super) fn ready() -> String {
+    format!("state='pending' AND excerpt IS NOT NULL AND attempts+unanswered<{MAX_ATTEMPTS}")
+}
+
+/// Evidence set aside after runs that gave no answer.
+pub(super) fn aside() -> String {
+    format!("state='pending' AND excerpt IS NOT NULL AND attempts+unanswered>={MAX_ATTEMPTS}")
+}
+
+/// Evidence still waiting from before runs without an answer were counted apart carries them as
+/// attempts; the run records say which they were. The migration that added the count orders this
+/// once per installation. Evidence a live run holds is corrected too: that run is not among the
+/// counted ones, and its end adds to whichever count is right.
+pub async fn separate_unanswered(state: &AppState) -> AppResult<u64> {
+    let mut tx = state.pool.begin().await?;
+    let Some(before) = crate::evidence_support::take_recount(&mut tx, "vocabulary").await? else {
+        return Ok(0);
+    };
+    let rows = sqlx::query("UPDATE vocabulary_evidence e SET unanswered=e.unanswered+LEAST(e.attempts,runs.n),attempts=e.attempts-LEAST(e.attempts,runs.n) FROM (SELECT item AS id,count(*) AS n FROM vocabulary_runs r,unnest(r.evidence_ids) AS item WHERE r.state IN ('failed','expired') AND r.updated_at<=$1 GROUP BY item) runs WHERE runs.id=e.id AND e.attempts>0 AND e.state IN ('pending','claimed','held')")
+        .bind(before).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    Ok(rows)
 }
 
 pub async fn expire_leases(state: &AppState) -> AppResult<u64> {
     let mut tx = state.pool.begin().await?;
-    let runs: Vec<Uuid> = sqlx::query_scalar("UPDATE vocabulary_runs SET state='expired',error='Lease expired before a verified proposal.',updated_at=now() WHERE id IN (SELECT id FROM vocabulary_runs WHERE state='proposing' AND lease_until<=now() FOR UPDATE SKIP LOCKED) RETURNING id")
+    // The run keeps why it ended: a run nobody could deliver is ours to repair.
+    let runs: Vec<(Uuid, Uuid, String)> = sqlx::query_as("UPDATE vocabulary_runs SET state='expired',error='Lease expired before a verified proposal.'||CASE WHEN dispatch_operation IS NULL THEN ' It was never sent.' WHEN error LIKE 'Dispatch pending:%' THEN ' It was never delivered. '||error ELSE ' The agent had taken it.' END,updated_at=now() WHERE id IN (SELECT id FROM vocabulary_runs WHERE state='proposing' AND lease_until<=now() FOR UPDATE SKIP LOCKED) RETURNING id,project_id,error")
         .fetch_all(&mut *tx).await?;
-    for run in &runs {
-        release(&mut tx, *run, true).await?;
+    for (run, project, reason) in &runs {
+        tracing::warn!(%run, %project, %reason, "Vocabulary run ran out of time");
+        release(&mut tx, *run, Ended::Unanswered).await?;
+        let failures = unanswered_runs(&mut tx, *project).await?;
+        let seconds = backoff_seconds(300, 6 * 3600, failures);
+        wait(&mut tx, *project, seconds, failures).await?;
     }
     tx.commit().await?;
     Ok(runs.len() as u64)
@@ -106,7 +140,41 @@ pub async fn expire_leases(state: &AppState) -> AppResult<u64> {
 /// new evidence, its code moved, its vocabulary is bootstrapping, or a review is due.
 /// Runs while delivery is in progress: each delivery carries the vocabulary it started with
 /// in its scope binding, so a run cannot change a delivery's instructions.
+///
+/// A review reads the project's knowledge, which needs a connection of its own and may wait for
+/// storage. It is read between two claims, never inside one: the background pool has a single
+/// connection on a small workspace, where a claim that asked for another waited for itself.
 pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
+    let mut read = None;
+    for _ in 0..CLAIM_ATTEMPTS {
+        match claim_with(state, read.as_ref()).await? {
+            Claim::Settled(claimed) => return Ok(claimed),
+            Claim::Reads(project) => {
+                read = Some((
+                    project,
+                    knowledge_files::system_graph(state, project).await?,
+                ));
+            }
+        }
+    }
+    // Knowledge kept moving; the project is still due at the next step.
+    Ok(None)
+}
+
+/// How often one step reads the knowledge of the project it is about to claim.
+const CLAIM_ATTEMPTS: usize = 3;
+
+enum Claim {
+    Settled(Option<Claimed>),
+    /// Nothing was claimed: the due project is reviewed, and its current knowledge comes first.
+    Reads(Uuid),
+}
+
+/// One claim, given the knowledge `read` for one project, if any.
+async fn claim_with(
+    state: &AppState,
+    read: Option<&(Uuid, Arc<knowledge_files::graph::Graph>)>,
+) -> AppResult<Claim> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('vocabulary-dream-claim',0))")
         .execute(&mut *tx)
@@ -116,20 +184,23 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
             .fetch_one(&mut *tx)
             .await?;
     if active >= MAX_ACTIVE {
-        return Ok(None);
+        return Ok(Claim::Settled(None));
     }
-    let row = sqlx::query(
+    let ready = ready();
+    let row = sqlx::query(&format!(
         "SELECT s.project_id,s.org_id,s.due_reason,(s.review_due_at<=now()) AS review FROM vocabulary_settings s \
          JOIN projects p ON p.id=s.project_id \
          WHERE NOT s.paused AND p.archived_at IS NULL \
-         AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND e.state='pending' AND e.excerpt IS NOT NULL)) \
+         AND ((s.next_due_at<=now() AND EXISTS(SELECT 1 FROM vocabulary_evidence e WHERE e.project_id=s.project_id AND {ready})) \
               OR (s.review_due_at<=now() AND EXISTS(SELECT 1 FROM knowledge_file_heads h WHERE h.project_id=s.project_id AND h.revision IS NOT NULL))) \
          AND NOT EXISTS(SELECT 1 FROM vocabulary_runs r WHERE r.project_id=s.project_id AND r.state='proposing') \
          ORDER BY LEAST(s.next_due_at,s.review_due_at), s.project_id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
-    )
+    ))
     .fetch_optional(&mut *tx)
     .await?;
-    let Some(row) = row else { return Ok(None) };
+    let Some(row) = row else {
+        return Ok(Claim::Settled(None));
+    };
     let project: Uuid = row.get("project_id");
     let org: Uuid = row.get("org_id");
     let reason: String = row.get("due_reason");
@@ -138,47 +209,65 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         .bind(project).bind(settings::CADENCE_HOURS).bind(settings::REVIEW_HOURS).execute(&mut *tx).await?;
     // At most one author's private text per run: the author of the oldest private item.
     // Their run conversation is their own, so the text stays with them.
-    let private_author: Option<Uuid> = sqlx::query_scalar(
+    let private_author: Option<Uuid> = sqlx::query_scalar(&format!(
         "SELECT author_id FROM vocabulary_evidence \
-         WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND private \
+         WHERE project_id=$1 AND {ready} AND private \
          AND author_id IS NOT NULL \
          AND authz_permission_valid(org_id,author_id,project_id,'read',false,ARRAY[]::uuid[]) \
          ORDER BY captured_at,id LIMIT 1",
-    )
+    ))
     .bind(project)
     .fetch_optional(&mut *tx)
     .await?
     .flatten();
     // Bootstrap reads one code area per run, most identifier-rich first, so the first
     // vocabulary arrives in bounded batches; the project stays due until every area ran.
-    let area: Option<Uuid> = sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED")
+    let area: Option<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND source='inventory' AND reference LIKE 'inventory:%#%' ORDER BY captured_at,id LIMIT 1 FOR UPDATE SKIP LOCKED"))
         .bind(project).fetch_optional(&mut *tx).await?;
+    let mut backlog = false;
     let (leased, private_author): (Vec<Uuid>, Option<Uuid>) = match area {
         Some(area) => {
             sqlx::query("UPDATE vocabulary_settings SET next_due_at=now(),due_reason='bootstrap' WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
             (vec![area], None)
         }
-        None => (
-            sqlx::query_scalar("SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED")
-                .bind(project).bind(private_author).bind(BATCH).fetch_all(&mut *tx).await?,
-            private_author,
-        ),
+        None => {
+            let waiting: Vec<(Uuid, String)> = sqlx::query_as(&format!("SELECT id,excerpt FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND (NOT private OR author_id=$2) ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
+                .bind(project).bind(private_author).bind(BATCH).fetch_all(&mut *tx).await?;
+            backlog = waiting.len() as i64 >= BATCH;
+            (readable(waiting), private_author)
+        }
     };
     // A backlog drains: while a full batch still waits after this lease, stay due, within
     // the project's daily run budget (each run is one model conversation).
-    if area.is_none() && leased.len() as i64 >= BATCH {
-        sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1 AND (SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' AND excerpt IS NOT NULL AND NOT (id=ANY($2)))>=$3 AND (SELECT count(*) FROM vocabulary_runs WHERE project_id=$1 AND created_at>now()-interval '1 day')<$4")
+    if backlog {
+        sqlx::query(&format!("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1 AND (SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {ready} AND NOT (id=ANY($2)))>=$3 AND (SELECT count(*) FROM vocabulary_runs WHERE project_id=$1 AND created_at>now()-interval '1 day')<$4"))
             .bind(project).bind(&leased).bind(BATCH).bind(DRAIN_RUNS_PER_DAY).execute(&mut *tx).await?;
     }
+    let head: Option<Uuid> =
+        sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
+            .bind(project)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     let review = if review_due || leased.is_empty() {
-        review_slice(state, &mut tx, project).await?
+        match read {
+            Some((of, graph))
+                if *of == project && graph.revision == head.unwrap_or(Uuid::nil()) =>
+            {
+                review_slice(&mut tx, project, graph).await?
+            }
+            _ => {
+                tx.rollback().await?;
+                return Ok(Claim::Reads(project));
+            }
+        }
     } else {
         Vec::new()
     };
     if leased.is_empty() && review.is_empty() {
         tx.commit().await?;
-        return Ok(None);
+        return Ok(Claim::Settled(None));
     }
     let actor = match private_author {
         Some(author) => Some(author),
@@ -187,14 +276,8 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
     let Some(actor) = actor else {
         tracing::warn!(%project, "No project member can host a vocabulary run");
         tx.commit().await?;
-        return Ok(None);
+        return Ok(Claim::Settled(None));
     };
-    let head: Option<Uuid> =
-        sqlx::query_scalar("SELECT revision FROM knowledge_file_heads WHERE project_id=$1")
-            .bind(project)
-            .fetch_optional(&mut *tx)
-            .await?
-            .flatten();
     let mode = if area.is_some() || reason == "bootstrap" {
         "bootstrap"
     } else if leased.is_empty() {
@@ -213,26 +296,25 @@ pub async fn claim(state: &AppState) -> AppResult<Option<Claimed>> {
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(Some(Claimed {
+    Ok(Claim::Settled(Some(Claimed {
         id,
         org,
         project,
         actor,
-    }))
+    })))
 }
 
 /// Terms least recently reviewed, plus any with a fresh signal (dangling anchors).
 async fn review_slice(
-    state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     project: Uuid,
+    graph: &knowledge_files::graph::Graph,
 ) -> AppResult<Vec<Uuid>> {
     let reviewed: Value =
         sqlx::query_scalar("SELECT reviewed FROM vocabulary_settings WHERE project_id=$1")
             .bind(project)
             .fetch_one(&mut **tx)
             .await?;
-    let graph = knowledge_files::system_graph(state, project).await?;
     let index = graph.vocabulary();
     let mut terms: Vec<(String, Uuid)> = index
         .entries
@@ -362,51 +444,96 @@ fn dispatch_backoff_seconds(error: &AppError, consecutive_failures: i64) -> i64 
         AppError::Forbidden => (3600_i64, 24 * 3600_i64),
         _ => (300_i64, 6 * 3600_i64),
     };
+    backoff_seconds(base, cap, consecutive_failures)
+}
+
+/// `base` seconds after the first of consecutive failures, twice as long after each next one, at
+/// most `cap`.
+fn backoff_seconds(base: i64, cap: i64, consecutive_failures: i64) -> i64 {
     let shift = (consecutive_failures - 1).clamp(0, 10) as u32;
     base.saturating_mul(1_i64 << shift).min(cap)
 }
 
+/// The project's runs in the last week that ended without an answer, since one gave one.
+async fn unanswered_runs(tx: &mut Transaction<'_, Postgres>, project: Uuid) -> AppResult<i64> {
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM vocabulary_runs \
+         WHERE project_id=$1 AND state IN ('failed','expired') \
+         AND created_at > GREATEST(\
+             now() - interval '7 days', \
+             COALESCE(\
+                 (SELECT max(created_at) FROM vocabulary_runs \
+                  WHERE project_id=$1 AND state NOT IN ('failed','expired')), \
+                 '-infinity'::timestamptz\
+             )\
+         )",
+    )
+    .bind(project)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// Keeps the project from being claimed again for `seconds`. A project on its schedule, which
+/// waits longer than that anyway, waits a cadence after the first of `failures` in a row and
+/// twice as long after each next one, at most a day.
+async fn wait(
+    tx: &mut Transaction<'_, Postgres>,
+    project: Uuid,
+    seconds: i64,
+    failures: i64,
+) -> AppResult<()> {
+    let hour = 3600;
+    let scheduled = backoff_seconds(
+        i64::from(settings::CADENCE_HOURS) * hour,
+        24 * hour,
+        failures,
+    );
+    sqlx::query(
+        "UPDATE vocabulary_settings \
+         SET next_due_at=GREATEST(next_due_at, now()+make_interval(secs=>CASE WHEN next_due_at>now() THEN GREATEST($2,$3) ELSE $2 END)) \
+         WHERE project_id=$1",
+    )
+    .bind(project)
+    .bind(seconds as f64)
+    .bind(scheduled as f64)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn fail_dispatch(state: &AppState, run: Uuid, error: &AppError) -> AppResult<()> {
+    let reason = format!("Dispatch failed: {error}");
+    end_unanswered(state, run, &reason, |failures| {
+        dispatch_backoff_seconds(error, failures)
+    })
+    .await
+}
+
+/// Ends a live run that got no answer: its texts are kept, and the project's next run waits for
+/// `seconds` of the runs in a row that ended like this.
+async fn end_unanswered(
+    state: &AppState,
+    run: Uuid,
+    reason: &str,
+    seconds: impl FnOnce(i64) -> i64 + Send,
+) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
     let project: Option<Uuid> = sqlx::query_scalar(
         "UPDATE vocabulary_runs SET state='failed',error=$2,updated_at=now() \
          WHERE id=$1 AND state='proposing' RETURNING project_id",
     )
     .bind(run)
-    .bind(format!("Dispatch failed: {error}"))
+    .bind(reason)
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(project) = project {
-        release(&mut tx, run, true).await?;
-        let consecutive_failures: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM vocabulary_runs \
-             WHERE project_id=$1 AND state='failed' \
-             AND created_at > GREATEST(\
-                 now() - interval '24 hours', \
-                 COALESCE(\
-                     (SELECT max(created_at) FROM vocabulary_runs \
-                      WHERE project_id=$1 AND state NOT IN ('failed','expired')), \
-                     '-infinity'::timestamptz\
-                 )\
-             )",
-        )
-        .bind(project)
-        .fetch_one(&mut *tx)
-        .await?;
-        let backoff_secs = dispatch_backoff_seconds(error, consecutive_failures);
+        release(&mut tx, run, Ended::Unanswered).await?;
+        let failures = unanswered_runs(&mut tx, project).await?;
         // Back off rather than claiming the same project again at once.
-        sqlx::query(
-            "UPDATE vocabulary_settings \
-             SET next_due_at=GREATEST(next_due_at, now()+make_interval(secs=>$2)) \
-             WHERE project_id=$1",
-        )
-        .bind(project)
-        .bind(backoff_secs as f64)
-        .execute(&mut *tx)
-        .await?;
+        wait(&mut tx, project, seconds(failures), failures).await?;
     }
     tx.commit().await?;
-    tracing::warn!(%error, %run, "Vocabulary dispatch failed");
+    tracing::warn!(%run, %reason, "Vocabulary run ended without an answer");
     Ok(())
 }
 
@@ -432,6 +559,8 @@ struct Run {
     conversation: Option<Uuid>,
     revision: Option<Uuid>,
     review: Vec<Uuid>,
+    /// The run was given its snapshot, and with it all its texts.
+    given: bool,
     proposal: Option<String>,
     outcome: Option<Value>,
 }
@@ -446,9 +575,9 @@ where
     E: sqlx::Executor<'e, Database = Postgres>,
 {
     let sql = if for_update {
-        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2 FOR UPDATE"
+        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,snapshot_given_at IS NOT NULL AS given,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2 FOR UPDATE"
     } else {
-        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2"
+        "SELECT org_id,project_id,state,lease_until>now() AS live,conversation_id,snapshot_revision,review_ids,snapshot_given_at IS NOT NULL AS given,proposal_sha256,outcome FROM vocabulary_runs WHERE id=$1 AND org_id=$2"
     };
     let row = sqlx::query(sql)
         .bind(run)
@@ -464,6 +593,7 @@ where
         conversation: row.get("conversation_id"),
         revision: row.get("snapshot_revision"),
         review: row.get("review_ids"),
+        given: row.get("given"),
         proposal: row.get("proposal_sha256"),
         outcome: row.get("outcome"),
     };
@@ -495,6 +625,9 @@ async fn load_run_for_update(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunRef {
     run_id: Uuid,
+    /// Names, IDs or paths of terms the snapshot named without their details.
+    #[serde(default)]
+    terms: Vec<String>,
 }
 
 fn sha(content: &str) -> String {
@@ -796,71 +929,44 @@ pub async fn snapshot(
             "This vocabulary run is no longer active.".into(),
         ));
     }
+    run_snapshot::check_asked(&input.terms)?;
     let (context, _graph) = context(state, &run, input.run_id).await?;
+    let run_id = input.run_id;
+    if !input.terms.is_empty() {
+        return Ok(tokio::task::spawn_blocking(move || {
+            run_snapshot::details(&context, run_id, &input.terms)
+        })
+        .await
+        .map_err(anyhow::Error::from)?);
+    }
     // What an earlier run over this same evidence had refused, so a resubmission can drop it
     // (suppressions keep only digests, so the wording itself is not otherwise visible). A run
     // over other evidence never sees it: it would read as "do not try".
     let leased: Vec<Uuid> = context.evidence.iter().map(|e| e.id).collect();
     let refused: Option<Value> = sqlx::query_scalar("SELECT COALESCE(outcome->'reasons',outcome->'dropped') FROM vocabulary_runs WHERE project_id=$1 AND id<>$2 AND evidence_ids && $3 AND (state='rejected' OR outcome ? 'dropped') AND created_at>now()-interval '1 day' ORDER BY created_at DESC LIMIT 1")
-        .bind(run.project).bind(input.run_id).bind(&leased).fetch_optional(&state.pool).await?.flatten();
-    let run_id = input.run_id;
+        .bind(run.project).bind(run_id).bind(&leased).fetch_optional(&state.pool).await?.flatten();
     let revision = run.revision;
-    let payload = tokio::task::spawn_blocking(move || {
-        let identifiers: Vec<&String> = {
-            let text = context
-                .evidence
-                .iter()
-                .map(|e| e.text.as_str())
-                .collect::<Vec<_>>()
-                .join("\n")
-                .to_lowercase();
-            context
-                .inventories
-                .iter()
-                .flat_map(|i| i.identifiers.keys())
-                .filter(|p| {
-                    text.contains(p.as_str())
-                        || p.split(' ').any(|w| w.len() > 3 && text.contains(w))
-                })
-                .take(200)
-                .collect()
-        };
-        // The whole snapshot must fit one tool result: documents make evidence long, so each item
-        // is shown in an equal share of a fixed budget (the verifier still checks the full text).
-        let per_item = SNAPSHOT_EVIDENCE_CHARS / context.evidence.len().max(1);
-        json!({
-            "runId": run_id,
-            "revision": revision,
-            "terms": context.terms.values().map(|t| json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
-                "preferred":t.spec.preferred,"aliases":t.spec.aliases,"avoid":t.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
-                "definition":shown(&t.spec.definition, TERM_DEFINITION_SHOWN),"represents":t.spec.represents,
-                "relations":t.spec.relations,
-                "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),"withdrawnOnly":context.withdrawn.contains(&t.id)})).collect::<Vec<_>>(),
-            "otherProjects": context.neighbours.iter().map(|n| json!({"project":n.project,"projectName":n.project_name,"id":n.id,"names":n.names})).collect::<Vec<_>>(),
-            "review": context.review,
-            "evidence": context.evidence.iter().map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":shown(&e.text, per_item)})).collect::<Vec<_>>(),
-            "codeIdentifiers": identifiers,
-            "candidateAnchors": context.candidates,
-            "suppressions": context.suppressions.len(),
-            "lastRefusal": refused,
-            "limits": {"maxOperations":verify::MAX_OPERATIONS,"maxAliases":crate::knowledge_files::okf::MAX_ALIASES,"maxName":crate::knowledge_files::okf::MAX_NAME,"maxDefinition":crate::knowledge_files::okf::MAX_DEFINITION},
-            "proposalShape": {
-                "operations":[
-                    {"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":["candidate anchor"]},"evidence":["evidenceId"]},
-                    {"op":"reviseTerm","target":"termId","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
-                    {"op":"mergeTerms","keep":"termId","retire":"termId","evidence":["evidenceId"]},
-                    {"op":"dropAnchor","target":"termId","expectedSha":"…","anchor":"anchor dangling twice"},
-                    {"op":"retireTerm","target":"termId","expectedSha":"…","reason":"…"},
-                    {"op":"resolveClash","keep":"termId","other":"termId","phrase":"shared alias","evidence":["evidenceId"]},
-                    {"op":"relateTerms","term":"termId","expectedSha":"…","rel":"kind_of | part_of | same_as_in","target":"termId","project":"otherProjects project, for same_as_in only","evidence":["evidenceId"]},
-                    {"op":"reviewed","term":"termId"}],
-                "noChange":{"reason":"why nothing changes"}
-            },
-        })
+    let answer = tokio::task::spawn_blocking(move || {
+        run_snapshot::render(&context, run_id, revision, refused)
     })
     .await
     .map_err(anyhow::Error::from)?;
-    Ok(payload)
+    if let Some(answer) = answer {
+        sqlx::query("UPDATE vocabulary_runs SET snapshot_given_at=now() WHERE id=$1")
+            .bind(run_id)
+            .execute(&state.pool)
+            .await?;
+        return Ok(answer);
+    }
+    // The run ends here, so that no answer to it can settle texts the model did not get.
+    let reason = "The run's texts are too large for one snapshot.";
+    end_unanswered(state, run_id, reason, |failures| {
+        backoff_seconds(300, 6 * 3600, failures)
+    })
+    .await?;
+    Err(AppError::Conflict(format!(
+        "{reason} This run has ended and its texts are kept. Stop here; System schedules a later run."
+    )))
 }
 
 pub async fn propose(
@@ -868,8 +974,42 @@ pub async fn propose(
     ctx: &crate::intelligence::ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
+    let identified;
+    let args = if term_refs::needs_terms(args) {
+        let run = args["runId"]
+            .as_str()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(|| AppError::Invalid("Provide runId.".into()))?;
+        let run = load_run_read(&state.pool, ctx, run).await?;
+        let graph = knowledge_files::system_graph(state, run.project).await?;
+        let vocabulary = graph.vocabulary();
+        let terms: Vec<term_refs::Named<'_>> = vocabulary
+            .entries
+            .values()
+            .map(|term| term_refs::Named {
+                id: term.id,
+                path: &term.path,
+                spec: &term.spec,
+            })
+            .collect();
+        // After a merge a name it used means no term any more. Say that the run ended, not that
+        // nothing was recorded.
+        identified = term_refs::identify(args, &terms).map_err(|refusal| {
+            if run.outcome.is_some() && run.state != "proposing" {
+                AppError::Conflict(format!(
+                    "This vocabulary run already ended as {}.",
+                    run.state
+                ))
+            } else {
+                refusal
+            }
+        })?;
+        &identified
+    } else {
+        args
+    };
     let proposal: Proposal = serde_json::from_value(args.clone())
-        .map_err(|error| AppError::Invalid(format!("Invalid vocabulary proposal: {error}")))?;
+        .map_err(|error| term_refs::unreadable(args, &error))?;
     let fingerprint = sha(&serde_json::to_string(&proposal).map_err(anyhow::Error::from)?);
     // Phase 1 (outside any DB transaction): check run state, load context (storage + graph +
     // inventories), and run CPU-bound verification off Tokio workers without holding row locks.
@@ -896,6 +1036,12 @@ pub async fn propose(
     let preflight_head = knowledge_files::head(state, preflight.project).await?;
     let prepared = if preflight_head != preflight.revision {
         None
+    } else if !preflight.given {
+        // An answer settles the run's texts and deletes them, so it counts only once they were given.
+        return Err(AppError::Invalid(
+            "Nothing was recorded: this run did not get its texts yet. Call vocabulary_dream_snapshot with this runId and without `terms`, read it, then answer."
+                .into(),
+        ));
     } else {
         let (context, graph) = context(state, &preflight, run_id).await?;
         let (context, proposal_back, verification) = tokio::task::spawn_blocking(move || {
@@ -934,7 +1080,7 @@ pub async fn propose(
             .flatten();
     if head != run.revision {
         // Knowledge changed since the snapshot: yield and re-snapshot soon.
-        release(&mut tx, run_id, false).await?;
+        release(&mut tx, run_id, Ended::Stale).await?;
         sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1")
             .bind(run.project)
             .execute(&mut *tx)
@@ -948,7 +1094,7 @@ pub async fn propose(
         Some(p) => p,
         None => {
             // Knowledge head moved away in Phase 1 and somehow reverted; treat as stale.
-            release(&mut tx, run_id, false).await?;
+            release(&mut tx, run_id, Ended::Stale).await?;
             sqlx::query("UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id=$1")
                 .bind(run.project)
                 .execute(&mut *tx)
@@ -963,7 +1109,7 @@ pub async fn propose(
         Err(refusals) => {
             let reasons: Vec<Value> = refusals.iter().map(verify::Refusal::json).collect();
             let outcome = json!({"runId":proposal.run_id,"outcome":"rejected","reasons":reasons,"summary":{"outcome":"rejected","reasons":reasons}});
-            release(&mut tx, proposal.run_id, true).await?;
+            release(&mut tx, proposal.run_id, Ended::Judged).await?;
             settle_run(&mut tx, proposal.run_id, &fingerprint, "rejected", &outcome).await?;
             outcome
         }
@@ -971,7 +1117,6 @@ pub async fn propose(
             let dropped: Vec<Value> = verified.dropped.iter().map(verify::Refusal::json).collect();
             release_dropped(&mut tx, proposal.run_id, &proposal, &verified).await?;
             let applied = apply(
-                state,
                 &mut tx,
                 &run,
                 proposal.run_id,
@@ -1093,7 +1238,6 @@ async fn mark_reviewed(
 /// Applies verified outcomes as System-accepted term files with feed entries.
 #[allow(clippy::too_many_arguments)]
 async fn apply(
-    state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     run: &Run,
     run_id: Uuid,
@@ -1144,7 +1288,6 @@ async fn apply(
         });
     }
     terms::apply(
-        state,
         tx,
         run.org,
         run.project,
@@ -1166,6 +1309,13 @@ pub async fn status(state: &AppState, project: Uuid) -> AppResult<Value> {
         .bind(project).fetch_optional(&state.pool).await?;
     let counts: Vec<(String, i64)> = sqlx::query_as("SELECT state,count(*) FROM vocabulary_evidence WHERE project_id=$1 GROUP BY state ORDER BY state")
         .bind(project).fetch_all(&state.pool).await?;
+    let set_aside: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM vocabulary_evidence WHERE project_id=$1 AND {}",
+        aside()
+    ))
+    .bind(project)
+    .fetch_one(&state.pool)
+    .await?;
     let runs: Vec<Value> = sqlx::query("SELECT id,mode,state,created_at,error,outcome->'summary' AS summary FROM vocabulary_runs WHERE project_id=$1 ORDER BY created_at DESC LIMIT 10")
         .bind(project).fetch_all(&state.pool).await?
         .iter().map(|r| json!({"runId":r.get::<Uuid,_>("id"),"mode":r.get::<String,_>("mode"),"state":r.get::<String,_>("state"),
@@ -1185,6 +1335,7 @@ pub async fn status(state: &AppState, project: Uuid) -> AppResult<Value> {
         "dropped": settings.as_ref().map_or(0, |s| s.get::<i64,_>("dropped")),
         "expired": settings.as_ref().map_or(0, |s| s.get::<i64,_>("expired")),
         "evidence": counts.into_iter().collect::<BTreeMap<_,_>>(),
+        "setAside": set_aside,
         "runs": runs,
         "held": held,
         "inventories": inventory::receipts(state, project).await?,

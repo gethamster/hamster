@@ -585,7 +585,12 @@ enum Request {
 
 /// Serialize revisions with the writer, including detachments where the item survives.
 /// Existing rows are revision zero. Deleted rows remain as tombstones.
+///
+/// A media row its transaction already changed has its foreign keys checked again by this
+/// update, so the organization's row is needed once the project's clock is held. It is locked
+/// first, here as everywhere ([`super::access::lock_organization`]).
 pub(super) async fn changed(conn: &mut sqlx::PgConnection, ids: &[Uuid]) -> AppResult<()> {
+    super::access::lock_organization(conn, ids).await?;
     sqlx::query(
         "WITH clocks AS (
           INSERT INTO media_project_clocks(project_id, revision)

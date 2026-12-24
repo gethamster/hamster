@@ -208,6 +208,22 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "stop",
         "a new thread is not created while its sandbox would exceed the retained limit"
     );
+    // The owner logs how long a start waited, counted from the time the queue orders by.
+    let since: chrono::DateTime<chrono::Utc> = sqlx::query_scalar(&format!(
+        "SELECT {SINCE} FROM team_delivery_environments e WHERE e.thread_id=$1"
+    ))
+    .bind(first)
+    .fetch_one(&pool)
+    .await?;
+    let desired =
+        crate::team_work::minion::lifecycle_action(&state, &json!({"action":"desired"})).await?;
+    let entry = desired["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["threadId"] == json!(first))
+        .unwrap();
+    assert_eq!(entry["requestedAt"], json!(since.to_rfc3339()));
     assert_eq!(
         want(&state, completed).await?,
         "retire",
@@ -279,6 +295,83 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     assert_eq!(want(&state, second).await?, "stop");
     assert_eq!(want(&state, unfinished).await?, "stop");
+
+    // A finished thread whose wake waits for a running slot keeps its sandbox for as long as
+    // that takes: stopped, never retired. It wakes once there is room.
+    let finished = thread(&pool, scope, "completed", "suspended", Some(24 * 60)).await?;
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '3 hours' WHERE thread_id=$1")
+        .bind(finished)
+        .execute(&pool)
+        .await?;
+    unsafe {
+        std::env::set_var(RUNNING_VAR, "1");
+        std::env::set_var(RETAINED_VAR, "9");
+    }
+    assert_eq!(
+        want(&state, finished).await?,
+        "stop",
+        "a wake queued for hours keeps its sandbox"
+    );
+    let waits = queued(&mut *pool.acquire().await?).await?;
+    assert!(waits.contains(&finished));
+    // The owner was already deleting the sandbox of another one when its wake was queued. The
+    // report frees that place, and the thread's next message asks for a new sandbox.
+    let deleted = thread(&pool, scope, "completed", "suspended", Some(24 * 60)).await?;
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now() WHERE thread_id=$1")
+        .bind(deleted)
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, deleted).await?, "stop");
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":deleted,"sandboxId":deleted.to_string()}),
+    )
+    .await?;
+    assert_eq!(want(&state, deleted).await?, "absent");
+    let mut tx = pool.begin().await?;
+    assert!(!crate::team_work::minion::admission_ready(&mut tx, deleted).await?);
+    tx.commit().await?;
+    let asked: (String, Option<String>) = sqlx::query_as(
+        "SELECT phase,sandbox_id FROM team_delivery_environments WHERE thread_id=$1",
+    )
+    .bind(deleted)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(asked, ("requested".into(), None));
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":deleted,"sandboxId":null}),
+    )
+    .await?;
+    unsafe {
+        std::env::set_var(RUNNING_VAR, "2");
+    }
+    assert_eq!(
+        want(&state, finished).await?,
+        "run",
+        "and it is the first to wake"
+    );
+    // Its sandbox turns out to be gone, and it cannot get a new one. It is lost, which holds
+    // its place, until the owner reports it retired.
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"lost","threadId":finished,"generation":1,
+            "reason":"restarts stopped after 1 failed tries; last cause: sandbox access denied"}),
+    )
+    .await?;
+    assert_eq!(want(&state, finished).await?, "retire");
+    assert_eq!(
+        want(&state, first).await?,
+        "stop",
+        "a lost thread holds its place until it is retired"
+    );
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":finished,"sandboxId":finished.to_string()}),
+    )
+    .await?;
+    assert_eq!(want(&state, finished).await?, "absent");
+    assert_eq!(want(&state, first).await?, "run", "the place is free again");
 
     // Leave storage room for both queued starts; isolate the running-slot boundary.
     unsafe {
@@ -379,7 +472,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     }
     assert_eq!(want(&state, second).await?, "stop");
     assert!(queued(&mut *pool.acquire().await?).await?.contains(&second));
-    sqlx::query("UPDATE team_workspaces SET phase='suspended',sandbox_id=NULL WHERE sandbox_id IN ('two','three')")
+    // A sleeping workspace keeps its sandbox, so the budget keeps room for those two as well.
+    unsafe { std::env::set_var(RETAINED_VAR, "6") };
+    sqlx::query("UPDATE team_workspaces SET phase='suspended' WHERE sandbox_id IN ('two','three')")
         .execute(&pool)
         .await?;
     assert_eq!(want(&state, second).await?, "run");

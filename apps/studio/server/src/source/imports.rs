@@ -37,6 +37,7 @@ async fn selected(
         .authz
         .check(user.user_id, org, project, "git_read")
         .await?;
+    let state = &state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     let repositories = bindings::project_selection(&mut tx, project, org).await?;
     let binding = match repository {
@@ -278,7 +279,7 @@ pub(super) async fn approve(
         ));
     }
     if inserted.is_some() {
-        crate::authz::Authorization::bump_in_tx(&mut tx, org, user.user_id, project, "source.approve", json!({"imported":true,"repositoryId":binding.repository_id,"commitSha":commit,"treeSha":tree,"baseSha":head})).await?;
+        crate::authz::Authorization::audit_in_tx(&mut tx, org, user.user_id, project, "source.approve", json!({"imported":true,"repositoryId":binding.repository_id,"commitSha":commit,"treeSha":tree,"baseSha":head})).await?;
     }
     let id: Uuid = row.get("id");
     tx.commit().await?;

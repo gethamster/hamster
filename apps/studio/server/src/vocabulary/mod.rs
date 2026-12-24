@@ -7,9 +7,11 @@ pub mod evidence;
 pub mod feed;
 pub mod inventory;
 pub mod record;
+mod run_snapshot;
 pub mod seed;
 pub mod settings;
 pub mod status;
+pub mod term_refs;
 pub mod terminology;
 pub mod terms;
 #[cfg(test)]
@@ -456,7 +458,7 @@ async fn correct_from_conversation(
     args: Value,
 ) -> AppResult<Value> {
     let input: Correction = serde_json::from_value(args)
-        .map_err(|_| AppError::Invalid("Provide operationId, an optional termId, preferred, definition and optional aliases and avoid.".into()))?;
+        .map_err(|error| AppError::Invalid(format!("Provide operationId, the termId (an ID) of the term to correct or none for a new concept, preferred, definition (may be empty for an existing term) and optional aliases and avoid: {error}.")))?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
     let (Some(conversation), Some(project)) = (ctx.conversation_id, ctx.project_id) else {
         return Err(AppError::Forbidden);

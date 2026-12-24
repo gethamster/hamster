@@ -672,7 +672,7 @@
       "name": "approve_change",
       "description": "Approves the exact reviewed version of a change and starts its Source merge from an app card. Requires a pinned card-capable host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Merge Git permission for Our Git, or the authority of an admin of this instance for a GitHub pull request.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Merge Git permission. A GitHub pull request also requires write access to the repository on GitHub. An admin of this instance can also approve a pull request.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": true,
@@ -788,7 +788,7 @@
     {
       "server": "instance",
       "name": "read members",
-      "description": "Lists this instance's members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/organization/people for this; this path stays as a working alias.",
+      "description": "Lists this instance's members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/organization/people for this; this path still works, with its own request and answer.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only admins of this instance; grants are included only for resources whose access you may manage.",
       "journeySteps": [
@@ -810,7 +810,7 @@
     {
       "server": "instance",
       "name": "create grants?role=<roleId>[&member=<memberId>][&group=<groupId>][&resource=<resourceId>]",
-      "description": "Gives one member or group a role on the selected resource. Exactly one member or group is required, and the current project is the default resource. No body or key is accepted, and repeats return an existing active grant. The instance bearer token must be valid, unexpired and unrevoked. The documented guest work-item restriction still applies. This operation is not restricted to organization admins as a blanket rule. Agents are guided to settings/organization/people and settings/project/access for this; this path stays as a working alias.",
+      "description": "Gives one member or group a role on the selected resource. Exactly one member or group is required, and the current project is the default resource. No body or key is accepted, and repeats return an existing active grant. The instance bearer token must be valid, unexpired and unrevoked. The documented guest work-item restriction still applies. This operation is not restricted to organization admins as a blanket rule. Agents are guided to settings/organization/people and settings/project/access for this; this path still works, with its own request and answer.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires resource access-management authority and permission to delegate every action in the role.",
       "journeySteps": [
@@ -828,7 +828,7 @@
     {
       "server": "instance",
       "name": "update grants/<grantId>/removal",
-      "description": "Removes a role grant immediately. No body or request key is accepted. Agents are guided to settings/organization/people and settings/project/access for this; this path stays as a working alias.",
+      "description": "Removes a role grant immediately. No body or request key is accepted. Agents are guided to settings/organization/people and settings/project/access for this; this path still works, with its own request and answer.",
       "kind": "destructive",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. On the resource whose grant you remove, you must be allowed to manage access, delegate permissions, and perform every action included in that grant.",
       "journeySteps": [],
@@ -2390,7 +2390,7 @@
       "name": "read changes",
       "description": "Lists authorized open and recent Source changes with their exact versions, blockers, checks and available actions. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require the authority of an admin of this instance.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require read access to the repository on GitHub, or the authority of an admin of this instance.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2403,7 +2403,7 @@
       "name": "read changes/<changeId>",
       "description": "Shows one Source change with its changed files and diff. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require the authority of an admin of this instance.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require read access to the repository on GitHub, or the authority of an admin of this instance.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -2474,7 +2474,7 @@
       "name": "update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]",
       "description": "Approves a pending submission and starts its Source merge. A pull request also requires the exact reviewed base and an allowed merge method. Read the receipt again to establish that the merge completed. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member Merge Git permission, or the authority of an admin of this instance for a GitHub pull request; you may approve a change written by your own agent.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member Merge Git permission. A GitHub pull request also requires write access to the repository on GitHub. An admin of this instance can also approve a pull request. You may approve a change written by your own agent.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -2654,7 +2654,7 @@
     {
       "server": "instance",
       "name": "read models",
-      "description": "Lists the model each job (Default, Discovery, Delivery) runs on for you and for the instance, your usable providers, connected providers that cannot serve the agent and why, and whether you may change the instance's defaults. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/personal/inference/models and settings/instance/inference/models for this; this path stays as a working alias.",
+      "description": "Lists the model each job (Default, Discovery, Decisions) runs on for you and for the instance, your usable providers, connected providers that cannot serve the agent and why, and whether you may change the instance's defaults. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/personal/inference/models and settings/instance/inference/models for this; this path still works, with its own request and answer.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Shows only instance providers and your own personal providers.",
       "journeySteps": [],
@@ -2680,7 +2680,7 @@
     {
       "server": "instance",
       "name": "update models/defaults/<job>?scope=personal|instance&connection=<connectionId>",
-      "description": "Sets the model a job runs on, with the exact model ID as body. The provider must take that model ID; an instance default needs an instance provider. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/personal/inference/models and settings/instance/inference/models for this; this path stays as a working alias.",
+      "description": "Sets the model a job runs on, with the exact model ID as body. The provider must take that model ID; an instance default needs an instance provider. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/personal/inference/models and settings/instance/inference/models for this; this path still works, with its own request and answer.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Any member may set their own personal model. Instance defaults require the installation administrator role.",
       "journeySteps": [],
@@ -2693,7 +2693,7 @@
     {
       "server": "instance",
       "name": "update models/defaults/<job>/removal?scope=personal|instance",
-      "description": "Clears a job's model, so the job falls back to Default, then the instance's choice, then the installation default. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/personal/inference/models and settings/instance/inference/models for this; this path stays as a working alias.",
+      "description": "Clears a job's model, so the job falls back to Default, then the instance's choice, then the installation default. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/personal/inference/models and settings/instance/inference/models for this; this path still works, with its own request and answer.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Any member may clear their own personal model. Instance defaults require the installation administrator role.",
       "journeySteps": [],
@@ -3362,7 +3362,7 @@
     },
     {
       "server": "instance",
-      "name": "update settings/<scope>/<setting>[?expectedValue=<last value>]",
+      "name": "update settings/<scope>/<setting>[?expectedValue=<last value or revision>]",
       "description": "Makes one change a Settings page offers the person, such as a role, project access, delivery, a project variable or a model choice, with the page's form as body; a page change takes no expectedValue. The page is read again first: a change it no longer offers is refused, and so is a change to the connection's own person's access. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Runs the page's own route under the person's permissions; organization-wide changes need a connection that covers every project.",
@@ -3370,7 +3370,7 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "update",
-      "path": "settings/<scope>/<setting>[?expectedValue=<last value>]",
+      "path": "settings/<scope>/<setting>[?expectedValue=<last value or revision>]",
       "availability": []
     }
   ],
@@ -3556,7 +3556,7 @@
       "operations": [
         "instance:search settings/<scope>[?q=<words>]",
         "instance:read settings/<scope>/<setting>",
-        "instance:update settings/<scope>/<setting>[?expectedValue=<last value>]"
+        "instance:update settings/<scope>/<setting>[?expectedValue=<last value or revision>]"
       ]
     },
     {

@@ -20,7 +20,14 @@ import { Kbd } from "@/components/ui/kbd";
 import { EvidenceDisclosure } from "../components/EvidenceDisclosure";
 import { useLocalDraft } from "../components/useLocalDraft";
 import { liftToastsAbove } from "../components/toast-lift";
-import { beginInputFlight, endInputFlight } from "../IntelligenceInbox";
+import {
+  beginInputFlight,
+  endInputFlight,
+  isAnswerSaved,
+  noteSavedAnswer,
+  SavedAnswerNote,
+  SEND_SAVED_ANSWER,
+} from "../IntelligenceInbox";
 import {
   allowsOtherOption,
   answerForQuestion,
@@ -65,6 +72,9 @@ export function AskQuestionsFlow({
   const [state, dispatch] = useReducer(reduceFlowState, inputs, initialFlowState);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  // Refused answers by question. A question that stays open shows its reason; one that somebody
+  // answered elsewhere leaves with the refresh.
+  const [refused, setRefused] = useState<Record<string, string>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   const groupRef = useRef<HTMLDivElement>(null);
   const optionRefs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -139,6 +149,7 @@ export function AskQuestionsFlow({
   const allowsOther = allowsOtherOption(current);
   const rich = isRichQuestion(current);
   const choice = state.selected[current.inputRequestId];
+  const shownError = error || refused[current.inputRequestId];
   const peekedId = state.peeked[current.inputRequestId] ?? null;
   const effectiveText = state.text[current.inputRequestId] ?? currentDraft;
   const effectiveState =
@@ -154,6 +165,9 @@ export function AskQuestionsFlow({
   const hasPendingRetry = inputs.some((q) =>
     Boolean(pendingOperation(`native-input:${conversationId}:${q.inputRequestId}`)),
   );
+  // An answer the server recorded and could not send yet: a state, not a failure.
+  const answerSaved =
+    !submitting && inputs.some((q) => isAnswerSaved(`native-input:${conversationId}:${q.inputRequestId}`, q));
   const optionRetryId = currentCached?.value.value.optionId;
   const textRetryPending = hasCurrentPendingRetry && currentCached?.value.value.text !== undefined;
   const showSubmitButton = total > 1 ? isLastStep : rich || choice?.kind === "other" || textOnly || hasPendingRetry;
@@ -170,6 +184,7 @@ export function AskQuestionsFlow({
     }
     setSubmitting(true);
     setError("");
+    setRefused({});
     let anySentOrResolved = false;
     let failed = false;
 
@@ -191,12 +206,14 @@ export function AskQuestionsFlow({
         clearStoredDraft(conversationId, question.inputRequestId);
       } catch (cause) {
         if (cause instanceof ApiError && cause.status === 409) {
-          // Answered elsewhere (another tab or Slack): clear local pending op, refresh, and keep going.
+          // Answered elsewhere (another tab or Slack), or refused while the question stays open:
+          // clear local pending op, refresh, and keep going. Typed words stay for another try.
           clearOperation(identity);
           anySentOrResolved = true;
-          clearStoredDraft(conversationId, question.inputRequestId);
+          dispatch({ type: "refused", question });
+          setRefused((reasons) => ({ ...reasons, [question.inputRequestId]: userMessage(cause) }));
         } else {
-          setError(userMessage(cause));
+          if (!noteSavedAnswer(identity, cause)) setError(userMessage(cause));
           failed = true;
           endInputFlight(identity);
           break;
@@ -562,10 +579,14 @@ export function AskQuestionsFlow({
         </div>
       )}
 
-      {error && (
-        <p role="alert" className="m-0 text-xs text-destructive">
-          {error}
-        </p>
+      {answerSaved ? (
+        <SavedAnswerNote />
+      ) : (
+        shownError && (
+          <p role="alert" className="m-0 text-xs text-destructive">
+            {shownError}
+          </p>
+        )
       )}
 
       {/* Footer: held notice / navigation / submit */}
@@ -615,13 +636,15 @@ export function AskQuestionsFlow({
             >
               {submitting
                 ? "Sending…"
-                : hasPendingRetry
-                  ? total > 1
-                    ? "Retry answers"
-                    : "Retry answer"
-                  : total > 1
-                    ? "Submit answers"
-                    : "Submit"}
+                : answerSaved
+                  ? SEND_SAVED_ANSWER
+                  : hasPendingRetry
+                    ? total > 1
+                      ? "Retry answers"
+                      : "Retry answer"
+                    : total > 1
+                      ? "Submit answers"
+                      : "Submit"}
             </Button>
           )}
         </div>

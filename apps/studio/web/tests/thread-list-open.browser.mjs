@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
+import { waitForThreads } from './thread-rows.mjs';
 
 const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -43,7 +44,7 @@ try{
   let release;control.hold=new Promise(done=>{release=done});
   const reached=new Promise(done=>{control.reached=done});
   const started=Date.now();
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   // The first page is held here, so the case reads the pulse while the page is in hand and never races it.
   await reached;
   await page.getByText('Loading threads…').first().waitFor();
@@ -63,7 +64,7 @@ try{
   // 500 finished threads first: the scan stops at its own bound, says how far it read, and Load more reads on.
   const {page,errors,lists,close}=await open(750,index=>index>=700?'in_progress':index%2?'done':'closed');
   const started=Date.now();
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await page.getByText('No open threads in the latest 500.',{exact:true}).waitFor();
   const requests=lists.length, ms=Date.now()-started;
   const pages=scannedPages(lists);
@@ -85,7 +86,7 @@ try{
  {
   // Exactly 500 finished threads: the list ends there, so it reads as empty, without the limit sentence above it.
   const {page,errors,close}=await open(500,index=>index%2?'done':'closed');
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await page.getByText('No open threads.',{exact:true}).waitFor();
   assert.equal(await page.getByText('No open threads in the latest 500.').count(),0,'an ended list never reads as stopped short');
   assert.equal(await page.getByRole('button',{name:'Show all statuses',exact:true}).count(),1,'one way back to every status');
@@ -95,7 +96,7 @@ try{
  {
   // A search past the limit reads on into every page, so its own sentence says what the search found, not the limit's.
   const {page,errors,close}=await open(600,index=>index%2?'done':'closed');
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await page.getByText('No open threads in the latest 500.',{exact:true}).waitFor();
   await page.getByRole('textbox',{name:'Search threads'}).fill('nothing matches this');
   await page.getByText('No matching open threads.',{exact:true}).waitFor();
@@ -106,7 +107,7 @@ try{
  {
   // Only finished threads: the list ends, says so, and offers every status.
   const {page,errors,close}=await open(120,index=>index%2?'done':'closed');
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await page.getByText('No open threads.',{exact:true}).waitFor();
   assert.equal(await page.getByText('No threads yet. Threads start when you ask Chief.').count(),0,'a team with finished threads is not a new team');
   // A search within Open that finds nothing offers every status too.
@@ -115,20 +116,19 @@ try{
   await page.getByRole('button',{name:'Show all statuses',exact:true}).click();
   await row(page,11).waitFor();
   await page.getByRole('textbox',{name:'Search threads'}).fill('');
-  await row(page,119).waitFor();
+  assert.ok((await waitForThreads(page,120,'every status lists every thread')).includes('Thread 119'));
   console.log('Only finished threads: "No open threads." once the list ended; a search offered Show all statuses, which listed them.');
   assert.deepEqual(errors,[]);await close();
  }
  {
   // Open has a second page; picking Done then loads every Done thread, none skipped.
   const {page,errors,close}=await open(160,index=>index%2?'done':'in_progress');
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await row(page,0).waitFor();
   await loadMore(page).waitFor();
   await pick(page,'Done');
-  await row(page,159).waitFor();
-  const done=await page.locator('.thread-list').getByRole('button',{name:/^Thread \d+\b/}).count();
-  assert.equal(done,80,'every Done thread is listed');
+  const done=await waitForThreads(page,80,'every Done thread is listed');
+  assert.deepEqual(done,Array.from({length:80},(_,i)=>`Thread ${i*2+1}`),'every Done thread, newest first, and no other');
   assert.equal(await row(page,0).count(),0);
   console.log('Open with a second page, then Done: all 80 Done threads listed.');
   assert.deepEqual(errors,[]);await close();
@@ -137,7 +137,7 @@ try{
   // A page the scan fails on shows its reason and Try again in place, never as an empty list.
   const {page,errors,control,close}=await open(350,index=>index>=300?'in_progress':index%2?'done':'closed');
   control.fail=true;
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   const reason=page.locator('.thread-list').getByRole('alert').filter({hasText:'Fixture page failed.'});
   await reason.waitFor();
   assert.equal(await page.getByText('No open threads.').count(),0,'a failed page never reads as an empty list');
@@ -154,7 +154,7 @@ try{
   // A page the person loads beside the failure answers it: the reason goes, and the scan reads on to the open threads.
   const {page,errors,control,close}=await open(350,index=>index>=300?'in_progress':index%2?'done':'closed');
   control.fail=true;
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   const reason=page.locator('.thread-list').getByRole('alert').filter({hasText:'Fixture page failed.'});
   await reason.waitFor();
   control.fail=false;
@@ -170,11 +170,11 @@ try{
  {
   // A reload whose cache holds only finished threads says it is loading, never a blank table.
   const {page,errors,control,close}=await open(120,index=>index%2?'done':'closed');
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await page.getByText('No open threads.',{exact:true}).waitFor();
   let release;control.hold=new Promise(done=>{release=done});
   const reached=new Promise(done=>{control.reached=done});
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.reload();
   // The list's request is held here, which is the state the pulse is for, so the case waits on the request itself and never on the text.
   await reached;
   await page.getByText('Loading threads…').first().waitFor();
@@ -186,10 +186,10 @@ try{
  {
   // A cached reload whose first, cursorless poll fails without a refusal says why, with Try again, where the cached finished rows would be.
   const {page,errors,control,close}=await open(120,index=>index%2?'done':'closed');
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await page.getByText('No open threads.',{exact:true}).waitFor();
   control.failPoll=true;
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.reload();
   const reason=page.locator('.thread-list').getByRole('alert').filter({hasText:'Fixture poll failed.'});
   await reason.waitFor();
   assert.equal(await page.getByText('No open threads.',{exact:true}).count(),0,'a failed reload is not a list that ended');
@@ -204,7 +204,7 @@ try{
  {
   // Reset filters returns to Open, not to every status.
   const {page,errors,close}=await open(120,index=>index%2?'done':'in_progress');
-  await page.goto(`${base}tests/thread-list.html`);
+  await page.goto(`${base}tests/thread-list.html#threads`);
   await row(page,0).waitFor();
   await pick(page,'Done');
   await row(page,1).waitFor();

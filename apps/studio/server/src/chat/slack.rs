@@ -449,7 +449,7 @@ pub(crate) fn invalidate_install_caches(install_id: Uuid) {
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 17;
+pub(crate) const MANIFEST_VERSION: i64 = 18;
 /// The first manifest without Slack's agent split pane: direct messages use the classic Messages
 /// tab again. It drops `features.assistant_view`, `assistant:write`, `assistant_thread_started`,
 /// and `assistant_thread_context_changed`, which Slack accepts only together.
@@ -457,7 +457,7 @@ const MANIFEST_VERSION_CLASSIC_MESSAGES: i64 = 17;
 /// The only manifest with Slack's agent split pane (`features.assistant_view`). An app still on it
 /// keeps its split-pane calls and events until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ASSISTANT: i64 = 16;
-const MANIFEST_VERSION_HOME: i64 = 15;
+pub(crate) const MANIFEST_VERSION_HOME: i64 = 15;
 /// The first app subscribed to the native Stop button.
 pub(crate) const MANIFEST_VERSION_STREAMS: i64 = 14;
 /// The first manifest that registers Slack Work Object rich preview types (`features.rich_previews`)
@@ -590,8 +590,8 @@ fn manifest(app: &AppAddress) -> Value {
         "slash_commands": [{
             "command": "/hamster",
             "url": command_url,
-            "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
-            "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on · pending",
+            "description": "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates",
+            "usage_hint": "[pending | mute | dm off | help]",
             "should_escape": false
         }]
     });
@@ -1058,6 +1058,26 @@ pub(crate) async fn classify_unfurl_channel(
     )
     .await?;
     Ok(unfurl_channel_kind(&info["channel"], slack_user))
+}
+
+/// [`classify_unfurl_channel`] for an answer Hamster gives in the channel. An archived channel
+/// takes none.
+pub(crate) async fn classify_answer_channel(
+    token: &str,
+    conversation: &str,
+) -> AppResult<UnfurlChannel> {
+    let info = api::call(
+        token,
+        "conversations.info",
+        json!({ "channel": conversation }),
+    )
+    .await?;
+    let channel = &info["channel"];
+    Ok(if channel["is_archived"] == json!(true) {
+        UnfurlChannel::Ineligible
+    } else {
+        unfurl_channel_kind(channel, "")
+    })
 }
 
 /// Which preview channel a `conversations.info` channel is, for a link `slack_user` shared.
@@ -1668,7 +1688,6 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
             | FLEXPANE_DECISION_REJECT_ACTION_ID
             | FLEXPANE_CHANGE_APPROVE_ACTION_ID
             | FLEXPANE_CHANGE_REJECT_ACTION_ID
-            | FLEXPANE_THREAD_CLOSE_ACTION_ID
             | FLEXPANE_THREAD_REOPEN_ACTION_ID
     ) {
         // Fail closed on workspace identity: `ingress::click` checks `envelope["team"]`.
@@ -1774,16 +1793,11 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         if id.len() > 128 {
             return None;
         }
-        let lifecycle_action = if action_id == FLEXPANE_THREAD_CLOSE_ACTION_ID {
-            "close"
-        } else {
-            "reopen"
-        };
         return Some((
             id,
             json!({
                 "kind": super::unfurl::FlexpaneThreadLifecycleClick::KIND,
-                "action": lifecycle_action,
+                "action": "reopen",
                 "user": click.user_id,
                 "triggerId": trigger_id,
                 "threadId": thread_id,
@@ -1960,11 +1974,7 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     if let Some(envelope) = super::notice::review::click(&click, action_id) {
         return Some((id, envelope));
     }
-    if matches!(
-        action_id,
-        MODEL_FALLBACK_RETRY_ACTION_ID
-    ) && action_type == "button"
-    {
+    if matches!(action_id, MODEL_FALLBACK_RETRY_ACTION_ID) && action_type == "button" {
         let value = action.value.as_deref()?.trim();
         if value.is_empty() || value.len() > 80 {
             return None;
@@ -2474,7 +2484,11 @@ fn card_context(card: &Value) -> Option<Value> {
     if let Some(tag) = super::prompts::card_tag(card) {
         elements.push(json!({"type": "mrkdwn", "text": format!("*{}*", tag.to_uppercase())}));
     }
-    if let Some(words) = card["context"].as_str().map(str::trim).filter(|w| !w.is_empty()) {
+    if let Some(words) = card["context"]
+        .as_str()
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+    {
         elements.push(plain(words));
     }
     let mut rest = Vec::new();
@@ -2484,10 +2498,12 @@ fn card_context(card: &Value) -> Option<Value> {
         .filter(|t| !t.is_empty())
     {
         let short = cut(thread_title, 60);
-        rest.push(match card["thread"]["url"].as_str().filter(|u| !u.is_empty()) {
-            Some(url) => format!("on {}", slack_link(url, &short)),
-            None => format!("on “{}”", unmarked(&escaped(&short))),
-        });
+        rest.push(
+            match card["thread"]["url"].as_str().filter(|u| !u.is_empty()) {
+                Some(url) => format!("on {}", slack_link(url, &short)),
+                None => format!("on “{}”", unmarked(&escaped(&short))),
+            },
+        );
     }
     if let Some(at) = card["at"].as_i64() {
         rest.push(ago(at));
@@ -2691,7 +2707,11 @@ pub(crate) fn prompt_card_blocks(
         footer["label"].as_str(),
         footer["url"].as_str().filter(|u| u.starts_with("http")),
     ) {
-        blocks.push(context(format!("{} {}.", escaped(text), slack_link(url, label))));
+        blocks.push(context(format!(
+            "{} {}.",
+            escaped(text),
+            slack_link(url, label)
+        )));
     }
     blocks
 }
@@ -4124,7 +4144,8 @@ mod tests {
     fn bot_join_is_the_channel_the_app_itself_entered() {
         let bot_channel = json!({"event":{"type":"message","subtype":"channel_join","user":"UBOT","channel":"C1","channel_type":"channel","ts":"1.0"}});
         let bot_group = json!({"event":{"type":"message","subtype":"group_join","user":"UBOT","channel":"G1","channel_type":"group","ts":"1.1"}});
-        let bot_member = json!({"event":{"type":"member_joined_channel","user":"UBOT","channel":"C2"}});
+        let bot_member =
+            json!({"event":{"type":"member_joined_channel","user":"UBOT","channel":"C2"}});
         let other_member = json!({"event":{"type":"message","subtype":"channel_join","user":"U1","channel":"C1","ts":"1.2"}});
         let mention = json!({"event":{"type":"app_mention","user":"U1","channel":"C1","ts":"1.3","text":"<@UBOT> hi"}});
         let dm = json!({"event":{"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.4","text":"hi"}});
@@ -4426,10 +4447,13 @@ mod tests {
         );
         // Version 17 drops Slack's agent split pane (`assistant_view` + `assistant:write` +
         // `assistant_thread_*`): direct messages use the classic Messages tab.
-        assert_eq!(MANIFEST_VERSION, 17);
+        assert_eq!(MANIFEST_VERSION, 18);
         assert_eq!(m["features"]["app_home"]["home_tab_enabled"], true);
         assert_eq!(m["features"]["app_home"]["messages_tab_enabled"], true);
-        assert_eq!(m["features"]["app_home"]["messages_tab_read_only_enabled"], false);
+        assert_eq!(
+            m["features"]["app_home"]["messages_tab_read_only_enabled"],
+            false
+        );
         assert!(m["features"].get("assistant_view").is_none());
         let events = m["settings"]["event_subscriptions"]["bot_events"]
             .as_array()
@@ -4532,17 +4556,25 @@ mod tests {
         assert!(from_v11[1].contains("Stop"));
         assert!(from_v11[2].contains("Slack Home"));
         // An app on v15 never had the split pane: nothing to tell beyond the sync line.
-        let v15_to_v17 = super::update_notes(15, MANIFEST_VERSION);
-        assert_eq!(v15_to_v17.len(), 1);
-        assert!(v15_to_v17[0].contains("stay in sync"));
-        let v16_to_v17 = super::update_notes(16, MANIFEST_VERSION);
-        assert!(v16_to_v17[0].contains("Messages tab"));
+        let v15_to_v18 = super::update_notes(15, MANIFEST_VERSION);
+        assert_eq!(v15_to_v18.len(), 1);
+        assert!(v15_to_v18[0].contains("stay in sync"));
+        let v16_to_v18 = super::update_notes(16, MANIFEST_VERSION);
+        assert!(v16_to_v18[0].contains("Messages tab"));
         assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(
             m["features"]["slash_commands"][0]["url"],
             "https://team.example.dev/api/v1/chat/slack/commands/x"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["usage_hint"],
+            "[pending | mute | dm off | help]"
+        );
+        assert_eq!(
+            m["features"]["slash_commands"][0]["description"],
+            "See what waits for you, mute the app's replies in a channel, or stop its direct-message updates"
         );
         assert!(
             m["oauth_config"]["scopes"]["bot"]
@@ -5248,7 +5280,8 @@ mod tests {
         let (id, env) = action(&form(approve)).expect("change approve parsed");
         assert_eq!(id, format!("wo_change:{submission_id}:1700.20:U1"));
         assert_eq!(env["team"], "T1");
-        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        let parsed =
+            crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
         assert_eq!(parsed.action, "approve");
         assert_eq!(parsed.project_id, project_id);
         assert_eq!(parsed.submission_id, submission_id);
@@ -5268,7 +5301,8 @@ mod tests {
             }]
         });
         let (_, env) = action(&form(reject)).expect("change reject parsed");
-        let parsed = crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
+        let parsed =
+            crate::chat::unfurl::FlexpaneChangeClick::of(&env).expect("FlexpaneChangeClick");
         assert_eq!(parsed.action, "reject");
 
         // Non-hex or >64-char head_sha fails closed.
@@ -5290,12 +5324,9 @@ mod tests {
             );
         }
 
-        // Thread close and reopen clicks.
-        for (aid, expected) in [
-            (FLEXPANE_THREAD_CLOSE_ACTION_ID, "close"),
-            (FLEXPANE_THREAD_REOPEN_ACTION_ID, "reopen"),
-        ] {
-            let click = json!({
+        // Reopen is saved from the click; Close opens a form that asks for the reason.
+        let click = |aid: &str| {
+            json!({
                 "type": "block_actions",
                 "user": {"id": "U1", "team_id": "T1"},
                 "trigger_id": "TRIG_TH",
@@ -5305,14 +5336,16 @@ mod tests {
                     "value": thread_id.to_string(),
                     "action_ts": "1700.30"
                 }]
-            });
-            let (id, env) = action(&form(click)).expect("thread lifecycle click parsed");
-            assert_eq!(id, format!("wo_thread:{thread_id}:1700.30:U1"));
-            let parsed = crate::chat::unfurl::FlexpaneThreadLifecycleClick::of(&env)
-                .expect("FlexpaneThreadLifecycleClick");
-            assert_eq!(parsed.action, expected);
-            assert_eq!(parsed.thread_id, thread_id);
-        }
+            })
+        };
+        let (id, env) = action(&form(click(FLEXPANE_THREAD_REOPEN_ACTION_ID))).unwrap();
+        assert_eq!(id, format!("wo_thread:{thread_id}:1700.30:U1"));
+        let parsed = crate::chat::unfurl::FlexpaneThreadLifecycleClick::of(&env)
+            .expect("FlexpaneThreadLifecycleClick");
+        assert_eq!(parsed.thread_id, thread_id);
+        let (id, env) = action(&form(click(FLEXPANE_THREAD_CLOSE_ACTION_ID))).unwrap();
+        assert_eq!(id, views::INTERACTION);
+        assert_eq!(env["action"], FLEXPANE_THREAD_CLOSE_ACTION_ID);
     }
 
     #[tokio::test]
@@ -6168,7 +6201,11 @@ mod tests {
 
         // 4. Wait for background refresh; install_a now serves v2 while install_b is untouched.
         tokio::time::sleep(Duration::from_millis(120)).await;
-        assert_eq!(calls_a.load(Ordering::SeqCst), 2, "singleflight deduplicates refresh");
+        assert_eq!(
+            calls_a.load(Ordering::SeqCst),
+            2,
+            "singleflight deduplicates refresh"
+        );
         let a2 = cache
             .get_or_try_insert_swr(install_a, || async {
                 Ok(vec![("CA99".into(), "unused".into())])
@@ -6253,7 +6290,10 @@ mod tests {
         assert_eq!(click.action_id, CHIEF_CARD_DECISION_ACCEPT_ACTION_ID);
         assert_eq!(click.value, format!("{project}:{doc}:{rev}"));
         assert_eq!(click.acted_row, Some(1));
-        assert_eq!(click.selected_option_value.as_deref(), Some(accept_opt.as_str()));
+        assert_eq!(
+            click.selected_option_value.as_deref(),
+            Some(accept_opt.as_str())
+        );
         assert_eq!(click.message_blocks.len(), 2);
 
         // 2. static_select approve option routes to ChiefCardActionClick for Change Approve.
@@ -6445,13 +6485,17 @@ mod tests {
             share_enabled: false,
             outside_readers: false,
         }];
-        let blocks = ask_reply_blocks_with_shares("Prototype ready.", &[], None, None, None, &disabled)
-            .expect("blocks");
+        let blocks =
+            ask_reply_blocks_with_shares("Prototype ready.", &[], None, None, None, &disabled)
+                .expect("blocks");
         let actions: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "actions").collect();
         assert_eq!(actions.len(), 1);
         let elems = actions[0]["elements"].as_array().unwrap();
         assert_eq!(elems.len(), 1);
-        assert_eq!(elems[0]["action_id"], views::prototype_handoff::SEND_PROTOTYPE_LOCAL);
+        assert_eq!(
+            elems[0]["action_id"],
+            views::prototype_handoff::SEND_PROTOTYPE_LOCAL
+        );
         assert_eq!(elems[0]["text"]["text"], "Build prototype");
 
         // 2. Three prototypes with sharing enabled produce 6 buttons split across 2 actions blocks
@@ -6479,8 +6523,9 @@ mod tests {
                 outside_readers: false,
             },
         ];
-        let blocks = ask_reply_blocks_with_shares("Three prototypes.", &[], None, None, None, &three)
-            .expect("blocks");
+        let blocks =
+            ask_reply_blocks_with_shares("Three prototypes.", &[], None, None, None, &three)
+                .expect("blocks");
         let actions: Vec<&Value> = blocks.iter().filter(|b| b["type"] == "actions").collect();
         assert_eq!(actions.len(), 2);
         assert_eq!(actions[0]["elements"].as_array().unwrap().len(), 5);
@@ -6504,7 +6549,9 @@ mod tests {
                 caption: format!("Shot {i}"),
             })
             .collect();
-        let feedback = Some(crate::chat::feedback::FeedbackTarget::ChiefAnswer(Uuid::new_v4()));
+        let feedback = Some(crate::chat::feedback::FeedbackTarget::ChiefAnswer(
+            Uuid::new_v4(),
+        ));
         // 1 markdown + 47 images = 48 blocks; + 2 actions + 1 cue + 1 feedback = 52 > 50,
         // so the actions blocks are omitted cleanly and total blocks == 50 (never overflows).
         let capped = ask_reply_blocks_with_shares(
@@ -6516,7 +6563,11 @@ mod tests {
             &three,
         )
         .expect("blocks within 50-block limit");
-        assert!(capped.len() <= markdown::MAX_BLOCKS, "got {} blocks", capped.len());
+        assert!(
+            capped.len() <= markdown::MAX_BLOCKS,
+            "got {} blocks",
+            capped.len()
+        );
         assert_eq!(
             capped.iter().filter(|b| b["type"] == "actions").count(),
             0,

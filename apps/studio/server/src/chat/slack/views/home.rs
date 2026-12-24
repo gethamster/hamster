@@ -10,7 +10,7 @@ mod canvas;
 mod charts;
 mod data;
 #[cfg(test)]
-mod home_only_tests;
+pub(in crate::chat::slack::views) mod home_only_tests;
 mod images;
 pub(super) mod inbox;
 mod model;
@@ -910,30 +910,21 @@ async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -
         .ok_or(AppError::Forbidden)?;
     let grant = grant(state, install.id, user, project.id, person.connection).await?;
 
-    // Close or reopen a thread from its menu.
-    if clicked == ROW || clicked == THREAD_ACTION {
+    // Reopen a thread from its menu. Close thread opens a form instead (`close.rs`).
+    if (clicked == ROW || clicked == THREAD_ACTION)
+        && let Some(thread) = selected
+            .strip_prefix("reopen:")
+            .map(|rest| rest.trim_start_matches("t:"))
+            .and_then(|t| t.parse::<Uuid>().ok())
+    {
         let action_ts = word(&action["action_ts"]).unwrap_or("0");
-        for (verb, capability) in [("close", "threads.close"), ("reopen", "threads.reopen")] {
-            let Some(thread) = selected
-                .strip_prefix(&format!("{verb}:"))
-                .map(|rest| rest.trim_start_matches("t:"))
-                .and_then(|t| t.parse::<Uuid>().ok())
-            else {
-                continue;
-            };
-            let mut args = json!({"threadId":thread,"operationId":format!("slack-home-{verb}-{thread}-{action_ts}")});
-            if verb == "close" {
-                args["reason"] = json!("finished");
-                args["note"] = json!("Closed from Slack Home.");
-            } else {
-                args["reason"] = json!("Reopened from Slack Home.");
+        let args = json!({"threadId":thread,"reason":"Reopened from Slack Home.",
+            "operationId":format!("slack-home-reopen-{thread}-{action_ts}")});
+        match worker::run(state, &grant, "threads.reopen", args).await {
+            Ok(_) | Err(AppError::Conflict(_)) => {
+                cache::evict_project(install.id, project.id);
             }
-            match worker::run(state, &grant, capability, args).await {
-                Ok(_) | Err(AppError::Conflict(_)) => {
-                    cache::evict_project(install.id, project.id);
-                }
-                Err(error) => return Err(error),
-            }
+            Err(error) => return Err(error),
         }
     }
     // Needs you: acknowledge one message, or mark all that Home lists seen.
@@ -1634,15 +1625,25 @@ mod tests {
             .contains("Personal work")
         );
         assert!(!other.to_string().contains("Use a private dashboard"));
-        let key = blocks::drawn(home["blocks"].as_array().unwrap())
-            .into_iter()
-            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
-            .find(|e| e["action_id"] == REVIEW)
-            .and_then(|e| e["value"].as_str().map(str::to_owned))
-            .expect("owner's decision row");
-        // Home's own Review is read-only and ends in Open in Hamster.
-        let raw =
-            json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":REVIEW,"value":key}]});
+        // Needs you now opens the decision form directly, with the project in the value.
+        let decide = super::super::REVIEW;
+        let decision_key = |view: &Value| {
+            blocks::drawn(view["blocks"].as_array().unwrap())
+                .into_iter()
+                .flat_map(|b| b["elements"].as_array().into_iter().flatten())
+                .find(|e| e["action_id"] == decide)
+                .and_then(|e| e["value"].as_str())
+                .unwrap_or_else(|| panic!("owner's decision row: {view}"))
+                .to_owned()
+        };
+        let key = decision_key(&home);
+        let prefix = format!("{}:{doc}:", owner.project_id);
+        let revision = key
+            .strip_prefix(&prefix)
+            .expect("owner's project and proposal");
+        // The separate Home review action remains read-only.
+        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":REVIEW,
+            "value":format!("d:{doc}:{revision}")}]});
         let read_only = load(&state, &install, "U1", REVIEW, &raw).await?;
         assert!(
             read_only.to_string().contains("Use a private dashboard"),
@@ -1652,16 +1653,12 @@ mod tests {
             read_only.to_string().contains("Open in Hamster") && read_only.get("submit").is_none()
         );
         assert!(load(&state, &install, "U2", REVIEW, &raw).await.is_err());
-        // The decision card's form (from a direct message) still decides.
-        let parts: Vec<&str> = key.split(':').collect();
-        let decide = super::super::REVIEW;
-        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":decide,
-            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let raw =
+            json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":decide,"value":key}]});
         let mut view = load(&state, &install, "U1", decide, &raw).await?;
         assert!(view.to_string().contains("Use a private dashboard"));
         assert!(load(&state, &install, "U2", decide, &raw).await.is_err());
         let prompt = Uuid::new_v4();
-        let revision = parts[2];
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,conversation_id,message_ts)
                          VALUES($1,$2,'U1','proposal',$3,$4,'D1','1.0')")
             .bind(prompt).bind(install.id).bind(doc).bind(revision).execute(&pool).await?;
@@ -1705,16 +1702,10 @@ mod tests {
             "A stale form cannot reject the revision that replaced it"
         );
         let current = build(&state, &install, "U1", &event).await?;
-        let key = blocks::drawn(current["blocks"].as_array().unwrap())
-            .into_iter()
-            .flat_map(|b| b["elements"].as_array().cloned().unwrap_or_default())
-            .filter(|e| e["action_id"] == REVIEW)
-            .filter_map(|e| e["value"].as_str().map(str::to_owned))
-            .find(|key| key.starts_with("d:"))
-            .unwrap_or_else(|| panic!("new decision: {current}"));
-        let parts: Vec<&str> = key.split(':').collect();
-        let raw = json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,
-            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let key = decision_key(&current);
+        assert!(key.starts_with(&prefix));
+        let raw =
+            json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,"value":key}]});
         let mut revised = load(&state, &install, "U1", decide, &raw).await?;
         assert!(
             revised.to_string().contains("Use a private dashboard"),

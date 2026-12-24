@@ -49,6 +49,10 @@ pub fn router() -> Router<AppState> {
             post(projects::connect),
         )
         .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/archived",
+            axum::routing::put(projects::set_archived),
+        )
+        .route(
             "/api/v1/admin/organizations/{org}/projects/{project}/access-options",
             get(overview::access_options),
         )
@@ -87,9 +91,7 @@ pub fn router() -> Router<AppState> {
         )
 }
 async fn lock_org(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
-    sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_optional(conn)
+    super::lock_organization(conn, org)
         .await?
         .ok_or(AppError::NotFound)?;
     Ok(())
@@ -123,24 +125,33 @@ pub fn name(input: &str) -> AppResult<&str> {
     }
     Ok(n)
 }
-/// Refuses a name another active project of the organization has as its name or its slug, ignoring
-/// case and spaces at the ends. The caller holds `lock_org`, so two projects can't take one name
-/// at once. A conflict is left to mean the version is out of date, so this is invalid input.
+/// Whether another active project of the organization has this name as its name or its slug,
+/// ignoring case and spaces at the ends. The caller holds `lock_org`, so two projects can't take
+/// one name at once.
+async fn project_name_taken(
+    conn: &mut PgConnection,
+    org: Uuid,
+    label: &str,
+    project: Option<Uuid>,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND (lower(btrim(name))=lower($2) OR lower(slug)=lower($2)) AND archived_at IS NULL AND id IS DISTINCT FROM $3)",
+    )
+    .bind(org)
+    .bind(label)
+    .bind(project)
+    .fetch_one(conn)
+    .await?)
+}
+/// Refuses a taken name (`project_name_taken`). A conflict is left to mean the version is out of
+/// date, so this is invalid input.
 async fn unused_project_name(
     conn: &mut PgConnection,
     org: Uuid,
     label: &str,
     renamed: Option<Uuid>,
 ) -> AppResult<()> {
-    let taken: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND (lower(btrim(name))=lower($2) OR lower(slug)=lower($2)) AND archived_at IS NULL AND id IS DISTINCT FROM $3)",
-    )
-    .bind(org)
-    .bind(label)
-    .bind(renamed)
-    .fetch_one(conn)
-    .await?;
-    if taken {
+    if project_name_taken(conn, org, label, renamed).await? {
         return Err(AppError::Invalid(
             "Another project already uses this name. Choose a different name.".into(),
         ));

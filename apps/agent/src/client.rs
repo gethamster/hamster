@@ -32,10 +32,11 @@ impl std::error::Error for CapabilityError {}
 
 /// Studio's codes for a tool call it refused, kept for telemetry
 /// (`telemetry::failures::code`). Any other code of a non-admission call is dropped.
-const TOOL_REASONS: [&str; 3] = [
+const TOOL_REASONS: [&str; 4] = [
     "project_unclear",
     "search_query_missing",
     "search_query_too_long",
+    "verdict_contract_incomplete",
 ];
 
 impl CapabilityError {
@@ -102,6 +103,7 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     // Only an earlier agent sends this one.
     "model_provider_rate_limited",
     crate::model_rate_limit::TEAM_MODEL_CALLS_FULL_REASON,
+    crate::model_rate_limit::INSTALLATION_CREDIT_HELD_REASON,
     "team_model_out_of_credit",
     "team_model_key_invalid",
     "team_model_busy",
@@ -109,9 +111,13 @@ pub(crate) const AGENT_REASONS: &[&str] = &[
     "team_model_not_offered",
     "team_model_unreachable",
     "installation_model_billing",
+    "installation_billing_ended",
     "personal_model_out_of_credit",
     "personal_model_key_invalid",
     "personal_model_not_offered",
+    // `external_native::NotAdmitted`; both travel as their sentence, not as a code.
+    "outside_agent_not_allowed",
+    "outside_agent_check_failed",
 ];
 
 /// The only call the built-in coding session makes to Studio: a model call's reservation.
@@ -132,6 +138,9 @@ pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
     "This organization has no AI model selected. Ask the people who run this Studio installation.",
     "Studio can’t use this organization’s AI model connection. Ask the people who run this Studio installation.",
     "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Studio installation to raise it.",
+    "This conversation has used its model allowance for now. Try again later.",
+    "This installation has used its model allowance for now. Try again later. If it keeps happening, ask the people who run this Hamster installation to raise it.",
+    "This message and the conversation before it are too large for one model call.",
 ];
 
 /// This listener's immutable package affinity, never an organization-default or model choice.
@@ -898,6 +907,22 @@ impl StudioClient {
     /// errors are never cached.
     pub async fn context_for_turn(&self) -> anyhow::Result<ExecutionContext> {
         self.context_for_turn_with_ttl(TURN_CONTEXT_CACHE_TTL).await
+    }
+
+    /// The turn's context for a caller that met newer access rules than `policy`, which the
+    /// turn read. Drops what the turn keeps from then, so every later call of the turn sees
+    /// the new one too; one that another call already read again is used as it is.
+    pub(crate) async fn context_after(&self, policy: i64) -> anyhow::Result<ExecutionContext> {
+        if let Some(key) = self.turn_context_key()
+            && let Ok(mut cache) = turn_context_cache().lock()
+            && cache.get(&key).is_some_and(|entry| {
+                let kept = entry.cell.get();
+                kept.is_some_and(|context| context.policy_revision <= policy)
+            })
+        {
+            cache.remove(&key);
+        }
+        self.context_for_turn().await
     }
 
     async fn context_for_turn_with_ttl(

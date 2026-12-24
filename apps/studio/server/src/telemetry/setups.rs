@@ -62,15 +62,27 @@ pub(crate) struct Setup {
     pub host: Option<String>,
     /// The host page the key goes on, as (label, URL).
     pub host_page: Option<(String, String)>,
+    /// The connected repository the person chose, by its full name.
+    pub repository: Option<String>,
     pub thread: Option<Uuid>,
+    pub revoked: bool,
     /// None once the Slack install it came from is gone.
     pub install: Option<Uuid>,
     pub channel: String,
     pub thread_ts: String,
 }
 
+impl Setup {
+    /// A repository was chosen and no thread came of it: its code already exports telemetry, or
+    /// the thread could not be opened. The person can still open one.
+    pub(crate) fn offers_thread(&self) -> bool {
+        self.repository.is_some() && self.thread.is_none() && !self.revoked
+    }
+}
+
 /// A setup with its application's environment. `s` is the setup row.
-const SELECT: &str = "SELECT s.id,s.org_id,s.project_id,s.credential_id,s.name,a.environment,s.host,s.host_label,s.host_url,s.thread_id,s.install_id,s.channel,s.thread_ts \
+const SELECT: &str = "SELECT s.id,s.org_id,s.project_id,s.credential_id,s.name,a.environment,s.host,s.host_label,s.host_url,s.repository,s.thread_id,s.install_id,s.channel,s.thread_ts, \
+     (s.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL) AS revoked \
      FROM s JOIN telemetry_applications a ON a.credential_id=s.credential_id";
 
 fn from_row(row: &sqlx::postgres::PgRow) -> Setup {
@@ -85,7 +97,9 @@ fn from_row(row: &sqlx::postgres::PgRow) -> Setup {
         host_page: row
             .get::<Option<String>, _>("host_label")
             .zip(row.get::<Option<String>, _>("host_url")),
+        repository: row.get("repository"),
         thread: row.get("thread_id"),
+        revoked: row.get("revoked"),
         install: row.get("install_id"),
         channel: row.get("channel"),
         thread_ts: row.get("thread_ts"),
@@ -274,7 +288,8 @@ pub(crate) async fn mark_revoked(state: &AppState, setup: Uuid) -> AppResult<()>
 }
 
 /// The keys waiting for this admin in this project, opened for the page. Only their own,
-/// and only while they still have `manage_access`.
+/// and only while they still have `manage_access`. One that does not open is `unreadable` and
+/// comes without its key, so the page can say so and offer a new one.
 async fn keys(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -285,7 +300,7 @@ async fn keys(
         .check(user.user_id, org, project, "manage_access")
         .await?;
     let rows = sqlx::query(
-        "SELECT s.id,s.name,a.environment,s.repository,s.host,s.host_label,s.host_url,s.key_ref,s.key_expires_at \
+        "SELECT s.id,s.credential_id,s.name,a.environment,s.repository,s.host,s.host_label,s.host_url,s.key_ref,s.key_expires_at \
          FROM telemetry_setups s JOIN telemetry_applications a ON a.credential_id=s.credential_id \
          WHERE s.org_id=$1 AND s.project_id=$2 AND s.created_by=$3 AND s.key_ref IS NOT NULL \
          AND s.key_expires_at>now() AND s.revoked_at IS NULL ORDER BY s.created_at",
@@ -298,15 +313,18 @@ async fn keys(
     let mut items = Vec::new();
     for row in rows {
         let key = match sealed::read(user.user_id, row.get::<&str, _>("key_ref")).await {
-            Ok(key) => key,
-            Err(error) => {
-                // One unreadable key must not hide the others.
+            Ok(key) => Some(key),
+            // One unreadable key must not hide the others. A database error says nothing about
+            // the key, so it fails the request instead.
+            Err(error @ (AppError::Unavailable(_) | AppError::Forbidden)) => {
                 tracing::warn!(%error, setup = %row.get::<Uuid, _>("id"), "telemetry key not opened");
-                continue;
+                None
             }
+            Err(error) => return Err(error),
         };
-        items.push(json!({
+        let mut item = json!({
             "id": row.get::<Uuid, _>("id"),
+            "credentialId": row.get::<Uuid, _>("credential_id"),
             "name": row.get::<String, _>("name"),
             "environment": row.get::<String, _>("environment"),
             "host": row.get::<Option<String>, _>("host"),
@@ -314,10 +332,16 @@ async fn keys(
                 "label": row.get::<Option<String>, _>("host_label"),
                 "url": url,
             })),
-            "headerLine": format!("OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20{key}"),
-            "key": key,
             "expiresAt": row.get::<chrono::DateTime<chrono::Utc>, _>("key_expires_at"),
-        }));
+            "unreadable": key.is_none(),
+        });
+        if let Some(key) = key {
+            item["headerLine"] = json!(format!(
+                "OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20{key}"
+            ));
+            item["key"] = json!(key);
+        }
+        items.push(item);
     }
     Ok(private(json!({ "items": items })))
 }

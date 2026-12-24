@@ -734,6 +734,13 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
             "This installation's model billing refused the call.",
         )));
     }
+    if *status == 403 && class == system_model_federation::CLASS_BILLING_ENDED {
+        return Some(Attempt::Failed(person_refusal(
+            "installation_billing_ended",
+            "Billing has ended for this instance, so it cannot use hosted models. Suspend and \
+             resume the instance in the Dashboard to start billing again.",
+        )));
+    }
     if system_model_federation::long_lasting_class(class) {
         let reason = match class {
             system_model_federation::CLASS_CREDIT => "team_model_out_of_credit",
@@ -759,10 +766,11 @@ fn classified_attempt(error: &ModelError) -> Option<Attempt> {
     })
 }
 
-/// A 429 from the broker: its own (typed `model_broker_error`, the team's share is full) or
-/// the provider's (typed [`PROVIDER_RATE_LIMITED`], with `retryAfterMs` when the provider
-/// gave a wait). A broker from before the typed 429 answers a provider's 429 with a plain
-/// 502, which stays a provider error the harness retries.
+/// A 429 from the broker: its own (typed `model_broker_error`: running calls hold the credit
+/// when its class says so, otherwise the team's share is full) or the provider's (typed
+/// [`PROVIDER_RATE_LIMITED`], with `retryAfterMs` when the provider gave a wait). A broker
+/// from before the typed 429 answers a provider's 429 with a plain 502, which stays a provider
+/// error the harness retries.
 fn rate_limited(
     error: &ModelError,
 ) -> Option<(crate::model_rate_limit::Limiter, Option<Duration>)> {
@@ -774,8 +782,10 @@ fn rate_limited(
         return None;
     };
     let error = data.as_ref().map(|data| &data["error"]);
-    let limiter = match error.and_then(|error| error["type"].as_str()) {
-        Some(PROVIDER_RATE_LIMITED) => Limiter::Provider,
+    let text = |key| error.and_then(|error| error[key].as_str());
+    let limiter = match (text("type"), text("class")) {
+        (Some(PROVIDER_RATE_LIMITED), _) => Limiter::Provider,
+        (_, Some(system_model_federation::CLASS_CREDIT_HELD)) => Limiter::Credit,
         _ => Limiter::Broker,
     };
     let asked = error
@@ -998,16 +1008,20 @@ enum Reservation<'a> {
     /// The Adam turn the call belongs to ([`budgets::execute`]).
     Turn,
     /// The built-in coding session, outside any Adam turn: its own client reserves in
-    /// Studio's `coding` budget class.
-    Coding(&'a crate::client::StudioClient),
+    /// Studio's `coding` budget class. `chosen`: Studio named the model, so it checks the
+    /// call against the team's current choice.
+    Coding {
+        studio: &'a crate::client::StudioClient,
+        chosen: bool,
+    },
 }
 
 /// Why a call of the built-in coding session did not start or did not finish.
 #[derive(Debug)]
 pub(crate) enum CodingFailure {
     /// Nothing was sent: Studio, the sandbox relay or the broker could not take the call
-    /// now. The same request may be sent again later.
-    Unavailable,
+    /// now. The same request may be sent again later. The sentence says which one.
+    Unavailable(String),
     /// Studio refused the call, or it failed. Studio's typed refusals keep their reason
     /// ([`ModelError::AdmissionRefused`]); Studio's 402 (no credit left) is an
     /// [`ModelError::ApiCall`] with status 402.
@@ -1023,6 +1037,7 @@ pub(crate) async fn coding_stream(
     model: &SharedModel,
     request: &ModelRequest,
     bytes: &[u8],
+    chosen: bool,
 ) -> Result<ModelStream, CodingFailure> {
     // Checked before a permit is reserved, as `stream` does. The cause stays in the log: the
     // session gives this message to the member as it is.
@@ -1037,18 +1052,39 @@ pub(crate) async fn coding_stream(
         request,
         &scope,
         bytes,
-        Reservation::Coding(client),
+        Reservation::Coding {
+            studio: client,
+            chosen,
+        },
     )
     .await
-    .map_err(|attempt| match attempt {
-        // An outage and a rate limit ran nothing: the session waits and sends again. A rate
-        // limit keeps its reason, so the person reads who limited the call.
-        Attempt::Unavailable(_) | Attempt::Brief { .. } => CodingFailure::Unavailable,
+    .map_err(coding_failure)
+}
+
+/// Keeps why a call failed. `native_coding::hosted::classify` says a lasting reason in words
+/// for the person who reads the session.
+fn coding_failure(attempt: Attempt) -> CodingFailure {
+    let error = match attempt {
+        Attempt::Unavailable(error) => return CodingFailure::Unavailable(error.to_string()),
         Attempt::RateLimited { limiter, asked, .. } => {
-            CodingFailure::Failed(crate::model_rate_limit::exhausted(limiter, asked))
+            crate::model_rate_limit::exhausted(limiter, asked)
         }
-        Attempt::Failed(error) => CodingFailure::Failed(error),
-    })
+        Attempt::Brief { reason, .. } => person_refusal(reason, brief_sentence(reason)),
+        Attempt::Failed(error) => error,
+    };
+    CodingFailure::Failed(error)
+}
+
+/// The session sends these calls again, so the text needs no step for the person yet.
+fn brief_sentence(reason: &str) -> &'static str {
+    match reason {
+        "team_model_busy" => "The model is busy.",
+        // The broker gives this class also when it could not get its own credential.
+        "team_model_provider_problems" => {
+            "The model provider is having problems, or this installation cannot sign in to it."
+        }
+        _ => "The model provider did not accept the call.",
+    }
 }
 
 fn coding_reservation_error(error: anyhow::Error) -> Attempt {
@@ -1112,8 +1148,11 @@ async fn reserve_and_send_with(
         Reservation::Turn => budgets::execute("budget.reserve", args)
             .await
             .map_err(reservation_error)?,
-        Reservation::Coding(studio) => {
+        Reservation::Coding { studio, chosen } => {
             args["class"] = json!("coding");
+            if chosen {
+                args["codingModel"] = json!(true);
+            }
             studio
                 .execute("budget.reserve", args)
                 .await
@@ -1154,7 +1193,7 @@ async fn reserve_and_send_with(
                 .with_http_client(client)
                 .with_header("traceparent", traceparent.clone());
             if model.provider() == "openai-compatible.responses" {
-                remote = remote.with_header("x-model-endpoint-capable", "1");
+                remote = remote.with_header(crate::model_relay::ENDPOINT_CAPABLE, "1");
             }
             if !config.service.is_empty() {
                 remote = remote.with_header(
@@ -1290,6 +1329,83 @@ mod tests {
                 panic!("{class} should fail at once");
             };
             assert_eq!(reason, expected, "{class} {connection} {model}");
+        }
+    }
+
+    /// The broker's own billing refusals end the call at once, each with its own reason. A 403
+    /// from a broker that names no class, or another one, stays the plain error it was.
+    #[test]
+    fn a_billing_refusal_names_credit_or_ended_billing_and_is_not_retried() {
+        use adam_harness::model_call_error::{ModelCallErrorClass, classify_model_call_error};
+        let refused = |status, class: Value| {
+            broker_error(
+                ModelError::ApiCall {
+                    provider: "openrouter.chat".into(),
+                    status,
+                    message: "denied".into(),
+                    body: String::new(),
+                    data: Some(json!({"error":{"type":"model_broker_error","class":class}})),
+                    retryable: None,
+                },
+                true,
+            )
+        };
+        for (status, class, reason) in [
+            (402, "billing", "installation_model_billing"),
+            (403, "billing_ended", "installation_billing_ended"),
+        ] {
+            let Attempt::Failed(error) = refused(status, json!(class)) else {
+                panic!("{class} should fail at once");
+            };
+            let ModelError::AdmissionRefused { reason: named, .. } = &error else {
+                panic!("{class} should be a refusal: {error}");
+            };
+            assert_eq!(named, reason);
+            assert_ne!(
+                classify_model_call_error(&HarnessError::from(error)),
+                ModelCallErrorClass::Retry
+            );
+        }
+        for (status, class) in [
+            (403, Value::Null),
+            (403, json!("billing")),
+            (502, json!("billing_ended")),
+        ] {
+            assert!(matches!(
+                refused(status, class),
+                Attempt::Failed(ModelError::ApiCall { .. })
+            ));
+        }
+    }
+
+    /// The broker's own 429 says when running calls hold the credit. From a broker that names
+    /// no class it reads as a full share, as before; the provider's own limit stays its own.
+    #[test]
+    fn a_429_tells_held_credit_from_a_full_share_and_from_the_provider() {
+        use crate::model_rate_limit::Limiter;
+        for (error, expected) in [
+            (
+                json!({"type":"model_broker_error","class":"credit_held"}),
+                Limiter::Credit,
+            ),
+            (json!({"type":"model_broker_error"}), Limiter::Broker),
+            (
+                json!({"type":PROVIDER_RATE_LIMITED,"class":"busy"}),
+                Limiter::Provider,
+            ),
+        ] {
+            let refused = ModelError::ApiCall {
+                provider: "openrouter.chat".into(),
+                status: 429,
+                message: "denied".into(),
+                body: String::new(),
+                data: Some(json!({ "error": error })),
+                retryable: None,
+            };
+            let Attempt::RateLimited { limiter, .. } = broker_error(refused, true) else {
+                panic!("a 429 is waited out: {error}");
+            };
+            assert_eq!(limiter, expected, "{error}");
         }
     }
 
@@ -1582,9 +1698,13 @@ mod tests {
             ModelReplyFiltered,
             ModelCallNotStarted,
             ModelRequestRefused,
+            ConversationTooLong,
+            ModelContextTooSmall,
             ModelCallRejected,
             ModelConfigurationInvalid,
             ModelAccessRefused,
+            ModelChoiceFailed,
+            SandboxFilesNotWritten,
         ] {
             match code {
                 SessionEffectOutcomeUnknown
@@ -1596,9 +1716,13 @@ mod tests {
                 | ModelReplyFiltered
                 | ModelCallNotStarted
                 | ModelRequestRefused
+                | ConversationTooLong
+                | ModelContextTooSmall
                 | ModelCallRejected
                 | ModelConfigurationInvalid
-                | ModelAccessRefused => {}
+                | ModelAccessRefused
+                | ModelChoiceFailed
+                | SandboxFilesNotWritten => {}
             }
             let row = &table["failures"][code.as_str()];
             assert!(

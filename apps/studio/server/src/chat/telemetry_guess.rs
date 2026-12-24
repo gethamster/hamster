@@ -1,6 +1,7 @@
 //! A question about sending telemetry that names no project is answered for a guessed one.
 //! Studio, not the model, says how to correct the guess, and Studio repeats the question when
 //! the reply only names the project: the guide is posted for that project and no work starts.
+//! A message that only asks to set telemetry up in a known project is answered the same way.
 
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -8,8 +9,11 @@ use uuid::Uuid;
 use super::{Install, project_routing::ProjectCandidate, project_routing::WRONG_PROJECT};
 use crate::{AppState, agent_access::Grant, error::AppResult};
 
-/// The turn's `chat` key with the earlier question this turn repeats.
+/// The turn's `chat` key with the question Studio answers with the guide: the earlier one this
+/// turn repeats, or this turn's own request to set telemetry up. No work starts in that turn.
 pub(crate) const QUESTION: &str = "telemetryQuestion";
+/// The key of the cancel that ends a question the guide takes the place of.
+pub(super) const QUESTION_STOP: &str = "telemetry-guide";
 /// The turn's `chat` key with the chat event that started it.
 pub(crate) const EVENT: &str = "eventId";
 /// On a turn Try again sent: the chat event that holds the member's own words.
@@ -26,6 +30,15 @@ pub(crate) fn resent(mut chat: Value, event: &str) -> Value {
     }
     chat
 }
+
+/// Said when the guide itself does not offer the code change, so nobody loses that request.
+/// The reply it asks for starts work as any other request does.
+const CODE_CHANGE: &str =
+    "To get the code change done, reply \"Open a thread that adds OpenTelemetry to my app\".";
+
+/// Words that start a polite request and say nothing about it.
+const POLITE: [&str; 7] = ["please", "can", "could", "you", "hey", "hi", "hamster"];
+const TELEMETRY: [&str; 4] = ["telemetry", "opentelemetry", "otel", "otlp"];
 
 /// Most project names listed to correct an unknown one.
 const NAMES_SHOWN: usize = 10;
@@ -104,7 +117,7 @@ fn words(text: &str) -> Vec<String> {
 fn mentions_telemetry(text: &str) -> bool {
     let words = words(text);
     let has = |any: &[&str]| words.iter().any(|word| any.contains(&word.as_str()));
-    has(&["telemetry", "opentelemetry", "otel", "otlp"])
+    has(&TELEMETRY)
         || (has(&["send", "sends", "sending"])
             && has(&["error", "errors", "logs", "traces"])
             && has(&["hamster"]))
@@ -113,14 +126,13 @@ fn mentions_telemetry(text: &str) -> bool {
 /// A request that starts work is done again in the named project, as for any other request.
 fn asks_for_work(text: &str) -> bool {
     let words = words(text);
-    let polite = ["please", "can", "could", "you", "hey", "hi", "hamster"];
     words
         .iter()
         .any(|word| word == "thread" || word == "delegate")
         || text.to_lowercase().contains("pull request")
         || words
             .iter()
-            .find(|word| !polite.contains(&word.as_str()))
+            .find(|word| !POLITE.contains(&word.as_str()))
             .is_some_and(|first| {
                 [
                     "add",
@@ -137,6 +149,115 @@ fn asks_for_work(text: &str) -> bool {
                 ]
                 .contains(&first.as_str())
             })
+}
+
+/// Whether `text` only asks to set telemetry up in `project`, the project of its turn. Studio
+/// answers that with the guide and its button; every other message is for the model.
+pub(super) async fn asks_to_set_up(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    text: &str,
+) -> AppResult<bool> {
+    let Some(place) = setup_place(text) else {
+        return Ok(false);
+    };
+    let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=$1 AND org_id=$2")
+        .bind(project)
+        .bind(org)
+        .fetch_one(&state.pool)
+        .await?;
+    Ok(is_place(&place, &name))
+}
+
+/// Where a message that is nothing but a request to set telemetry up wants it: the words after
+/// "for", "in" or "on", none when it names no place. One word more, such as a dashboard, another
+/// tool or a second request, and the message is not this request.
+fn setup_place(text: &str) -> Option<Vec<String>> {
+    let words = words(text);
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let mut rest = &words[..];
+    while let [first, tail @ ..] = rest
+        && POLITE.contains(first)
+    {
+        rest = tail;
+    }
+    if let ["how", "do" | "can", "i" | "we", tail @ ..] = rest {
+        rest = tail;
+    }
+    let (["set", "up", what @ ..]
+    | ["turn", "on", what @ ..]
+    | ["setup" | "connect" | "enable", what @ ..]) = rest
+    else {
+        return None;
+    };
+    let what = match what {
+        ["error" | "the", what @ ..] => what,
+        what => what,
+    };
+    let place = match what {
+        ["open", "telemetry", place @ ..] => place,
+        [word, place @ ..] if TELEMETRY.contains(word) => place,
+        _ => return None,
+    };
+    match place.strip_suffix(&["please"]).unwrap_or(place) {
+        [] => Some(vec![]),
+        ["for" | "in" | "on", place @ ..] if !place.is_empty() => {
+            Some(place.iter().map(|word| (*word).to_owned()).collect())
+        }
+        _ => None,
+    }
+}
+
+/// Whether the place is this project, by its name or as "this project" or "this app".
+fn is_place(place: &[String], project: &str) -> bool {
+    let place: Vec<&str> = place.iter().map(String::as_str).collect();
+    let name = words(project);
+    let name: Vec<&str> = name.iter().map(String::as_str).collect();
+    if matches!(place[..], [] | ["this", "project" | "app"]) || place == name {
+        return true;
+    }
+    let place = place.strip_prefix(&["the"]).unwrap_or(&place);
+    let place = place
+        .strip_prefix(&["project"])
+        .or_else(|| place.strip_suffix(&["project"]))
+        .unwrap_or(place);
+    !name.is_empty() && place == name
+}
+
+/// Whether Studio answers the turn `event` started with the guide, whatever the model writes.
+pub(super) async fn answered_by_guide(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    event: &str,
+) -> AppResult<bool> {
+    Ok(turn(state, org, conversation, event)
+        .await?
+        .is_some_and(|chat| chat[QUESTION].is_string()))
+}
+
+/// Whether the guide took the place of the question that ended the turn `event` started
+/// ([`QUESTION_STOP`]). That turn reads cancelled, but its person still gets the guide.
+pub(super) async fn question_ended(
+    state: &AppState,
+    org: Uuid,
+    conversation: Uuid,
+    event: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM backend_operations o \
+           JOIN conversation_ask_cancellations c \
+             ON c.conversation_id=o.resource_id AND c.ask_operation=o.operation_id \
+         WHERE o.org_id=$1 AND o.resource_id=$2 AND o.action='agent_message' \
+           AND o.request->'chat'->>'eventId'=$3 AND c.operation_id=$4)",
+    )
+    .bind(org)
+    .bind(conversation)
+    .bind(event)
+    .bind(QUESTION_STOP)
+    .fetch_one(&state.pool)
+    .await?)
 }
 
 /// The plain answer to "I meant NAME" when no project the person can read has that name. The
@@ -200,9 +321,9 @@ fn without_correction(text: &str, project: &str) -> String {
 }
 
 /// Settles the completed answer to the turn `event` started and returns its last line.
-/// For a guess, that line names the project and says how to correct it. For a repeated
-/// question, `result` becomes the named project's guide and setup card, whatever the model
-/// wrote. `None` leaves an answer that is neither as it is.
+/// For a guess, that line names the project and says how to correct it. For a question Studio
+/// answers ([`QUESTION`]), `result` becomes the project's guide and setup card, whatever the
+/// model wrote or asked. `None` leaves an answer that is neither as it is.
 pub(crate) async fn settle(
     state: &AppState,
     install: &Install,
@@ -217,6 +338,9 @@ pub(crate) async fn settle(
     };
     let (org, project) = (grant.org_id, grant.project_id);
     let repeated = chat[QUESTION].is_string();
+    if !repeated && result["status"] != "completed" {
+        return Ok(None);
+    }
     if !repeated
         && question(state, install, org, conversation, event)
             .await?
@@ -251,6 +375,13 @@ pub(crate) async fn settle(
         project,
     )
     .await?;
+    let only_asker = crate::integrations::conversations::readers::only_asker(
+        &state.pool,
+        grant.actor_id,
+        org,
+        Some(conversation),
+    )
+    .await?;
     let guide = crate::intelligence::workspace::setup_help::telemetry_help(
         state,
         grant.actor_id,
@@ -259,18 +390,103 @@ pub(crate) async fn settle(
         project,
         false,
         asker,
+        result["telemetrySetup"]["repository"].as_str(),
+        only_asker,
     )
     .await?;
-    result["result"]["text"] = guide["answer"].clone();
+    result["status"] = json!("completed");
+    result["inputRequests"] = Value::Null;
+    result["result"]["text"] = json!(with_code_change(&guide));
     result["card"] = Value::Null;
     result["telemetrySetup"] =
         crate::integrations::external_agents::offered_setup(&guide).unwrap_or_default();
     Ok(Some(format!("Project: {name}")))
 }
 
+/// The guide's answer, which always says how to get the code change done.
+fn with_code_change(guide: &Value) -> String {
+    let answer = guide["answer"].as_str().unwrap_or_default();
+    let offered = (guide["offerThread"] == true || guide["chooseRepository"] == true)
+        && crate::telemetry::full_answer_if_short(guide).is_none();
+    if offered {
+        answer.to_owned()
+    } else {
+        format!("{answer}\n\n{CODE_CHANGE}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plain_request_to_set_telemetry_up_in_this_project_gets_the_guide() {
+        let asks = |text: &str, project: &str| {
+            setup_place(text).is_some_and(|place| is_place(&place, project))
+        };
+        for text in [
+            "Set up telemetry",
+            "Set up error telemetry for this project",
+            "Set up error telemetry for the control project",
+            "set up telemetry for control",
+            "Hey Hamster, can you please set up the telemetry in project Control?",
+            "How do I set up OpenTelemetry for this app?",
+            "Setup OTel on control please",
+            "Connect OpenTelemetry",
+            "Enable telemetry in this project!",
+            "Turn on Open Telemetry",
+        ] {
+            assert!(asks(text, "control"), "{text}");
+        }
+        assert!(asks("Set up telemetry for Foundry copy", "Foundry copy"));
+        for text in [
+            // About telemetry, or about its threads.
+            "Is the telemetry thread done?",
+            "What do our telemetry threads do?",
+            "Who set up telemetry?",
+            "Did we set up telemetry?",
+            "Why does set up telemetry fail?",
+            "Don't set up telemetry",
+            // Something else is set up.
+            "Set up a telemetry dashboard",
+            "Set up telemetry alerts for Bob",
+            "Set up telemetry alerts",
+            "Connect telemetry to PagerDuty",
+            "Enable telemetry debug logs",
+            "Set up the project",
+            // A second request, or a place that is not this project.
+            "Set up telemetry and fix the login",
+            "Set up telemetry for control. Then rename the project",
+            "Fix the login. Set up telemetry",
+            "Set up telemetry for Atlas",
+            "Set up telemetry for control staging",
+            "Set up telemetry for",
+            "Connect OpenTelemetry for a new app in control",
+            "Our second app in control needs telemetry too, like the first one. Please set it up",
+            "Our second app needs telemetry too, please set it up",
+            // Code work, or no telemetry word.
+            "Open a thread that adds OpenTelemetry to my app",
+            "Add telemetry for our checkout service",
+            "I want alerts when our app throws errors. How do we get that?",
+            "can you help me get errors and logs from our checkout service into control?",
+            "",
+        ] {
+            assert!(!asks(text, "control"), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_guide_always_says_how_to_get_the_code_change() {
+        let guide = |answer: &str, offer: bool| json!({"summary":"S","steps":["one"],"answer":answer,"offerThread":offer});
+        let full = "S\n1. one";
+        assert_eq!(with_code_change(&guide(full, true)), full);
+        for said in [guide(full, false), guide("Use the button below.", true)] {
+            assert!(with_code_change(&said).ends_with(CODE_CHANGE), "{said}");
+        }
+        assert!(asks_for_work(
+            "Open a thread that adds OpenTelemetry to my app"
+        ));
+    }
 
     #[test]
     fn a_question_about_telemetry_is_not_a_request_to_start_work() {

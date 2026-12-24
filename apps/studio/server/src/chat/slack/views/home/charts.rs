@@ -233,9 +233,7 @@ static RENDERED_CHARTS: LazyLock<Mutex<RenderedCharts>> = LazyLock::new(Mutex::d
 
 fn cached_chart(key: ChartKey, render: impl FnOnce(&ChartKey) -> Vec<u8>) -> Arc<CachedPng> {
     {
-        let mut cache = RENDERED_CHARTS
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut cache = RENDERED_CHARTS.lock().unwrap_or_else(|p| p.into_inner());
         cache.tick += 1;
         let tick = cache.tick;
         if let Some((png, used)) = cache.entries.get_mut(&key) {
@@ -246,9 +244,7 @@ fn cached_chart(key: ChartKey, render: impl FnOnce(&ChartKey) -> Vec<u8>) -> Arc
     let bytes = render(&key);
     let sha256 = Sha256::digest(&bytes).into();
     let png = Arc::new(CachedPng { bytes, sha256 });
-    let mut cache = RENDERED_CHARTS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut cache = RENDERED_CHARTS.lock().unwrap_or_else(|p| p.into_inner());
     cache.tick += 1;
     let tick = cache.tick;
     if !cache.entries.contains_key(&key) && cache.entries.len() >= MAX_RENDERED_CHARTS {

@@ -133,6 +133,8 @@ where
                     anyhow::ensure!(groups.allows_effect(required, effect), outside_role(name));
                     let input = if name == "context" {
                         crate::workflows::sanitize_context_input(input)?
+                    } else if name == "knowledge_files" {
+                        crate::knowledge_input::repair(input)?
                     } else {
                         input
                     };
@@ -205,6 +207,10 @@ where
                         .await
                     } else if name == "decisions_list" {
                         crate::decisions_list::read(args, |args| client.execute(capability, args))
+                            .await
+                            .and_then(|result| crate::delivery_tools::tool_result(name, result))
+                    } else if name == "workspace_setup_help" {
+                        crate::setup_help::read(args, |args| client.execute(capability, args))
                             .await
                             .and_then(|result| crate::delivery_tools::tool_result(name, result))
                     } else if capability == "outreach.prepare" {
@@ -350,7 +356,8 @@ where
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CreatePrototype {
-    /// One-line plain-text caption describing the prototype (1-200 characters).
+    /// One-line plain-text caption describing the prototype, in at most 200 characters.
+    #[schemars(length(min = 1))]
     caption: String,
     /// Complete self-contained UTF-8 HTML document starting with `<!doctype html>` or `<html>` (max 512 KiB).
     html: String,
@@ -394,10 +401,21 @@ fn outside_role(name: &str) -> String {
     )
 }
 
-/// Anthropic requires an object root. A `oneOf` enum root is presented as the
-/// union of its variants' properties; the typed deserializer still validates
-/// every call strictly against the real variants.
-fn object_root(schema: JsonValue) -> JsonValue {
+/// Anthropic and OpenAI require an object root and refuse `oneOf` there. A `oneOf` enum root
+/// is presented as the union of its variants' properties; the typed deserializer still
+/// validates every call strictly against the real variants.
+///
+/// `$schema`, `title` and the type's own doc comment say nothing the tool's name and
+/// description do not, and every request would carry them for every tool.
+///
+/// The tag comes first, because a model writes fields in the order it reads them: with
+/// `origin` in the middle, it went on to fill in the fields of the other variant.
+fn object_root(mut schema: JsonValue) -> JsonValue {
+    if let Some(root) = schema.as_object_mut() {
+        for key in ["$schema", "title", "description"] {
+            root.remove(key);
+        }
+    }
     if schema.get("type") == Some(&JsonValue::String("object".into())) {
         return schema;
     }
@@ -406,8 +424,16 @@ fn object_root(schema: JsonValue) -> JsonValue {
     };
     let mut properties = serde_json::Map::new();
     let mut required: Option<std::collections::BTreeSet<String>> = None;
+    let fields = |variant: &JsonValue, tag: bool| {
+        let fields = variant["properties"].as_object().cloned();
+        fields
+            .into_iter()
+            .flatten()
+            .filter(move |(_, value)| value.get("const").is_some() == tag)
+    };
     for variant in variants {
-        for (key, value) in variant["properties"].as_object().into_iter().flatten() {
+        for (key, value) in fields(variant, true).chain(fields(variant, false)) {
+            let (key, value) = (&key, &value);
             match (properties.get_mut(key), value.get("const")) {
                 // A discriminator keeps every variant selectable as one enum.
                 (Some(existing), Some(tag)) => {
@@ -439,12 +465,32 @@ fn object_root(schema: JsonValue) -> JsonValue {
     }
     let mut root = serde_json::json!({"type":"object","properties":properties,
         "required":required.unwrap_or_default().into_iter().collect::<Vec<_>>()});
-    for key in ["$defs", "definitions", "description", "title"] {
+    if variants
+        .iter()
+        .all(|variant| variant["additionalProperties"] == false)
+    {
+        root["additionalProperties"] = JsonValue::Bool(false);
+    }
+    for key in ["$defs", "definitions"] {
         if let Some(value) = schema.get(key) {
             root[key] = value.clone();
         }
     }
     root
+}
+
+/// Marks an optional text field required for one agent, with what it means there.
+fn require(tool: &mut ToolDefinition, field: &str, description: &str) {
+    if let Some(properties) = tool.input_schema.get_mut("properties") {
+        properties[field] = serde_json::json!({"type": "string", "description": description});
+    }
+    if let Some(required) = tool
+        .input_schema
+        .get_mut("required")
+        .and_then(JsonValue::as_array_mut)
+    {
+        required.push(field.into());
+    }
 }
 
 /// Admits a root session and registers its Studio transport for this turn's
@@ -578,6 +624,16 @@ fn native_tool_definitions(
     groups: Capabilities,
     permitted: Option<Vec<String>>,
 ) -> anyhow::Result<DynamicToolResult> {
+    tool_catalog(auth, groups, permitted, crate::minion::thread_minion())
+}
+
+/// The tools of one session: of a thread's own delivery when `thread`, else of Chief.
+pub(crate) fn tool_catalog(
+    auth: &SessionAuthContext,
+    groups: Capabilities,
+    permitted: Option<Vec<String>>,
+    thread: bool,
+) -> anyhow::Result<DynamicToolResult> {
     let mut out = BTreeMap::new();
     if crate::budgets::signals_discovery(auth) {
         return Ok(DynamicToolResult::Map(out));
@@ -619,7 +675,7 @@ fn native_tool_definitions(
         Research,
         "Read a public HTTPS page linked by the user, search results or a page already read."
     );
-    if crate::minion::thread_minion() {
+    if thread {
         tool!(
             crate::code_checkpoint::RestoreInput,
             "restore_code_checkpoint",
@@ -677,7 +733,7 @@ fn native_tool_definitions(
     // Progress and durable questions belong to a thread's own delivery: Studio grants them only
     // in thread work, so Chief is not offered them. Chief posts on a thread with comment_thread
     // (Foundry, 2026-12-02: Chief's team_progress on a thread it opened was refused).
-    if crate::minion::thread_minion() {
+    if thread {
         tool!(
             crate::knowledge_files::Progress,
             "team_progress",
@@ -690,7 +746,7 @@ fn native_tool_definitions(
             "team_question",
             "team.question",
             Collaboration,
-            "Record a durable question for a permitted teammate using their returned member ID, in the shape people read in their list: prompt is one line of at most 140 characters naming the choice, options are two to four short answers, context (at most 600 characters) is background for agents, and links (up to three) are what the person opens to decide. A blocked delivery_run result gives these fields: pass them as written. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
+            "Record a durable question for a permitted teammate using their returned member ID, in the shape people read in their list: prompt is one line of at most 140 characters naming the choice, options are two to four short answers, context (at most 80 words) is background for agents, and links (up to three) are what the person opens to decide. A blocked delivery_run result gives these fields: pass them as written. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
         );
     }
     tool!(
@@ -701,7 +757,7 @@ fn native_tool_definitions(
         "Search shared OKF documents and private edits in this conversation. Use search for phrases, grep for line regex, glob for paths, list for folder prefixes, read for paths or IDs. Read also finds documents of other projects this conversation can read, and lists under missing what it did not find. Pass next as after to continue. Draft only changes. Checkpoint retains untouched files, publishes without accepting and returns each changed document's studioUrl. Keep one-off fixes out of shared knowledge. Propose only real team choices. Write new and revised decisions for a newcomer. Aim for about 100 words in a few short paragraphs. Link to a page for detail. Explain the problem, choice, alternatives, reasons and impact on people. Set supabuild.status proposed, rationale, applies_to, and typed links. Add deciders (user IDs) only when named. Edit accepted guidance in place for a pending version. Explain changes in supabuild.change_note, never in rationale. Use supabuild.supersedes only for a different decision. If the requesting member explicitly chose the replacement, record it with decision_record after publication without asking again. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief's workspace only; a delivery sandbox gets its media placed read-only.
-    if !crate::minion::thread_minion() {
+    if !thread {
         tool!(
             crate::media_files::Input,
             "media_files",
@@ -725,7 +781,7 @@ fn native_tool_definitions(
         );
     }
     // Chief starts threads; delivery minions never fan out work (ADR 0006).
-    if !crate::minion::thread_minion() {
+    if !thread {
         tool!(
             crate::knowledge_files::Decision,
             "decision_record",
@@ -780,7 +836,7 @@ fn native_tool_definitions(
             "create_thread",
             "team.delegate",
             Collaboration,
-            "Start a new thread of delivery work for the requesting member. Read the request's knowledge context first (knowledge_context): it gives the decisions, vocabulary and open questions that apply, and a conflict with accepted guidance is settled before delivery starts. Its overlap lists other threads on the same idea, judged by meaning, including threads built only in a local session: overlaps are threads with active work, related are finished threads (context; nobody is alerted), and join is the thread the work goes on. Steer the member to that thread instead of a new one: for an overlap, tell them who is on it, its owner and its state; for related work, say the new work follows it up and that joining reopens it. This call runs the same check: when it finds an overlap or related work it opens nothing and returns paused with existingThread, the thread to join (finished says whether joining reopens it); tell the member, and call again with separate true only when they say the work is separate. A receipt's overlap repeats the check for the opened thread, and Studio tells both threads' owners of a first-found overlap, never of related work. Then call this as soon as the request says what must be true afterwards: accepted knowledge that defines the work, or the member's own words giving the outcome and how to tell it is done. Do not search or read the repository first, whatever the size of the change: where the change goes, how the code works today and which tests exist are the thread's work. For a record thread, message is the Overview. In a few short paragraphs at most, tell people what the thread is for and what we’re doing. Use plain words. Keep file paths, function names, branch names, plans and acceptance checklists in notes, a comment or an attached page. For delivery, keep the member's outcome and acceptance criteria in the scope. When message drafts the scope, put the short description first, then the delivery requirements. A request to investigate and then fix is one delivery. When knowledge_context returns verdictMode report or enforce for code work, include one fenced toml oss-verdict-contract block in message with your task-specific checks before delegation, or use a scopeId that already contains it. Use readOnly only for an investigation without changes. For a clear request without an existing scope omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. Author a scope first, and pass scopeId (its stable ID), only when the member asks for one or the outcome was ambiguous and you settled it with them; a scope states the outcome and its acceptance, never the place in the code. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and the thread's delivery sandbox delivers against that baseline. The thread can start before the project has repositories: it checks out the project repositories it is authorized to use when its work needs them, and reports a missing one with team_progress. Delegate work that needs a repository only after the project has one, and say so to the member when it has none. Studio keeps one thread per ask: a retry, even one that rewords the request or sends another operationId, returns the thread this ask already started and starts nothing, so call this once per ask and read startedThreads for what the ask started. When the member builds the idea elsewhere (for example in a local Claude Code or Codex session) and asks for no delivery, set startDelivery false: System opens the thread as a record of the idea with no delivery sandbox and no scope, and the member's session joins it. When the request is new work for a Closed thread, pass that thread's id as followsFrom: the new thread links back to it. Strictly omit codingAgent unless the member's message explicitly names Claude Code, Codex, or Cursor. Never ask the member which coding agent to use, never call ask_question to pick one, and never claim multiple coding agents are connected — you cannot see which coding agents are connected, and Studio chooses the default automatically. Only when the member's message explicitly names Claude Code, Codex, or Cursor, pass it in codingAgent (claude, codex, or cursor); never refuse the request and never only write it into the scope or message. Pass `projectId` when targeting a specific project from `search` hits or `[HOST CONTEXT]`, and name the target project in one line before calling this when hits come from more than one project or the target is not the current project. When a write request comes from an unmapped Slack channel and `search` returns no hits or hits in multiple projects, never silently default to the home project: ask in one line naming candidate projects from `[HOST CONTEXT]` (or propose splitting into one thread per project with `separate: true` when the work spans more than one project). When delegating or opening a record thread for an approved prototype from this conversation, pass its `mediaId`(s) in `mediaIds` so the delivery sandbox receives the exact HTML prototype in `/sandbox/media`. Check `[HOST CONTEXT]` for the conversation's attached prototype `mediaId`(s) when delegating after an earlier turn."
+            "Start a new thread of delivery work for the requesting member. Read the request's knowledge context first (knowledge_context): it gives the decisions, vocabulary and open questions that apply, and a conflict with accepted guidance is settled before delivery starts. Its overlap lists other threads on the same idea, judged by meaning, including threads built only in a local session: overlaps are threads with active work, related are finished threads (context; nobody is alerted), and join is the thread the work goes on. Steer the member to that thread instead of a new one: for an overlap, tell them who is on it, its owner and its state; for related work, say the new work follows it up and that joining reopens it. This call runs the same check: when it finds an overlap or related work it opens nothing and returns paused with existingThread, the thread to join (finished says whether joining reopens it); tell the member, and call again with separate true only when they say the work is separate. A receipt's overlap repeats the check for the opened thread, and Studio tells both threads' owners of a first-found overlap, never of related work. Then call this as soon as the request says what must be true afterwards: accepted knowledge that defines the work, or the member's own words giving the outcome and how to tell it is done. Do not search or read the repository first, whatever the size of the change: where the change goes, how the code works today and which tests exist are the thread's work. For a record thread, message is the Overview. In a few short paragraphs at most, tell people what the thread is for and what we’re doing. Use plain words. Keep file paths, function names, branch names, plans and acceptance checklists in notes, a comment or an attached page. For delivery, keep the member's outcome and acceptance criteria in the scope. When message drafts the scope, put the short description first, then the delivery requirements. A request to investigate and then fix is one delivery. When knowledge_context returns verdictMode report or enforce for code work, include one fenced toml oss-verdict-contract block in message with your task-specific checks before delegation, or use a scopeId that already contains it. Use readOnly only for an investigation without changes. For a clear request without an existing scope omit scopeId: System drafts a scope in scopes/ from title and message and accepts it automatically when the requesting member may approve; otherwise it stays proposed and the call fails naming the file, which awaits acceptance in Studio. Author a scope first, and pass scopeId (its stable ID), only when the member asks for one or the outcome was ambiguous and you settled it with them; a scope states the outcome and its acceptance, never the place in the code. A proposed scope whose current content the requesting member wrote is accepted with their approve authority when they delegate it; any other scope must already be accepted, or the call refuses and no thread starts. System binds the scope, every required accepted decision (including those linked through constrained_by/depends_on) and every applicable method at one exact revision, refuses when required guidance is unreadable or unresolved, and the thread's delivery sandbox delivers against that baseline. The thread can start before the project has repositories: it checks out the project repositories it is authorized to use when its work needs them, and reports a missing one with team_progress. Delegate work that needs a repository only after the project has one, and say so to the member when it has none. Studio keeps one thread per ask: a retry, even one that rewords the request or sends another operationId, returns the thread this ask already started and starts nothing, so call this once per ask and read startedThreads for what the ask started. When the member builds the idea elsewhere (for example in a local Claude Code or Codex session) and asks for no delivery, set startDelivery false: System opens the thread as a record of the idea with no delivery sandbox and no scope, and the member's session joins it. A thread is closed when its status key is `closed`; it then reads Finished, Replaced or Dropped, and it cannot be joined. When the request is new work for a closed thread, pass that thread's id as followsFrom: the new thread links back to it. Strictly omit codingAgent unless the member's message explicitly names Claude Code, Codex, or Cursor. Never ask the member which coding agent to use, never call ask_question to pick one, and never claim multiple coding agents are connected — you cannot see which coding agents are connected, and Studio chooses the default automatically. Only when the member's message explicitly names Claude Code, Codex, or Cursor, pass it in codingAgent (claude, codex, or cursor); never refuse the request and never only write it into the scope or message. Pass `projectId` when targeting a specific project from `search` hits or `[HOST CONTEXT]`, and name the target project in one line before calling this when hits come from more than one project or the target is not the current project. When a write request comes from an unmapped Slack channel and `search` returns no hits or hits in multiple projects, never silently default to the home project: ask in one line naming candidate projects from `[HOST CONTEXT]` (or propose splitting into one thread per project with `separate: true` when the work spans more than one project). When delegating or opening a record thread for an approved prototype from this conversation, pass its `mediaId`(s) in `mediaIds` so the delivery sandbox receives the exact HTML prototype in `/sandbox/media`. Check `[HOST CONTEXT]` for the conversation's attached prototype `mediaId`(s) when delegating after an earlier turn."
         );
         tool!(
             crate::knowledge_files::ThreadMessage,
@@ -899,7 +955,7 @@ fn native_tool_definitions(
             "organization_list",
             "organization.list",
             Organization,
-            "List projects and business units in the organization that the conversation's audience can read, with optional search query and limit."
+            "List projects and business units in the organization that the conversation's audience can read, with optional search query and limit. One answer holds 10 of them, or up to 20 with `limit`. When `truncated` is true there are more: search with a query."
         );
         tool!(
             Empty,
@@ -952,7 +1008,7 @@ fn native_tool_definitions(
         );
     }
     // Coding sessions exist only inside a thread environment (ADR 0006).
-    if crate::minion::thread_minion() {
+    if thread {
         tool!(
             crate::knowledge_files::Complete,
             "team_complete",
@@ -989,6 +1045,11 @@ fn native_tool_definitions(
         Collaboration,
         "Mark a teammate's comment or thread message that you acted on: it then shows \"Picked up by\" you (Chief, or the delivery sandbox) for the member you act for, under the comment, and only its author is told, once. Use it whenever you act on one: fold it into a revision or a message to the delivery sandbox, change the work for it, answer it, or decide not to act on it. Pass the entryId of the comment from the thread's conversation and, outside a thread's own session, its threadId. A plain comment carries no note: say what you did in your progress or reply when people need to know. A help entry (a teammate's fact or fix for this thread) is answered once with outcome: used, handed-on (note: the member or thread it went to) or declined (note: why, in one line); its helper hears the answer. Marking it again returns the first mark. It starts no work and decides nothing."
     );
+    // Studio takes the thread of a delivery's comment from the delivery. Chief has none, so it
+    // is always refused without one.
+    if !thread && let Some(pickup) = out.get_mut("pickup_comment").and_then(Arc::get_mut) {
+        require(pickup, "threadId", "The thread the comment is on.");
+    }
     tool!(
         crate::channels::outreach::Prepare,
         "teammate_prepare",
@@ -1010,7 +1071,7 @@ fn native_tool_definitions(
         Orientation,
         "Read an authorized project, thread, document, revision or event page. kind \"threads\" returns up to 100 newest threads (use q to search older threads: a thread matches only when its title or brief holds every word of q, so to find threads or changes by topic use search, which ranks partial matches; pass silent: true for internal or pre-flight overlap checks so no inline Threads card renders; cursor is only for kind \"thread_events\"). Do not infer completion from missing evidence."
     );
-    if !crate::minion::thread_minion() {
+    if !thread {
         tool!(
             SetupHelpQuery,
             "workspace_setup_help",
@@ -1109,14 +1170,14 @@ fn native_tool_definitions(
         "vocabulary_dream_snapshot",
         "vocabulary.dream_snapshot",
         Orientation,
-        "Read the snapshot for the vocabulary run named in this conversation's System message: current terms with expectedSha, the review slice, untrusted evidence, code identifiers and candidate anchors."
+        "Read the snapshot for the vocabulary run named in this conversation's System message: current terms with expectedSha, the review slice, untrusted evidence, code identifiers and candidate anchors. In a large vocabulary some terms come by name only, under moreTerms, which says how to read them."
     );
     tool!(
         crate::vocabulary::Proposal,
         "vocabulary_dream_propose",
         "vocabulary.dream_propose",
         Orientation,
-        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
+        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. Name every existing term by its id from the snapshot. System verifies the whole batch and applies it automatically, or rejects it with reasons."
     );
     tool!(
         crate::vocabulary::Correction,
@@ -1465,6 +1526,65 @@ mod chief_catalog_tests {
     }
 
     #[tokio::test]
+    async fn knowledge_files_forgives_a_near_miss_and_answers_a_wrong_call_once() {
+        use adam::context::{BuildBaseToolContextInput, ContextContainer, SESSION_KEY, Session};
+        let auth = SessionAuthContext {
+            authenticator: "studio-service".into(),
+            principal_type: "service".into(),
+            principal_id: "studio".into(),
+            subject: None,
+            issuer: None,
+            attributes: Default::default(),
+        };
+        let groups = Capabilities::new([ToolGroup::Artifacts]);
+        let DynamicToolResult::Map(tools) = native_tool_definitions(&auth, groups, None).unwrap()
+        else {
+            panic!("Chief's catalog is a map of tools");
+        };
+        let adam::ToolExecution::Inline(execute) = &tools["knowledge_files"].execution else {
+            panic!("knowledge_files runs inline");
+        };
+        let mut container = ContextContainer::new();
+        // Nobody is signed in, so a call whose fields are right stops there.
+        let session = Session {
+            auth: Default::default(),
+            parent: None,
+            session_id: "sess-near-miss".into(),
+            turn: adam_protocol::SessionTurn {
+                id: "turn-1".into(),
+                sequence: 1,
+            },
+        };
+        container.set_virtual_context(&SESSION_KEY, session);
+        adam::context::scoped(adam::context::share(container), async {
+            let call = async |input: JsonValue| {
+                let input_of = BuildBaseToolContextInput {
+                    abort: None,
+                    tool_call_id: "call".into(),
+                    tool_name: "knowledge_files".into(),
+                };
+                let ctx = adam::context::build_base_tool_context(input_of).unwrap();
+                let Err(error) = execute(input, Arc::new(ctx)).await else {
+                    panic!("nobody is signed in");
+                };
+                error.to_string()
+            };
+            let right = call(serde_json::json!({"action":"read","paths":["notes/a.md"]})).await;
+            let near = call(serde_json::json!({"action":"read","path":"notes/a.md"})).await;
+            assert_eq!(near, right);
+            let wrong = call(serde_json::json!({"action":"search","paths":["notes/"]})).await;
+            assert!(
+                wrong.contains("`query` is missing; `paths` is not"),
+                "{wrong}"
+            );
+            let write = call(serde_json::json!({"action":"delete","path":"notes/a.md"})).await;
+            assert!(write.contains("`id` is missing; `path` is not"), "{write}");
+            assert_ne!(right, wrong);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn research_and_signals_tools_fence_and_neutralize_untrusted_model_output() {
         let auth = SessionAuthContext {
             authenticator: "studio-service".into(),
@@ -1692,7 +1812,7 @@ mod chief_catalog_tests {
                             "conversationId": self.conv_id,
                             "audience": [],
                             "policyRevision": rev as i64,
-                            "capabilities": ["projects.list", "team.progress"]
+                            "capabilities": ["projects.list", "team.progress", "workspace.setup_help"]
                         }))
                     }
                     Some("projects.list") => {
@@ -1706,6 +1826,14 @@ mod chief_catalog_tests {
                     Some("team.progress") => {
                         self.write_hits.fetch_add(1, Ordering::AcqRel);
                         ResponseTemplate::new(200).set_body_json(json!({"ok": true}))
+                    }
+                    // A Studio before studio-agent-api level 49.
+                    Some("workspace.setup_help") if body["arguments"].get("repository").is_some() => {
+                        ResponseTemplate::new(400).set_body_json(json!({"error":
+                            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry)."}))
+                    }
+                    Some("workspace.setup_help") => {
+                        ResponseTemplate::new(200).set_body_json(json!({"answer": "guide"}))
                     }
                     other => panic!("unexpected capability: {other:?}"),
                 }
@@ -1729,6 +1857,16 @@ mod chief_catalog_tests {
             .await;
 
         let groups = Capabilities::new([ToolGroup::Goals, ToolGroup::Collaboration]);
+        let setup_tool = definition::<SetupHelpQuery>(
+            "workspace_setup_help",
+            "workspace.setup_help",
+            "setup",
+            groups.clone(),
+            ToolGroup::Goals,
+        );
+        let ToolExecution::Inline(exec_setup) = &setup_tool.execution else {
+            panic!("inline setup tool");
+        };
         let read_tool = definition::<Empty>(
             "list_projects",
             "projects.list",
@@ -1797,6 +1935,11 @@ mod chief_catalog_tests {
             fail_read_403.store(false, Ordering::Release);
             exec_read(json!({}), ctx.clone()).await.unwrap();
             assert_eq!(context_hits.load(Ordering::Acquire), 3);
+
+            // An older Studio refuses the named repository; the tool still answers.
+            let named = json!({"topic": "telemetry", "repository": "acme/checkout"});
+            let setup = exec_setup(named, ctx.clone()).await;
+            assert!(setup.is_ok(), "{:?}", setup.err());
         })
         .await;
     }

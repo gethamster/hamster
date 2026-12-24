@@ -100,8 +100,7 @@ pub fn authorization(headers: &str) -> Option<String> {
         _ if value.eq_ignore_ascii_case("bearer") => "",
         _ => value,
     };
-    (!token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
-        .then(|| token.to_owned())
+    (!token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic())).then(|| token.to_owned())
 }
 
 fn percent_decode(value: &str) -> Option<String> {

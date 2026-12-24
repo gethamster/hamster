@@ -2,12 +2,42 @@ use super::*;
 use std::{
     io::{BufRead, BufReader},
     net::TcpListener,
+    os::unix::fs::PermissionsExt,
 };
 
 const CHANGED: &str = "changed on the way";
 
 fn fixture() -> Result<(Session, Job)> {
     fixture_with(&[])
+}
+
+/// The commit of `history` and a bundle of it. The bundle names HEAD, and `more` if given.
+fn history(text: &str, more: Option<&str>) -> Result<(String, Vec<u8>)> {
+    let folder = tempfile::tempdir()?;
+    let git = |args: &[&str]| -> Result<String> {
+        let out = Command::new("/usr/bin/git")
+            .current_dir(folder.path())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.org"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .output()?;
+        ensure!(out.status.success());
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    };
+    git(&["init", "--quiet"])?;
+    git(&["commit", "--quiet", "--allow-empty", "-m", text])?;
+    let mut create = vec!["bundle", "create", "--quiet", "out.bundle", "HEAD"];
+    if let Some(name) = more {
+        git(&["branch", name])?;
+        create.push(name);
+    }
+    git(&create)?;
+    Ok((
+        git(&["rev-parse", "HEAD"])?,
+        fs::read(folder.path().join("out.bundle"))?,
+    ))
 }
 
 /// A job with more signed files. Its build records the two input variables.
@@ -24,7 +54,10 @@ fn fixture_with(extra: &[(&str, Vec<u8>)]) -> Result<(Session, Job)> {
         .to_string(),
     )?;
     fs::write(dir.join(".dagger/native.json"),json!({
-        "schema_version":1,"artifacts":"out","checks":{"test":[["/bin/sh","-c","test -z \"$AWS_ACCESS_KEY_ID$AWS_SECRET_ACCESS_KEY$AWS_SESSION_TOKEN\""]]},
+        "schema_version":1,"artifacts":"out","checks":{"test":[
+        // Nix comes last, so it never replaces a tool that builds find today.
+        ["/bin/sh","-c","case \"$PATH\" in *:/sbin:/nix/var/nix/profiles/default/bin) ;; *) exit 1;; esac"],
+        ["/bin/sh","-c","test -z \"$AWS_ACCESS_KEY_ID$AWS_SECRET_ACCESS_KEY$AWS_SESSION_TOKEN\""]]},
         "build":[["/bin/mkdir","out"],["/usr/bin/clang","main.c","-o","out/helper"],
         ["/bin/sh","-c","printf '%s\n%s\n' \"${RELEASE_ARTIFACT_INPUTS-unset}\" \"${RELEASE_SOURCE_INPUTS-unset}\" > out/inputs"]]
     }).to_string())?;
@@ -129,7 +162,7 @@ fn fixture_with(extra: &[(&str, Vec<u8>)]) -> Result<(Session, Job)> {
     };
     let job = serde_json::from_value(
         json!({"runner_id":Uuid::new_v4(),"operation_id":operation,"build_id":"a".repeat(64),
-        "source":"b".repeat(40),"manifest":{"recipe":".dagger/recipe.json","platform":platform(),
+        "source":history("approved", None)?.0,"manifest":{"recipe":".dagger/recipe.json","platform":platform(),
         "required_checks":["test"],"variables":{},"tree_sha":tree,"files":rows}}),
     )?;
     Ok((session, job))
@@ -156,6 +189,99 @@ fn real_darwin_recipe_and_tampered_tree() -> Result<()> {
     );
     assert!(!other.path().join("source/out").exists());
     session.stop.store(true, Ordering::Release);
+    Ok(())
+}
+
+#[test]
+fn the_build_folder_path_stays_short() {
+    // What a temporary folder of its own would give a build, and a few bytes more.
+    let own = std::env::temp_dir().join(".tmpXXXXXX/tmp/");
+    let place = folder(Uuid::new_v4()).join("w/tmp/");
+    assert!(place.as_os_str().len() <= own.as_os_str().len() + 4);
+}
+
+#[test]
+fn only_a_real_process_group_is_stopped() {
+    for damaged in [
+        "",
+        "0",
+        "1",
+        "-1",
+        "-7",
+        "1.5",
+        "x",
+        "2147483649",
+        "4294967295",
+        "4294967297",
+    ] {
+        assert!(
+            !damaged.parse().is_ok_and(stoppable),
+            "{damaged:?} must stop nothing"
+        );
+    }
+    assert!(stoppable(std::process::id()));
+}
+
+#[test]
+fn a_leftover_that_cannot_be_stopped_keeps_the_mac_out_and_is_named() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let work = root.path().join("w");
+    fs::create_dir(&work)?;
+    let log = File::create_new(work.join("build.log"))?;
+    log.lock()?;
+    let refused = Place::claim(root.path()).err().unwrap().to_string();
+    assert!(refused.contains("w/build.log open"), "{refused}");
+    drop(log);
+    assert!(Place::claim(root.path()).is_ok());
+    Ok(())
+}
+
+#[test]
+fn a_new_attempt_stops_and_removes_what_a_crash_left() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let folder = root.path().join("runner");
+    let place = Place::claim(&folder)?;
+    assert!(
+        Place::claim(&folder).is_err(),
+        "a second copy gets no place"
+    );
+    drop(place);
+    // A crash: the step's processes live on, and nothing is cleaned up.
+    let work = folder.join("w");
+    fs::create_dir(&work)?;
+    let log = File::create_new(work.join("build.log"))?;
+    log.lock()?;
+    fs::create_dir_all(work.join("home/read-only/inner"))?;
+    fs::set_permissions(
+        work.join("home/read-only"),
+        fs::Permissions::from_mode(0o500),
+    )?;
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", "sleep 60 & echo $!; sleep 60"])
+        .stdout(log.try_clone()?)
+        .stderr(log.try_clone()?)
+        .process_group(0)
+        .spawn()?;
+    fs::write(work.join("group"), child.id().to_string())?;
+    let started = Instant::now();
+    while fs::read(work.join("build.log"))?.is_empty() {
+        ensure!(started.elapsed() < Duration::from_secs(5));
+        thread::sleep(Duration::from_millis(20));
+    }
+    let grandchild = fs::read_to_string(work.join("build.log"))?;
+    drop(log);
+    let place = Place::claim(&folder)?;
+    assert!(!child.wait()?.success());
+    assert!(
+        !Command::new("/bin/kill")
+            .args(["-0", grandchild.trim()])
+            .stderr(Stdio::null())
+            .status()?
+            .success()
+    );
+    assert_eq!(fs::read_dir(&place.work)?.count(), 0);
+    drop(place);
+    assert!(!work.exists());
     Ok(())
 }
 
@@ -223,7 +349,7 @@ fn artifact_inputs_are_unpacked_for_the_build() -> Result<()> {
     let root = tempfile::tempdir()?;
     let seen = inputs(
         &[
-            ("source.bundle", b"bundle".to_vec()),
+            ("source.bundle", history("approved", None)?.1),
             ("artifact-inputs.tar", tar),
         ],
         root.path(),
@@ -245,10 +371,47 @@ fn jobs_without_artifact_inputs_are_unchanged() -> Result<()> {
     assert!(!root.path().join("artifact-inputs").exists());
 
     let root = tempfile::tempdir()?;
-    let seen = inputs(&[("source.bundle", b"bundle".to_vec())], root.path())?;
+    let seen = inputs(
+        &[("source.bundle", history("approved", None)?.1)],
+        root.path(),
+    )?;
     let bundles = root.path().canonicalize()?.join("bundles");
     assert_eq!(seen, ["unset", bundles.to_str().unwrap()]);
     assert!(!root.path().join("artifact-inputs").exists());
+    Ok(())
+}
+
+#[test]
+fn a_bundle_with_any_other_history_fails_the_job() -> Result<()> {
+    for bundle in [
+        history("another", None)?.1,
+        history("approved", Some("more"))?.1,
+        b"bundle".to_vec(),
+    ] {
+        let root = tempfile::tempdir()?;
+        assert!(inputs(&[("source.bundle", bundle)], root.path()).is_err());
+        assert!(!root.path().join("source/out").exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_pinned_source_has_the_commit_that_the_job_names() -> Result<()> {
+    let (commit, bundle) = history("pinned", None)?;
+    for (sources, builds) in [
+        (None, true), // From a Releases that does not name them yet.
+        (Some(json!({"sdk": commit})), true),
+        (Some(json!({"sdk": "b".repeat(40)})), false),
+        (Some(json!({"other": commit})), false),
+    ] {
+        let (mut session, mut job) = fixture_with(&[("sdk.bundle", bundle.clone())])?;
+        job.sources = sources.clone().map(serde_json::from_value).transpose()?;
+        let root = tempfile::tempdir()?;
+        let result = session.build(&job, root.path(), &mut BTreeMap::new(), &mut vec![]);
+        session.stop.store(true, Ordering::Release);
+        assert_eq!(result.is_ok(), builds, "{sources:?}");
+        assert_eq!(root.path().join("source/out").exists(), builds);
+    }
     Ok(())
 }
 
@@ -312,20 +475,6 @@ fn archives_cannot_write_outside_their_folder() -> Result<()> {
     ] {
         assert!(try_open(archive(&[(name, "x")])?).is_err(), "{name}");
     }
-    for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
-        for target in ["..", "/etc", "folder"] {
-            let mut tar = tar::Builder::new(Vec::new());
-            let mut header = tar::Header::new_gnu();
-            header.set_entry_type(kind);
-            header.set_size(0);
-            tar.append_link(&mut header, "link", target)?;
-            let mut file = tar::Header::new_gnu();
-            file.set_size(1);
-            file.set_mode(0o644);
-            tar.append_data(&mut file, "link/escaped", &b"x"[..])?;
-            assert!(try_open(tar.into_inner()?).is_err(), "{kind:?} {target}");
-        }
-    }
     assert!(!absolute.exists());
     Ok(())
 }
@@ -384,5 +533,204 @@ fn archives_cannot_replace_a_file_or_hold_special_entries() -> Result<()> {
         assert_eq!(fs::read_to_string(folder.join("entry/file"))?, "x");
         fs::remove_dir_all(folder)?;
     }
+    Ok(())
+}
+
+/// One entry: a file with its text, a folder, or a link with its target.
+enum Item<'a> {
+    File(&'a str),
+    Folder,
+    Link(&'a str),
+    Hard(&'a str),
+}
+use Item::{File as Text, Folder, Hard, Link};
+
+/// Unpacks the entries, in this order, into `root/job` beside a folder that must stay as it is.
+fn unpack(root: &Path, entries: &[(&str, Item)]) -> Result<PathBuf> {
+    let mut tar = tar::Builder::new(Vec::new());
+    for (name, item) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(0o755);
+        let (kind, target, text) = match item {
+            Text(text) => (tar::EntryType::Regular, None, *text),
+            Folder => (tar::EntryType::Directory, None, ""),
+            Link(target) => (tar::EntryType::Symlink, Some(target), ""),
+            Hard(target) => (tar::EntryType::Link, Some(target), ""),
+        };
+        header.set_entry_type(kind);
+        if let Some(target) = target {
+            // As written, because the library's own setter would refuse some of these.
+            header.as_old_mut().linkname[..target.len()].copy_from_slice(target.as_bytes());
+        }
+        header.set_size(text.len() as u64);
+        tar.append_data(&mut header, name, text.as_bytes())?;
+    }
+    fs::create_dir_all(root.join("outside"))?;
+    fs::write(root.join("outside/file"), "kept")?;
+    let folder = root.join("job");
+    fs::create_dir(&folder)?;
+    fs::write(root.join("input.tar"), tar.into_inner()?)?;
+    let result = extract(&root.join("input.tar"), &folder);
+    let outside: Vec<_> = fs::read_dir(root.join("outside"))?.collect();
+    assert_eq!(outside.len(), 1);
+    assert_eq!(fs::read_to_string(root.join("outside/file"))?, "kept");
+    result.map(|()| folder)
+}
+
+#[test]
+fn links_inside_the_folder_are_kept_as_written() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    // Links come first here, so their targets do not exist yet.
+    let folder = unpack(
+        root.path(),
+        &[
+            ("a/skills", Link("../b/real/")),
+            ("a/chain", Link("./skills/file")),
+            ("a/around", Link("../b/../b/real/file")),
+            ("new/top", Link("..")),
+            ("b/real/file", Text("x")),
+        ],
+    )?;
+    for (name, target) in [
+        ("a/skills", "../b/real/"),
+        ("a/chain", "./skills/file"),
+        ("a/around", "../b/../b/real/file"),
+        ("new/top", ".."),
+    ] {
+        assert_eq!(fs::read_link(folder.join(name))?, Path::new(target));
+    }
+    for name in ["a/skills/file", "a/chain", "a/around", "new/top/a/chain"] {
+        assert_eq!(fs::read_to_string(folder.join(name))?, "x", "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn links_that_could_leave_the_folder_fail() -> Result<()> {
+    let target = "x".repeat(8);
+    let outside = tempfile::tempdir()?;
+    let absolute = outside.path().to_str().unwrap();
+    let cases: Vec<(&str, Vec<(&str, Item)>)> = vec![
+        ("absolute", vec![("l", Link(absolute))]),
+        (
+            "absolute, inside a chain",
+            vec![("l", Link("m")), ("m", Link("/etc"))],
+        ),
+        ("outside", vec![("l", Link("../outside/file"))]),
+        (
+            "outside from a folder",
+            vec![("a/l", Link("../../outside/file"))],
+        ),
+        // The name of the job folder brings it back inside at the end.
+        (
+            "outside on the way",
+            vec![("f", Text("")), ("l", Link("../job/f"))],
+        ),
+        (
+            "outside on the way through a link",
+            vec![
+                ("top/f", Text("")),
+                ("p/q/d", Link("../../top")),
+                ("l", Link("p/q/d/../../job/top/f")),
+            ],
+        ),
+        (
+            "git folder",
+            vec![("a/b", Text("")), ("l", Link(".git/config"))],
+        ),
+        (
+            "git folder in another case",
+            vec![("a/b", Text("")), ("l", Link("a/.GIT/../b"))],
+        ),
+        ("empty", vec![("l", Link(""))]),
+        ("missing", vec![("l", Link("nothing"))]),
+        (
+            "missing at the end of a chain",
+            vec![("l", Link("m")), ("m", Link("nothing"))],
+        ),
+        (
+            "through a file",
+            vec![("f", Text("")), ("g", Text("")), ("l", Link("f/../g"))],
+        ),
+        ("itself", vec![("l", Link("l"))]),
+        ("loop", vec![("l", Link("m")), ("m", Link("l"))]),
+        ("hard link", vec![("f", Text("")), ("l", Hard("f"))]),
+        (
+            "hard link to a link",
+            vec![("f", Text("")), ("m", Link("f")), ("l", Hard("m"))],
+        ),
+        (
+            "file through a link",
+            vec![("d", Folder), ("l", Link("d")), ("l/f", Text(&target))],
+        ),
+        (
+            "file through a later link",
+            vec![("d", Folder), ("l/f", Text(&target)), ("l", Link("d"))],
+        ),
+        (
+            "folder through a link",
+            vec![("d", Folder), ("l", Link("d")), ("l/e", Folder)],
+        ),
+        (
+            "link through a link",
+            vec![("d/f", Text("")), ("l", Link("d")), ("l/m", Link("f"))],
+        ),
+        (
+            "link through a later link",
+            vec![("d/f", Text("")), ("l/m", Link("f")), ("l", Link("d"))],
+        ),
+        (
+            "same name as a file",
+            vec![("f", Text("")), ("l", Text("")), ("l", Link("f"))],
+        ),
+        (
+            "same name as a later file",
+            vec![("f", Text("")), ("l", Link("f")), ("l", Text(""))],
+        ),
+        (
+            "same name as a folder",
+            vec![("f", Text("")), ("l", Folder), ("l", Link("f"))],
+        ),
+        (
+            "same name as a link",
+            vec![("f", Text("")), ("l", Link("f")), ("l", Link("f"))],
+        ),
+    ];
+    for (name, entries) in cases {
+        let root = tempfile::tempdir()?;
+        assert!(unpack(root.path(), &entries).is_err(), "{name}");
+    }
+    let probe = tempfile::tempdir()?;
+    fs::write(probe.path().join("Probe"), "")?;
+    if probe.path().join("probe").exists() {
+        for (first, second) in [("l", "L"), ("caf\u{e9}", "cafe\u{301}")] {
+            for entries in [
+                [("f", Text("")), (first, Text("")), (second, Link("f"))],
+                [("f", Text("")), (first, Link("f")), (second, Link("f"))],
+            ] {
+                let root = tempfile::tempdir()?;
+                assert!(unpack(root.path(), &entries).is_err(), "{first} {second}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn removing_the_job_removes_links_and_not_their_targets() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let folder = unpack(
+        root.path(),
+        &[("d/f", Text("x")), ("l", Link("d")), ("m", Link("l/f"))],
+    )?;
+    fs::remove_file(folder.join("l"))?;
+    assert_eq!(fs::read_to_string(folder.join("d/f"))?, "x");
+    // A build can make any link. Removing the job must not follow it.
+    symlink(root.path().join("outside"), folder.join("out"))?;
+    fs::remove_dir_all(&folder)?;
+    assert_eq!(
+        fs::read_to_string(root.path().join("outside/file"))?,
+        "kept"
+    );
     Ok(())
 }

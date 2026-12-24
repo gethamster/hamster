@@ -1,4 +1,5 @@
 //! Studio-owned intelligence records and the scoped native harness adapter.
+mod ancestry;
 pub mod broker;
 pub mod budgets;
 pub mod channels;
@@ -322,6 +323,8 @@ fn minion_authority_excludes_chief_operations() {
         "organization.update_project",
         "goals.list",
         "goals.get",
+        "incidents.list",
+        "incidents.get",
     ] {
         assert!(!minion_permits(denied, true), "{denied}");
     }
@@ -430,6 +433,9 @@ const RETRIED_READS: &[&str] = &[
     "memory.search",
     "guidance.list",
     "guidance.get",
+    // Records what a turn works with, in the one statement after its check: a refused try has
+    // recorded nothing.
+    "guidance.package",
     "people.list",
     "vocabulary.glossary",
     "vocabulary.terms",
@@ -440,6 +446,8 @@ const RETRIED_READS: &[&str] = &[
     "source.changes.list",
     "source.changes.get",
     "workspace.setup_help",
+    "incidents.list",
+    "incidents.get",
 ];
 
 /// `runtime`: the call is for one of [`system_identity::RUNTIME_CAPABILITIES`]
@@ -845,6 +853,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "signals.inspect",
         "signals.investigate",
         "signals.lookup_error",
+        "incidents.list",
+        "incidents.get",
         "goals.list",
         "goals.get",
         "organization.list",
@@ -1353,6 +1363,12 @@ pub async fn execute(
     if capability.starts_with("workspace.action.") {
         return Err(AppError::Forbidden);
     }
+    // A project named by its name is named: the guard asks for one, and routing takes its ID.
+    let args = if capability == "team.delegate" {
+        projects::with_project_id(state, context, args).await?
+    } else {
+        args
+    };
     guard_fallback_home_write(state, context, capability, &args).await?;
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;
@@ -1456,6 +1472,12 @@ pub async fn execute(
             })?;
             crate::integrations::inspect_signals(state, context, input.thread_id).await
         }
+        "incidents" => {
+            Box::pin(crate::telemetry::answer_incidents(
+                state, context, capability, args,
+            ))
+            .await
+        }
         "research" => research::execute(state, context, capability, args).await,
         "projects" => projects::execute(state, context, capability, args).await,
         "organization" => organization::execute(state, context, capability, args).await,
@@ -1541,7 +1563,7 @@ async fn guard_fallback_home_write(
             .await?
     {
         return Err(AppError::Invalid(
-            "This turn only repeats the member's earlier question for the project they named. Answer it and start no work.".into(),
+            "Studio answers this message with the telemetry setup guide, so start no work. A later message that asks for the code change can start it.".into(),
         ));
     }
     if !host_context::fallback_home_guards_write(true, capability, args) {

@@ -54,15 +54,19 @@ its watermarks: at most 100 new items per sweep, never filling the pending cap p
 people's messages keep room. Text already captured is not captured again. A document that
 leaves the current knowledge (retired, rejected or removed) has its evidence withdrawn.
 
-A run leases up to 20 evidence items: shared items, plus at most one author's private
-items, and runs in that author's isolated `vocabulary-dream:<project>` conversation. The
-agent reads `vocabulary_dream_snapshot`, proposes once with
+A run leases up to 20 evidence items, and only as many as it can read whole (about 14 of the
+longest): shared items, plus at most one author's private items, and runs in that author's isolated `vocabulary-dream:<project>` conversation. The
+agent reads `vocabulary_dream_snapshot` (always small enough to reach the model whole: in a
+large vocabulary the texts and the terms they name come in full, the other terms by name, and
+a second read with `terms` gives any of those in full), proposes once with
 `vocabulary_dream_propose`, and Studio checks each operation (see ADR 0012). Refused
 operations are dropped with their reasons and the rest applies as accepted by **System
 vocabulary**; evidence only dropped operations cited returns to the queue (three attempts).
 A batch is rejected whole only when its shape is wrong or nothing sound is left. A later
 run over the same evidence sees what was refused. While a full batch still waits, the
-project stays due (at most 24 runs a day).
+project stays due (at most 24 runs a day). A run whose texts still do not fit one snapshot
+ends without an answer, and an answer is refused until the run was given its snapshot, so no
+text counts as read that the agent did not get.
 
 A run may relate two existing terms with `relateTerms` when one sentence of its cited
 evidence names both as separate words; `same_as_in` names a term from the snapshot's
@@ -116,3 +120,9 @@ cleared when settled. Forgetting a private memory (ADR 0011) does not delete a t
 shared evidence still supports; a term resting only on withdrawn evidence (forgotten
 private messages, retired or removed documents) with no resolving code anchor is retired by
 the next review. Over the cap, agent-written items are dropped first and people's words last.
+
+Only a run the model answered counts as an attempt. After three runs in all, evidence that
+runs without an answer used up (not sent, out of time, a restart) is set aside: its text is
+kept, no run starts for it, and the status counts it as `setAside`. At most 500 items per
+project are set aside, apart from the 500 pending; beyond that they are dropped in the same
+order, counted as `dropped` and logged. Retention runs on while text is set aside.

@@ -11,7 +11,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 #[derive(Deserialize)]
@@ -35,8 +35,18 @@ pub(super) async fn repositories(
     project: Uuid,
     thread: Uuid,
 ) -> AppResult<Vec<RepositoryBinding>> {
+    let mut conn = state.pool.acquire().await?;
+    repositories_in(&mut conn, org, project, thread).await
+}
+
+async fn repositories_in(
+    conn: &mut PgConnection,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<RepositoryBinding>> {
     let value: Option<Value> = sqlx::query_scalar("SELECT b.repositories FROM thread_source_bindings b JOIN resources r ON r.id=b.thread_id AND r.project_id=b.project_id WHERE b.thread_id=$1 AND b.project_id=$2 AND r.org_id=$3 AND r.kind='thread'")
-        .bind(thread).bind(project).bind(org).fetch_optional(&state.pool).await?;
+        .bind(thread).bind(project).bind(org).fetch_optional(conn).await?;
     let bindings: Vec<RepositoryBinding> =
         serde_json::from_value(value.unwrap_or_else(|| json!([])))
             .map_err(|_| AppError::Invalid("Invalid thread source binding.".into()))?;
@@ -53,7 +63,21 @@ pub(super) async fn recorded_repository(
     thread: Uuid,
     repository: Option<Uuid>,
 ) -> AppResult<RepositoryBinding> {
-    let bindings = repositories(state, org, project, thread).await?;
+    let mut conn = state.pool.acquire().await?;
+    recorded_repository_in(&mut conn, org, project, thread, repository).await
+}
+
+/// [`recorded_repository`] on the caller's connection. A transaction that has checked access
+/// holds the organization's revision row, so it must not wait for a second connection: that one
+/// may be held by a request waiting for the row.
+async fn recorded_repository_in(
+    conn: &mut PgConnection,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    repository: Option<Uuid>,
+) -> AppResult<RepositoryBinding> {
+    let bindings = repositories_in(conn, org, project, thread).await?;
     match repository {
         Some(id) => match bindings
             .into_iter()
@@ -62,7 +86,7 @@ pub(super) async fn recorded_repository(
             Some(binding) => Some(binding),
             // A change a member raised from their own branch needs no checkout by the thread:
             // its repository is one the project selected (`raise.rs`).
-            None => raised_repository(state, org, project, thread, id).await?,
+            None => raised_repository(conn, org, project, thread, id).await?,
         },
         None => match bindings.as_slice() {
             [binding] => Some(binding.clone()),
@@ -72,7 +96,7 @@ pub(super) async fn recorded_repository(
                 // checkout path. Its old link still names that repository after
                 // the thread checks out additional repositories on demand.
                 let paths: Option<Value> = sqlx::query_scalar("SELECT checkout_paths FROM thread_source_bindings WHERE thread_id=$1 AND project_id=$2")
-                    .bind(thread).bind(project).fetch_optional(&state.pool).await?;
+                    .bind(thread).bind(project).fetch_optional(&mut *conn).await?;
                 let mut historical = bindings.into_iter().filter(|binding| {
                     paths.as_ref().and_then(|paths| paths.get(&binding.repository_id)).is_none()
                 });
@@ -94,8 +118,18 @@ pub(super) async fn project_repository(
     project: Uuid,
     repository: Uuid,
 ) -> AppResult<Option<RepositoryBinding>> {
+    let mut conn = state.pool.acquire().await?;
+    project_repository_in(&mut conn, org, project, repository).await
+}
+
+async fn project_repository_in(
+    conn: &mut PgConnection,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+) -> AppResult<Option<RepositoryBinding>> {
     let row: Option<(String, String, Option<String>)> = sqlx::query_as("SELECT r.full_name,r.base_branch,p.public_config->>'remote' FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id JOIN projects w ON w.id=r.project_id WHERE r.id=$1 AND r.project_id=$2 AND w.org_id=$3 AND r.selected AND p.org_id=w.org_id AND p.library_id='our-git'")
-        .bind(repository).bind(project).bind(org).fetch_optional(&state.pool).await?;
+        .bind(repository).bind(project).bind(org).fetch_optional(conn).await?;
     Ok(
         row.map(|(full_name, base_branch, remote)| RepositoryBinding {
             provider: Provider::OurGit,
@@ -109,16 +143,16 @@ pub(super) async fn project_repository(
 
 /// The repository of a change raised on `thread` from a member's branch in `repository`.
 async fn raised_repository(
-    state: &AppState,
+    conn: &mut PgConnection,
     org: Uuid,
     project: Uuid,
     thread: Uuid,
     repository: Uuid,
 ) -> AppResult<Option<RepositoryBinding>> {
     let raised: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NOT NULL)")
-        .bind(thread).bind(project).bind(repository).fetch_one(&state.pool).await?;
+        .bind(thread).bind(project).bind(repository).fetch_one(&mut *conn).await?;
     match raised {
-        true => project_repository(state, org, project, repository).await,
+        true => project_repository_in(conn, org, project, repository).await,
         false => Ok(None),
     }
 }
@@ -480,8 +514,8 @@ pub(super) async fn approve_as(
             "Approve the exact submitted commit.".into(),
         ));
     }
-    let binding = recorded_repository(
-        state,
+    let binding = recorded_repository_in(
+        &mut tx,
         org,
         project,
         row.get("thread_id"),
@@ -517,7 +551,7 @@ pub(super) async fn approve_as(
         crate::thread_conversation::Reason::Decided,
     )
     .await?;
-    crate::authz::Authorization::bump_in_tx(
+    crate::authz::Authorization::audit_in_tx(
         &mut tx,
         org,
         actor,

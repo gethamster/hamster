@@ -38,12 +38,14 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
         let mode = *mode.lock().unwrap();
         async move {
             match mode {
-                "cursor_missing" | "snapshot_down" => {
+                "cursor_missing" | "snapshot_down" | "staging" | "installation" | "unreadable" => {
                     let query = uri.query().unwrap_or_default();
                     let project = query.split('&').find_map(|pair| pair.strip_prefix("project_id=")).unwrap();
                     let record = |id: Uuid, status: &str, opened_at| json!({
                         "id": id, "issue_id": incident, "project_id": project, "tenant_id": "workspace",
-                        "scope": "product", "service": "checkout", "opened_at": opened_at, "status": status
+                        "scope": if mode == "installation" { "inference" } else { "product" },
+                        "environment": if matches!(mode, "staging" | "installation") { "staging" } else { "production" },
+                        "service": "checkout", "opened_at": opened_at, "status": status
                     });
                     let now = chrono::Utc::now();
                     if uri.path() == "/v1/incidents" {
@@ -55,6 +57,10 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
                             record(Uuid::new_v4(), "recovered", now),
                             record(Uuid::new_v4(), "open", now - chrono::TimeDelta::days(1))
                         ]})).into_response();
+                    }
+                    // "unreadable" answers events but not the incident.
+                    if mode == "unreadable" {
+                        return StatusCode::SERVICE_UNAVAILABLE.into_response();
                     }
                     if uri.path() == format!("/v1/incidents/{incident}") {
                         return Json(record(incident, "open", now)).into_response();
@@ -192,6 +198,20 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(owner).fetch_one(&state.pool).await?;
         assert_eq!(left, 0, "no unused hand-off connection is left behind");
         sqlx::query("DROP TRIGGER handoff_save_fails ON signals_discovery_settings").execute(&state.pool).await?;
+        // Two members turn it on from Slack at once: one runs it, the other changes nothing and
+        // keeps no connection. A later try from Slack changes nothing either.
+        let slack = |actor| handoff::enable(&state, actor, org, project, false);
+        let (one, two) = tokio::join!(slack(owner), slack(manager));
+        assert!(one.is_ok() != two.is_ok(), "{one:?} {two:?}");
+        assert!(matches!(slack(owner).await, Err(AppError::Conflict(_))));
+        assert!(matches!(slack(manager).await, Err(AppError::Conflict(_))));
+        let live_connections: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE client_id=$1 AND revoked_at IS NULL")
+            .bind(handoff::CLIENT).fetch_one(&state.pool).await?;
+        assert_eq!(live_connections, 1);
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
+        // A connection made just now, even one ended again, puts off the renewal checked below.
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '1 hour' WHERE client_id=$1")
+            .bind(handoff::CLIENT).execute(&state.pool).await?;
         let on = body(turn_on(owner).await?).await?;
         assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
         assert_eq!(on["turnedOnBy"]["id"], json!(owner));
@@ -266,6 +286,43 @@ async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Re
             .bind(project).fetch_all(&state.pool).await?;
         assert_eq!(queued, vec![(incident, format!("incident:{incident}"))],
             "only open incidents since enrollment are queued, once each");
+
+        // Only an application's production incident is handed off, by its environment when the
+        // job runs. An installation's incident is, whatever its environment.
+        let pass = async |answers: &'static str, change: &str| -> anyhow::Result<(String, Option<Uuid>, bool)> {
+            *signals.lock().unwrap() = answers;
+            sqlx::query("UPDATE signals_discovery_jobs SET state='pending',grant_id=NULL,conversation_id=NULL,
+                dispatched_at=NULL,analysis_input=NULL,next_attempt_at=now() WHERE project_id=$1")
+                .bind(project).execute(&state.pool).await?;
+            if !change.is_empty() {
+                sqlx::query(&format!("UPDATE signals_discovery_jobs SET {change} WHERE project_id=$1"))
+                    .bind(project).execute(&state.pool).await?;
+            }
+            // Sending to the agent may fail here: what counts is whether the job got that far.
+            let _ = worker::tick(&state, project, own, chrono::Utc::now()).await;
+            Ok(sqlx::query_as("SELECT state,grant_id,analysis_input IS NOT NULL FROM signals_discovery_jobs WHERE project_id=$1")
+                .bind(project).fetch_one(&state.pool).await?)
+        };
+        assert_eq!(pass("staging", "").await?, ("failed".into(), Some(own), false), "staging is skipped");
+        assert_eq!(pass("unreadable", "").await?, ("pending".into(), None, false),
+            "an incident Signals cannot show waits, and holds up nothing else");
+        let handed_off = |job: (String, Option<Uuid>, bool)| job.0 == "pending" && job.2;
+        // An installation's own incidents show only in the project with private Signals.
+        let shared = std::env::var("STUDIO_BACKEND_CREDENTIALS_JSON")?;
+        let private = json!({ studio_core::project_bindings::INSTANCE_SIGNALS: {
+            "organizationId": org, "tenantId": "workspace", "signalsToken": "instance",
+            "signalsConnection": {"studioProjectId": project, "url": format!("{origin}/"), "token": "private"}}});
+        // SAFETY: as above.
+        unsafe { std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", private.to_string()) };
+        assert!(handed_off(pass("installation", "").await?));
+        unsafe { std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", shared) };
+        assert!(handed_off(pass("cursor_missing", "").await?));
+        assert_eq!(
+            pass("staging", &format!("state='thread_pending',grant_id='{own}',analysis_outcome='suggested'")).await?.0,
+            "suggested", "no longer production once analyzed: it keeps the outcome and opens nothing");
+        // Investigate by hand has no incident to check.
+        assert!(handed_off(pass("staging", "kind='trace',incident_id=NULL,analysis_outcome=NULL,analysis_input='{}',
+                reference='{\"scope\":\"product\"}'").await?));
         sqlx::query("DELETE FROM signals_discovery_jobs WHERE project_id=$1")
             .bind(project).execute(&state.pool).await?;
         sqlx::query("DELETE FROM signals_discovery_cursors WHERE project_id=$1")

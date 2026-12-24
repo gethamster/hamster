@@ -137,7 +137,8 @@ pub(crate) async fn recover_workspace_session(
     if !locked {
         return Ok(());
     }
-    let response = stream_request(state, conversation, actor, &session, 0, true)?
+    let response = stream_request(state, conversation, actor, &session, 0, true)
+        .await?
         .timeout(std::time::Duration::from_secs(10))
         .send()
         .await
@@ -386,7 +387,8 @@ pub(crate) async fn sync(
     }
     let session = generation.session.as_str();
     let start = generation.synced + 1;
-    let mut response = stream_request(state, conversation, actor, session, start, true)?
+    let mut response = stream_request(state, conversation, actor, session, start, true)
+        .await?
         .send()
         .await
         .map_err(|_| AppError::Unavailable("Agent history is unavailable.".into()))?;
@@ -435,8 +437,9 @@ pub(crate) async fn sync(
 
 /// A read of a session's event stream from absolute index `start`. A `bounded` read closes at
 /// the tail the harness observed when it opened (immediately when nothing is new); otherwise
-/// the harness follows live under its 60 s lease with heartbeats.
-fn stream_request(
+/// the harness follows live under its 60 s lease with heartbeats. `actor` may read the
+/// conversation; the read is signed as the member the session belongs to ([`opener`]).
+async fn stream_request(
     state: &AppState,
     conversation: &Conversation,
     actor: Uuid,
@@ -444,6 +447,7 @@ fn stream_request(
     start: i64,
     bounded: bool,
 ) -> AppResult<reqwest::RequestBuilder> {
+    let actor = opener(&state.pool, conversation, actor, session).await?;
     let segments = ["eve", "v1", "session", session, "stream"];
     let mut query = vec![
         ("startIndex", start.to_string()),
@@ -461,6 +465,30 @@ fn stream_request(
             state.authz.external_grant_id(),
         )?
         .query(&query))
+}
+
+/// Whom a read of `session` for `actor` is signed as. The agent gives a session's events only to
+/// the member who opened it. In a thread that is whoever sent its first message: the agent took
+/// only their messages, so any delivered one names them. Until the first is confirmed it is the
+/// one on its way. Studio has checked that `actor` may read the conversation, and the events go
+/// into its own copy, which everyone who may read the thread already shares. Any other
+/// conversation signs for itself (`Conversation::session_actor`).
+async fn opener(
+    pool: &PgPool,
+    conversation: &Conversation,
+    actor: Uuid,
+    session: &str,
+) -> AppResult<Uuid> {
+    if conversation.thread.is_none() {
+        return Ok(actor);
+    }
+    let opener: Option<Uuid> = sqlx::query_scalar("SELECT actor_id FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND (result->>'agentSessionId'=$3 OR state IN ('dispatching','unknown')) ORDER BY result->>'agentSessionId'=$3 DESC NULLS LAST,created_at LIMIT 1")
+        .bind(conversation.org)
+        .bind(conversation.id)
+        .bind(session)
+        .fetch_optional(pool)
+        .await?;
+    Ok(opener.unwrap_or(conversation.creator))
 }
 
 /// Stores events read from absolute index `start` and advances the generation's cursor.
@@ -741,7 +769,8 @@ impl Live {
                     &self.session,
                     self.cursor,
                     false,
-                )?;
+                )
+                .await?;
                 let Ok(sent) = timeout_at(deadline, request.send()).await else {
                     return Ok(Read::Quiet);
                 };
@@ -1009,7 +1038,7 @@ fn distinct(events: Vec<Value>) -> Vec<Value> {
 
 /// Recent turns from ended generations, oldest first, bounded for a new session's context.
 pub(crate) async fn seed(pool: &PgPool, conversation: Uuid) -> AppResult<Option<String>> {
-    let rows = sqlx::query("SELECT event FROM conversation_events e JOIN conversation_sessions s USING (conversation_id,generation) WHERE e.conversation_id=$1 AND s.state='ended' AND e.event->>'type' IN ('message.received','message.completed') ORDER BY e.generation DESC,e.harness_index DESC LIMIT 400")
+    let rows = sqlx::query("SELECT event FROM conversation_events e JOIN conversation_sessions s USING (conversation_id,generation) WHERE e.conversation_id=$1 AND s.state='ended' AND e.event->>'type' IN ('message.received','message.completed','input.requested','input.resolved') ORDER BY e.generation DESC,e.harness_index DESC LIMIT 400")
         .bind(conversation)
         .fetch_all(pool)
         .await?;
@@ -1017,22 +1046,91 @@ pub(crate) async fn seed(pool: &PgPool, conversation: Uuid) -> AppResult<Option<
     Ok(summarize(&turns))
 }
 
-/// Formats newest-first message events into a bounded oldest-first transcript excerpt.
+/// The questions Chief asked with `event`, and their options: a question with buttons is a tool
+/// call, so no message carries it.
+fn questions_asked(event: &Value) -> Option<String> {
+    let lines: Vec<String> = event["data"]["requests"]
+        .as_array()?
+        .iter()
+        .filter(|request| request["kind"] == "question")
+        .filter_map(|request| {
+            let prompt = request["prompt"].as_str().map(str::trim)?;
+            let options: Vec<&str> = request["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|option| option["label"].as_str())
+                .collect();
+            Some(if options.is_empty() {
+                format!("Assistant asked: {prompt}")
+            } else {
+                format!(
+                    "Assistant asked: {prompt} (options: {})",
+                    options.join(", ")
+                )
+            })
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The answers the session took with `event`, in the words of the options in `events`.
+fn questions_answered(event: &Value, events: &[Value]) -> Option<String> {
+    let lines: Vec<String> = event["data"]["resolutions"]
+        .as_array()?
+        .iter()
+        .filter(|resolution| resolution["kind"] == "question")
+        .filter_map(|resolution| {
+            let response = &resolution["response"];
+            let option = events
+                .iter()
+                .filter(|asked| asked["type"] == "input.requested")
+                .flat_map(|asked| asked["data"]["requests"].as_array().into_iter().flatten())
+                .find(|request| request["requestId"] == resolution["requestId"])
+                .and_then(|request| request["options"].as_array())
+                .and_then(|options| {
+                    options
+                        .iter()
+                        .find(|option| option["id"] == response["optionId"])
+                })
+                .and_then(|option| option["label"].as_str());
+            // An answer is an option, a text, or both.
+            let given: Vec<&str> = option
+                .into_iter()
+                .chain(response["text"].as_str().map(str::trim))
+                .collect();
+            (!given.is_empty()).then(|| format!("User answered: {}", given.join(", ")))
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Formats newest-first message and question events into a bounded oldest-first transcript
+/// excerpt.
 fn summarize(newest_first: &[Value]) -> Option<String> {
     let mut lines = Vec::new();
     let mut used = 0;
     for event in newest_first {
         let data = &event["data"];
-        let (role, text) = match event["type"].as_str() {
-            Some("message.received") if data.get("kind").is_none() => ("User", &data["message"]),
-            Some("message.completed") => ("Assistant", &data["message"]),
-            _ => continue,
+        let said = |role: &str| {
+            data["message"]
+                .as_str()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| format!("{role}: {text}"))
         };
-        let Some(text) = text.as_str().filter(|t| !t.trim().is_empty()) else {
+        let turn = match event["type"].as_str() {
+            Some("message.received") if data.get("kind").is_none() => said("User"),
+            Some("message.completed") => said("Assistant"),
+            Some("input.requested") => questions_asked(event),
+            Some("input.resolved") => questions_answered(event, newest_first),
+            _ => None,
+        };
+        let Some(turn) = turn else {
             continue;
         };
         // Earlier turns are quoted, so the host-context tag in them is not Studio's.
-        let line = format!("{role}: {}", super::host_context::neutralize(text.trim()));
+        let line = super::host_context::neutralize(&turn);
         if used + line.len() > SEED_CHARACTERS {
             break;
         }
@@ -1256,6 +1354,33 @@ mod tests {
         let bounded = summarize(&long).unwrap();
         assert!(bounded.len() <= SEED_CHARACTERS + 400, "{}", bounded.len());
         assert!(bounded.ends_with(&format!("0:{}", "x".repeat(200))));
+    }
+
+    #[test]
+    fn seed_names_each_question_its_options_and_the_answer() {
+        let question = |id: &str, prompt: &str, options: Value| json!({"type":"input.requested","data":{"requests":[{"requestId":id,"kind":"question","prompt":prompt,"options":options}]}});
+        let answered = |id: &str, response: Value| json!({"type":"input.resolved","data":{"resolutions":[{"kind":"question","requestId":id,"outcome":"answered","response":response}]}});
+        let seed = summarize(&[
+            question(
+                "travel",
+                "How do you travel?",
+                json!([{"id":"bus","label":"Bus"},{"id":"train","label":"Train"}]),
+            ),
+            answered("day", json!({"text":"On Friday"})),
+            question("day", "On which day?", json!([])),
+            answered("fruit", json!({"optionId":"b","text":"a ripe one"})),
+            question(
+                "fruit",
+                "Which fruit?",
+                json!([{"id":"a","label":"Apple"},{"id":"b","label":"Banana"}]),
+            ),
+            json!({"type":"message.received","data":{"message":"Plan my trip."}}),
+        ])
+        .unwrap();
+        assert_eq!(
+            seed.split_once('\n').unwrap().1,
+            "User: Plan my trip.\nAssistant asked: Which fruit? (options: Apple, Banana)\nUser answered: Banana, a ripe one\nAssistant asked: On which day?\nUser answered: On Friday\nAssistant asked: How do you travel? (options: Bus, Train)"
+        );
     }
 
     #[test]

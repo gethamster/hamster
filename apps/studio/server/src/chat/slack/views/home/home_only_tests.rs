@@ -9,12 +9,15 @@ use crate::{
     thread_conversation::{Entry, Subject, record},
 };
 
-fn environment() {
+pub(in crate::chat::slack::views) fn environment() {
     // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
     unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
 }
 
-async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
+pub(in crate::chat::slack::views) async fn install(
+    pool: &sqlx::PgPool,
+    of: &Grant,
+) -> anyhow::Result<Install> {
     let install = Install {
         id: Uuid::new_v4(),
         provider: Provider::Slack,
@@ -29,7 +32,7 @@ async fn install(pool: &sqlx::PgPool, of: &Grant) -> anyhow::Result<Install> {
 }
 
 /// A link with no saved Slack profile, as a new member has.
-async fn link(
+pub(in crate::chat::slack::views) async fn link(
     pool: &sqlx::PgPool,
     install: &Install,
     user: &str,
@@ -46,7 +49,11 @@ async fn save(pool: &sqlx::PgPool, of: &Grant, profile: &str) -> anyhow::Result<
     Ok(())
 }
 
-async fn thread(state: &AppState, of: &Grant, title: &str) -> anyhow::Result<Uuid> {
+pub(in crate::chat::slack::views) async fn thread(
+    state: &AppState,
+    of: &Grant,
+    title: &str,
+) -> anyhow::Result<Uuid> {
     let made = crate::workspace::create_thread_as(
         state,
         of.actor_id,
@@ -519,6 +526,37 @@ async fn postgres_mark_all_seen_marks_only_what_home_lists() -> anyhow::Result<(
         assert_eq!(state_of(shown).await?, "acknowledged");
         assert_eq!(state_of(snoozed).await?, "pending");
         assert_eq!(state_of(answered).await?, "replied");
+        Ok(())
+    })
+    .await
+}
+
+/// Home reads from the live change list whether the member can request changes, so an Our Git
+/// change keeps both actions in its menu.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_an_our_git_change_offers_request_changes() -> anyhow::Result<()> {
+    environment();
+    studio_db::test_util::isolated("home_request_changes", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let (repo, change) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,created_by,label,provider_name,profile_name,public_config,state) VALUES($1,'fixture','our-git','token',$2,'organization',$3,$4,'Our Git',$2,$2,$5,'active')")
+            .bind(repo).bind(format!("source-{repo}")).bind(ana.org_id).bind(ana.actor_id)
+            .bind(json!({"remote":"https://forge.example/org/repo.git"})).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'org/repo','main',true)")
+            .bind(repo).bind(ana.project_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8)")
+            .bind(change).bind(ana.project_id).bind(checkout).bind(repo)
+            .bind("a".repeat(40)).bind("c".repeat(40)).bind("b".repeat(40)).bind(ana.actor_id)
+            .execute(&pool).await?;
+        let needs = data::read(&state, &ana).await?.snapshot.needs;
+        let row = needs.iter().find(|r| r.key == format!("c:submission:{change}")).expect("the change waits");
+        let menu = super::needs::menu(row);
+        let labels: Vec<&str> = menu["options"].as_array().unwrap().iter()
+            .filter_map(|o| o["text"]["text"].as_str()).collect();
+        assert_eq!(labels[3..], ["Approve & merge", "Reject"]);
         Ok(())
     })
     .await

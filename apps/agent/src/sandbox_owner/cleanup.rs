@@ -9,6 +9,25 @@ use tokio::task::JoinHandle;
 /// lookup each time. A Podman sandbox that ignores SIGTERM takes 45 to 90 seconds.
 const DELETION_POLL: Duration = Duration::from_secs(10);
 
+/// The code of an explicit RPC rejection: only that is an acknowledged failure of a deletion.
+/// Connection, TLS, timeout and unavailable errors have none and keep the same mutation
+/// identity.
+pub(super) fn refusal(error: &anyhow::Error) -> Option<tonic::Code> {
+    let code = error.downcast_ref::<tonic::Status>()?.code();
+    matches!(
+        code,
+        tonic::Code::FailedPrecondition
+            | tonic::Code::InvalidArgument
+            | tonic::Code::PermissionDenied
+            | tonic::Code::Unauthenticated
+            | tonic::Code::NotFound
+            | tonic::Code::AlreadyExists
+            | tonic::Code::Unimplemented
+            | tonic::Code::OutOfRange
+    )
+    .then_some(code)
+}
+
 pub(super) struct Pending {
     attempt: PendingDeletion,
     pub task: JoinHandle<Result<()>>,
@@ -17,10 +36,10 @@ pub(super) struct Pending {
 pub(super) struct RetainedStops {
     check_key: String,
     owner_key: String,
-    /// The predecessor's retention is over (`RETENTION`): the task deletes it when its
-    /// files were copied.
+    /// The predecessor's retention is over: the task deletes it when nothing is lost
+    /// with it (`spare`).
     over: bool,
-    copied: bool,
+    spare: bool,
     pub task: JoinHandle<Result<Found>>,
 }
 
@@ -49,8 +68,9 @@ impl std::fmt::Display for NotLookedUp {
 impl std::error::Error for NotLookedUp {}
 
 /// How long a replaced workspace sandbox keeps its disk, stopped, before the owner
-/// deletes it. Only a disk whose files a successor holds (`COPIED`) is ever deleted:
-/// any other is the only copy of the workspace's files, so when this long has passed the
+/// deletes it. Only a disk whose files a successor holds (`COPIED`), or on which no agent
+/// ever started (`never_started`, deleted without waiting), is ever deleted: any other
+/// may be the only copy of the workspace's files, so when this long has passed the
 /// owner reports it once and keeps it for a person to decide (`kept_disks.rs`).
 pub(super) const RETENTION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Where a replaced record notes when the owner first saw it replaced, in Unix seconds.
@@ -98,7 +118,7 @@ struct RetainedTarget {
     check_key: String,
     current: bool,
     over: bool,
-    copied: bool,
+    spare: bool,
 }
 
 /// Whether `value` is the replaced sandbox of `record` that `check_key` names.
@@ -109,11 +129,18 @@ pub(super) fn is(record: &Record, value: &serde_json::Value, check_key: &str) ->
         .is_some_and(|target| target.check_key == check_key)
 }
 
+/// Whether no agent ever started in this replaced sandbox, so that it holds nobody's
+/// files. In doubt it is not: a boot that began leaves its generation or its agent.
+fn never_started(old: &Record) -> bool {
+    old.never_started && old.agent_digest.is_none() && old.generation.is_none()
+}
+
 /// Whether `value` is a replaced sandbox of `record` that is gone although no successor
 /// holds its files.
 pub(super) fn left_without_sandbox(record: &Record, value: &serde_json::Value) -> bool {
     super::replaced_releases::gone(value)
         && !copied(value)
+        && serde_json::from_value(value.clone()).is_ok_and(|old| !never_started(&old))
         && value[KEPT_RECORDED].is_null()
         && value["name"].as_str() != Some(&record.name)
         && value["sandboxId"].as_str() != record.sandbox_id.as_deref()
@@ -122,6 +149,7 @@ pub(super) fn left_without_sandbox(record: &Record, value: &serde_json::Value) -
 impl RetainedTarget {
     fn from_record(current: &Record, value: &serde_json::Value) -> Result<Option<Self>> {
         let old: Record = serde_json::from_value(value.clone())?;
+        let empty = never_started(&old);
         let Some(id) = old.sandbox_id else {
             return Ok(None);
         };
@@ -132,14 +160,17 @@ impl RetainedTarget {
             .or_else(|| current.authority.clone())
             .context("retained workspace authority missing")?;
         let bytes = serde_json::to_vec(&(&old.name, &id, &authority))?;
+        // One Studio still records has no time yet (`stamp_replaced`), empty or not.
+        let over = retained(value, super::workspace::image::now())
+            || (empty && value[REPLACED_AT].is_u64());
         Ok(Some(Self {
             name: old.name,
             id,
             authority,
             check_key: format!("retained:{:x}", sha2::Sha256::digest(bytes)),
             current: protected,
-            over: !protected && retained(value, super::workspace::image::now()),
-            copied: copied(value),
+            over: !protected && over,
+            spare: empty || copied(value),
         }))
     }
 
@@ -159,7 +190,7 @@ impl RetainedTarget {
             !self.current,
             "retained predecessor is still the current workspace"
         );
-        if self.over && self.copied {
+        if self.over && self.spare {
             placement
                 .delete(&self.authority, &self.name, &self.id)
                 .await?;
@@ -307,7 +338,7 @@ impl Owner {
                     check_key,
                     owner_key: key.to_owned(),
                     over: false,
-                    copied: false,
+                    spare: false,
                     task: tokio::spawn(
                         RetainedTarget {
                             over: false,
@@ -361,17 +392,15 @@ impl Owner {
                 "error":format!("{error:#}")}));
             return;
         }
-        self.store.record(match found {
-            Found::Present | Found::NoDisk => {
-                serde_json::json!({"event":"retained_workspace_deleted",
-                "subject":owner_key, "name":deleted["name"], "sandboxId":deleted["sandboxId"],
-                "replacedAt":deleted[REPLACED_AT]})
-            }
-            Found::Missing => serde_json::json!({"event":"retained_workspace_missing",
-                "detail":SANDBOX_MISSING, "copied":true,
-                "subject":owner_key, "name":deleted["name"], "sandboxId":deleted["sandboxId"],
-                "replacedAt":deleted[REPLACED_AT]}),
-        });
+        let (event, detail) = match found {
+            Found::Present | Found::NoDisk => ("retained_workspace_deleted", None),
+            Found::Missing => ("retained_workspace_missing", Some(SANDBOX_MISSING)),
+        };
+        self.store
+            .record(serde_json::json!({"event":event, "detail":detail,
+            "copied":copied(&deleted), "agentNeverStarted":deleted["neverStarted"] == true,
+            "subject":owner_key, "name":deleted["name"], "sandboxId":deleted["sandboxId"],
+            "replacedAt":deleted[REPLACED_AT]}));
     }
 
     /// Notes when the owner first saw each replaced record, which starts its retention. The
@@ -475,7 +504,7 @@ impl Owner {
         if matches!(result, Ok(Found::Missing)) {
             self.note_gone(&pending.owner_key, &pending.check_key);
         }
-        if pending.over && !pending.copied {
+        if pending.over && !pending.spare {
             let (key, check) = (&pending.owner_key, &pending.check_key);
             match &result {
                 Ok(Found::NoDisk) => self.note_no_disk(key, check),
@@ -488,7 +517,7 @@ impl Owner {
             }
         }
         match result {
-            Ok(found) if pending.over && pending.copied => {
+            Ok(found) if pending.over && pending.spare => {
                 self.backoff.succeeded(&pending.check_key);
                 self.forget_retained(&pending.owner_key, &pending.check_key, found);
             }
@@ -598,7 +627,7 @@ impl Owner {
                 check_key,
                 owner_key: key.clone(),
                 over: target.over,
-                copied: target.copied,
+                spare: target.spare,
                 task: tokio::spawn(target.stop(placement)),
             });
             self.next_retained_cleanup = std::time::Instant::now() + RETAINED_INTERVAL;
@@ -681,6 +710,7 @@ impl Owner {
                     sandbox_id: id.into(),
                     request_id: uuid::Uuid::new_v4().to_string(),
                     acknowledged: false,
+                    retires: false,
                 },
             };
             self.store.update(key, |r| Record {
@@ -729,26 +759,10 @@ impl Owner {
         };
         self.deletions.remove(key);
         let result = result.context("cleanup task failed")?;
-        // Only explicit RPC rejections are acknowledged failures. Connection, TLS,
-        // timeout and unavailable errors keep the same mutation identity.
-        let acknowledged = result.is_ok()
-            || result
-                .as_ref()
-                .err()
-                .and_then(|error| error.downcast_ref::<tonic::Status>())
-                .is_some_and(|status| {
-                    matches!(
-                        status.code(),
-                        tonic::Code::FailedPrecondition
-                            | tonic::Code::InvalidArgument
-                            | tonic::Code::PermissionDenied
-                            | tonic::Code::Unauthenticated
-                            | tonic::Code::NotFound
-                            | tonic::Code::AlreadyExists
-                            | tonic::Code::Unimplemented
-                            | tonic::Code::OutOfRange
-                    )
-                });
+        let acknowledged = match &result {
+            Ok(()) => true,
+            Err(error) => refusal(error).is_some(),
+        };
         if acknowledged {
             self.store.update(key, |r| Record {
                 pending_deletion: Some(PendingDeletion {

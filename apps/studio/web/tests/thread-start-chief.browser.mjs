@@ -26,7 +26,7 @@ const onChief=async()=>{
   assert.equal(page.url().split('#')[1],'system');
 };
 try {
-  await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html`);
+  await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html#threads`);
   await page.getByText('No threads yet. Threads start when you ask Chief.').waitFor();
   assert.equal(await page.getByRole('button',{name:'New thread'}).count(),0,'there is no New thread button');
   assert.equal(await page.getByRole('region',{name:'Start a thread'}).count(),0);

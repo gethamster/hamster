@@ -661,6 +661,28 @@ class PrivateRuntimePathTests(unittest.TestCase):
             package.validate_private_path(base / "state", installed, helper)
 
 
+class AgentRevisionFileTests(unittest.TestCase):
+    def test_the_file_names_the_packages_commit_and_older_packages_need_none(self):
+        source = {"gitCommit": "a" * 40, "dirty": False}
+        self.assertEqual(package.package_revision(source), "a" * 40 + "\n")
+        self.assertEqual(package.package_revision({**source, "dirty": True}), "a" * 40 + "-dirty\n")
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            package.verify_revision(root, {"source": source, "files": {}})
+            (root / "bin").mkdir()
+            (root / package.REVISION).write_text(package.package_revision(source))
+            manifest = {"source": source, "files": {package.REVISION: package.digest(root / package.REVISION)}}
+            package.verify_revision(root, manifest)
+            with self.assertRaisesRegex(ValueError, "disagrees with the package's source commit"):
+                package.verify_revision(root, {**manifest, "source": {**source, "gitCommit": "b" * 40}})
+
+    def test_the_agent_reads_the_packaged_file_and_no_sandbox_bundle_holds_it(self):
+        # `<executable>.revision`, as extensions/service-lifecycle/src/version.rs reads it.
+        self.assertEqual(package.REVISION, "bin/system-agent" + ".revision")
+        bundle = (pathlib.Path(package.__file__).parent / "sandbox_bundle.py").read_text()
+        self.assertNotIn(".revision", bundle)
+
+
 class RuntimeSnapshotRevisionTests(unittest.TestCase):
     """Packages that share a binary and compiled graph but not their authored files."""
 

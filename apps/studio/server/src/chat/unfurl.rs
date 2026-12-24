@@ -117,10 +117,9 @@ impl FlexpaneChangeClick {
         let trigger_id = envelope["triggerId"].as_str().filter(|s| !s.is_empty())?;
         let project_id = Uuid::parse_str(envelope["projectId"].as_str()?).ok()?;
         let submission_id = Uuid::parse_str(envelope["submissionId"].as_str()?).ok()?;
-        let head_sha = envelope["headSha"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let head_sha = envelope["headSha"].as_str().map(str::trim).filter(|s| {
+            !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+        })?;
         Some(Self {
             action: action.to_owned(),
             user: user.to_owned(),
@@ -132,10 +131,9 @@ impl FlexpaneChangeClick {
     }
 }
 
-/// Queued Close or Reopen thread button click from Slack's Work Object Flexpane.
+/// Queued Reopen thread button click from Slack's Work Object Flexpane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FlexpaneThreadLifecycleClick {
-    pub action: String,
     pub user: String,
     pub trigger_id: String,
     pub thread_id: Uuid,
@@ -148,15 +146,14 @@ impl FlexpaneThreadLifecycleClick {
         if envelope["kind"].as_str() != Some(Self::KIND) {
             return None;
         }
-        let action = envelope["action"].as_str()?;
-        if !matches!(action, "close" | "reopen") {
+        // Close asks for a reason in a form (`slack/views/close.rs`), so it is never saved from here.
+        if envelope["action"] != "reopen" {
             return None;
         }
         let user = envelope["user"].as_str().filter(|s| !s.is_empty())?;
         let trigger_id = envelope["triggerId"].as_str().filter(|s| !s.is_empty())?;
         let thread_id = Uuid::parse_str(envelope["threadId"].as_str()?).ok()?;
         Some(Self {
-            action: action.to_owned(),
             user: user.to_owned(),
             trigger_id: trigger_id.to_owned(),
             thread_id,
@@ -1318,7 +1315,11 @@ async fn unfurl_change(
             StateEmphasis::Active,
         ),
         "held" => ("Held", ThreadCardState::Held, StateEmphasis::Active),
-        "rejected" => ("Closed", ThreadCardState::Closed, StateEmphasis::Muted),
+        "rejected" => (
+            "Closed",
+            ThreadCardState::Closed(None),
+            StateEmphasis::Muted,
+        ),
         _ => (
             "In review",
             ThreadCardState::InReview,
@@ -1528,17 +1529,17 @@ async fn unfurl_knowledge(
                 ),
                 Some(knowledge_files::okf::Status::Rejected) => (
                     format!("{kind} (Rejected)"),
-                    ThreadCardState::Closed,
+                    ThreadCardState::Closed(None),
                     StateEmphasis::Muted,
                 ),
                 Some(knowledge_files::okf::Status::Superseded) => (
                     format!("{kind} (Superseded)"),
-                    ThreadCardState::Closed,
+                    ThreadCardState::Closed(None),
                     StateEmphasis::Muted,
                 ),
                 Some(knowledge_files::okf::Status::Retired) => (
                     format!("{kind} (Archived)"),
-                    ThreadCardState::Closed,
+                    ThreadCardState::Closed(None),
                     StateEmphasis::Muted,
                 ),
                 None => (kind.clone(), ThreadCardState::Working, StateEmphasis::Muted),
@@ -2403,21 +2404,19 @@ async fn handle_flexpane_change_inner(
 ) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
     let product = studio_core::product_name!();
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(false);
     };
 
-    let project_org: Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
-            .bind(click.project_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let project_org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+        .bind(click.project_id)
+        .fetch_optional(&state.pool)
+        .await?;
     if project_org != Some(install_org_id) {
         present_entity_error_best_effort(
             &install.token,
@@ -2699,7 +2698,7 @@ async fn handle_flexpane_change_inner(
     }
 }
 
-/// Handles a Close or Reopen thread button click from Slack's Work Object Flexpane.
+/// Handles a Reopen thread button click from Slack's Work Object Flexpane.
 pub(crate) async fn handle_flexpane_thread_lifecycle(
     state: &AppState,
     install: &Install,
@@ -2713,7 +2712,6 @@ pub(crate) async fn handle_flexpane_thread_lifecycle(
             tracing::warn!(
                 %error,
                 thread = %click.thread_id,
-                action = %click.action,
                 "Flexpane thread lifecycle action failed unexpectedly"
             );
             present_entity_error_best_effort(
@@ -2731,6 +2729,38 @@ pub(crate) async fn handle_flexpane_thread_lifecycle(
     }
 }
 
+/// Shows a thread in the side panel again after a click or a form changed it.
+pub(crate) async fn show_flexpane_thread(
+    state: &AppState,
+    install: &Install,
+    grant: &crate::agent_access::Grant,
+    trigger_id: &str,
+    thread_id: Uuid,
+) {
+    let product = studio_core::product_name!();
+    let origin = super::public_origin(state);
+    let metadata = match flexpane_thread(state, grant.org_id, grant.actor_id, &origin, thread_id)
+        .await
+    {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            tracing::warn!(%error, thread = %thread_id, "Flexpane thread metadata load failed after lifecycle commit");
+            None
+        }
+    };
+    present_entity_details_or_error(
+        &install.token,
+        trigger_id,
+        metadata,
+        "Thread updated",
+        &format!(
+            "The thread was updated, but {product} could not refresh this view. Open it in {product}."
+        ),
+        "flexpane_thread_post_commit",
+    )
+    .await;
+}
+
 async fn handle_flexpane_thread_lifecycle_inner(
     state: &AppState,
     install: &Install,
@@ -2739,22 +2769,20 @@ async fn handle_flexpane_thread_lifecycle_inner(
 ) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
     let product = studio_core::product_name!();
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(false);
     };
 
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT org_id, project_id FROM resources WHERE id=$1 AND kind='thread'",
-    )
-    .bind(click.thread_id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let row: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT org_id, project_id FROM resources WHERE id=$1 AND kind='thread'")
+            .bind(click.thread_id)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some((org_id, project_id)) = row else {
         present_entity_error_best_effort(
             &install.token,
@@ -2828,52 +2856,22 @@ async fn handle_flexpane_thread_lifecycle_inner(
         return Ok(true);
     }
 
-    let payload = if click.action == "close" {
-        json!({ "reason": "finished", "note": "Closed from Slack Flexpane." })
-    } else {
-        json!({ "reason": "Reopened from Slack Flexpane." })
-    };
     let outcome = crate::workspace::execute_command(
         state,
         grant.actor_id,
         click.thread_id,
         crate::workspace::Command {
-            operation_id: format!("flexpane-{}-{event_id}", click.action),
+            operation_id: format!("flexpane-reopen-{event_id}"),
             expected_version: None,
-            action: click.action.clone(),
-            payload,
+            action: "reopen".into(),
+            payload: json!({ "reason": "Reopened from Slack Flexpane." }),
         },
     )
     .await;
 
     match outcome {
         Ok(_) => {
-            let metadata = match flexpane_thread(
-                state,
-                install_org_id,
-                grant.actor_id,
-                &public_origin,
-                click.thread_id,
-            )
-            .await
-            {
-                Ok(metadata) => metadata,
-                Err(error) => {
-                    tracing::warn!(%error, thread = %click.thread_id, "Flexpane thread metadata load failed after lifecycle commit");
-                    None
-                }
-            };
-            present_entity_details_or_error(
-                &install.token,
-                &click.trigger_id,
-                metadata,
-                "Thread updated",
-                &format!(
-                    "The thread was updated, but {product} could not refresh this view. Open it in {product}."
-                ),
-                "flexpane_thread_post_commit",
-            )
-            .await;
+            show_flexpane_thread(state, install, &grant, &click.trigger_id, click.thread_id).await;
             Ok(true)
         }
         Err(crate::error::AppError::Forbidden) => {
@@ -3503,7 +3501,7 @@ async fn flexpane_thread(
     let status_label = card_state.descriptor().label;
     let is_terminal = matches!(
         card_state,
-        ThreadCardState::Done | ThreadCardState::Closed | ThreadCardState::Stopped
+        ThreadCardState::Done | ThreadCardState::Closed(_) | ThreadCardState::Stopped
     );
 
     let description = pick_thread_flexpane_description(
@@ -3627,7 +3625,6 @@ async fn flexpane_thread(
                 "text": "Close thread",
                 "action_id": super::slack::FLEXPANE_THREAD_CLOSE_ACTION_ID,
                 "value": thread_id.to_string(),
-                "processing_state": { "enabled": true },
             }));
         }
     }
@@ -3960,7 +3957,10 @@ fn incident_display_status(incident: &Value) -> String {
     if !incident["closed_at"].is_null() {
         return "closed".to_owned();
     }
-    incident["status"].as_str().unwrap_or("open").to_ascii_lowercase()
+    incident["status"]
+        .as_str()
+        .unwrap_or("open")
+        .to_ascii_lowercase()
 }
 
 pub(super) fn incident_can_close(incident: &Value) -> bool {
@@ -4368,11 +4368,9 @@ mod tests {
         assert_eq!(build_flexpane_knowledge_note(false, false, None), None);
     }
 
-    static SLACK_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
     async fn present_entity_details_or_error_falls_back_to_error_on_none() {
-        let _env_guard = SLACK_ENV_LOCK.lock().await;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let (slack_url, calls) = stub_slack_unfurl().await;
         let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
         // SAFETY: test restores env var before exit.
@@ -6235,7 +6233,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let _env_guard = SLACK_ENV_LOCK.lock().await;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let prev = std::env::var("STUDIO_SLACK_API_URL").ok();
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
@@ -8163,7 +8161,7 @@ mod tests {
                         ["display_type"]
                         .as_str()
                         .unwrap_or_default()
-                        .contains("Closed")
+                        .contains("Finished")
                 );
 
                 calls.lock().unwrap().clear();
@@ -8394,7 +8392,7 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_flexpane_actionable_changes_threads_incidents_postgres_suite()
     -> anyhow::Result<()> {
-        let _guard = SLACK_ENV_LOCK.lock().await;
+        let _guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let _identity = crate::identity_fixture::Fixture::start().await?;
         use axum::{Router, routing::post};
         use std::sync::{Arc, Mutex};
@@ -8828,7 +8826,10 @@ mod tests {
                         owner_primary[1]["action_id"],
                         super::super::slack::FLEXPANE_THREAD_CLOSE_ACTION_ID
                     );
-                    assert_eq!(owner_primary[1]["processing_state"]["enabled"], true);
+                    assert!(
+                        owner_primary[1].get("processing_state").is_none(),
+                        "Close opens a form, so it must omit processing_state"
+                    );
                     assert_eq!(
                         owner_meta["entity_payload"]["actions"]["overflow_actions"][0]["text"],
                         "Open in Hamster"
@@ -8843,7 +8844,7 @@ mod tests {
                     assert_eq!(reader_primary.len(), 1);
                     assert_eq!(reader_primary[0]["text"], "Open in Hamster");
 
-                    // ── 2. Thread 1-click Close & Reopen + fail-closed ACLs ───────────
+                    // ── 2. Thread Reopen + fail-closed ACLs ───────────────────────────
                     // Cross-org thread fails closed.
                     calls.lock().unwrap().clear();
                     assert!(
@@ -8851,7 +8852,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
                                 user: "U_OWNER".into(),
                                 trigger_id: "TRIG_XORG".into(),
                                 thread_id: other_thread,
@@ -8872,7 +8872,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
                                 user: "U_UNLINKED".into(),
                                 trigger_id: "TRIG_UNL".into(),
                                 thread_id,
@@ -8892,7 +8891,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
                                 user: "U_GUEST".into(),
                                 trigger_id: "TRIG_GUEST".into(),
                                 thread_id,
@@ -8912,22 +8910,30 @@ mod tests {
                         "custom_partial_view"
                     );
 
-                    // Proven owner closes thread -> Flexpane refreshes in-place to Closed + Reopen thread.
+                    // The close form saved -> Flexpane refreshes in-place to Finished + Reopen thread.
                     calls.lock().unwrap().clear();
-                    assert!(
-                        handle_flexpane_thread_lifecycle(
-                            &state,
-                            &install,
-                            FlexpaneThreadLifecycleClick {
-                                action: "close".into(),
-                                user: "U_OWNER".into(),
-                                trigger_id: "TRIG_CLOSE".into(),
-                                thread_id,
-                            },
-                            "ev_th_close",
+                    crate::workspace::execute_command(
+                        &state,
+                        owner,
+                        thread_id,
+                        crate::workspace::Command {
+                            operation_id: "close-form".into(),
+                            expected_version: None,
+                            action: "close".into(),
+                            payload: json!({"reason":"finished"}),
+                        },
+                    )
+                    .await?;
+                    let super::super::worker::FlexpaneGrant::Granted(owner_grant) =
+                        super::super::worker::flexpane_grant_for_project(
+                            &state, install.id, "U_OWNER", project,
                         )
                         .await?
-                    );
+                    else {
+                        panic!("the owner is linked");
+                    };
+                    show_flexpane_thread(&state, &install, &owner_grant, "TRIG_CLOSE", thread_id)
+                        .await;
                     {
                         let rec = calls.lock().unwrap();
                         let det = rec
@@ -8936,7 +8942,7 @@ mod tests {
                             .expect("presentDetails called");
                         assert_eq!(
                             det.1["metadata"]["entity_payload"]["fields"]["status"]["value"],
-                            "Closed"
+                            "Finished"
                         );
                         assert_eq!(
                             det.1["metadata"]["entity_payload"]["actions"]["primary_actions"][1]
@@ -8952,7 +8958,6 @@ mod tests {
                             &state,
                             &install,
                             FlexpaneThreadLifecycleClick {
-                                action: "reopen".into(),
                                 user: "U_OWNER".into(),
                                 trigger_id: "TRIG_REOPEN".into(),
                                 thread_id,

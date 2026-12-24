@@ -260,7 +260,7 @@ use wiremock::{
 pub(crate) struct Fixture {
     pub(crate) broker: Broker,
     pub(crate) studio: MockServer,
-    upstream: MockServer,
+    pub(crate) upstream: MockServer,
     call: Uuid,
     connection: Uuid,
 }
@@ -378,6 +378,7 @@ pub(crate) fn only_tenant(broker: &mut Broker) -> &mut super::config::Tenant {
 pub(crate) const REFUSED: &str = "127.0.0.1:1";
 use sha2::Digest;
 pub(crate) const TERMINAL: &str = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":2,\"output_tokens\":3}}}\n\n";
+const CHAT_REPLY: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":2,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n";
 
 #[tokio::test]
 async fn compatible_endpoint_streams_chat_and_responses_and_settles_customer_usage() {
@@ -432,6 +433,221 @@ async fn compatible_endpoint_streams_chat_and_responses_and_settles_customer_usa
                 .is_none()
         );
     }
+}
+
+/// An agent from before it placed the identifier itself sends the harness's option name. The
+/// call goes through: OpenAI gets its own field name, and a compatible server gets none.
+#[tokio::test]
+async fn an_older_agents_safety_identifier_never_refuses_the_call() {
+    let digest = "a".repeat(64);
+    let tools = r#""tools":[{"type":"function","name":"b","parameters":{"z":1,"a":2}}]"#;
+    let chat_tools =
+        r#""tools":[{"type":"function","function":{"name":"b","parameters":{"z":1,"a":2}}}]"#;
+    for name in ["safetyIdentifier", "safety_identifier"] {
+        for (chat, endpoint) in [(true, true), (false, true), (false, false)] {
+            let mut f = Fixture::new().await;
+            only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+            let mut lease = f.lease();
+            let mut request = f.request();
+            if endpoint {
+                lease["provider_credential"] = json!("endpoint-only-key");
+                lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+                request
+                    .headers_mut()
+                    .insert("x-model-endpoint-capable", "1".parse().unwrap());
+            }
+            let (path, reply, rest) = if chat {
+                lease["provider"] = json!("openai.chat");
+                *request.uri_mut() = "/openai/v1/chat/completions".parse().unwrap();
+                (
+                    "/v1/chat/completions",
+                    CHAT_REPLY,
+                    format!(
+                        r#""model":"gpt-test","messages":[{{"role":"user","content":"hello"}}],{chat_tools},"stream":true,"max_completion_tokens":12,"stream_options":{{"include_usage":true}}"#
+                    ),
+                )
+            } else {
+                (
+                    "/v1/responses",
+                    TERMINAL,
+                    format!(
+                        r#""model":"gpt-test","input":"hello",{tools},"stream":true,"max_output_tokens":12,"store":false"#
+                    ),
+                )
+            };
+            *request.body_mut() = Body::from(format!(r#"{{"{name}":"{digest}",{rest}}}"#));
+            f.claim(lease).await;
+            f.completion().await;
+            Mock::given(method("POST"))
+                .and(wiremock::matchers::path(path))
+                .respond_with(ResponseTemplate::new(200).set_body_raw(reply, "text/event-stream"))
+                .mount(&f.upstream)
+                .await;
+            let response = f.broker.clone().router().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::OK,
+                "{name} chat={chat} endpoint={endpoint}"
+            );
+            to_bytes(response.into_body(), 8192).await.unwrap();
+            f.receipt().await;
+            let sent = f.upstream.received_requests().await.unwrap()[0]
+                .body
+                .clone();
+            let sent = String::from_utf8(sent).unwrap();
+            // The tool schema reaches the model exactly as the agent wrote it.
+            assert!(sent.contains(r#"{"z":1,"a":2}"#), "{sent}");
+            assert!(!sent.contains("safetyIdentifier"), "{sent}");
+            let body: serde_json::Value = serde_json::from_str(&sent).unwrap();
+            if endpoint {
+                assert!(!sent.contains(&digest), "{sent}");
+            } else {
+                assert_eq!(body["safety_identifier"], digest);
+            }
+        }
+    }
+}
+
+/// A conversation of three messages, with a tool call in the second and reasoning before it, as
+/// the agent sends it with the fourth. OpenAI reads it as it is.
+const EARLIER_ITEMS: &str = r#"[{"role":"user","content":[{"type":"input_text","text":"one"}]},{"role":"assistant","content":[{"type":"output_text","text":"first"}]},{"role":"user","content":[{"type":"input_text","text":"two"}]},{"type":"reasoning","summary":[{"type":"summary_text","text":"I need"},{"type":"summary_text","text":"the time"}],"encrypted_content":""},{"type":"function_call","call_id":"c1","name":"clock","arguments":"{\"z\":1, \"a\":2}"},{"type":"function_call_output","call_id":"c1","output":"noon"},{"role":"assistant","content":[{"type":"output_text","text":"noon"}],"phase":"final_answer"},{"role":"user","content":[{"type":"input_text","text":"three"}]}]"#;
+
+/// The rules by which llama.cpp's `server-chat.cpp` takes an input item. It refuses the whole
+/// call for one item it cannot name.
+fn llama_cpp_takes(item: &serde_json::Value) -> bool {
+    let text = |value: &serde_json::Value| value["text"].is_string();
+    match (item["role"].as_str(), item["type"].as_str()) {
+        (Some("user" | "system" | "developer"), _) => {
+            item["content"].is_string() || item["content"].is_array()
+        }
+        (Some("assistant"), Some("message")) => item["content"]
+            .as_array()
+            .is_some_and(|parts| parts.iter().all(text)),
+        (None, Some("function_call")) => ["arguments", "call_id", "name"]
+            .iter()
+            .all(|name| item[*name].is_string()),
+        (None, Some("function_call_output")) => item["call_id"].is_string(),
+        (None, Some("reasoning")) => {
+            item["summary"].is_array()
+                && item["content"].as_array().is_some_and(|c| !c.is_empty())
+                && text(&item["content"][0])
+        }
+        _ => false,
+    }
+}
+
+/// A conversation goes on after its first message on a server that only speaks OpenAI's API:
+/// each earlier item says what it is. OpenAI itself gets the same request as before.
+#[tokio::test]
+async fn a_compatible_server_can_read_every_earlier_item() {
+    for endpoint in [true, false] {
+        let mut f = Fixture::new().await;
+        only_tenant(&mut f.broker).binding.allow_loopback_endpoints = true;
+        let mut lease = f.lease();
+        // Studio's claim takes the size of the body the broker sends.
+        lease["max_input_bytes"] = json!(4096);
+        let mut request = f.request();
+        if endpoint {
+            lease["provider_credential"] = json!("endpoint-only-key");
+            lease["provider_endpoint"] = json!(format!("{}/v1", f.upstream.uri()));
+            request
+                .headers_mut()
+                .insert("x-model-endpoint-capable", "1".parse().unwrap());
+        }
+        let wrote = format!(
+            r#"{{ "store":false,"stream":true,"max_output_tokens":12,"tools":[{{"type":"function","name":"clock","parameters":{{"z":1,"a":2}}}}],"input":{EARLIER_ITEMS},"model":"gpt-test"}}"#
+        );
+        *request.body_mut() = Body::from(wrote.clone());
+        f.claim(lease).await;
+        f.completion().await;
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(TERMINAL, "text/event-stream"))
+            .mount(&f.upstream)
+            .await;
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        let sent = f.upstream.received_requests().await.unwrap()[0]
+            .body
+            .clone();
+        let sent = String::from_utf8(sent).unwrap();
+        if !endpoint {
+            assert_eq!(sent, wrote);
+            continue;
+        }
+        assert!(sent.contains(r#"{"z":1,"a":2}"#), "{sent}");
+        let body: serde_json::Value = serde_json::from_str(&sent).unwrap();
+        let items = body["input"].as_array().unwrap();
+        for item in items {
+            assert!(llama_cpp_takes(item), "{item}");
+        }
+        let mut expected: serde_json::Value = serde_json::from_str(EARLIER_ITEMS).unwrap();
+        expected[1]["type"] = json!("message");
+        expected[6]["type"] = json!("message");
+        expected[3] = json!({"type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"I need\nthe time"}]});
+        assert_eq!(body["input"], expected);
+    }
+}
+
+/// An ordinary OpenAI or OpenRouter connection gets the very bytes the agent wrote: the
+/// broker rewrites a body only to place an identifier that would refuse the call.
+#[tokio::test]
+async fn an_ordinary_connection_gets_the_request_byte_for_byte() {
+    let digest = "a".repeat(64);
+    let openai = r#""store":false,  "stream":true,"max_output_tokens":12,"input":"hello","tools":[{"type":"function","name":"b","parameters":{"z":1,"a":2}}],"model":"gpt-test""#;
+    for (route, path, sent) in [
+        (Route::OpenAiResponses, "/openai/v1/responses", format!("{{ {openai}}}")),
+        (
+            Route::OpenAiResponses,
+            "/openai/v1/responses",
+            format!(r#"{{ "safety_identifier":"{digest}",{openai}}}"#),
+        ),
+        (
+            Route::OpenRouter,
+            "/openrouter/v1/chat/completions",
+            r#"{ "stream_options":{"include_usage":true},  "stream":true,"max_completion_tokens":12,"tools":[{"type":"function","function":{"name":"b","parameters":{"z":1,"a":2}}}],"messages":[{"role":"user","content":"hello"}],"model":"gpt-test"}"#.into(),
+        ),
+    ] {
+        let mut f = Fixture::new().await;
+        let mut lease = f.lease();
+        let mut reply = TERMINAL;
+        if matches!(route, Route::OpenRouter) {
+            lease["provider"] = json!("openrouter.chat");
+            reply = CHAT_REPLY;
+        }
+        only_tenant(&mut f.broker).binding.connections[0].route = route;
+        f.claim(lease).await;
+        f.completion().await;
+        f.upstream(reply).await;
+        let mut request = f.request();
+        *request.uri_mut() = path.parse().unwrap();
+        *request.body_mut() = Body::from(sent.clone());
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{sent}");
+        to_bytes(response.into_body(), 8192).await.unwrap();
+        f.receipt().await;
+        let received = f.upstream.received_requests().await.unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(String::from_utf8_lossy(&received[0].body), sent);
+    }
+}
+
+/// Placing the identifier must not hide a repeated key from the strict check.
+#[tokio::test]
+async fn a_repeated_safety_identifier_is_still_refused() {
+    let f = Fixture::new().await;
+    for body in [
+        r#"{"safetyIdentifier":"a","safetyIdentifier":"b","model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}"#,
+        r#"{"safetyIdentifier":"a","model":"other","model":"gpt-test","input":"hello","stream":true,"max_output_tokens":12,"store":false}"#,
+    ] {
+        let mut request = f.request();
+        *request.body_mut() = Body::from(body);
+        let response = f.broker.clone().router().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    assert!(f.upstream.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -991,30 +1207,89 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
 
 /// A platform-funded call reserves payment after its claim. A billing authority that is
 /// down at that moment (a restart landing between the two hops) is a 503 like Studio
-/// down during the claim, not a terminal 402. A refusal still denies payment. The claimed
-/// lease settles as failed and nothing reaches the provider.
+/// down during the claim, and so is one that fails or refuses for a fault of ours. Only a
+/// lack of credit is a 402, which tells the person to add credit. Any other refusal is a 403;
+/// one because billing has ended says so in its class, and nothing else of its body is passed.
+/// In every case the claimed lease settles as failed and nothing reaches the provider.
 #[tokio::test]
-async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_required() {
+async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_failure_is_unavailable()
+ {
     enum Billing {
-        Answers(u16),
+        Answers(u16, &'static str),
         RefusesConnection,
     }
+    let oversized: &'static str = format!(
+        "{{\"code\":\"no_credit\",\"x\":\"{}\"}}",
+        "x".repeat(20_000)
+    )
+    .leak();
+    let oversized_ended = oversized.replace("no_credit", "billing_ended").leak();
+    let ended = r#"{"error":"private text","code":"billing_ended"}"#;
+    let gone = StatusCode::PAYMENT_REQUIRED;
+    let down = StatusCode::SERVICE_UNAVAILABLE;
+    let refused = StatusCode::FORBIDDEN;
     for (billing, expected) in [
-        (Billing::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
-        (Billing::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
-        (Billing::Answers(402), StatusCode::PAYMENT_REQUIRED),
-        (Billing::Answers(500), StatusCode::PAYMENT_REQUIRED),
+        (Billing::Answers(503, ""), down),
+        (Billing::RefusesConnection, down),
+        (Billing::Answers(500, r#"{"code":"no_credit"}"#), down),
+        (Billing::Answers(503, ended), down),
+        (Billing::Answers(500, ended), down),
+        (Billing::Answers(403, ""), refused),
+        (Billing::Answers(403, r#"{"code":"another"}"#), refused),
+        (Billing::Answers(403, oversized_ended), refused),
+        (Billing::Answers(403, ended), refused),
+        (Billing::Answers(400, ""), refused),
+        (Billing::Answers(402, ended), gone),
+        (Billing::Answers(402, ""), gone),
+        (Billing::Answers(409, r#"{"code":"no_credit"}"#), gone),
+        // An account site from before the code.
+        (
+            Billing::Answers(409, r#"{"error":"Add funds before starting paid work."}"#),
+            gone,
+        ),
+        (
+            Billing::Answers(409, r#"{"error":"Add funds.","code":"credit_held"}"#),
+            StatusCode::TOO_MANY_REQUESTS,
+        ),
+        // The same status for a reservation number it already has.
+        (
+            Billing::Answers(409, r#"{"error":"Reservation request was already used."}"#),
+            down,
+        ),
+        (
+            Billing::Answers(409, r#"{"error":"Add funds.","code":"other"}"#),
+            down,
+        ),
+        (Billing::Answers(409, oversized), down),
+        (Billing::Answers(409, ""), down),
+        // Our credential, our address, our pace.
+        (Billing::Answers(401, ""), down),
+        (Billing::Answers(404, ""), down),
+        (Billing::Answers(408, ""), down),
+        (Billing::Answers(429, ""), down),
     ] {
+        let class = match &billing {
+            Billing::Answers(402, _) => Some("billing"),
+            Billing::Answers(409, _) if expected == gone => Some("billing"),
+            Billing::Answers(409, _) if expected == StatusCode::TOO_MANY_REQUESTS => {
+                Some("credit_held")
+            }
+            Billing::Answers(403, body) if *body == ended => Some("billing_ended"),
+            _ => None,
+        };
         let mut f = Fixture::new().await;
         let authority = MockServer::start().await;
         let (base, case) = match billing {
-            Billing::Answers(status) => {
+            Billing::Answers(status, body) => {
                 Mock::given(path("/api/internal/billing/reservations"))
-                    .respond_with(ResponseTemplate::new(status))
+                    .respond_with(ResponseTemplate::new(status).set_body_string(body))
                     .expect(1)
                     .mount(&authority)
                     .await;
-                (authority.uri(), format!("billing answers {status}"))
+                (
+                    authority.uri(),
+                    format!("billing answers {status} {body:.60}"),
+                )
             }
             Billing::RefusesConnection => (
                 format!("http://{REFUSED}"),
@@ -1056,12 +1331,10 @@ async fn billing_down_after_the_claim_is_unavailable_and_a_refusal_is_payment_re
             .await
             .unwrap();
         assert_eq!(response.status(), expected, "{case}");
-        if expected == StatusCode::PAYMENT_REQUIRED {
-            let body: serde_json::Value =
-                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
-                    .unwrap();
-            assert_eq!(body["error"]["class"], "billing", "{case}");
-        }
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["class"].as_str(), class, "{case}");
+        assert!(!body.to_string().contains("private text"), "{case}");
         assert!(f.upstream.received_requests().await.unwrap().is_empty());
         f.studio.verify().await;
     }
@@ -1601,7 +1874,7 @@ fn private_configuration_rejects_symlinks_shared_files_and_oversize_reads() {
 #[tokio::test]
 async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
     let f = Fixture::new().await;
-    for _ in 0..60 {
+    for _ in 0..super::config::CALLS_PER_MINUTE {
         let mut request = f.request();
         request.headers_mut().remove("authorization");
         assert_eq!(
@@ -1626,6 +1899,43 @@ async fn per_tenant_burst_limit_precedes_any_authority_or_provider_work() {
         StatusCode::TOO_MANY_REQUESTS
     );
     assert!(f.studio.received_requests().await.unwrap().is_empty());
+}
+
+/// A tenant that uses every place it has is refused its next call, and another tenant goes
+/// on as if it were alone. A finished call gives its place back.
+#[test]
+fn one_tenants_full_share_holds_up_no_other() {
+    use super::{config, proxy::throttle};
+    let full = config::Tenant::fixture("one", "http://studio".to_owned());
+    let other = config::Tenant::fixture("two", "http://studio".to_owned());
+    let mut running = Vec::new();
+    for _ in 0..config::CALLS_AT_ONCE {
+        running.push(throttle(&full).unwrap());
+    }
+    assert_eq!(throttle(&full).unwrap_err(), StatusCode::TOO_MANY_REQUESTS);
+    let mut others = Vec::new();
+    for _ in 0..config::CALLS_AT_ONCE {
+        others.push(throttle(&other).unwrap());
+    }
+    running.pop();
+    assert!(throttle(&full).is_ok());
+}
+
+/// An account site without codes says only that too little credit is free. While another
+/// call of the tenant holds some, that is no lack of credit.
+#[test]
+fn credit_that_a_running_call_holds_is_not_used_up() {
+    let tenant = super::config::Tenant::fixture("one", "http://studio".to_owned());
+    assert!(!tenant.limits.holding());
+    let unpaid = super::proxy::throttle(&tenant).unwrap();
+    assert!(!tenant.limits.holding(), "a call on a key of its own");
+    let mut paid = super::proxy::throttle(&tenant).unwrap();
+    paid.hold();
+    paid.hold();
+    assert!(tenant.limits.holding());
+    drop(paid);
+    assert!(!tenant.limits.holding());
+    drop(unpaid);
 }
 
 #[tokio::test]
@@ -1928,21 +2238,25 @@ async fn a_google_continuation_request_is_refused_before_its_claim() {
 
 /// Exercises the actual broker and a disposable Dashboard over authenticated TLS.
 /// Provider/Studio fixtures supply deterministic terminal evidence, never credentials.
+/// A `.settled` entry says only that the Dashboard answered: that a hold is free is read from
+/// the Dashboard's own reservation of the call id each line prints.
 #[tokio::test]
 #[ignore = "requires local BILLING_QUALIFICATION_CONFIG and BILLING_QUALIFICATION_RESOURCE"]
 async fn local_dashboard_records_only_verified_platform_usage() {
     let config_file = std::env::var("BILLING_QUALIFICATION_CONFIG").unwrap();
     let resource = std::env::var("BILLING_QUALIFICATION_RESOURCE").unwrap();
     assert!(resource.starts_with("billing-local-"));
-    for (label, platform_funded, terminal, settles) in [
-        ("verified", true, TERMINAL, true),
+    // Set when billing has ended for the resource: its paid calls are refused by name.
+    let ended = std::env::var_os("BILLING_QUALIFICATION_ENDED").is_some();
+    for (label, platform_funded, terminal, units) in [
+        ("verified", true, TERMINAL, Some(5)),
         (
             "unknown",
             true,
             "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
-            false,
+            None,
         ),
-        ("customer-funded", false, TERMINAL, false),
+        ("customer-funded", false, TERMINAL, None),
     ] {
         let mut f = Fixture::new().await;
         let config: crate::billing::Config =
@@ -1979,6 +2293,16 @@ async fn local_dashboard_records_only_verified_platform_usage() {
             .oneshot(f.request())
             .await
             .unwrap();
+        if ended && platform_funded {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let body: serde_json::Value =
+                serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap())
+                    .unwrap();
+            assert_eq!(body["error"]["class"], contract::CLASS_BILLING_ENDED);
+            assert!(f.upstream.received_requests().await.unwrap().is_empty());
+            eprintln!("billing qualification {label}: {} refused: {body}", f.call);
+            continue;
+        }
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 8192).await;
         if label == "unknown" {
@@ -1993,18 +2317,19 @@ async fn local_dashboard_records_only_verified_platform_usage() {
         // this iteration's servers go back to wiremock's pool.
         f.receipt().await;
         let settled = outbox.join(format!("{}.settled", f.call));
-        if settles {
+        if platform_funded {
             tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 while !settled.exists() {
                     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 }
             })
             .await
-            .expect("Dashboard acknowledged the verified receipt");
+            .expect("Dashboard acknowledged the usage, or the release of the hold");
             let receipt: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(settled).unwrap()).unwrap();
-            assert_eq!(receipt["units"], 5);
             assert_eq!(receipt["resourceId"], resource);
+            assert_eq!(receipt["units"].as_u64(), units);
+            assert_eq!(receipt["reservationId"], json!(f.call));
         } else {
             assert!(!settled.exists());
             assert!(!outbox.join(format!("{}.json", f.call)).exists());
@@ -2302,6 +2627,16 @@ impl std::io::Write for LogWriter {
 }
 impl Logs {
     pub(crate) fn capture() -> Self {
+        // With one subscriber alive, a log line that another test's thread reaches first is
+        // switched off for all threads. A second one makes tracing ask every subscriber.
+        static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
+            tracing::Dispatch::new(
+                tracing_subscriber::fmt()
+                    .with_writer(std::io::sink)
+                    .finish(),
+            )
+        });
+        std::sync::LazyLock::force(&SECOND);
         let written = Arc::new(std::sync::Mutex::new(Vec::new()));
         let writer = written.clone();
         let subscriber = tracing_subscriber::fmt()
@@ -2369,7 +2704,35 @@ pub(crate) fn request_as(id: &str) -> Request<Body> {
 
 #[tokio::test]
 async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
-    for (credit_status, expected) in [(200, StatusCode::OK), (409, StatusCode::PAYMENT_REQUIRED)] {
+    for (credit_status, code, expected, error) in [
+        (200, "", StatusCode::OK, ""),
+        (
+            402,
+            "",
+            StatusCode::PAYMENT_REQUIRED,
+            "model_session_unavailable",
+        ),
+        (
+            409,
+            "no_credit",
+            StatusCode::PAYMENT_REQUIRED,
+            "model_session_unavailable",
+        ),
+        (
+            409,
+            "credit_held",
+            StatusCode::TOO_MANY_REQUESTS,
+            "model_session_unavailable",
+        ),
+        (
+            409,
+            "",
+            StatusCode::SERVICE_UNAVAILABLE,
+            "model_session_unavailable",
+        ),
+        (403, "", StatusCode::FORBIDDEN, "model_session_unavailable"),
+        (403, "billing_ended", StatusCode::FORBIDDEN, "billing_ended"),
+    ] {
         let mut f = Fixture::new().await;
         let billing = MockServer::start().await;
         let metadata = MockServer::start().await;
@@ -2396,7 +2759,8 @@ async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
         Mock::given(path("/api/internal/billing/model-session"))
             .and(wiremock::matchers::body_json(json!({"resourceId":"one"})))
             .respond_with(
-                ResponseTemplate::new(credit_status).set_body_json(json!({"allowed":true})),
+                ResponseTemplate::new(credit_status)
+                    .set_body_json(json!({"allowed":true,"code":code})),
             )
             .expect(1)
             .mount(&billing)
@@ -2423,13 +2787,13 @@ async fn vertex_session_checks_credit_once_and_returns_expiring_credentials() {
             .unwrap();
         let response = f.broker.router().oneshot(request).await.unwrap();
         assert_eq!(response.status(), expected);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         if credit_status == 200 {
-            let body: serde_json::Value =
-                serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap())
-                    .unwrap();
             assert_eq!(body["access_token"], "test-token");
             assert_eq!(body["expires_in"], 600);
         } else {
+            assert_eq!(body, json!({ "error": error }));
             assert!(metadata.received_requests().await.unwrap().is_empty());
         }
         assert!(f.studio.received_requests().await.unwrap().is_empty());
@@ -3113,6 +3477,213 @@ async fn platform_openrouter_reserves_and_settles_the_tenants_actual_tokens() {
     assert_eq!(f.receipt().await["outcome"], "completed");
     for req in authority.received_requests().await.unwrap() {
         println!("{} {}", req.url.path(), String::from_utf8_lossy(&req.body));
+    }
+}
+
+/// Every paid call that ends without usage tells billing once to give its hold back, and no
+/// such call is charged: a failed or refused provider answer, a success that is no stream, a
+/// provider error event, a body that breaks off, a client that goes away, and a hold billing
+/// answered with an error, which it may have taken all the same.
+#[tokio::test]
+async fn a_paid_call_that_ends_without_usage_releases_its_hold() {
+    const PART: &str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n";
+    const FAILED: &str = "data: {\"type\":\"response.failed\"}\n\n";
+    let stream = |body: &str| ResponseTemplate::new(200).set_body_raw(body, "text/event-stream");
+    for (case, reserve, answer) in [
+        ("provider error status", 200, ResponseTemplate::new(500)),
+        ("provider refuses", 200, ResponseTemplate::new(429)),
+        ("success without a stream", 200, ResponseTemplate::new(200)),
+        ("provider error event", 200, stream(FAILED)),
+        ("the body breaks off", 200, stream(PART)),
+        (
+            "the client goes away",
+            200,
+            stream(TERMINAL).set_delay(std::time::Duration::from_secs(30)),
+        ),
+        ("billing failed to answer", 500, stream(TERMINAL)),
+        ("a proxy gave up waiting", 408, stream(TERMINAL)),
+    ] {
+        let mut f = Fixture::new().await;
+        let authority = MockServer::start().await;
+        let outbox = tempfile::tempdir().unwrap();
+        let tenant = only_tenant(&mut f.broker);
+        tenant.binding.connections[0].platform_funded = true;
+        tenant.billing = Some(Arc::new(super::billing::Billing {
+            authority: super::authority::Authority {
+                client: reqwest::Client::new(),
+                base: authority.uri(),
+                token: zeroize::Zeroizing::new("billing-only".to_owned()),
+            },
+            outbox: Arc::new(
+                super::outbox::Outbox::open(
+                    outbox.path().to_path_buf(),
+                    super::outbox::Settled::Archive,
+                )
+                .unwrap(),
+            ),
+            tenant: "one".to_owned(),
+        }));
+        Mock::given(path("/api/internal/billing/reservations"))
+            .respond_with(ResponseTemplate::new(reserve).set_body_json(json!({})))
+            .mount(&authority)
+            .await;
+        Mock::given(path("/api/internal/billing/reservations/release"))
+            .and(header("authorization", "Bearer billing-only"))
+            .and(wiremock::matchers::body_json(
+                json!({"resourceId":"one","reservationId":f.call}),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"released":true})))
+            .mount(&authority)
+            .await;
+        f.claim(f.lease()).await;
+        f.completion().await;
+        Mock::given(path("/v1/responses"))
+            .respond_with(answer)
+            .mount(&f.upstream)
+            .await;
+        let call = f.broker.clone().router().oneshot(f.request());
+        if case == "the client goes away" {
+            // The provider has the request and the client stops waiting for it.
+            let gone = tokio::time::timeout(std::time::Duration::from_millis(500), call).await;
+            assert!(gone.is_err(), "{case}");
+        } else {
+            let _ = to_bytes(call.await.unwrap().into_body(), 8192).await;
+        }
+        let settled = outbox.path().join(format!("{}.settled", f.call));
+        for _ in 0..200 {
+            if settled.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let sent: Vec<_> = authority
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .map(|request| request.url.path().to_owned())
+            .filter(|path| path != "/api/internal/billing/reservations")
+            .collect();
+        assert_eq!(
+            sent,
+            ["/api/internal/billing/reservations/release"],
+            "{case}"
+        );
+    }
+}
+
+/// Billing frees the credit of a call it heard nothing about 35 minutes after it was held.
+/// That is safe only because no paid call outlives its lease, and because no lease runs
+/// longer than 30 minutes from before the hold. So wherever a call stands when its lease
+/// ends, it ends too, and a longer lease is refused before anything is held.
+#[tokio::test]
+async fn a_paid_call_never_outlives_its_lease_and_a_longer_lease_holds_nothing() {
+    use std::time::Duration;
+    const LEASE_MS: u64 = 1_500;
+    const PART: &[u8] = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n";
+    for case in [
+        "the provider never answers",
+        "the provider never stops sending",
+        "the provider goes silent",
+        "the client reads nothing",
+        "the lease is longer than 30 minutes",
+    ] {
+        let mut f = Fixture::new().await;
+        let authority = MockServer::start().await;
+        let outbox = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let provider = axum::Router::new().route(
+            "/v1/responses",
+            axum::routing::post(move || async move {
+                if case == "the provider never answers" {
+                    std::future::pending::<()>().await;
+                }
+                let stream = async_stream::stream! {
+                    loop {
+                        yield Ok::<_, std::io::Error>(bytes::Bytes::from_static(PART));
+                        if case == "the provider goes silent" {
+                            std::future::pending::<()>().await;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                };
+                (
+                    [("content-type", "text/event-stream")],
+                    Body::from_stream(stream),
+                )
+            }),
+        );
+        let provider = tokio::spawn(async move { axum::serve(listener, provider).await });
+        let tenant = only_tenant(&mut f.broker);
+        tenant.binding.connections[0].platform_funded = true;
+        tenant.binding.connections[0].endpoint = format!("http://{address}/v1/responses");
+        tenant.billing = Some(Arc::new(super::billing::Billing {
+            authority: super::authority::Authority {
+                client: reqwest::Client::new(),
+                base: authority.uri(),
+                token: zeroize::Zeroizing::new("billing-only".to_owned()),
+            },
+            outbox: Arc::new(
+                super::outbox::Outbox::open(
+                    outbox.path().to_path_buf(),
+                    super::outbox::Settled::Archive,
+                )
+                .unwrap(),
+            ),
+            tenant: "one".to_owned(),
+        }));
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(&authority)
+            .await;
+        Mock::given(path("/internal/models/authorize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"authorized":true})))
+            .mount(&f.studio)
+            .await;
+        let mut lease = f.lease();
+        lease["max_output_bytes"] = (16 * 1024 * 1024).into();
+        let long = case == "the lease is longer than 30 minutes";
+        let lasts = if long {
+            super::policy::MAX_LEASE_MS + 60_000
+        } else {
+            LEASE_MS
+        };
+        lease["deadline_unix_ms"] = (super::proxy::now_ms() + lasts).into();
+        f.claim(lease).await;
+        f.completion().await;
+
+        let started = std::time::Instant::now();
+        let answer = f.broker.clone().router().oneshot(f.request());
+        let response = tokio::time::timeout(Duration::from_secs(10), answer)
+            .await
+            .unwrap_or_else(|_| panic!("{case}: the call outlived its lease"))
+            .unwrap();
+        if long {
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let asked = authority.received_requests().await.unwrap();
+            assert!(asked.is_empty(), "{case}: billing was asked for a hold");
+            provider.abort();
+            continue;
+        }
+        // The client keeps its side open, so only the lease can end the call.
+        let (parts, body) = response.into_parts();
+        let _unread = if case == "the client reads nothing" {
+            Some(body)
+        } else {
+            let _ = tokio::time::timeout(Duration::from_secs(10), to_bytes(body, 1 << 20)).await;
+            None
+        };
+        let released = outbox.path().join(format!("{}.settled", f.call));
+        while !released.exists() && started.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let ended = started.elapsed();
+        println!("{case}: {} ended after {ended:?}", parts.status);
+        assert!(released.exists(), "{case}: the call outlived its lease");
+        assert!(ended >= Duration::from_millis(LEASE_MS - 100), "{case}");
+        assert!(ended < Duration::from_millis(LEASE_MS + 1_000), "{case}");
+        provider.abort();
     }
 }
 

@@ -717,7 +717,7 @@ function verdictPanel(data, studioOrigin) {
   }
   const guidance = checkGuidance(data, !!evidence && actions.includes("try_again"));
   if (guidance) summary = [summary, guidance].filter(Boolean).join(" ");
-  if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits].filter(Boolean).join(" ");
+  if (mode === "enforce" && merge.allowed === false) summary = [summary, words.waits, text(status.next_step)].filter(Boolean).join(" ");
   return {
     state, label: fixingNow ? words.inProgress : labels[state],
     tone: state === "passed" ? "done" : fixingNow || ["not_run", "running", "out_of_date"].includes(state) ? "waiting" : "attention",
@@ -727,6 +727,7 @@ function verdictPanel(data, studioOrigin) {
     retryUrl: evidence && actions.includes("try_again") ? `${evidence}&action=refresh` : "",
     reviseUrl: evidence && actions.includes("revise_contract") ? `${evidence}&action=revise_contract` : "",
     followUpUrl: url(object(merge.follow_up_thread).url),
+    settingsNote: text(status.settings_note), settingsUrl: url(object(status.mode).settings_url),
   };
 }
 
@@ -780,6 +781,7 @@ export function changeRows(changes) {
 export function threadCard(data, meta) {
   const source = object(data);
   const attention = object(source.attention);
+  const closedLabel = object(attention.status).key === "closed" ? text(object(attention.status).label) : "";
   const waiting = object(attention.waitingFor);
   const questions = list(source.questions).map(object).map(item => ({ id: text(item.id), question: text(item.question), answer: text(item.answer) }));
   const deliveries = list(source.deliveries).map(object).map(item => ({
@@ -807,8 +809,8 @@ export function threadCard(data, meta) {
     kind: "thread",
     threadId: text(source.threadId),
     title: displayTitle(source, "Untitled thread"),
-    state: text(attention.state) || "Working",
-    stage: distinctStage(text(attention.state) || "Working", text(attention.stage)),
+    state: closedLabel || text(attention.state) || "Working",
+    stage: closedLabel ? "" : distinctStage(text(attention.state) || "Working", text(attention.stage)),
     work: text(source.state),
     waiting: text(waiting.message),
     actionRequired: waiting.actionRequired === true,
@@ -851,7 +853,7 @@ export const THREAD_WORDS = {
     followUp: "If you merge now, Chief stops the fixes and opens a follow-up thread.",
     waits: "Merge waits for the contract to pass.", openFollowUp: "Open follow-up thread",
     title: "Verdict", contract: "Contract", locked: "Locked", open: "Open in Studio", evidence: "Open evidence",
-    revise: "Revise contract", request: "Ask for more evidence", retry: "Try again",
+    revise: "Revise contract", request: "Ask for more evidence", retry: "Try again", openVariables: "Open project variables",
   },
   delivered: "Delivered",
   media: (images, videos) => [images > 0 && `${images} ${images === 1 ? "image" : "images"}`, videos > 0 && `${videos} ${videos === 1 ? "video" : "videos"}`].filter(Boolean).join(" · "),
@@ -872,7 +874,7 @@ export const THREAD_WORDS = {
   reviewChangeInStudio: surfaceWords.reviewChangeInStudio,
   needsWrite: project => `Submitting for review needs write access to Git${project ? ` on ${project}` : ""}.`,
   needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
-  needsAdmin: "Approving a pull request here needs organization admin access in Hamster.",
+  needsPullRequestMerge: "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it.",
   held: "This change needs attention in Hamster.",
   showMedia: "Show the media",
   earlier: "Earlier on this thread",
@@ -895,7 +897,7 @@ export function changeStep(change) {
       return { act: "", note: !change.access.review ? THREAD_WORDS.needsWrite(change.project) : blocker };
     case "pending":
       if (change.canApprove) return { act: "approve", note: "" };
-      if (!change.access.approve) return { act: "", note: change.provider === "github" ? THREAD_WORDS.needsAdmin : THREAD_WORDS.needsMerge(change.project, change.access.review) };
+      if (!change.access.approve) return { act: "", note: change.provider === "github" ? THREAD_WORDS.needsPullRequestMerge : THREAD_WORDS.needsMerge(change.project, change.access.review) };
       return { act: "", note: blocker };
     case "held": return { act: "", note: blocker || THREAD_WORDS.held };
     default: return { act: "", note: "" };

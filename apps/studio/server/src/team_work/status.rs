@@ -12,7 +12,7 @@
 //! reopens on real work only, and returns when that work settles or closes out (decision 3b0dca1d).
 //!
 //! Closed is the one end state and the only status set by hand (`team_work::lifecycle`), always
-//! with a reason. A thread whose delivery was stopped reads Closed (dropped) by mapping, not by a
+//! with a reason. A thread whose delivery was stopped reads Dropped by mapping, not by a
 //! stored row, so every way a delivery stops reads the same; a Reopen after the stop lifts it.
 use crate::AppState;
 use chrono::{DateTime, Duration, Utc};
@@ -33,6 +33,41 @@ pub(crate) type Unraised = (Uuid, String);
 /// unraised branch can change.
 fn candidate(attention: &Value) -> bool {
     attention["key"] == "done_no_change"
+}
+
+/// Why a person closed a thread, with the words the web app, Slack and agent reads show for it.
+/// Only `Finished` carries the done mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CloseReason {
+    Finished,
+    Replaced,
+    Dropped,
+}
+
+impl CloseReason {
+    pub(crate) fn parse(reason: &str) -> Self {
+        match reason {
+            "finished" => Self::Finished,
+            "replaced" => Self::Replaced,
+            _ => Self::Dropped,
+        }
+    }
+
+    pub(crate) const fn label(self) -> &'static str {
+        match self {
+            Self::Finished => "Finished",
+            Self::Replaced => "Replaced",
+            Self::Dropped => "Dropped",
+        }
+    }
+}
+
+/// The words of a closed thread's status, from its attention; none while it is open.
+pub(crate) fn closed_label(attention: &Value) -> Option<&str> {
+    let status = &attention["status"];
+    (status["key"] == "closed")
+        .then(|| status["label"].as_str())
+        .flatten()
 }
 
 /// The latest Close or Reopen of a thread (`thread_closures`).
@@ -95,6 +130,7 @@ fn detail(wf: &Value) -> Option<String> {
         "message" => text("Waiting for a message"),
         "failed" => text("The agent session failed; retry it"),
         "blocked" | "retry" | "environment_stopped" => text("Delivery needs attention"),
+        "environment" if wf["waitsForMachine"] == true => text("Waiting for a free machine"),
         "environment" => text("Preparing the delivery environment"),
         _ => None,
     }
@@ -142,7 +178,7 @@ fn status(key: &str, detail: Option<String>, action: Value) -> Value {
     json!({"key":key,"label":label(key),"detail":detail,"waitingOn":Value::Null,"action":action,"closed":Value::Null})
 }
 
-/// Closed, with its reason as the detail and who closed it, when.
+/// Closed, worded by its reason, with the detail and who closed it, when.
 fn closed(
     reason: &str,
     replaced_by: Option<Uuid>,
@@ -162,6 +198,7 @@ fn closed(
         line.push_str(&format!(": {note}"));
     }
     let mut value = status("closed", Some(line), Value::Null);
+    value["label"] = json!(CloseReason::parse(reason).label());
     value["closed"] = json!({
         "reason": reason,
         "note": note,
@@ -195,7 +232,7 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
             facts,
         );
     }
-    // A stopped delivery reads Closed (dropped) until a Reopen after the stop.
+    // A stopped delivery reads Dropped until a Reopen after the stop.
     if key == "stopped" {
         let (stopped_at, by) = facts.stopped.unwrap_or((facts.last_activity, None));
         if !facts.closure.is_some_and(|c| c.at >= stopped_at) {
@@ -847,7 +884,7 @@ mod tests {
             },
         );
         assert_eq!(closed["key"], "closed");
-        assert_eq!(closed["label"], "Closed");
+        assert_eq!(closed["label"], "Finished");
         assert_eq!(closed["detail"], "Finished");
         assert_eq!(closed["closed"]["byName"], "Bo");
         let replaced = read_with(
@@ -938,6 +975,22 @@ mod tests {
         assert_eq!(joined["detail"], "Reopened: new work joined the thread");
         // A later close-out clears `rejoined` (the SQL compares with it): Done again.
         assert_eq!(read_with(done, BASE)["key"], "done");
+    }
+
+    #[test]
+    fn a_start_says_when_it_waits_for_a_free_machine() {
+        let start = |waiting: Value| {
+            let attention = json!({"key":"in_progress","state":"Working","waitingFor":waiting});
+            read_with(attention, BASE)["detail"].clone()
+        };
+        assert_eq!(
+            start(json!({"kind":"environment","actionRequired":false})),
+            "Preparing the delivery environment"
+        );
+        assert_eq!(
+            start(json!({"kind":"environment","actionRequired":false,"waitsForMachine":true})),
+            "Waiting for a free machine"
+        );
     }
 
     #[test]

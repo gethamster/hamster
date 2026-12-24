@@ -67,7 +67,8 @@ where
          JOIN mcp_event_subscriptions s ON s.grant_id=c.id
          JOIN projects p ON p.id=$3 AND p.org_id=c.org_id AND p.archived_at IS NULL
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now()
-           AND c.token_hash IS NOT NULL AND c.client_id NOT IN ('slack','incident-handoff','studio-web','webhook')
+           AND c.token_hash IS NOT NULL AND EXISTS(SELECT 1 FROM projects home WHERE home.id=c.project_id AND home.archived_at IS NULL)
+           AND c.client_id NOT IN ('slack','incident-handoff','studio-web','webhook')
            AND (c.project_id=p.id OR EXISTS (SELECT 1 FROM agent_connection_projects x WHERE x.connection_id=c.id AND x.project_id=p.id))
            AND s.event='thread.activity' AND s.origin IN ('client','studio')
            AND (s.expires_at IS NULL OR s.expires_at>now()) AND ($5 OR s.last_delivery_error IS NULL)
@@ -245,7 +246,8 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_receiver_handles_some_thread_and_none_thread_filtering() -> anyhow::Result<()> {
+    async fn postgres_receiver_handles_some_thread_and_none_thread_filtering() -> anyhow::Result<()>
+    {
         studio_db::test_util::isolated("build_receiver_opt_thread", |pool| async move {
             let org = Uuid::new_v4();
             let project = Uuid::new_v4();

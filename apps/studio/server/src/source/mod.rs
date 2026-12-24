@@ -41,18 +41,19 @@ pub(crate) mod readiness;
 mod revisions;
 mod selection;
 pub(crate) use changes::{
-    ThreadChange, approve_as_member, change_as_member, change_for_actor, changes_as_member,
-    changes_for_actor, github_thread_merge, keep_branch_heads, keep_change_counts, owning_project,
-    raise_as_member, reject_as_member, submit_as_member, submit_thread_head, thread_changes,
+    CHANGE_STATES, ThreadChange, approve_as_member, change_as_member, change_for_actor,
+    changes_as_member, changes_for_actor, github_thread_merge, keep_branch_heads,
+    keep_change_counts, known_states, owning_project, raise_as_member, reject_as_member,
+    submit_as_member, submit_thread_head, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
 mod first_run;
 mod status;
 pub(crate) mod submissions;
 pub(crate) use bindings::{
-    authorize_remote, checkpoint_directories, git_author, require_our_git_access,
-    require_repository_access, require_repository_access_in, restore_sources, thread_repositories,
-    thread_source,
+    authorize_remote, checkpoint_directories, git_author, project_selection,
+    require_our_git_access, require_repository_access, require_repository_access_in,
+    restore_sources, thread_repositories, thread_source,
 };
 pub(crate) use git::{branch_subjects, hardened};
 pub(crate) use providers::providers_in;

@@ -580,6 +580,7 @@ fn effect(operation: &str) -> Effect {
         | "signals.sources"
         | "signals.traces"
         | "signals.trace"
+        | "signals.trace_errors"
         | "signals.metrics"
         | "signals.series"
         | "signals.errors"
@@ -2459,6 +2460,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Read,
+            "signals/traces/0af7651916cd43dd8448eb211c80319c/errors?start=a&end=b".into(),
+            None,
+            "signals.trace_errors",
+            json!({"traceId":"0af7651916cd43dd8448eb211c80319c","start":"a","end":"b"}),
+        ),
+        (
+            Verb::Read,
             "signals/metrics?start=a&end=b&q=latency".into(),
             None,
             "signals.metrics",
@@ -4150,6 +4158,7 @@ fn signals_routes_take_the_pages_filters() {
     for (operation, page) in [
         (signals::TRACES, telemetry::TRACE_QUERY),
         (signals::TRACE, telemetry::TRACE_DETAIL_QUERY),
+        (signals::TRACE_ERRORS, telemetry::TRACE_ERRORS_QUERY),
         (signals::METRICS, telemetry::METRIC_QUERY),
         (signals::SERIES, telemetry::SERIES_QUERY),
         (signals::ERRORS, telemetry::ERROR_QUERY),

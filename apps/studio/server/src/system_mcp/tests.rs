@@ -1,6 +1,7 @@
 use super::*;
 use axum::body::Body;
 use serde_json::Value;
+use studio_db::test_util::access_rules;
 use tower::ServiceExt;
 
 pub(in crate::system_mcp) const ORIGIN: &str = "http://localhost:18420";
@@ -690,6 +691,9 @@ fn setup_at(label: &str, response: &Value) -> usize {
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyhow::Result<()> {
+    // The offer must precede a real setup step. Hosted coding would complete setup here.
+    // SAFETY: the database runner gives this test its own process.
+    unsafe { std::env::set_var("STUDIO_HOSTED_CODING", "0") };
     studio_db::test_util::isolated("mcp_chatgpt_alert_offer", |pool| async move {
         use events::tests::{member, state_for};
         let state = state_for(pool.clone()).await?;
@@ -1073,7 +1077,7 @@ fn ontology_a_member_approves_their_own_github_code() {
 }
 
 #[tokio::test]
-#[ignore = "runs identity configuration cases in isolated child processes; no database required"]
+#[ignore = "requires TEST_DATABASE_URL; runs identity configuration cases in isolated child processes"]
 async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()
 -> anyhow::Result<()> {
     const CASE: &str = "SYSTEM_MCP_INVITATION_TEST_CASE";
@@ -1173,8 +1177,17 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         }
         return Ok(());
     };
-    let mut state = state().await?;
+    studio_db::test_util::isolated("mcp_invitation_case", |pool| invitation_case(pool, case)).await
+}
+
+/// One identity configuration of the test above, in its own process. The caller is an admin:
+/// only someone who may invite is given the steps.
+async fn invitation_case(pool: sqlx::PgPool, case: String) -> anyhow::Result<()> {
+    let mut state = events::tests::state_for(pool).await?;
+    let mut grant = events::tests::member(&state, "Owner").await?;
+    grant.client_id = "claude-code".into();
     let config = Arc::make_mut(&mut state.config);
+    config.public_origin = ORIGIN.into();
     if case == "tenant" {
         config.federation.mode = crate::auth::federation::config::Mode::Tenant;
     }
@@ -1182,7 +1195,6 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
     // A private link depends on local passwords, not federation or deployment mode.
-    let grant = grant_for("claude-code");
     if case.ends_with("_disabled") {
         let refused = call_as(
             state,
@@ -1252,6 +1264,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         error["message"].as_str().unwrap().contains("five minutes"),
         "{refused}"
     );
+    // Without a revocation guard no operation that needs one runs.
     for (verb, arguments) in [
         ("read", json!({"path":"members"})),
         (
@@ -2622,18 +2635,6 @@ async fn postgres_suspension_rules() -> anyhow::Result<()> {
     .await
 }
 
-/// The organization's authorization revision and its invalidation rows.
-async fn invalidations(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64)> {
-    let revision = "SELECT auth_revision FROM organizations WHERE id=$1";
-    let revision: i64 = sqlx::query_scalar(revision)
-        .bind(org)
-        .fetch_one(pool)
-        .await?;
-    let rows = "SELECT count(*) FROM authz_invalidation_outbox WHERE org_id=$1";
-    let rows: i64 = sqlx::query_scalar(rows).bind(org).fetch_one(pool).await?;
-    Ok((revision, rows))
-}
-
 /// A suspension or restoration repeated changes nothing: the first call bumps the
 /// organization's authorization once, the same call again returns the same result and
 /// bumps nothing.
@@ -2648,15 +2649,15 @@ async fn postgres_repeated_membership_change() -> anyhow::Result<()> {
         let target = teammate.actor_id;
         for (change, active) in [("suspension", false), ("restoration", true)] {
             let path = format!("members/{target}/{change}");
-            let (revision, rows) = invalidations(&pool, owner.org_id).await?;
+            let (revision, rows) = access_rules(&pool, owner.org_id).await?;
             let first = update_as(&state, &owner, path.clone()).await?;
-            let after_first = invalidations(&pool, owner.org_id).await?;
+            let after_first = access_rules(&pool, owner.org_id).await?;
             assert_eq!(after_first, (revision + 1, rows + 1), "{change}: {first}");
 
             let again = update_as(&state, &owner, path).await?;
             assert_eq!(again["structuredContent"], first["structuredContent"]);
             assert_eq!(again["structuredContent"]["active"], active, "{again}");
-            let after_again = invalidations(&pool, owner.org_id).await?;
+            let after_again = access_rules(&pool, owner.org_id).await?;
             assert_eq!(after_again, after_first, "{change} again: {again}");
             assert_eq!(membership_active(&pool, &teammate).await?, active);
         }
@@ -2787,7 +2788,7 @@ async fn in_group(
 
 /// The organization's revision and invalidation rows, and its `group.membership` audit events.
 async fn group_effects(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<(i64, i64, i64)> {
-    let (revision, rows) = invalidations(pool, org).await?;
+    let (revision, rows) = access_rules(pool, org).await?;
     let audit = "SELECT count(*) FROM audit_events WHERE org_id=$1 AND action='group.membership'";
     let audited: i64 = sqlx::query_scalar(audit).bind(org).fetch_one(pool).await?;
     Ok((revision, rows, audited))
@@ -6723,6 +6724,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
             .env(CHILD, "1")
             .env("RUST_MIN_STACK", "33554432")
             .env("STUDIO_SANDBOX_ACCESS_TENANT", "project-pages-fixture")
+            // Start unconfigured (503). The test adds a URL later to exercise missing service identity (401).
+            .env_remove("STUDIO_HARNESS_URL")
             .status()?;
         anyhow::ensure!(
             status.success(),
@@ -6790,6 +6793,8 @@ async fn postgres_project_settings_show_each_project_page() -> anyhow::Result<()
         assert_eq!(status.as_u16(), 503, "Signals is not configured here, so the page shows the rest: {credentials}");
         signals["credentials"] = json!(null);
         signals["handoff"] = page(format!("{telemetry}/handoff")).await?;
+        signals["incidentDestinations"] = page(format!("{telemetry}/incident-destinations")).await?;
+        assert!(signals["incidentDestinations"]["routes"].is_array(), "{signals}");
         let mut access = page(format!("{admin}/access-options")).await?;
         access["access"] = page(format!("/api/v1/admin/organizations/{org}/resources/{project}/access")).await?;
         for (name, read) in [("delivery", &delivery), ("build", &build), ("source", &source), ("telemetry", &signals), ("access", &access)] {
@@ -7548,6 +7553,133 @@ async fn postgres_a_project_rename_keeps_its_slug_and_refuses_taken_names() -> a
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_archiving_a_project_keeps_its_work_and_one_project_live() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_archive", |pool| async move {
+        use crate::settings::tests::{browser_get, browser_send, smoke_browser_session};
+        use events::tests::{member, state_for, work};
+        let mut state = state_for(pool.clone()).await?;
+        std::sync::Arc::make_mut(&mut state.config).smoke_token = Some("archive-fixture".into());
+        let owner = member(&state, "Archive owner").await?;
+        let reader = viewer(&state, &owner, "Archive viewer").await?;
+        let (app, home) = (crate::router(state.clone()), owner.project_id);
+        let admin = format!("/api/v1/admin/organizations/{}/projects", owner.org_id);
+        let cookie = smoke_browser_session(&state, owner.actor_id).await?;
+        let reader_cookie = smoke_browser_session(&state, reader.actor_id).await?;
+        let archive = |project: uuid::Uuid, cookie: &str, archived: bool| {
+            let (app, state, cookie) = (app.clone(), state.clone(), cookie.to_owned());
+            let path = format!("{admin}/{project}/archived");
+            async move { browser_send(&app, &state, "PUT", &path, &cookie, json!({"archived": archived})).await }
+        };
+        let live = || { let pool = pool.clone(); async move {
+            anyhow::Ok(sqlx::query_scalar::<_, String>("SELECT name FROM projects WHERE archived_at IS NULL ORDER BY name").fetch_all(&pool).await?)
+        } };
+
+        // The only live project stays live.
+        let (status, refused) = archive(home, &cookie, true).await?;
+        assert_eq!(status.as_u16(), 400, "{refused}");
+        assert!(refused.to_string().contains("only live project"), "{refused}");
+        assert_eq!(live().await?, ["Events"]);
+
+        let (status, made) = browser_send(&app, &state, "POST", &admin, &cookie, json!({"name": "Spare"})).await?;
+        assert_eq!(status.as_u16(), 200, "{made}");
+        let spare: uuid::Uuid = made["id"].as_str().unwrap().parse()?;
+        let (thread, _) = work(&pool, &Grant { project_id: spare, ..owner.clone() }).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'document',$4)")
+            .bind(uuid::Uuid::new_v4()).bind(owner.org_id).bind(spare).bind(owner.actor_id).execute(&pool).await?;
+        // The project's slug, threads, documents and grants, which an archive leaves as they are.
+        let kept = || { let pool = pool.clone(); async move {
+            anyhow::Ok(sqlx::query_scalar::<_, Value>("SELECT jsonb_build_object('slug',(SELECT slug FROM projects WHERE id=$1),'resources',(SELECT jsonb_agg(to_jsonb(r) ORDER BY r.id) FROM resources r WHERE r.project_id=$1),'threads',(SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM workspace_threads t),'grants',(SELECT jsonb_agg(to_jsonb(g) ORDER BY g.id) FROM authz_grants g))").bind(spare).fetch_one(&pool).await?)
+        } };
+        let before = kept().await?;
+
+        for archived in [true, false] {
+            let (status, refused) = archive(spare, &reader_cookie, archived).await?;
+            assert_eq!(status.as_u16(), 403, "{refused}");
+        }
+        assert_eq!(archive(uuid::Uuid::new_v4(), &cookie, true).await?.0.as_u16(), 404);
+        assert_eq!(live().await?, ["Events", "Spare"]);
+
+        // Archiving again changes nothing and is recorded once.
+        for _ in 0..2 {
+            let (status, archived) = archive(spare, &cookie, true).await?;
+            assert_eq!((status.as_u16(), &archived["archived"]), (200, &json!(true)), "{archived}");
+        }
+        let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE resource_id=$1 AND action='project.archive'").bind(spare).fetch_one(&pool).await?;
+        assert_eq!(recorded, 1);
+        assert_eq!(live().await?, ["Events"]);
+        assert_eq!(kept().await?, before);
+        let (status, opened) = browser_get(&app, &format!("/api/v1/threads/{thread}"), &cookie).await?;
+        assert_eq!(status.as_u16(), 200, "the thread's link still opens: {opened}");
+        assert_eq!(archive(home, &cookie, true).await?.0.as_u16(), 400, "an archived project doesn't count as live");
+
+        // A name taken meanwhile keeps the project archived until one of the two is renamed.
+        let (status, taken) = browser_send(&app, &state, "POST", &admin, &cookie, json!({"name": "spare"})).await?;
+        assert_eq!(status.as_u16(), 200, "{taken}");
+        assert_eq!(archive(spare, &cookie, false).await?.0.as_u16(), 400);
+        let taken: uuid::Uuid = taken["id"].as_str().unwrap().parse()?;
+        assert_eq!(archive(taken, &cookie, true).await?.0.as_u16(), 200);
+        assert_eq!(archive(spare, &cookie, false).await?.0.as_u16(), 200);
+        assert_eq!(live().await?, ["Events", "Spare"]);
+        assert_eq!(kept().await?, before);
+
+        // An agent makes the same changes from the Projects page's read.
+        const PAGE: &str = "settings/organization/projects";
+        let agent = WebSearchAgent::new(&state, &owner);
+        let change = |name: &'static str, project: uuid::Uuid| {
+            let agent = &agent;
+            async move { agent.call("update", &format!("{PAGE}/{name}"), Some(&json!({"resource": project}).to_string())).await }
+        };
+        let missing = change("archive", spare).await?;
+        assert!(missing.get("error").is_some(), "a connection that misses a project leaves it to the person: {missing}");
+        sqlx::query("INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)")
+            .bind(owner.id).bind(owner.org_id).bind(spare).execute(&pool).await?;
+        let own = change("archive", home).await?;
+        assert_eq!(own["error"]["code"], "invalid_input", "{own}");
+        assert!(own.to_string().contains("end the connection"), "{own}");
+        // Naming another covered project in the path doesn't hide which project the connection signs in through.
+        let through = format!("projects/{spare}/{PAGE}/archive");
+        let own = agent.call("update", &through, Some(&json!({"resource": home}).to_string())).await?;
+        assert!(own.to_string().contains("end the connection"), "{own}");
+        let archived = agent.call("update", &through, Some(&json!({"resource": spare}).to_string())).await?;
+        assert_eq!(archived["receipt"]["archived"], true, "{archived}");
+        assert_eq!(change("restore", spare).await?["changed"], true);
+        let refused = WebSearchAgent::new(&state, &reader).call("update", &format!("{PAGE}/archive"), Some(&json!({"resource": spare}).to_string())).await?;
+        assert!(refused.get("error").is_some(), "{refused}");
+        assert_eq!(live().await?, ["Events", "Spare"]);
+        let archived = change("archive", spare).await?;
+        assert_eq!((&archived["changed"], &archived["receipt"]), (&json!(true), &json!({"name": "Spare", "archived": true})), "{archived}");
+        assert_eq!(live().await?, ["Events"]);
+        let page = agent.call("read", PAGE, None).await?;
+        assert_eq!(page["changes"], json!(["projects/rename", "projects/restore"]), "the only live project offers no archive: {page}");
+        assert!(change("archive", home).await?.get("error").is_some());
+        let restored = change("restore", spare).await?;
+        assert_eq!((&restored["changed"], &restored["receipt"]), (&json!(true), &json!({"name": "Spare", "archived": false})), "{restored}");
+        assert_eq!(live().await?, ["Events", "Spare"]);
+        assert_eq!(kept().await?, before);
+
+        // A connection whose home project is archived keeps its webhook for the restore, and loses it once revoked.
+        sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES('sub_00000000000000000000000000000001',$1,$2,'{}','http://127.0.0.1:1/hook',$3,'studio')")
+            .bind(owner.id).bind(events::MESSAGE_UPDATED).bind(format!("whsec_{}", "A".repeat(44))).execute(&pool).await?;
+        studio_core::column_seal::backfill(&pool, None).await?;
+        let reach = || { let (pool, owner) = (pool.clone(), owner.clone()); async move { crate::team_messages::message_delivery(&pool, &owner).await } };
+        assert_eq!(reach().await?["member"], "receiving");
+        let swept = || { let (state, pool) = (state.clone(), pool.clone()); async move {
+            events::tests::sweep_and_settle(&state).await?;
+            anyhow::Ok(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_event_subscriptions WHERE id='sub_00000000000000000000000000000001'").fetch_one(&pool).await?)
+        } };
+        assert_eq!(archive(home, &cookie, true).await?.0.as_u16(), 200);
+        assert_eq!(swept().await?, 1);
+        assert_eq!(reach().await?["member"], "none", "a waiting webhook is nobody's way to be reached");
+        assert_eq!(archive(home, &cookie, false).await?.0.as_u16(), 200);
+        assert_eq!(reach().await?["member"], "receiving");
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1").bind(owner.id).execute(&pool).await?;
+        assert_eq!(swept().await?, 0);
+        Ok(())
+    }).await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_organization_admin_settings_show_their_part_of_the_overview() -> anyhow::Result<()>
 {
     studio_db::test_util::isolated("mcp_organization_admin", |pool| async move {
@@ -8047,7 +8179,9 @@ async fn postgres_organization_agents_settings_show_the_agents_page_reads() -> a
         status.as_object_mut().unwrap().remove("provider");
         assert_eq!(value, status);
         assert_eq!(agents["value"]["install"]["workspaceName"], "Agents workspace");
-        assert_eq!(agents["value"]["install"]["projectId"], json!(owner.project_id));
+        // One workspace install can now serve several projects.
+        assert_eq!(agents["value"]["install"]["workspaceId"], "T1");
+        assert!(agents["value"]["install"].get("projectId").is_none());
         assert!(!agents.to_string().contains(TOKEN) && !agents.to_string().contains(&reference), "{agents}");
         assert_eq!(agents["url"], format!("{}/#settings/organization-agents?organization={}", state.config.origin().trim_end_matches('/'), owner.org_id));
 

@@ -879,6 +879,7 @@ pub(crate) fn activity_for(tool: &str, input: Option<&Value>) -> String {
         "bash" => "working in its workspace".into(),
         "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
         "signals_lookup_error" => "looking up an error record".into(),
+        "incidents_list" | "incident_get" => "checking your project's incidents".into(),
         other => format!("using its {} tool", other.replace('_', " ")),
     }
 }
@@ -1072,6 +1073,9 @@ fn telemetry_setup(turn: &[Value]) -> Option<Value> {
 pub(crate) fn offered_setup(guide: &Value) -> Option<Value> {
     let project = Uuid::parse_str(guide["setUp"]["projectId"].as_str()?).ok()?;
     let mut setup = json!({ "projectId": project });
+    if let Some(repository) = guide["setUp"]["repository"].as_str() {
+        setup["repository"] = json!(repository);
+    }
     if let Some(full) = crate::telemetry::full_answer_if_short(guide) {
         setup["guide"] = json!(full);
     }
@@ -1503,23 +1507,21 @@ async fn invocation_with(
         super::super::conversations::questions::ended(&state.pool, id, grant.actor_id).await?;
     // The turn stopped on a question that has since ended: nothing runs and nothing waits, so
     // the ask is finished; its reason says why and what to do, instead of reading as working.
+    // It is finished for everyone in the conversation, not only for the person it asked.
+    let asked: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "input.requested")
+        .filter_map(|e| e["data"]["requests"].as_array())
+        .flatten()
+        .filter_map(|r| r["requestId"].as_str())
+        .collect();
     let parked_on_ended = requests.is_empty()
-        && ended.iter().any(|q| {
-            q["ending"] != "session_ended"
-                && events.iter().any(|e| {
-                    e["type"] == "input.requested"
-                        && e["data"]["requests"]
-                            .as_array()
-                            .is_some_and(|r| r.iter().any(|r| r["requestId"] == q["requestId"]))
-                })
-        });
-    let ended_reason = ended.first().map(|q| {
-        format!(
-            "{} {}",
-            q["reason"].as_str().unwrap_or_default(),
-            q["step"].as_str().unwrap_or_default()
-        )
-    });
+        && !asked.is_empty()
+        && super::super::conversations::questions::any_ended(&state.pool, id, &asked).await?;
+    let ended_reason = ended
+        .first()
+        .and_then(|q| q["reason"].as_str())
+        .map(str::to_owned);
     if !ended.is_empty() {
         value["endedQuestions"] = json!(
             ended
@@ -1548,7 +1550,7 @@ async fn invocation_with(
         }
         _ if parked_on_ended => {
             value["status"] = json!("completed");
-            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
+            value["result"] = json!({"text": format!("Chief asked a question. {} Send a follow-up to carry on.", ended_reason.as_deref().unwrap_or("It can no longer be answered."))});
             value["published"] = json!(published(events));
         }
         ("failed", error) => {
@@ -1825,29 +1827,6 @@ where
         }
     }
     current
-}
-
-/// Longest a held ask goes without sending progress. It is well below the 300 s that some
-/// clients (Claude Code) wait for a result or progress before they abort the call.
-pub(crate) const KEEP_ALIVE: Duration = Duration::from_secs(15);
-
-/// Runs `work`, calling `beat` every `KEEP_ALIVE` until it ends, so a held ask reports
-/// progress through each part that sends none of its own: the first send and read, the
-/// opening of the live read, and long runs of events from one tool.
-pub(crate) async fn keep_alive<T, B, BF>(work: impl Future<Output = T>, mut beat: B) -> T
-where
-    B: FnMut() -> BF,
-    BF: Future<Output = ()>,
-{
-    let mut work = std::pin::pin!(work);
-    let mut tick = tokio::time::interval_at(Instant::now() + KEEP_ALIVE, KEEP_ALIVE);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            out = &mut work => return out,
-            _ = tick.tick() => beat().await,
-        }
-    }
 }
 
 pub(super) async fn execute(
@@ -2189,25 +2168,6 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Foundry, 23 November 2026: an ask to amend a large accepted document held the call
-    /// with no result and no progress, and Claude Code aborted it after 300 s on each try.
-    #[tokio::test(start_paused = true)]
-    async fn a_hold_with_no_events_still_sends_progress_before_300_s() {
-        let beats = std::cell::Cell::new(Vec::new());
-        let started = Instant::now();
-        keep_alive(tokio::time::sleep(Duration::from_secs(300)), || {
-            let mut seen = beats.take();
-            seen.push(started.elapsed());
-            beats.set(seen);
-            async {}
-        })
-        .await;
-        let beats = beats.take();
-        assert_eq!(beats.first(), Some(&KEEP_ALIVE));
-        assert!(beats.windows(2).all(|w| w[1] - w[0] <= KEEP_ALIVE));
-        assert!(Duration::from_secs(300) - *beats.last().unwrap() <= KEEP_ALIVE);
-    }
 
     /// Foundry, 11 November 2026: an ask ran 29 steps and started a delivery thread, then a
     /// model call was cut off. The client was told only "failed" with the model error's text
@@ -2713,7 +2673,7 @@ mod tests {
     #[test]
     fn an_ask_whose_session_ended_after_publishing_says_not_to_ask_again() {
         // What `liveness::verdict` returns for a session that ended.
-        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended (gone) before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
+        let ended = || json!({"code":-32000,"reason":"session_ended","message":"Chief's session ended before it answered.","recovery":"Ask again (create discovery?key=<key>) with a new key; to keep this conversation's context, follow up instead (message discovery/<invocationId>?key=<key>)."});
         let saved = lost(
             &[
                 json!({"type":"message.received"}),

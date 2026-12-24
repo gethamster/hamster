@@ -3,9 +3,9 @@ import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { TimelineRun, TimelineRow } from '@/components/TimelineRail';
 import { formatHistoryDate } from '../history-timeline.mjs';
 import { SettingsStatus } from '@/components/SettingsSection';
-import type { AdminData } from './admin-types';
+import type { Activity, AdminData } from './admin-types';
 const labels: Record<string, string> = {
-  'unit.create': 'Created business unit', 'project.create': 'Created project', 'project.connect': 'Connected repository',
+  'unit.create': 'Created business unit', 'project.create': 'Created project', 'project.connect': 'Connected repository', 'project.archive': 'Archived project', 'project.restore': 'Restored project',
   'group.create': 'Created group', 'group.membership': 'Updated group membership',
   'role.create': 'Created role', 'role.update': 'Updated role', 'access.grant': 'Granted access',
   'access.revoke': 'Revoked access', 'access.inheritance': 'Changed access inheritance', 'resource.move': 'Changed access parent',
@@ -16,13 +16,16 @@ const labels: Record<string, string> = {
   accept: 'Accepted work', release: 'Updated release', metadata: 'Updated thread', message: 'Sent message',
   'membership.status': 'Updated member access',
 };
+const title = (event: Activity) => event.operation === 'settings.update'
+  ? event.succeeded === false ? 'Agent tried to change a setting' : 'Agent changed a setting'
+  : labels[event.action] || event.action.replaceAll(/[._-]/g, ' ').replace(/^./, char => char.toUpperCase());
 export function ActivityPage({ data }: { data: AdminData }) {
   return <><PanelContentHeader title="Activity" />
     {!data.audit.length && <SettingsStatus label="No recent activity." />}
     <TimelineRun dates role="list" aria-label="Workspace activity" className="px-2">{data.audit.map(event => <TimelineRow key={event.id} role="listitem" icon={<History aria-hidden="true" />}
       date={<time dateTime={event.created_at}>{formatHistoryDate(event.created_at)}</time>}>
-      <strong className="font-medium">{labels[event.action] || event.action.replaceAll(/[._-]/g, ' ').replace(/^./, char => char.toUpperCase())}</strong>
-      {(event.actorName || event.targetName) && <p className="m-0 text-xs text-muted-foreground">{[event.actorName, event.targetName].filter(Boolean).join(' · ')}</p>}
+      <strong className="font-medium">{title(event)}</strong>
+      {(event.setting || event.actorName || event.targetName) && <p className="m-0 text-xs text-muted-foreground">{[event.setting, event.actorName, event.targetName].filter(Boolean).join(' · ')}</p>}
     </TimelineRow>)}</TimelineRun>
   </>;
 }

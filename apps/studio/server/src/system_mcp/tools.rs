@@ -111,7 +111,7 @@ impl Verb {
                 concat!(
                     "Before publishing shared knowledge, search for the question it answers. Revise an existing record for the same audience and scope. Consolidate duplicates and retire them under the caller’s authority once the survivor takes effect. A known edit can go straight to its document. When asking Chief to open a thread, give people a short Overview in plain words, a few paragraphs at most on the goal and what we’re doing. Keep implementation details in the change description or a code comment. Propose only real team choices. In new and revised decisions, start with what people experience and name the feature. Aim for about 100 words in a few short paragraphs. Link to a page for detail. Explain the choice, why, alternatives and impact if accepted. When joining, give one line on your part. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in ",
                     studio_core::product_name!(),
-                    " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy, for a real change that needs a decision (knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>, with its full new OKF Markdown as body), fix the wording or title of an accepted or proposed document with targeted edits, which applies at once on accepted guidance the person may approve (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git or GitHub as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked; on GitHub opens a PR as the person when none exists, optional &base=<branch> for stacked PRs), add an image, short video, or .html chart, table or prototype to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl; type, size and sha256 are required for uploadUrl, or omit them when sending an inline data: URL in body), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ",
+                    " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy, for a real change that needs a decision (knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>, with its full new OKF Markdown as body), fix the wording or title of an accepted or proposed document with targeted edits, which applies at once on accepted guidance the person may approve (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>[&repository=<fullName>]&branch=<branch>, with what it works on as body; use the fullName for this checkout from read source, for example acme/storefront, not its repositoryId, which is for raising a change; if no repository matches, use the checkout folder name from the kit's join line if it gives one, otherwise omit repository; omit repository if the name is over 200 bytes and never shorten it), raise a branch the person pushed to Our Git or GitHub as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked; on GitHub opens a PR as the person when none exists, optional &base=<branch> for stacked PRs), add an image, short video, or .html chart, table or prototype to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl; type, size and sha256 are required for uploadUrl, or omit them when sending an inline data: URL in body), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ",
                     studio_core::product_name!(),
                     " itself (feedback/hamster?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/hamster?kind=broken|confusing|missing|idea&tool=<tool and path>, or &about=tool when no call is to blame, with the report as body; about=product marks the person's words about it), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds and often returns the answer; read discovery/<invocationId> follows an ask still working and waits up to 50 seconds for it."
                 )
@@ -123,7 +123,7 @@ impl Verb {
                     studio_core::product_name!(),
                     " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close or reopen a thread as its owner or a project admin (threads/<threadId>/closure?key=<key>&reason=finished|replaced|dropped, threads/<threadId>/reopening?key=<key> with the reason as body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation?key=<key> stops a running Discovery ask, memory/<factId>/removal?key=<key>&version=<n>, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ",
                     studio_core::product_name!(),
-                    ", or with the token as body if they chose to paste it in chat), change its sync mode (source/export/mode?mode=mirror_only|two_way), import commits from the remote host (source/export/import), or remove it (source/export/removal), make a change a Settings page offers the person, such as a role, project access, delivery, a project variable or the model a job runs on, after they confirm it (settings/<scope>/<key>, a key the page's read lists under changes, with the form it shows as body), set where this connection's events go (webhook?url=<url>[&profile=all|balanced|none], with the receiver's Authorization value as body), or set this connection's notification profile (notifications?profile=all|balanced|none, no body). "
+                    ", or with the token as body if they chose to paste it in chat), stop its two-way sync (source/export/mode?mode=mirror_only), import commits from the remote host (source/export/import), or remove it (source/export/removal), make a change a Settings page offers the person, such as a role, project access, delivery, a project variable or the model a job runs on, after they confirm it (settings/<scope>/<key>, a key the page's read lists under changes, with the form it shows as body), set where this connection's events go (webhook?url=<url>[&profile=all|balanced|none], with the receiver's Authorization value as body), or set this connection's notification profile (notifications?profile=all|balanced|none, no body). "
                 ),
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
@@ -770,7 +770,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             CHANGES_LIST,
             object(
-                json!({"openFiles":{"type":"string","minLength":1,"maxLength":256},"states":{"type":"array","minItems":1,"items":{"type":"string","enum":["available","pending","held","approved","merged","rejected"]}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                json!({"openFiles":{"type":"string","minLength":1,"maxLength":256},"states":{"type":"array","minItems":1,"items":{"type":"string","enum":crate::source::CHANGE_STATES}},"limit":{"type":"integer","minimum":1,"maximum":200}}),
                 &[],
             ),
         ),
@@ -965,10 +965,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             crate::system_mcp::source_export::EXPORT_MODE,
-            object(
-                json!({"mode":{"type":"string","enum":["mirror_only","two_way"]}}),
-                &["mode"],
-            ),
+            object(json!({"mode":text()}), &["mode"]),
         ),
         (
             crate::system_mcp::source_export::EXPORT_IMPORT,
@@ -1063,10 +1060,23 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["mediaId", "attachmentId"],
             ),
         ),
-        (signals::SOURCES, object(json!({}), &[])),
+        (
+            signals::SOURCES,
+            object(
+                json!({"repository": {"type":"string","maxLength":255}}),
+                &[],
+            ),
+        ),
         (signals::TRACES, filters(&[crate::telemetry::TRACE_QUERY])),
         (signals::TRACE, {
             let mut schema = filters(&[crate::telemetry::TRACE_DETAIL_QUERY]);
+            schema["properties"]["traceId"] =
+                json!({"type":"string","pattern":"^[0-9A-Fa-f]{32}$"});
+            schema["required"] = json!(["traceId"]);
+            schema
+        }),
+        (signals::TRACE_ERRORS, {
+            let mut schema = filters(&[crate::telemetry::TRACE_ERRORS_QUERY]);
             schema["properties"]["traceId"] =
                 json!({"type":"string","pattern":"^[0-9A-Fa-f]{32}$"});
             schema["required"] = json!(["traceId"]);
@@ -1633,8 +1643,8 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("forbidden", _) if route.entity() == "knowledge" && route.verb == Verb::Create => {
             KNOWLEDGE_EDIT_RECOVERY.into()
         }
-        ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. The Contributor role grants Merge Git; explain its other actions before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. A GitHub pull request instead requires an admin of this instance. Nothing changed.".into(),
-        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository (admin of this instance for a GitHub pull request). Tell the person who can grant it; nothing changed.".into(),
+        ("forbidden", _) if route.operation == route::CHANGES_APPROVE => "Approval was refused under the person's own Git permissions. Read access.approve and project state. Request a project role with teammates?grantors=git_merge only when Our Git lacks Merge Git on this project and has no separate repository access project, after the person's yes. The Contributor role grants Merge Git; explain its other actions before confirmation. If the repository belongs to another access project, or the right is still missing after a project grant, do not ask again: this route does not apply. An administrator of that access project must change access in Settings > Access. For a GitHub pull request, check Merge Git on the project and write access to the repository on GitHub. An instance admin can also approve. Nothing changed.".into(),
+        ("forbidden", _) if route.entity() == "changes" => "The member's own Git permissions do not allow this: reading needs Read Git, submitting or rejecting Write Git, approving Merge Git on the project and the repository. For a GitHub pull request, check repository access on GitHub. Approval requires Merge Git and repository write access, or an instance admin. Tell the person who can grant it; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "source" => "Only an admin of this instance, or a member who can merge Git changes in this project, may change the project's source or repository choices. Exporting, enrolling with a token and connecting GitHub take an admin of this instance. Read source for the current setup status and githubNextStep; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "models" => "Only an installation administrator may change the instance's models. Change the person's own choice with scope=personal, or ask an installation administrator; nothing changed.".into(),
         ("forbidden", _) if route.entity() == "github" => "Only an admin of this instance may perform this GitHub operation. Read source for the current setup status and githubNextStep; nothing changed.".into(),
@@ -1843,6 +1853,9 @@ pub fn thread_next_step(status: &Value) -> String {
         ),
         _ => {
             let attention = &status["attention"];
+            if let Some(label) = crate::team_work::status::closed_label(attention) {
+                return format!("{label}.{unread} {PRODUCT_NAME}: {studio}");
+            }
             let label = link(&attention["state"]).unwrap_or("Working");
             match link(&attention["stage"]) {
                 Some(stage) => format!("{label}: {stage}.{unread} {PRODUCT_NAME}: {studio}"),

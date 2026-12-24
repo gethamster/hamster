@@ -75,6 +75,12 @@ export function signalWindow(hours, now = Date.now()) {
   return { start: new Date(now - hours * 3600_000).toISOString(), end: new Date(now).toISOString() };
 }
 
+/** What to say beside one application error of a trace: nothing when all its text is shown. */
+export function traceErrorNote({ message, stacktrace, cut }) {
+  if (message || stacktrace) return cut ? "The error text was too long. Only part of it is shown." : "";
+  return cut ? "The error text was too long to show." : "The app sent no message or stack for this error.";
+}
+
 export function traceWindow(timestamp, fallback) {
   const observed = Date.parse(timestamp);
   if (!Number.isFinite(observed)) return fallback;

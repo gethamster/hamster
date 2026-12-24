@@ -94,7 +94,7 @@
       "consumers": {}
     },
     "releases-release-holds": {
-      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds, beside the settings they already read; a failed read keeps the last read's holds until their own expiry. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
+      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds. A failed read keeps the last good read's holds until their own expiry; after 4 hours, releases that change that repository's components wait (contracts/v1/README.md). Only Foundry acts on holds today. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
       "provider": "releases",
       "consumers": {}
     },
@@ -106,17 +106,17 @@
       }
     },
     "agent-harness": {
-      "summary": "Studio calls /eve/v1/session, info and connections with assertions. All levels cancel. L3 turn.failed data.failure. L4 P-384 ES384 proofs. L5 endpoint selection. L6 signed knowledge review. L7 team_model_calls_full after waiting. L8 signed speaker_id governs tools. L9 team_model_* and personal_model_* failure reasons. Studio speaks 6; sends participant turns only at a reported agent-harness 8.",
+      "summary": "Studio calls /eve/v1/session, info and connections with assertions. All levels cancel. L3 turn.failed data.failure. L4 P-384 ES384 proofs. L5 endpoint selection. L6 signed knowledge review. L7 team_model_calls_full. L8 signed speaker_id governs tools. L9 team_model_*, personal_model_*. L10 installation_billing_ended. L11 installation_credit_held. Studio speaks 6; participant turns need level 8.",
       "provider": "agent",
-      "serves": {"min": 4, "max": 9},
+      "serves": {"min": 4, "max": 11},
       "consumers": {
         "studio": {"speaks": 6}
       }
     },
     "model-broker-api": {
-      "summary": "Agent and thread owner relay provider calls. L2: rate limits with retryAfterMs. L3: native web search. L4: compatible chat/responses endpoints, authenticated model reads, address pinning and usage settlement. L5: OpenRouter web search max_uses 1–20; other limits stay fixed. L6: provider error class on error.class; billing 402 stays class billing. Old clients ignore class.",
+      "summary": "Agent and thread owner relay provider calls. L2: rate limits with retryAfterMs. L3: native web search. L4: compatible chat/responses endpoints, model reads, address pinning and usage settlement. L5: OpenRouter web search max_uses 1–20; other limits stay fixed. L6: provider error.class; billing 402 stays class billing. L7: 403 class billing_ended. L8: 429 credit_held. Old clients ignore class.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 6},
+      "serves": {"min": 1, "max": 8},
       "consumers": {
         "agent": {"speaks": 3}
       }
@@ -187,16 +187,16 @@
       }
     },
     "signals-api": {
-      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP, POST /v1/metrics). Level 2 sends optional error_id on platform error records (requires Signals level 2). Signals declares what it serves in its own repository.",
+      "summary": "Studio reads findings, resolutions and events from Signals (/v1/findings, /v1/events) and forwards telemetry to it (OTLP, POST /v1/metrics). Level 2 sends optional error_id on platform error records (requires Signals level 2). Trace errors (/v1/telemetry/traces/{id}/errors) are optional: an older Signals answers 400 invalid_trace_id. Signals declares what it serves in its own repository.",
       "provider": "signals",
       "consumers": {
         "studio": {"speaks": 2}
       }
     },
     "studio-agent-api": {
-      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys. L47 team.delegate gate and receipt delivery. L48 projects.read by path or without projectId.",
+      "summary": "Native ops through L44. L45 knowledge deltas, media changes/lookup. L46 opt-in projectFiles version in context, policyRevision, opaque removal keys. L47 team.delegate gate, receipt delivery. L48 projects.read by path or without projectId. L49 setup_help repo. L50 model.selection job, budget codingModel. L51 incidents.list, .get. L52 vocabulary.dream_snapshot terms.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 48},
+      "serves": {"min": 30, "max": 52},
       "consumers": {
         "agent": {"speaks": 40}
       }
@@ -230,9 +230,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting a lost environment (old 409 keeps park).",
+      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting (old 409 keeps park); 14 waits for a machine (old 400); 15 origin of sandbox files.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 13},
+      "serves": {"min": 1, "max": 15},
       "consumers": {
         "agent": {"speaks": 1}
       }

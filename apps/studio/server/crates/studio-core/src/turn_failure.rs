@@ -230,6 +230,12 @@ fn refusal(data: &Value) -> Option<TurnFailure> {
         let (reason, next) = TurnFailure::known(code)?;
         return Some(failure(code, reason, next, true));
     }
+    if let Some(refused) = data["message"]
+        .as_str()
+        .and_then(ModelRefusal::from_sentence)
+    {
+        return Some(failure(refused.code(), sentence, "", refused.retryable()));
+    }
     Some(failure("model_access_refused", sentence, "", false))
 }
 
@@ -406,7 +412,11 @@ mod tests {
             ),
             (
                 "team_model_calls_full",
-                "The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
+                "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.",
+            ),
+            (
+                "installation_credit_held",
+                "I can't run this right now: the questions already running in your team are using the rest of your credit. Try again in a few minutes.",
             ),
         ] {
             let failure = TurnFailure::from_event(&turn_failed(json!({
@@ -654,6 +664,64 @@ mod tests {
             }
         }
     }
+
+    /// An outside agent's message that Studio did not admit fails with its sentence as the
+    /// `message`. A refusal is final; a check that got no answer can be tried again.
+    #[test]
+    fn an_outside_agent_that_was_not_admitted_reads_why_and_whether_to_try_again() {
+        for refused in [
+            ModelRefusal::OutsideAgentNotAllowed,
+            ModelRefusal::OutsideAgentCheckFailed,
+        ] {
+            let failure = TurnFailure::from_event(&turn_failed(json!({
+                "code": "MODEL_SELECTION_FAILED",
+                "message": refused.sentence(),
+                "failure": {"success": false, "code": "model_choice_failed",
+                    "reason": "The model for this conversation could not be chosen.",
+                    "effect": "none", "retryable": true, "next": "Send a message to continue."}
+            })))
+            .unwrap();
+            assert_eq!(failure.code, refused.code());
+            assert_eq!(failure.sentence(), refused.sentence());
+            assert_eq!(
+                failure.retryable,
+                refused == ModelRefusal::OutsideAgentCheckFailed
+            );
+        }
+    }
+
+    /// The agent could not settle its model, or could not write its own files, before a model
+    /// call. The turn may already have done work, so the reader continues and does not resend.
+    #[test]
+    fn a_step_that_could_not_be_prepared_says_what_failed_and_that_the_work_stands() {
+        for (harness_code, code, reason) in [
+            (
+                "MODEL_SELECTION_FAILED",
+                "model_choice_failed",
+                "Hamster could not choose the model for this conversation.",
+            ),
+            (
+                "SANDBOX_PREPARATION_FAILED",
+                "sandbox_files_not_written",
+                "Hamster could not write its working files to its sandbox.",
+            ),
+        ] {
+            let failure = TurnFailure::from_event(&turn_failed(json!({
+                "code": harness_code,
+                "message": "private detail",
+                "failure": {"success": false, "code": code, "reason": "The agent's sentence.",
+                    "effect": "none", "retryable": true, "next": "The agent's next step."}
+            })))
+            .unwrap();
+            assert_eq!(failure.code, code);
+            assert_eq!(
+                failure.sentence(),
+                format!("{reason} The work before it stands. Send a message to continue.")
+            );
+            assert!(failure.retryable);
+        }
+    }
+
     #[test]
     fn unconfirmed_effect_overrides_an_earlier_retryable_turn_failure() {
         for data in [

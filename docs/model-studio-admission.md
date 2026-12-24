@@ -14,7 +14,11 @@ provider, hosted, or Vertex admission configuration is present. An operator can
 override the local limits with that variable; provider and model selection stays
 in Settings → Models.
 
-Hosted production tenants, release-test tenants and the self-hosted profile use the
+Hosted instances on AWS use Particle-1 through OpenRouter: `STUDIO_OPENROUTER_BINDING_JSON`
+beside the `STUDIO_MODEL_*` values below
+([Model broker contract](model-broker-contract.md)). They have no Vertex binding.
+
+The self-hosted profile, and an instance whose blueprint applies the `vertex` provider, use the
 brokered Vertex binding (`STUDIO_VERTEX_BINDING_JSON` with
 `STUDIO_VERTEX_TRANSPORT=broker`, see [Native Vertex model access](native-vertex-models.md#hosted-and-self-hosted-installations)).
 Its `STUDIO_VERTEX_POLICY_JSON` takes the policy shape below. Studio adds the
@@ -34,13 +38,13 @@ it does not start its new pod; the previous pod keeps serving, and the instance
 heals when its track carries the newer Studio. Those last two facts are read from
 the tenant blueprint and manager code, not run.
 
-The `STUDIO_MODEL_*` hosted mode serves connections an operator enrolls through the
-broker. Production runs it until the switch to the derived Vertex binding (oss-sre
-`model-broker/README.md`, "Install order", step 4); after the switch nothing sets it.
+The `STUDIO_MODEL_*` hosted mode carries the authority and policy of the OpenRouter and
+Bedrock bindings. Without a binding it serves connections an operator enrolls through the
+broker, and the hosted blueprint never sets it that way.
 For every instance the platform job (oss-sre's tenant sync) renders, the broker's
-entry holds only that instance's derived Vertex connection, so no operator-enrolled
+entry holds only that instance's derived platform connection, so no operator-enrolled
 OpenAI or Anthropic connection is served through the hosted broker for it. An entry
-the job cannot render is kept as it was written. After the switch the enroll route
+the job cannot render is kept as it was written. The enroll route
 below has no hosted caller. The mode cannot run beside the Vertex
 binding and requires all three values:
 
@@ -52,29 +56,58 @@ binding and requires all three values:
 - `STUDIO_MODEL_INTERACTIVE_POLICY_JSON`: a finite operator policy, for example:
 
 ```json
-{"max_calls":20,"max_input_bytes":4194304,"max_output_bytes":1048576,"max_output_tokens":4096,"duration_seconds":3600,"aggregate":{"max_calls":200,"max_input_bytes":67108864,"max_output_bytes":16777216,"window_seconds":3600}}
+{"max_input_bytes":2097152,"max_output_tokens":16384}
 ```
 
-All policy fields except `coding` ([Coding budget class](#coding-budget-class)) are
-required and unknown fields are rejected. Conversation
-limits are 1–100 calls, 1 KiB–64 MiB input, 1 KiB–16 MiB output, 1–65536 requested output
-tokens and 60–3600 seconds. Aggregate limits are 1–10000 calls, 1 KiB–1 GiB input,
-1 KiB–256 MiB output and 60–3600 seconds. Output, requested output token and duration
-grants use the smaller remaining aggregate/conversation allowances and broker pilot
-ceilings: 16 MiB output, 64000 requested output tokens and 30 minutes. Input is not
-granted from what is left: each call reserves its own size, as below, and is refused
-when that does not fit (`conversation_model_budget_used` or
-`instance_model_budget_used`) or when it can never fit: above 2 MiB, above the
-conversation's or the instance's whole input window, or, for a native call, above
-the policy's input limit (`model_request_too_large`). An empty request is refused
-with a generic 403. These are bounded call/byte
-limits, with no currency or exact total-token promise.
+**No hourly limit.** A conversation's calls are counted hour by hour, per conversation and per
+instance, and never refused for that count. Studio checks one call at a time: its input, the
+output tokens it asks for, its output bytes and its 30 minutes. Credit is checked by the
+model broker before the call reaches a provider
+([broker contract](model-broker-contract.md)). Only built-in coding still has hourly limits
+([Coding budget class](#coding-budget-class)).
+
+A turn is stopped only when the agent repeats itself (`apps/agent/src/budgets/stuck.rs`): the
+same tool with the same input and the same result, or a failure again. The same refusal from the
+same tool also counts, whatever the input (for `bash` the input must be the same, because a
+command fails with the same bare exit code for many reasons). Capitals, spaces, punctuation, the
+operation ID and the length of a `sleep` make no new input; a number or an ID does. From the
+third such step of the turn on, the model is told so in its next call, also when useful steps
+stand between them. After 10 in a row the turn ends, its work so far stays, and the person reads "I
+stopped because I kept repeating the same step. Tell me what to try next." Each stop writes an
+`agent.stuck` event with the tool's name and the count, never its input. Long work with
+different steps is never stopped. A result that differs only in an ID, a time or a duration
+brought nothing new. Different words that all find nothing are not caught: the guard cannot tell
+them from an honest search.
+
+A check on work elsewhere repeats on purpose: a thread, a change, a coding session, a shell
+command (`WAITING_TOOLS` names the tools). It has its own limits: the model is told after 10
+checks in a row that found nothing new, and the turn ends after 100. A check that is refused
+counts as any other step.
+
+`max_input_bytes` (1 KiB–64 MiB) and `max_output_tokens` (1–65536) are required and unknown
+fields are rejected. The other fields are optional, so a policy written for an earlier Studio
+stays valid and one written for this Studio needs only the two:
+
+| Field | Range | Without it | What it does |
+| --- | --- | --- | --- |
+| `duration_seconds` | 60–3600 | 3600 | How long one count of a conversation runs, and a coding window |
+| `aggregate.window_seconds` | 60–3600 | 3600 | How long one count of the instance runs |
+| `max_output_bytes` | 1 KiB–16 MiB | 1 MiB | The output of one coding call. No conversation call reads it |
+| `max_calls`, `aggregate.max_calls`, `aggregate.max_input_bytes`, `aggregate.max_output_bytes` | 1–100, 1–10000, 1 KiB–1 GiB, 1 KiB–256 MiB | 20, 200, 64 MiB, 16 MiB | Recorded on the count's row. They refuse nothing |
+
+An earlier Studio requires every field, so keep them all in the policy until no instance can
+roll back to one.
+
+One call may take the smaller of `max_input_bytes` and 2 MiB of input, 64000 output tokens at
+most (the smaller of that and `max_output_tokens`), 16 MiB of output and 30 minutes, also when
+an hour ends while it runs. A larger input is refused with `model_request_too_large`. An empty
+request is refused with a generic 403. These are bounded byte limits, with no currency or
+exact total-token promise.
 
 Each call reserves its own request size as input bytes (`inputBytes`, the agent's
-serialized request), within what the conversation and aggregate windows have left and
-at most 2 MiB. The broker measures the provider wire body, which adds provider
-defaults and can be larger. Then the claim tops the reservation up to the wire size
-when both windows have room for the difference, and otherwise refuses the claim. A
+serialized request), at most the limit above. The broker measures the provider wire body,
+which adds provider defaults and can be larger. Then the claim tops the reservation up to
+the wire size, at most 2 MiB (a coding call also needs room in its hour). A
 reservation for the same request (the same request hash) from the same session
 replaces that session's earlier unclaimed reservation for it when that reservation has
 more than 60 seconds left, and takes over its expiry, so retrying never extends a hold;
@@ -96,43 +129,24 @@ with its own size, so it is neither topped up nor replaced; it is also refused a
 the current policy's `max_input_bytes`. Two identical requests running at once in one
 session would look like a retry: the first would lose its unclaimed reservation, and
 its claim would be refused. No caller does that today: Adam and the agent make one
-session's model calls one after another. Direct-provider calls are admitted against
-the same windows, counted by the same rule.
+session's model calls one after another. Direct-provider calls are counted in the same
+rows by the same rule.
 
-Each call reserves output bytes for what the model writes, within what the conversation and
-aggregate windows have left. Most calls reserve 16 KiB plus 64 bytes per output token
-(the Vertex rule), where `tokens` is what the call requests, at most
-`max_output_tokens`; a request of 0 tokens gets `max_output_tokens`. A direct call,
-including a direct OpenRouter call, reserves by this rule. A hosted OpenRouter
-call (one that runs through the hosted broker) reserves its framed need, 16 KiB plus
-1,024 bytes per token (sized for a broker that counted the whole stream with its
-per-event metadata), but at most the larger of a third of the conversation's `max_output_bytes` and
-the Vertex rule. The broker counts the text, reasoning and tool calls against the
-reservation, not the provider's framing around them, and ends a reply that outgrows it
-as a reply at its length limit ([broker contract](model-broker-contract.md)).
-`⌊max_output_bytes / r⌋` calls of reservation `r` fit at once; that is at least three
-when the Vertex rule for the call is at most a third of the window, fewer when the Vertex
-rule is above a third, and one when it reaches the window, as for Vertex itself. Where
-the Vertex rule binds, a hosted OpenRouter call gets exactly the Vertex allowance. Both
-hold a full reply: a token is a few bytes of text.
+Each call reserves output bytes for what the model writes, by the tokens it requests and
+nothing else. Most calls reserve 16 KiB plus 64 bytes per output token (the Vertex rule),
+where `tokens` is what the call requests, at most `max_output_tokens`; a request of 0 tokens
+gets `max_output_tokens`. A direct call, including a direct OpenRouter call, reserves by this
+rule. A hosted OpenRouter call (one that runs through the hosted broker) reserves 16 KiB plus
+1,024 bytes per token, at most a third of 16 MiB. That is sized for a broker that counted the
+whole stream with its per-event metadata. The broker counts the text, reasoning and tool
+calls against the reservation, not the provider's framing around them, and ends a reply that
+outgrows it as a reply at its length limit ([broker contract](model-broker-contract.md)).
 
 A model broker from before this counted the whole stream. A reply there took 48 stream
-bytes per token at the median, 99 at the 90th percentile and 121 at most, so a 4,096-token
-reply could need more than the 349,525 bytes a 1 MiB window reserves, and was cut. Beside
-such a broker a window that allows hosted OpenRouter should hold `max_output_bytes ≥ 3 × (16,384 +
-tokens × 1,024)`: then at least three calls fit, each with its full 1,024-byte-per-token
-allowance. A
-2,048-token call then needs 6,340,608 bytes, and a
-4,096-token call needs 12,632,064 bytes. Hosted OpenRouter calls are admitted under
-`STUDIO_VERTEX_POLICY_JSON` when Vertex uses the broker transport, and under
-`STUDIO_MODEL_INTERACTIVE_POLICY_JSON` otherwise. With the example policy in
-[Native Vertex models](native-vertex-models.md)
-(1 MiB, `max_output_tokens` 32,768), a 4,096-token call reserves 349,525 bytes and
-exactly three fit; a 100-token call reserves its
-framed need, 118,784 bytes, and eight fit; a call above 5,205 tokens reserves the Vertex
-rule, so fewer than three fit; and a call of 16,128 tokens or more, including one near
-the 32,768 maximum or one that requests 0 tokens, reserves the whole 1 MiB and holds it
-until it completes or its 30-minute deadline passes, for OpenRouter and Vertex alike.
+bytes per token at the median, 99 at the 90th percentile and 121 at most, so the reservation
+of a hosted OpenRouter call also holds a full reply beside such a broker, up to the third of
+16 MiB. Hosted OpenRouter calls are admitted under `STUDIO_VERTEX_POLICY_JSON` when Vertex
+uses the broker transport, and under `STUDIO_MODEL_INTERACTIVE_POLICY_JSON` otherwise.
 
 ### Reasoning level and output
 
@@ -165,21 +179,19 @@ Studio grants at most the policy's `max_output_tokens`, so a policy that allows 
 still ends long reasoning early. A reply that reaches its output limit in its text keeps
 that text, and the agent adds one sentence that says so. An agent that receives neither field (an older Studio,
 or the installation default, which is not a Settings choice) asks for 16,384
-(`DEFAULT_OUTPUT_TOKENS` in `apps/agent/src/model_broker.rs`) and names no level. Three
-16,384-token calls fit at once when `max_output_bytes` is at least 3,194,880
-(3 × (16,384 + 16,384 × 64)); in the 1 MiB example above, one such call holds the whole
-window.
+(`DEFAULT_OUTPUT_TOKENS` in `apps/agent/src/model_broker.rs`) and names no level.
 
 ### Coding budget class
 
 A delivery sandbox's built-in coding session (coding harness `native`) runs inside the
-agent on the hosted model. Studio sends `hostedCoding: true` in a thread's desired
+agent, on the model of
+[built-in coding](#connections). Studio sends `hostedCoding: true` in a thread's desired
 environment only when the off-switch is not set and the installation is one of these:
 
 - it has an installation model (Bedrock or OpenRouter) on the hosted transport;
 - it has a brokered Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`);
-- it has no hosted transport. The session then calls the thread's model with the
-  credential placed in the sandbox and reserves nothing in Studio.
+- it has no hosted transport. The session then calls its model with the credential
+  placed in the sandbox and reserves nothing in Studio.
 
 Otherwise it is `false`, and the agent does not start the built-in coding session.
 Studio sends the same value in a thread's activation, and the owner places it in the
@@ -201,11 +213,22 @@ the value last sent).
 The coding session's `budget.reserve` carries `"class": "coding"`. Without `class`, a
 reservation is a conversation call, as before. Any other value is refused (403), and
 so is `class: "coding"` in three cases: the off-switch is set; the conversation is
-not a thread's delivery conversation (it has no `team_work` row); or the path is neither
-the installation's model (Bedrock or OpenRouter) nor brokered Vertex (the native
-transport, or the hosted broker `STUDIO_MODEL_*` without an installation model). On
-the hosted transport the session always calls the installation's model, whatever model
-Settings choose for the thread. A call that is interrupted after the provider may have
+not a thread's delivery conversation (it has no `team_work` row); or the path is none of
+the team's Default model, the installation's model (Bedrock or OpenRouter) and
+brokered Vertex.
+
+The agent reads its coding model from `model.selection` with `"job": "coding"`. The answer
+repeats `job` and holds either `selection` (null: the installation's model) or `refusal`,
+one or two sentences the thread shows. The reservation then carries `"codingModel": true`,
+and Studio refuses it (403) when the choice has changed since; it never moves the call to
+another model. An agent from before this names the installation's model without
+`codingModel` and still gets it. A Studio from before this ignores `job` and does not
+repeat it, so the agent keeps the installation's model (with no hosted transport, the
+thread's model). A call through the team's own connection is paid by the team to the
+provider. A call on the installation's model is paid through the installation's connection
+and charged to the workspace where the broker charges for that provider.
+
+A call that is interrupted after the provider may have
 received it is sent again at most twice in a row and ten times in one turn, each time
 with a new reservation, because it may be paid for twice.
 Like every reservation, it is tied to the conversation's current harness session and the thread's
@@ -244,9 +267,8 @@ Each field is optional. Limits: 1–1000 calls, 1–64000 output tokens, 60–36
 1 KiB–64 MiB per-call input, 1 KiB–16 MiB per-call output and 1–10000 aggregate calls.
 Unknown fields are refused. The coding count has no window length of its own: it uses
 the instance's aggregate window (`aggregate.window_seconds`). A policy without the
-block stays valid. A used coding window or coding count answers with the same
-refusals as the conversation's: `conversation_model_budget_used` and
-`instance_model_budget_used`, both retryable.
+block stays valid. A used coding window answers `conversation_model_budget_used` and a used
+coding count `instance_model_budget_used`, both retryable. No conversation call gets them.
 
 A Studio from before this class ignores `class`, so the agent sends it only after it
 sees `hostedCoding: true`.
@@ -270,7 +292,8 @@ The aggregate key is the trusted tenant plus a fixed UTC window, across every
 organization and conversation. A transaction serializes
 window admission; overlapping existing windows retain their immutable original
 limits after configuration changes. Opening a conversation or organization never
-resets the tenant allowance. Conversation limits/deadline are also immutable.
+resets the tenant's count. A conversation's count and its end are also immutable. They
+count a conversation's calls and limit only coding ones.
 Omitting every setting leaves standalone calls unmetered. Partial/invalid
 hosted configuration fails startup; hosted admission never grants unmetered calls.
 
@@ -281,8 +304,9 @@ provider, against fakes of Studio and the broker:
 
 - Chat runs for Anthropic, OpenAI, OpenRouter, Tuara, Vertex and Bedrock. The table
   expects a refusal for ChatGPT, which the hosted transport does not carry.
-- The built-in coding session runs for Vertex, Bedrock and OpenRouter. The other
-  providers have a reason in `native_coding/hosted.rs`, which the member reads.
+- The built-in coding session runs for the installation's Vertex, Bedrock and OpenRouter
+  models, and for a team's own OpenRouter, Tuara, OpenAI, Anthropic and compatible
+  connections. ChatGPT is refused with a sentence that the member reads.
 
 A new provider does not compile until it has its rows. The chat rows prove the transport of
 each provider. They call a model that the test builds, so they do not prove how the agent
@@ -319,7 +343,13 @@ row, and a Delivery choice saved before it was removed is not read or shown (sav
 one is refused). The delivery agent keeps its own fixed reasoning level. **Default**
 (the role `system`) is what Discovery uses when it has no choice of its own or its
 saved provider was since switched or revoked (or no longer offers its model), and
-what a thread's work outside a thread environment uses. With the hosted model
+what a thread's work outside a thread environment uses. Built-in coding, which writes the code
+in a thread when no Claude, Codex or Cursor subscription is connected, has no row: it uses
+the instance's Default and the connection saved there, then the installation model. It
+never uses the Discovery choice or a personal one. A Default that cannot write code (its
+connection is gone, it is a ChatGPT sign-in, or the model calls no tools or reads fewer
+than 64,000 tokens at once) stops the session with a sentence in the thread and is not
+replaced by another model. With the hosted model
 transport and no `STUDIO_PROVIDER_CREDENTIALS_CONFIG`, no row can be saved.
 Personal role choices inherit the personal System default, then instance
 role and System defaults, then the installation model. Instance choices inherit
@@ -454,19 +484,14 @@ these states (the only route is the hand-written
 | `hosted_provider_transport_not_configured` | No `STUDIO_PROVIDER_CREDENTIALS_CONFIG` for a supported provider | The people who run the installation |
 | `hosted_model_not_turned_on` | The organization has no active selected connection for the provider (also a customer connection still pending enrollment) | The people who run the installation |
 | `platform_connection_not_added` | With `platform_connection: "derived"`: Studio can't add or use the organization's derived Vertex connection, or another Vertex connection is selected beside it | The people who run the installation |
-| `conversation_model_budget_used` | The conversation's window has no call, input or output left | Nobody: a later try works |
-| `instance_model_budget_used` | The instance's aggregate window has no call, input or output left | Nobody, unless it keeps happening: the people who run the installation set the window |
-| `model_request_too_large` | One call's input can never be admitted: above the per-call ceiling of 2 MiB, above the conversation's or the instance's whole input window, or (native) above the policy's input limit | Nobody is named: no step helps on every surface |
+| `conversation_model_budget_used` | A thread's built-in coding window has no call, input or output left. Never a conversation call | Nobody: a later try works |
+| `instance_model_budget_used` | The instance's coding count has no call, input or output left. Never a conversation call | Nobody, unless it keeps happening: the people who run the installation set the window |
+| `model_request_too_large` | One call's input can never be admitted: above the policy's input limit or the per-call ceiling of 2 MiB | The person: start a new conversation |
 
-Hosted and direct provider calls read the same windows and answer with the same
-codes. Both window lengths are configurable (`duration_seconds` and
-`window_seconds`, 60 to 3600 seconds), so no sentence names a length, and the
-operator's policy sets their sizes. A conversation's window starts at its first
-call and ends `duration_seconds` later; the next call opens a new window for the
-same conversation, so a later try works, also in a thread, which keeps
-one conversation for its whole life. `retryable` is `true` exactly for the two
-used windows: the same call can succeed later without anyone changing anything.
-Nothing retries on it automatically: the Agent never retries a typed refusal
+Hosted and direct provider calls answer with the same codes. `retryable` is `true` exactly
+for the two used coding windows: the same call can succeed later without anyone changing
+anything. Both lengths are configurable (`duration_seconds` and `window_seconds`, 60 to 3600
+seconds). Nothing retries on them automatically: the Agent never retries a typed refusal
 within the call.
 
 A model call's input is the system text, the tools, the conversation's history,
@@ -474,9 +499,8 @@ the results of the tools the turn has called so far, and any files of the messag
 being sent. A message's text is at most 32,000 bytes and earlier files are sent as
 their names. Files reach a model only from a message to Chief inside a thread;
 Chief's own conversation, a Discovery ask and the delivery agent take text only.
-So the too-large sentence names no step: in a thread an authorized teammate's retry
-starts a new session, and in Chief's own conversation a person can start a new
-conversation (its "New conversation" action).
+The too-large sentence tells the person to start a new conversation (Chief's "New
+conversation" action); in a thread an authorized teammate's retry starts a new session.
 
 The Agent passes on exactly these codes, on `budget.policy` and `budget.reserve`,
 from both of its routes to Studio: the host runtime's broker route and a sandboxed
@@ -488,12 +512,19 @@ not rebuild it from history, and the thread's stored failure text (below) is wha
 stays. Studio's tests check that the map holds exactly Studio's table, and the
 Agent's tests that its codes (`ADMISSION_REASONS` and `AGENT_REASONS`) are exactly the map's.
 
-Several codes in the table are the Agent's own and Studio never answers with them. When a
-hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
+Several codes in the table are the Agent's own and Studio never answers with them.
+`outside_agent_not_allowed` and `outside_agent_check_failed` are about a message of an outside
+agent: Studio did not admit its connection, or gave the Agent no answer about it. That turn
+fails before any model call or tool, the conversation stays open, and the next message asks
+Studio again. The Agent sends both as their sentence in the failed turn's `message`.
+
+When a hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
 up to 120 seconds, following the provider's `Retry-After` or `X-RateLimit-Reset`, which the
 model broker passes on as `retryAfterMs`), the failed turn carries
-`team_model_busy` (the provider limited it) or `team_model_calls_full` (the
-team's share of the broker was full). A long-lasting provider class (`credit`, `key`,
+`team_model_busy` (the provider limited it), `team_model_calls_full` (the
+team's share of the broker was full) or `installation_credit_held` (calls that still ran held the
+rest of the credit; it needs `agent-harness` level 11, and a broker below level 8 sends no class for
+it, so the Agent reads a full share). A long-lasting provider class (`credit`, `key`,
 `model_not_found`) fails at once as `team_model_out_of_credit`, `team_model_key_invalid` or
 `team_model_not_offered`. On a person's own provider connection the same classes fail as
 `personal_model_out_of_credit`, `personal_model_key_invalid` or `personal_model_not_offered`,
@@ -501,7 +532,8 @@ and a model the person's own default chose on a team connection also fails as
 `personal_model_not_offered`; Studio's reservation says which (`personalConnection`,
 `personalModel`). A personal failure never sends an admin a message. A brief class is
 retried, then fails as `team_model_provider_problems` or `team_model_unreachable`. The
-broker's own billing 402 fails as `installation_model_billing`. An old broker sends no
+broker's own billing 402 fails as `installation_model_billing`, and its 403 of class
+`billing_ended` as `installation_billing_ended`, which needs `agent-harness` level 10. An old broker sends no
 class, so the Agent keeps today's retry and the reader shows the generic sentence. The
 harness neither retries nor reissues a typed refusal. Before `agent-harness` level 7 a call
 still rate limited after the wait failed as `model_call_not_started`, which every reader
@@ -530,6 +562,7 @@ share names no Settings step, because another model shares the same limit.
 |---|---|---|
 | `model_provider_rate_limited` | An earlier Agent still sent this after a provider rate limit | Nobody: a later message works, or the person chooses another model |
 | `team_model_calls_full` | The team's share of the model broker is still full after the Agent waited | Nobody: a later message works |
+| `installation_credit_held` | Calls that still run hold the rest of the organization's credit after the Agent waited | Nobody: a later message works |
 | `team_model_busy` | The model is still rate limited after the Agent waited | Nobody: a later message works |
 | `team_model_out_of_credit` | The team's model account is out of credit | An instance admin: restore credit on the team's model |
 | `team_model_key_invalid` | The team's model key no longer works | An instance admin: replace the key |
@@ -537,6 +570,7 @@ share names no Settings step, because another model shares the same limit.
 | `team_model_not_offered` | The team's chosen model is no longer offered | An instance admin: choose another model |
 | `team_model_unreachable` | The Agent cannot reach the model after retries | Nobody: a later message works |
 | `installation_model_billing` | This installation's model billing refused the call | An instance admin: check installation billing |
+| `installation_billing_ended` | Billing has ended for this instance while it still runs, so the broker refused the call | An instance admin: suspend and resume the instance in the Dashboard, which starts billing again. The admin gets a link to the instance's page there; anyone else is told to ask an organization admin |
 | `personal_model_out_of_credit` | The person's own provider is out of credit | That person: restore credit, or change their provider in their Inference settings |
 | `personal_model_key_invalid` | The key of the person's own provider no longer works | That person: replace it in their Inference settings |
 | `personal_model_not_offered` | The model the person's own settings chose is no longer offered | That person: choose another in their Inference settings |
@@ -632,9 +666,9 @@ failed receipt. A brokered call's failed receipt with no output byte counts noth
 no call, no input and no output. The broker sends one only when no provider body byte
 reached it: the send never left the broker, or the provider answered with an error
 status. Counting the second case as nothing assumes that a provider does not bill a
-request it answered with an error status. So the budget does not bound requests the
-provider refused. What bounds them is the broker, per tenant: 60 admitted attempts a
-minute and four concurrent calls (`docs/model-broker-contract.md`, "Hard pilot
+request it answered with an error status. So the count does not include requests the
+provider refused. What bounds them is the broker, per tenant: 1,000 admitted attempts a
+minute and 50 calls at once (`docs/model-broker-contract.md`, "Hard pilot
 maxima"), held in the broker's memory, so they start again when the broker restarts.
 A native call's failed receipt keeps the
 complete reservation until the call's deadline: on the native path the agent reports

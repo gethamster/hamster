@@ -1,4 +1,4 @@
-use super::{Authorization, lock_org, name, unused_project_name};
+use super::{Authorization, lock_org, name, project_name_taken, unused_project_name};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -239,6 +239,77 @@ pub(super) async fn connect(
     }
     tx.commit().await?;
     Ok(Json(json!({"id":project,"executionConfigured":true})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ArchivedInput {
+    archived: bool,
+}
+
+/// Archives a project, or restores an archived one. Only `archived_at` changes here: the
+/// project's threads, knowledge, slug and grants stay, and team work stops an archived project's
+/// running sandboxes by itself (`team_work::delivery_archive`). A project already as asked
+/// changes nothing. `lock_org` keeps two archives from taking the last two live projects at once.
+pub(super) async fn set_archived(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+    Json(input): Json<ArchivedInput>,
+) -> AppResult<Json<Value>> {
+    let mut tx = s.pool.begin().await?;
+    lock_org(&mut tx, org).await?;
+    s.authz
+        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .await?;
+    let (label, archived): (String, bool) = sqlx::query_as(
+        "SELECT name,archived_at IS NOT NULL FROM projects WHERE org_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AppError::NotFound)?;
+    if archived != input.archived {
+        if input.archived {
+            let another_live: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE org_id=$1 AND id<>$2 AND archived_at IS NULL)")
+                .bind(org).bind(project).fetch_one(&mut *tx).await?;
+            if !another_live {
+                return Err(AppError::Invalid(
+                    "This is the only live project, so it can't be archived. Add or restore another project first.".into(),
+                ));
+            }
+        } else if project_name_taken(&mut tx, org, &label, Some(project)).await? {
+            return Err(AppError::Invalid(
+                "Another project now uses this name. Rename one of them, then restore this project.".into(),
+            ));
+        }
+        sqlx::query(
+            "UPDATE projects SET archived_at=CASE WHEN $3 THEN now() END WHERE org_id=$1 AND id=$2",
+        )
+        .bind(org)
+        .bind(project)
+        .bind(input.archived)
+        .execute(&mut *tx)
+        .await?;
+        Authorization::bump_in_tx(
+            &mut tx,
+            org,
+            u.user_id,
+            project,
+            if input.archived {
+                "project.archive"
+            } else {
+                "project.restore"
+            },
+            json!({"name":label}),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(
+        json!({"id":project,"name":label,"archived":input.archived}),
+    ))
 }
 
 #[cfg(test)]

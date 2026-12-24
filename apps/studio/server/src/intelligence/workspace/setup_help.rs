@@ -21,6 +21,9 @@ use uuid::Uuid;
 struct Input {
     #[serde(default)]
     topic: Option<String>,
+    /// The connected repository the person said their app runs from.
+    #[serde(default)]
+    repository: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,7 +113,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let input: Input = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
-            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry)."
+            "Pass an optional topic string (such as slack, agent_kit, invite, models, webhooks, source, or telemetry), and with telemetry an optional repository name."
                 .into(),
         )
     })?;
@@ -137,6 +140,13 @@ pub async fn execute(
             project,
         )
         .await?;
+        let only_asker = crate::integrations::conversations::readers::only_asker(
+            &state.pool,
+            context.actor_id,
+            context.organization_id,
+            context.conversation_id,
+        )
+        .await?;
         return telemetry_help(
             state,
             context.actor_id,
@@ -145,6 +155,8 @@ pub async fn execute(
             project,
             guess,
             asker,
+            input.repository.as_deref(),
+            only_asker,
         )
         .await;
     }
@@ -185,7 +197,10 @@ pub async fn execute(
 }
 
 /// The project's setup guide. Without a project, [`build_help`] answers (no new picker).
-/// `asker` is set only when Studio can post a card under this turn's answer.
+/// `asker` is set only when Studio can post a card under this turn's answer. `repository` is the
+/// one the person named; the guide uses it only when it matches one connected repository.
+/// `only_asker`: see [`crate::telemetry::setup_guide_with`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn telemetry_help(
     state: &AppState,
     actor: Uuid,
@@ -194,11 +209,29 @@ pub(crate) async fn telemetry_help(
     project: Uuid,
     guess: bool,
     asker: Option<Asker>,
+    repository: Option<&str>,
+    only_asker: bool,
 ) -> AppResult<Value> {
-    let mut guide = crate::telemetry::setup_guide(state, actor, audience, org, project).await?;
+    let mut guide = crate::telemetry::setup_guide_with(
+        state,
+        actor,
+        audience,
+        org,
+        project,
+        crate::telemetry::KnownCredentials::Fetch,
+        repository,
+        only_asker,
+    )
+    .await?;
     guide["topic"] = json!("telemetry");
     guide["availableTopics"] = json!(AVAILABLE_TOPICS);
     offer_set_up(&mut guide, project, guess);
+    // The card matches the name again when it is posted, so it names the same repository.
+    if let Some(repository) = repository
+        && guide["setUp"].is_object()
+    {
+        guide["setUp"]["repository"] = json!(repository);
+    }
     // The card's button leads to the variables, so the answer above it has none. No button,
     // no short answer: the full guide stays. It also stays for a project that already has an
     // application, whose reader is finishing or checking a setup, not starting one.

@@ -3,7 +3,7 @@
 //! keeps refusing to start its sandbox (Foundry, 29 Nov 2026).
 use super::*;
 use crate::openshell::runtime::Runtime;
-use delivery::docker_move::MOVE_REFUSALS;
+use delivery::docker_move::{MOVE_HOLD, MOVE_REFUSALS, MOVE_WAIT};
 use delivery::size::Size;
 
 /// A host with both runtimes, where Docker sandboxes step up too.
@@ -327,6 +327,386 @@ async fn a_move_out_of_names_is_made_by_a_replacement_on_docker() {
     assert!(record.promotion.is_none(), "the move gave up");
     assert!(!h.placement.sandboxes.lock().unwrap().contains_key(last));
     assert!(record.docker_wanted || authority(&h).runtime == Runtime::Docker);
+}
+
+const TARGET: &str = "tm-thread1-4";
+
+/// A serving thread that asks for Docker, or that ran out of memory, and whose new sandbox
+/// waits for a machine. Returns the target's identity.
+async fn move_that_waits(step_up: bool) -> (Harness, String) {
+    let answers = vec![lifecycle("lost", 200), lifecycle("activate", 409)];
+    let mut h = Harness::thread(Some(Phase::Ready), answers).await;
+    both_runtimes(&mut h);
+    placed_at(&mut h, Runtime::Standard, Size::Standard);
+    if step_up {
+        *h.placement.oom_kills.lock().unwrap() = Some(1);
+    } else {
+        let request = uuid::Uuid::new_v4().to_string();
+        h.placement.docker_requests.lock().unwrap().push(request);
+    }
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert_eq!(moves(&h).await, 1);
+    {
+        let mut full = h.placement.unschedulable_starts.lock().unwrap();
+        full.insert(TARGET.into());
+    }
+    let error = converge_complete(&mut h, &desired("run", "lost"))
+        .await
+        .unwrap_err();
+    assert!(backoff::awaiting_capacity(&error), "{error:#}");
+    let intent = h.owner.store.records[THREAD].promotion.clone().unwrap();
+    assert_eq!(
+        (intent.target_name.as_str(), intent.step_up),
+        (TARGET, step_up)
+    );
+    let target = intent.target_id.unwrap();
+    h.placement.set(TARGET, &target, Phase::Starting).unwrap();
+    (h, target)
+}
+
+/// The moves the owner told Studio about.
+async fn moves(h: &Harness) -> usize {
+    let lost = h.sent("lost").await;
+    let moved = |body: &&Value| body.get("move").is_some() || body.get("stepUp").is_some();
+    lost.iter().filter(moved).count()
+}
+
+fn waited(h: &mut Harness, seconds: u64) {
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            let intent = record.promotion.as_mut().unwrap();
+            intent.capacity_wait.as_mut().unwrap().since = workspace::image::now() - seconds;
+            record
+        })
+        .unwrap();
+}
+
+/// A look at the thread that serves again after its move ended.
+async fn look(h: &mut Harness) {
+    let mut serving = desired("run", "ready");
+    serving["generation"] = 4.into();
+    h.owner.next_check.clear();
+    let _ = h.owner.converge(&serving).await;
+}
+
+/// A size no machine has would leave the thread fenced, and its target and disk waiting,
+/// for good. The move ends, the target goes, and the thread works on in the sandbox that
+/// has its files. What asked for the move is still there and does not start it again.
+#[tokio::test]
+async fn a_move_no_machine_takes_ends_and_the_thread_keeps_its_sandbox() {
+    for step_up in [false, true] {
+        let (mut h, target) = move_that_waits(step_up).await;
+        let lost = desired("run", "lost");
+        waited(&mut h, MOVE_WAIT.as_secs() - 60);
+        assert!(converge_complete(&mut h, &lost).await.is_err());
+        let intent = h.owner.store.records[THREAD].promotion.clone().unwrap();
+        assert_eq!(intent.target_id, Some(target), "it may still wait");
+        // A source that was busy in between does not begin the wait anew.
+        let since = intent.capacity_wait.clone().unwrap().since;
+        let busy: Result<()> =
+            Err(anyhow::anyhow!("stopped").context(promotion_transfer::SourceNotReady));
+        assert!(h.owner.bound_capacity_wait(THREAD, &intent, &busy));
+        let saved = h.owner.store.records[THREAD].promotion.clone().unwrap();
+        assert_eq!(saved.capacity_wait.unwrap().since, since);
+
+        waited(&mut h, MOVE_WAIT.as_secs());
+        let _ = converge_complete(&mut h, &lost).await;
+        let record = h.owner.store.records[THREAD].clone();
+        assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+        assert_eq!(record.name, NAME);
+        assert!(record.promotion.is_none() && !record.docker_wanted);
+        assert!(record.replaced.is_empty());
+        let left = h.placement.sandboxes.lock().unwrap().clone();
+        assert!(left.contains_key(NAME) && !left.contains_key(TARGET));
+        let calls = h.placement.calls();
+        assert!(!calls.contains(&format!("delete {NAME}")), "{calls:?}");
+        let creates = calls.iter().filter(|call| call.starts_with("create"));
+        assert_eq!(creates.count(), 1, "{calls:?}");
+        let activations = h.sent("activate").await;
+        assert_eq!(activations.len(), 1, "it starts again");
+        assert_eq!(activations[0]["sandboxId"], SANDBOX);
+
+        for _ in 0..3 {
+            look(&mut h).await;
+        }
+        assert_eq!(moves(&h).await, 1, "the same move does not start again");
+        assert!(h.owner.store.records[THREAD].promotion.is_none());
+        // A day later it may be tried once more.
+        h.owner
+            .store
+            .update(THREAD, |mut record| {
+                record.move_holds[0].since -= MOVE_HOLD.as_secs();
+                record
+            })
+            .unwrap();
+        look(&mut h).await;
+        assert_eq!(moves(&h).await, 2);
+        let later = h.owner.store.records[THREAD].promotion.clone().unwrap();
+        assert!(later.capacity_wait.is_none(), "it counts from zero");
+    }
+}
+
+fn intent(h: &Harness) -> state::Promotion {
+    h.owner.store.records[THREAD].promotion.clone().unwrap()
+}
+
+/// OpenShell deletes the move's target, as it does on a cluster with one that found no
+/// machine for about five minutes. The next pass sees that and plans another, which finds
+/// no machine either.
+async fn target_deleted(h: &mut Harness) {
+    let gone = intent(h).target_name;
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .remove(&gone)
+            .is_some()
+    );
+    converge_complete(h, &desired("run", "lost")).await.unwrap();
+    let planned = intent(h);
+    assert_ne!(planned.target_name, gone);
+    assert!(planned.target_id.is_none());
+    let mut full = h.placement.unschedulable_starts.lock().unwrap();
+    full.insert(planned.target_name);
+}
+
+/// The planned target is placed and waits for a machine.
+async fn target_waits(h: &mut Harness) {
+    let error = converge_complete(h, &desired("run", "lost"))
+        .await
+        .unwrap_err();
+    assert!(backoff::awaiting_capacity(&error), "{error:#}");
+    assert!(intent(h).target_id.is_some());
+}
+
+/// On a cluster the target of a move does not last the hour: eleven followed each other in
+/// one on 24 December 2026, each began to count anew, and the move never ended.
+#[tokio::test]
+async fn a_move_ends_after_its_hour_however_many_targets_waited() {
+    for step_up in [false, true] {
+        let (mut h, first) = move_that_waits(step_up).await;
+        let signals = alert_receiver(&mut h).await;
+        waited(&mut h, MOVE_WAIT.as_secs() - 600);
+        let since = intent(&h).capacity_wait.unwrap().since;
+        for _ in 0..3 {
+            target_deleted(&mut h).await;
+            target_waits(&mut h).await;
+            let wait = intent(&h).capacity_wait.unwrap();
+            assert_eq!(
+                wait.since, since,
+                "a new target does not begin the wait anew"
+            );
+            assert_eq!(Some(wait.target_id), intent(&h).target_id);
+        }
+        let last = intent(&h);
+        assert_ne!(last.target_id, Some(first));
+        assert!(last.refused_targets.is_empty(), "a wait is no failed copy");
+
+        waited(&mut h, MOVE_WAIT.as_secs());
+        let _ = converge_complete(&mut h, &desired("run", "lost")).await;
+        let record = h.owner.store.records[THREAD].clone();
+        assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+        assert_eq!(record.name, NAME);
+        assert!(record.promotion.is_none() && !record.docker_wanted);
+        assert!(record.replaced.is_empty(), "nothing counts as copied");
+        let left = h.placement.sandboxes.lock().unwrap().clone();
+        assert!(left.contains_key(NAME) && !left.contains_key(&last.target_name));
+        let calls = h.placement.calls();
+        assert!(!calls.contains(&format!("delete {NAME}")), "{calls:?}");
+        let activations = h.sent("activate").await;
+        assert_eq!(activations.len(), 1, "the old sandbox starts again");
+        assert_eq!(activations[0]["sandboxId"], SANDBOX);
+        let events = journal(&h);
+        let ended = |event: &&Value| event["event"] == "move_ended_without_a_machine";
+        assert_eq!(events.iter().filter(ended).count(), 1);
+        let alerts = alerted(&signals).await;
+        assert!(alerts.contains(&"thread_move_without_a_machine".to_owned()));
+    }
+}
+
+/// An owner that restarts between two targets, or while one waits, goes on with the count.
+/// The hour can also end while no target is placed.
+#[tokio::test]
+async fn an_owner_restart_keeps_the_start_of_a_moves_wait() {
+    let (mut h, _) = move_that_waits(false).await;
+    waited(&mut h, 30 * 60);
+    let since = intent(&h).capacity_wait.unwrap().since;
+    target_deleted(&mut h).await;
+    let mut h = promotion_retry_tests::reopen(h);
+    assert!(intent(&h).target_id.is_none());
+    target_waits(&mut h).await;
+    let mut h = promotion_retry_tests::reopen(h);
+    target_waits(&mut h).await;
+    assert_eq!(intent(&h).capacity_wait.unwrap().since, since);
+
+    target_deleted(&mut h).await;
+    waited(&mut h, MOVE_WAIT.as_secs());
+    let mut h = promotion_retry_tests::reopen(h);
+    let _ = converge_complete(&mut h, &desired("run", "lost")).await;
+    let record = &h.owner.store.records[THREAD];
+    assert!(record.promotion.is_none() && !record.docker_wanted);
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+    assert_eq!(h.sent("activate").await.len(), 1);
+}
+
+/// A target that ran had its machine. When it is lost later, the next one waits its own hour.
+#[tokio::test]
+async fn a_target_that_ran_does_not_pass_on_the_wait_before_it() {
+    for restarted in [false, true] {
+        let lost = desired("run", "lost");
+        let (mut h, target) = move_that_waits(false).await;
+        waited(&mut h, MOVE_WAIT.as_secs() - 60);
+        h.placement.unschedulable_starts.lock().unwrap().clear();
+        if restarted {
+            // The owner stops during the copy, and the target is gone when it is back.
+            h.placement.set(TARGET, &target, Phase::Ready).unwrap();
+            let gate = Arc::new(tokio::sync::Notify::new());
+            h.placement
+                .transfer_gates
+                .lock()
+                .unwrap()
+                .insert(NAME.into(), gate);
+            h.owner.converge(&lost).await.unwrap();
+            h = promotion_retry_tests::reopen(h);
+            h.placement.sandboxes.lock().unwrap().remove(TARGET);
+        } else {
+            *h.placement.transfer_fails.lock().unwrap() = true;
+            assert!(converge_complete(&mut h, &lost).await.is_err());
+        }
+        assert!(intent(&h).capacity_wait.is_none(), "its wait is over");
+        *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+        converge_complete(&mut h, &lost).await.unwrap();
+        let next = intent(&h).target_name;
+        assert_ne!(next, TARGET);
+        {
+            let mut full = h.placement.unschedulable_starts.lock().unwrap();
+            full.insert(next);
+        }
+        target_waits(&mut h).await;
+        let since = intent(&h).capacity_wait.unwrap().since;
+        assert!(workspace::image::now() - since < 60);
+    }
+}
+
+/// The provider can delete a target while the owner's start of it is under way. Nothing ran
+/// in it. As a failed copy it would count towards the three that cost the thread its source.
+#[tokio::test]
+async fn a_target_deleted_during_its_start_is_no_failed_copy() {
+    let (mut h, _) = move_that_waits(false).await;
+    let lost = desired("run", "lost");
+    h.placement.unschedulable_starts.lock().unwrap().clear();
+    *h.placement.admitted_phase.lock().unwrap() = Some(Phase::Provisioning);
+    let since = intent(&h).capacity_wait.unwrap().since;
+    for _ in 0..=delivery::docker_move::MOVE_COPY_FAILURES {
+        let name = intent(&h).target_name;
+        let gate = Arc::new(tokio::sync::Notify::new());
+        h.placement
+            .start_gates
+            .lock()
+            .unwrap()
+            .insert(name.clone(), gate.clone());
+        h.owner.converge(&lost).await.unwrap();
+        assert!(
+            h.placement
+                .sandboxes
+                .lock()
+                .unwrap()
+                .remove(&name)
+                .is_some()
+        );
+        gate.notify_one();
+        let error = complete_promotions(&mut h, &lost).await.unwrap_err();
+        assert!(
+            error.downcast_ref::<backoff::StartWait>().is_some(),
+            "{error:#}"
+        );
+        // The next pass sees that it is gone and plans another.
+        h.owner.converge(&lost).await.unwrap();
+        let next = intent(&h);
+        assert_ne!(next.target_name, name);
+        assert!(next.refused_targets.is_empty());
+        assert_eq!(next.capacity_wait.unwrap().since, since);
+    }
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
+    let calls = h.placement.calls();
+    assert!(!calls.contains(&format!("delete {NAME}")), "{calls:?}");
+}
+
+/// The machine came just as the hour ended: the move goes on.
+#[tokio::test]
+async fn a_move_whose_machine_came_at_the_last_moment_is_not_cut_off() {
+    let (mut h, target) = move_that_waits(false).await;
+    h.placement.unschedulable_starts.lock().unwrap().clear();
+    h.placement.set(TARGET, &target, Phase::Ready).unwrap();
+    waited(&mut h, 2 * MOVE_WAIT.as_secs());
+    let _ = converge_complete(&mut h, &desired("run", "lost")).await;
+    let record = &h.owner.store.records[THREAD];
+    assert_eq!(record.sandbox_id, Some(target));
+    assert!(record.promotion.is_none() && record.move_holds.is_empty());
+    assert_eq!(authority(&h).runtime, Runtime::Docker);
+}
+
+/// Studio pauses a thread while its files are copied to the new sandbox. The pause waits for
+/// the copy: it would stop one side of it and delete the other. Then the new sandbox goes, and
+/// the thread keeps the one that has its files.
+#[tokio::test]
+async fn a_pause_waits_for_the_copy_of_a_move() {
+    let (mut h, target) = move_that_waits(false).await;
+    for action in ["acknowledge", "stopped"] {
+        h.system.register(lifecycle(action, 200)).await;
+    }
+    h.placement.unschedulable_starts.lock().unwrap().clear();
+    h.placement.set(TARGET, &target, Phase::Ready).unwrap();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    h.placement
+        .transfer_gates
+        .lock()
+        .unwrap()
+        .insert(NAME.into(), gate.clone());
+    h.owner.converge(&desired("run", "lost")).await.unwrap();
+    let copy = format!("transfer {NAME} {TARGET}");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !h.placement.calls().contains(&copy) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("the copy is under way");
+
+    let ends = |calls: Vec<String>| -> Vec<String> {
+        let end = |call: &String| call.starts_with("stop ") || call.starts_with("delete ");
+        calls.into_iter().filter(end).collect()
+    };
+    let moving = intent(&h);
+    for phase in ["quiesced", "suspending"] {
+        h.owner.converge(&desired("stop", phase)).await.unwrap();
+        assert!(h.owner.promotions.contains_key(THREAD), "{phase}");
+        assert_eq!(ends(h.placement.calls()), Vec::<String>::new(), "{phase}");
+        assert_eq!(intent(&h), moving, "{phase}");
+    }
+    assert!(h.sent("acknowledge").await.is_empty());
+    assert!(h.sent("stopped").await.is_empty());
+
+    gate.notify_one();
+    let pause = desired("stop", "quiesced");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while h.sent("stopped").await.is_empty() {
+            let _ = h.owner.converge(&pause).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the pause ends after the copy");
+    assert_eq!(
+        ends(h.placement.calls()),
+        [format!("delete {TARGET}"), format!("stop {NAME}")]
+    );
+    let record = h.owner.store.get(THREAD).unwrap();
+    assert_eq!(record.sandbox_id.as_deref(), Some(SANDBOX));
 }
 
 #[test]

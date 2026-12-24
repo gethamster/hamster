@@ -163,7 +163,7 @@ what you’re doing. Summarize a worker’s assignment in your own words. Keep f
 function names, branch names, specifications, plans and acceptance checklists in
 your working notes, a thread comment or an attached page. Propose only choices
 the team still needs to settle. When joining, give one plain sentence about your part.
-Pass the repository and branch in the join query.
+Pass the branch in the join query and apply the repository rule below, even to a join line printed by the kit.
 
 Look for the same idea, using the developer's words and the team's terms for it:
 
@@ -201,8 +201,13 @@ separate.
   follow-up. Tell the developer which thread it follows and offer to join it: joining
   reopens it, so the follow-up and its change stay on the same thread. Nobody was alerted.
 - **A thread matches:** offer to join it. With the developer's yes,
-  `create threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>`
-  with one line on what this session works on as body. Record the thread's link in the
+  `create threads/<threadId>/participants?key=<key>&repository=<fullName>&branch=<branch>`
+  with one line on what this session works on as body. Use the `fullName` that
+  `read source` gives for this checkout's remote (for example, `acme/storefront`), not its
+  `repositoryId`; that ID is for raising a change. If no repository matches, use the
+  checkout folder name from the kit's join line if it gives one; otherwise omit `repository`.
+  Omit `repository` if the name is over 200 bytes; never shorten it. `<branch>` is the
+  branch checked out here. Record the thread's link in the
   work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
 - **Only a Closed thread matches** (`newWork` is `new_thread_follows_from`): do not
@@ -349,11 +354,14 @@ It reaches the owner's agent and never blocks their merge, publish or deploy.
 **Hold on the thread, never on a host.** When a release or track must stop for a while (a
 broken build, an outage), place a hold on the thread it affects:
 `create threads/<threadId>/holds?key=<key>&target=track:<track>` (or `release:<buildId>`), with
-what is wrong in body. It acts at once and the thread's owner hears. It ends when that thread
-closes (or, with `cause=check:<buildId>:<target>`, when that check passes), when it is lifted,
-or at a backstop of a few hours; renew it with a reason if it is still needed. Never pause,
-stop or object to someone else's work another way: no file edits on a host, no hand-set
-pauses, no arguing it in your own thread.
+what is wrong in body. It counts from the next promotion pass, and the thread's owner hears at
+once. A hold stops a release only where this instance's release controller reads holds, and
+most do not yet. If you cannot tell, treat it as a notice: it is recorded and the owner hears
+of it, but do not rely on it to stop a release. A `rollout` hold does not reach other installs
+yet. It ends when that thread closes (or, with `cause=check:<buildId>:<target>`, when that
+check passes), when it is lifted, or at a backstop of a few hours; renew it with a reason if it
+is still needed. Never pause, stop or object to someone else's work another way: no file edits
+on a host, no hand-set pauses, no arguing it in your own thread.
 
 **Answer help on your own thread once.** A call on your thread returns `help` while teammates'
 help waits. Show it to the developer, check each entry against the work, and answer each
@@ -552,7 +560,10 @@ read the thread, do not post.
    request already exists for the branch, Studio adopts it (`action: "adopted"`); when none
    exists, no `number` was passed, and `title` is given, Studio verifies the pushed branch
    and evidence first, opens the pull request as the developer with a `Thread:` link, and
-   adopts it in the same call (`action: "opened"`). The result gives `changeId`, `action`,
+   adopts it in the same call (`action: "opened"`). A pull request that already merged on
+   the host is linked by its `number`, with its own branch and last head commit
+   (`action: "linked"`); link the thread's open ones first, and check the thread, because a
+   link cannot be moved or removed. An older instance refuses a merged one. The result gives `changeId`, `action`,
    `prUrl`, `studioUrl` and `evidenceCheck`. Raise again after a new push or after leaving
    draft. Review comments go on the pull request; a person with Merge Git and write access
    on the host approves and merges it in Hamster.

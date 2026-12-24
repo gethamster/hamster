@@ -145,7 +145,7 @@ fn list_checks(name: &str, check: &Value, mode: &str) -> Vec<Value> {
 fn list_check(name: &str, check: &Value, mode: &str) -> Value {
     json!({"name":name, "reportOnly":true, "state":check["state"],
         "verdictMode":mode, "verdictStatus":check["verdictStatus"],
-        "refreshFailure":check["refreshFailure"], "coverageReason":check["coverageReason"],
+        "refreshFailure":check["refreshFailure"], "sandboxDeleted":check["sandboxDeleted"], "coverageReason":check["coverageReason"],
         "previousHead":check["previousHead"], "previousObligations":check["previousObligations"], "previousDecision":check["previousDecision"]})
 }
 
@@ -154,13 +154,14 @@ mod tests {
     use super::*;
     #[test]
     fn verdict_coverage_list_and_detail_agree() {
-        let detail = json!({"state":"pending","verdictStatus":"stale_head", "refreshFailure":"reason",
+        let detail = json!({"state":"pending","verdictStatus":"stale_head", "refreshFailure":"reason", "sandboxDeleted":true,
             "previousHead":"old","previousObligations":[{"name":"one"}],"coverageReason":{"runsSeen":1}});
         let list = list_check("Task verdict", &detail, "enforce");
         for key in [
             "state",
             "verdictStatus",
             "refreshFailure",
+            "sandboxDeleted",
             "previousHead",
             "previousObligations",
             "previousDecision",

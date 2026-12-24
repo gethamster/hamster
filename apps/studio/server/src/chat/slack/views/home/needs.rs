@@ -101,7 +101,9 @@ pub(super) fn menu(row: &Row) -> Value {
     if let (Kind::Change, Some(head)) = (row.kind, &row.head) {
         // The head Home showed is the head approved; a newer push makes the approval fail.
         options.push(option("Approve & merge", &format!("approve:{head}")));
-        options.push(option("Request changes", &format!("reject:{head}")));
+        if row.can_reject {
+            options.push(option("Reject", &format!("reject:{head}")));
+        }
     }
     options.truncate(5);
     json!({"type":"overflow","action_id":ROW,"options":options})
@@ -261,6 +263,7 @@ mod tests {
         decision.document = Some((Uuid::nil(), Uuid::nil()));
         let mut review = at(Kind::Change, "c:submission:1", 5, Primary::Review);
         review.head = Some("abc".into());
+        review.can_reject = true;
         review.facts = vec!["+212 −40".into(), "checks ✅ 3/3".into()];
         review.evidence = 2;
         let mut on_thread = at(Kind::Message, "i:a", 1, Primary::Reply);
@@ -394,7 +397,7 @@ mod tests {
                 "Snooze 1 day",
                 "Open in Hamster",
                 "Approve & merge",
-                "Request changes"
+                "Reject"
             ]
         );
         assert_eq!(
@@ -408,6 +411,17 @@ mod tests {
         assert_eq!(
             menu(&rows[1])["options"][3]["value"],
             "approve:abc:c:submission:1"
+        );
+        assert_eq!(
+            menu(&rows[1])["options"][4]["value"],
+            "reject:abc:c:submission:1"
+        );
+        let mut github = rows[1].clone();
+        github.key = "c:github:9:109".into();
+        github.can_reject = false;
+        assert_eq!(
+            labels(&github),
+            ["View", "Snooze 1 day", "Open in Hamster", "Approve & merge"]
         );
     }
 

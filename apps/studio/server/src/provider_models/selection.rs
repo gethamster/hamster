@@ -45,9 +45,12 @@ pub(crate) struct Selection {
     /// The window the model advertises; absent when no catalog advertises one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_window_tokens: Option<u64>,
+    /// The model list could not be read. The agent then keeps the last limit it saw.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub context_window_unavailable: bool,
     pub connection_id: Uuid,
     pub connection_revision: i64,
-    /// The work this selection serves (`discovery`, `delivery` or `system`). The saved row
+    /// The work this selection serves (`discovery`, `delivery`, `system` or `coding`). The saved row
     /// can be Default's while the work is Chief's.
     #[serde(skip)]
     pub work: &'static str,
@@ -135,8 +138,10 @@ pub(crate) fn hosted_transport() -> AppResult<bool> {
 /// - the hosted transport with the installation's Bedrock or Vertex binding, so calls can reserve
 ///   the coding budget class;
 /// - no hosted transport at all (a self-hosted install with its own provider keys or a
-///   local model), where the session calls the thread's model (the Discovery choice) with the credential
-///   placed in the sandbox, as the delivery agent's own calls do.
+///   local model), where the session calls its model with the credential placed in the
+///   sandbox.
+///
+/// Which model it calls is the team's choice (`coding`), never Chief's.
 ///
 /// Native Vertex (sandbox credentials) and a broker without an installation binding admit none.
 /// A model configuration Studio cannot read admits no coding session; it does not fail the
@@ -323,24 +328,31 @@ pub(crate) async fn selected_on(
             ..selection
         }))
 }
+/// Whether this installation keeps model settings. Saved choices that no longer have a tenant
+/// to read them for are an error, never an unset choice.
+pub(super) async fn registry(conn: &mut sqlx::PgConnection) -> AppResult<bool> {
+    if studio_core::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_some() {
+        return Ok(true);
+    }
+    let configured: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_model_defaults)")
+            .fetch_one(&mut *conn)
+            .await?;
+    if configured {
+        return Err(AppError::Unavailable(
+            "Model settings are unavailable. Try again in a few minutes.".into(),
+        ));
+    }
+    Ok(false)
+}
 pub(super) async fn for_scope(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
     private: bool,
     role: &str,
 ) -> AppResult<Option<Selection>> {
-    if studio_core::env::var_os("STUDIO_SANDBOX_ACCESS_TENANT").is_none() {
-        let configured: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_model_defaults)")
-                .fetch_one(&mut *conn)
-                .await?;
-        return if configured {
-            Err(AppError::Unavailable(
-                "Model settings are unavailable. Try again in a few minutes.".into(),
-            ))
-        } else {
-            Ok(None)
-        };
+    if !registry(conn).await? {
+        return Ok(None);
     }
     let rows=sqlx::query("SELECT d.role,d.connection_id,d.model_id,d.scope AS chosen_scope,p.tenant_id,p.library_id,p.public_config,p.slot,p.provider_name,p.state,p.selected,p.revision,p.scope,p.owner_user_id FROM provider_model_defaults d JOIN provider_connections p ON p.id=d.connection_id WHERE d.tenant_id=$1 AND d.role IN ($2,'system') AND (d.scope='instance' OR (d.scope='personal' AND d.owner_user_id=$3 AND $4)) ORDER BY CASE d.scope WHEN 'personal' THEN 0 ELSE 1 END,CASE WHEN d.role=$2 THEN 0 ELSE 1 END")
         .bind(tenant()?).bind(role).bind(context.actor_id).bind(private).fetch_all(&mut *conn).await?;
@@ -375,6 +387,11 @@ pub(super) async fn for_scope(
     }) else {
         return Ok(None);
     };
+    from_row(&row).map(Some)
+}
+
+/// The model a saved choice names, from its row joined with its connection.
+pub(super) fn from_row(row: &PgRow) -> AppResult<Selection> {
     let library: String = row.get("library_id");
     let model: String = row.get("model_id");
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
@@ -407,11 +424,12 @@ pub(super) async fn for_scope(
     } else {
         None
     };
-    Ok(Some(Selection {
+    Ok(Selection {
         provider,
         base_url,
         transport,
         context_window_tokens: None,
+        context_window_unavailable: false,
         model_id: model,
         connection_id: row.get("connection_id"),
         connection_revision: row.get("revision"),
@@ -421,7 +439,7 @@ pub(super) async fn for_scope(
         personal_model: row.get::<String, _>("chosen_scope") == "personal",
         reasoning_effort: None,
         max_output_tokens: None,
-    }))
+    })
 }
 async fn resolve_reasoning(
     state: &AppState,
@@ -450,10 +468,14 @@ async fn resolve_reasoning(
 
 fn packaged_response(
     window: Option<u64>,
+    unavailable: bool,
     applied: Option<super::reasoning::Applied>,
     web_search: Option<bool>,
 ) -> Value {
     let mut response = json!({"selection":null,"contextWindowTokens":window});
+    if unavailable {
+        response["contextWindowUnavailable"] = json!(true);
+    }
     if let Some(applied) = applied {
         if let Some(effort) = applied.effort {
             response["reasoningEffort"] = json!(effort);
@@ -477,6 +499,10 @@ pub(crate) async fn native(
     ) {
         return Err(AppError::Forbidden);
     }
+    // A Studio from before the coding job ignores `job` and answers for the thread.
+    if args["job"] == coding::ROLE {
+        return coding::answer(state, context, args).await;
+    }
     let (mut selection, work, personal) = selected_with_scope(state, context).await?;
     if let Some(selected) = &mut selection {
         if selected.provider == ModelProvider::OpenAiCompatible
@@ -489,8 +515,10 @@ pub(crate) async fn native(
             }
             endpoints::require().await?;
         }
-        selected.context_window_tokens =
+        let window =
             super::catalog::advertised_window(selected.provider.as_str(), &selected.model_id).await;
+        selected.context_window_tokens = window.tokens();
+        selected.context_window_unavailable = window.unreadable();
         let applied = resolve_reasoning(
             state,
             context,
@@ -516,7 +544,8 @@ pub(crate) async fn native(
         let applied = resolve_reasoning(state, context, work, personal, provider, &model).await?;
         let window = super::catalog::advertised_window(provider, &model).await;
         let mut response = json!({"selection": {
-            "provider": provider, "modelId": model, "contextWindowTokens": window,
+            "provider": provider, "modelId": model, "contextWindowTokens": window.tokens(),
+            "contextWindowUnavailable": window.unreadable(),
             "reasoningEffort": applied.effort, "maxOutputTokens": applied.max_output_tokens
         }});
         if args["webSearchCapable"] == true {
@@ -544,7 +573,14 @@ pub(crate) async fn native(
         } else {
             None
         };
-        return Ok(packaged_response(window, applied, web_search));
+        // An older agent refuses a reply with a field it does not know.
+        let unavailable = args["contextWindowStateCapable"] == true && window.unreadable();
+        return Ok(packaged_response(
+            window.tokens(),
+            unavailable,
+            applied,
+            web_search,
+        ));
     }
     let mut response = json!({"selection":selection});
     if args["webSearchCapable"] == true {
@@ -552,7 +588,7 @@ pub(crate) async fn native(
     }
     Ok(response)
 }
-fn compatible_provider(provider: &str) -> bool {
+pub(super) fn compatible_provider(provider: &str) -> bool {
     matches!(
         provider,
         "openrouter" | "tuara" | "openai" | "anthropic" | "chatgpt" | "vertex" | "bedrock"
@@ -574,6 +610,20 @@ pub(super) fn model_for_library(library: &str, model: &str) -> bool {
         }
 }
 
+/// The current choice for the work a call was reserved for: built-in coding has its own.
+async fn current_for(
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    coding: bool,
+) -> AppResult<Option<Selection>> {
+    let current = if coding {
+        coding::selected_on(conn, context).await
+    } else {
+        selected_on(conn, context).await
+    };
+    current.map_err(authorization_error)
+}
+
 /// Recheck the same selection and lock its credential record through admission. Every read
 /// is on `conn`, the admission's own transaction.
 pub(crate) async fn authorize_selected(
@@ -581,9 +631,7 @@ pub(crate) async fn authorize_selected(
     context: &ExecutionContext,
     expected: &Selection,
 ) -> AppResult<()> {
-    let current = selected_on(&mut *conn, context)
-        .await
-        .map_err(authorization_error)?;
+    let current = current_for(&mut *conn, context, expected.work == coding::ROLE).await?;
     if current.as_ref().is_none_or(|c| {
         c.connection_id != expected.connection_id
             || c.connection_revision != expected.connection_revision
@@ -611,9 +659,9 @@ pub(crate) async fn authorize_call(
     context: &ExecutionContext,
     row: &PgRow,
 ) -> AppResult<()> {
-    let current = selected_on(&mut *conn, context)
-        .await
-        .map_err(authorization_error)?
+    let coding = row.get::<String, _>("class") == coding::ROLE;
+    let current = current_for(&mut *conn, context, coding)
+        .await?
         .ok_or(AppError::Forbidden)?;
     if row.get::<String, _>("tenant_id") != super::budgets::hosted_config()?.tenant
         || Some(current.connection_id) != row.get::<Option<Uuid>, _>("provider_connection_id")
@@ -665,8 +713,7 @@ mod hosted_coding_tests {
     }
 
     /// The hosted transport with a Vertex binding admits the built-in coding session, and
-    /// so does an install with no hosted transport, where the session runs on the thread's
-    /// model with the sandbox's credential. Native Vertex (sandbox credentials) and a
+    /// so does an install with no hosted transport, where the session runs with the sandbox's credential. Native Vertex (sandbox credentials) and a
     /// broker without a Vertex binding admit none.
     #[test]
     fn hosted_coding_needs_the_brokered_vertex_binding_or_no_hosted_transport() {
@@ -695,17 +742,23 @@ mod hosted_coding_tests {
         use serde_json::json;
 
         // Without opt-in (`applied: None`), older agents never see unknown top-level fields.
-        let legacy = packaged_response(Some(1_048_576), None, Some(false));
+        let legacy = packaged_response(Some(1_048_576), false, None, Some(false));
         assert_eq!(
             legacy,
             json!({"selection": null, "contextWindowTokens": 1_048_576, "webSearch": false})
         );
         assert!(legacy.get("reasoningEffort").is_none());
         assert!(legacy.get("maxOutputTokens").is_none());
+        let unreadable = packaged_response(None, true, None, None);
+        assert_eq!(
+            unreadable,
+            json!({"selection": null, "contextWindowTokens": null, "contextWindowUnavailable": true})
+        );
 
         // With opt-in and an explicit/auto effort, both fields are emitted.
         let capable = packaged_response(
             Some(1_048_576),
+            false,
             Some(Applied {
                 effort: Some("low".into()),
                 max_output_tokens: 12_288,
@@ -726,6 +779,7 @@ mod hosted_coding_tests {
         // With opt-in and no resolved effort (e.g. model default), only `maxOutputTokens` is emitted.
         let default_only = packaged_response(
             Some(1_048_576),
+            false,
             Some(Applied {
                 effort: None,
                 max_output_tokens: 32_768,

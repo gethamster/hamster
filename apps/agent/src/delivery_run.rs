@@ -54,6 +54,8 @@ const FIX_ROUNDS: u32 = 2;
 const PROCESS_RETRIES: u32 = 1;
 /// Times a session that left no usable report is asked to write it.
 const REPORT_RETRIES: u32 = 2;
+/// Times a blocked session is asked to rewrite a question that shows the sandbox's insides.
+const QUESTION_RETRIES: u32 = 1;
 /// Times a session whose raised change conflicts with its base branch is asked to merge
 /// the base, resolve the conflicts, re-validate and push before completing anyway.
 const MERGE_RETRIES: u32 = 2;
@@ -428,6 +430,8 @@ pub(crate) struct Progress {
     enforced_scope: Option<String>,
     process_retries: u32,
     report_retries: u32,
+    /// Times this round asked the session to rewrite its question (`QUESTION_RETRIES`).
+    question_retries: u32,
     /// Times this round asked the coding session to merge the base branch and resolve
     /// conflicts on a held submission before completing.
     merge_retries: u32,
@@ -518,10 +522,6 @@ pub(crate) trait Effects: Send + Sync {
     /// Connected subscriptions and the available built-in session, in the order a
     /// new session prefers them.
     fn connected(&self) -> Vec<Harness>;
-    /// Why the built-in session cannot run on this installation's model provider.
-    fn built_in_refusal(&self) -> Option<&'static str> {
-        None
-    }
     async fn session(&self, input: Session) -> anyhow::Result<Value>;
     fn report(&self) -> Result<Report, String>;
     /// Removes the report, so the next turn's result is never an earlier turn's.
@@ -667,18 +667,12 @@ fn harness(connected: &[Harness], asked: Option<Harness>) -> Option<Harness> {
         .or_else(|| connected.first().copied())
 }
 
-/// The result when no harness can start. `refusal` says why the built-in coding session cannot
-/// run on this installation's model provider; turning built-in coding on does not help then.
-fn no_harness(refusal: Option<&str>) -> Value {
-    let Some(refusal) = refusal else {
-        return failed(
-            "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
-            "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
-        );
-    };
+/// The result when no harness can start. A model that built-in coding cannot run on is said
+/// by its session, which reads the team's choice when it starts.
+fn no_harness() -> Value {
     failed(
-        format!("The member has no coding subscription connected. {refusal}"),
-        "Tell the member this reason. Ask with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, then end the turn. The thread resumes when one is ready. Never simulate the work.",
+        "The member has no coding subscription connected and the built-in coding session is not available, so no coding session can start.",
+        "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Settings → Personal → Inference, or ask the installation operator to enable built-in coding, then end the turn. The thread resumes when one is ready. Never simulate the work.",
     )
 }
 
@@ -726,7 +720,7 @@ async fn settled<E: Effects>(
             };
         let waiting = chosen.is_none() || waiting_for_subscription;
         if !waiting || tokio::time::Instant::now() >= deadline {
-            return chosen.ok_or_else(|| no_harness(effects.built_in_refusal()));
+            return chosen.ok_or_else(no_harness);
         }
         tokio::time::sleep(SUBSCRIPTION_POLL).await;
     }
@@ -1771,6 +1765,9 @@ async fn unusable<E: Effects>(
         .collect();
     let native = stopped == Some(Harness::Native);
     let stopped = stopped.map_or_else(|| "The coding session".to_owned(), sentence_start);
+    if native && (others.is_empty() || input.harness.is_some()) {
+        tell_stopped(effects, input, progress, &stopped, why).await;
+    }
     match others.first() {
         Some(next) if input.harness.is_none() => {
             effects
@@ -1796,6 +1793,34 @@ async fn unusable<E: Effects>(
             format!("{stopped} stopped again without finishing: {why}"),
             "The session cannot reach or use the member's subscription. Record this with team_progress, tell the member with team_question that their coding subscription may need to be connected again in Settings → Personal → Inference, and end the turn. Do not take over the session's work.",
         )),
+    }
+}
+
+/// Puts why built-in coding stopped, and what to do, on the thread. The sentence is Studio's or
+/// the session's own, so it reaches people whatever the thread's agent then writes.
+///
+/// Chow, 23 December 2026: with the Default model's provider disconnected, the agent gave the fix
+/// only in its closing text, which the thread page does not show.
+async fn tell_stopped<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &mut Progress,
+    stopped: &str,
+    why: &str,
+) {
+    let body: String = format!("{stopped} stopped: {why}")
+        .chars()
+        .take(outbox::COMMENT_CHARS)
+        .collect();
+    let sent = effects
+        .comment(json!({"operationId": format!("{}:stopped", input.operation_id), "body": body}))
+        .await;
+    match sent {
+        Ok(_) => progress.last_comment = Some(effects.now()),
+        Err(error) => {
+            tracing::info!(failure = %format!("{error:#}"), "Why coding stopped went to the status line");
+            effects.say(&body).await;
+        }
     }
 }
 
@@ -2013,6 +2038,74 @@ async fn requested_checkout<E: Effects>(
         repository.full_name,
         path.display()
     )))
+}
+
+/// The turn that asks a blocked session to rewrite its question when the question shows the
+/// sandbox's insides. Foundry, 17 December 2026: thread 76462f95 asked its owner "Which
+/// original Slack conversation and second linked member should be used…", with "The restored
+/// checkouts are clean, but /sandbox/.coding/restore.json is missing" as its background. The
+/// conversation was the thread's own origin, and the path meant nothing to him. A question
+/// still unreadable after the rewrite is asked without what names the sandbox, never with it.
+fn unreadable_question(progress: &mut Progress, report: &mut Report) -> Option<Step> {
+    let line = report.blocked.as_deref().unwrap_or(&report.summary);
+    let why = std::iter::once(line)
+        .chain(report.options.iter().map(String::as_str))
+        .chain(report.context.as_deref())
+        .find_map(outbox::internal)?;
+    if progress.question_retries < QUESTION_RETRIES {
+        progress.question_retries += 1;
+        tracing::info!(
+            reason = why,
+            retry = progress.question_retries,
+            "a blocked question named the sandbox's insides; the session writes it again"
+        );
+        return Some(Step::Turn(format!(
+            "Your question was not sent: {why}. People read it in Hamster and Slack and cannot \
+             open this sandbox. Write `blocked`, `options` and `context` again in plain words \
+             about the work: no paths in the sandbox, ids or details of this sandbox (its files, \
+             checkouts or recovery). Do not ask for what the thread already has: its request, \
+             the conversation it started from, its scope and earlier answers are in your task. \
+             A real person's conversation, account or data needed only to check the work live is \
+             not a question either: make test data of your own, check with it, and name what \
+             you could not check in notChecked. Then write the report again."
+        )));
+    }
+    tracing::warn!(
+        reason = why,
+        "a rewritten blocked question still named the sandbox's insides; it is asked without them"
+    );
+    plain_question(report);
+    None
+}
+
+/// The line asked instead of one that still names the sandbox's insides after its rewrite.
+const PLAIN_QUESTION: &str =
+    "The delivery cannot go on without a decision. How should it continue?";
+/// Answers offered when fewer than two of the session's own are plain.
+const PLAIN_OPTIONS: [&str; 2] = ["Continue with what can be done", "Stop this thread"];
+
+/// Keeps only what a person can read: a line, answers and background that name no path in
+/// the sandbox and no id. A line that does is replaced with a plain one, such answers are
+/// dropped (two plain ones stand in when fewer than two remain), and such background goes.
+fn plain_question(report: &mut Report) {
+    let line = report.blocked.as_deref().unwrap_or(&report.summary);
+    if outbox::internal(line).is_some() {
+        report.blocked = Some(PLAIN_QUESTION.to_owned());
+    }
+    let had_options = !report.options.is_empty();
+    report
+        .options
+        .retain(|option| outbox::internal(option).is_none());
+    if had_options && report.options.len() < 2 {
+        report.options = PLAIN_OPTIONS.map(str::to_owned).to_vec();
+    }
+    if report
+        .context
+        .as_deref()
+        .is_some_and(|context| outbox::internal(context).is_some())
+    {
+        report.context = None;
+    }
 }
 
 /// A blocked session's question for a member, in Chief's question shape: the line, its
@@ -2563,6 +2656,9 @@ async fn after<E: Effects>(
         if let Some(step) = requested_checkout(effects, progress, &report).await {
             return Ok(step);
         }
+        if let Some(step) = unreadable_question(progress, &mut report) {
+            return Ok(step);
+        }
         return Ok(Step::Done(blocked(report)));
     }
     let runs = match check(effects, input, progress, &report).await? {
@@ -3095,18 +3191,18 @@ pub(crate) async fn run<E: Effects>(
     }
 }
 
-/// Whether this agent can send a built-in coding session's calls as its own go
-/// ([`crate::native_coding::route`]), or the reason for the member. The relay sends only the
-/// installation's hosted model; the other routes use OpenShell's Vertex provider, or the
-/// thread's Delivery model with the sandbox's credential (self-hosted installs).
-fn hosted_route(read: impl Fn(&str) -> Option<String>) -> Result<(), &'static str> {
-    match crate::native_coding::route(&read) {
-        crate::native_coding::Route::Relay => crate::native_coding::hosted::named_adapter(
-            read("SYSTEM_AGENT_MODEL_PROVIDER").as_deref(),
-        )
-        .map(|_| ()),
-        crate::native_coding::Route::Gateway | crate::native_coding::Route::Delivery => Ok(()),
-    }
+/// The coding agents a thread can use, in the order a new session prefers them: a connected
+/// subscription (`held` says which credential references the sandbox has), then built-in coding.
+fn available(held: impl Fn(&str) -> bool, cursor: bool, built_in: bool) -> Vec<Harness> {
+    [
+        (Harness::Claude, held("CLAUDE_CODE_OAUTH_TOKEN")),
+        (Harness::Codex, held("SYSTEM_CODEX_ACCESS_TOKEN")),
+        (Harness::Cursor, cursor),
+        (Harness::Native, built_in),
+    ]
+    .into_iter()
+    .filter_map(|(harness, connected)| connected.then_some(harness))
+    .collect()
 }
 
 /// The sequence in this thread's sandbox.
@@ -3203,26 +3299,11 @@ impl Effects for Sandbox {
                 .flatten()
                 .is_some_and(|reference| !reference.is_empty())
         };
-        [
-            (Harness::Claude, snapshot("CLAUDE_CODE_OAUTH_TOKEN")),
-            (Harness::Codex, snapshot("SYSTEM_CODEX_ACCESS_TOKEN")),
-            (
-                Harness::Cursor,
-                CURSOR_ON
-                    && std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
-            ),
-        ]
-        .into_iter()
-        .chain([(
-            Harness::Native,
-            crate::provider_environment::hosted_coding() && self.built_in_refusal().is_none(),
-        )])
-        .filter_map(|(harness, connected)| connected.then_some(harness))
-        .collect()
-    }
-
-    fn built_in_refusal(&self) -> Option<&'static str> {
-        hosted_route(|name| std::env::var(name).ok()).err()
+        available(
+            snapshot,
+            CURSOR_ON && std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
+            crate::provider_environment::hosted_coding(),
+        )
     }
 
     async fn session(&self, input: Session) -> anyhow::Result<Value> {

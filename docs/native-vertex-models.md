@@ -57,9 +57,11 @@ part of this path. Native Vertex configuration refuses to start beside
 
 ## Hosted and self-hosted installations
 
-Hosted production tenants, release-test tenants and the self-hosted profile use
-this binding with `STUDIO_VERTEX_TRANSPORT=broker`. The trusted model broker then
-claims each call, and `STUDIO_VERTEX_BROKER_AUTHORITY` holds its separate
+The self-hosted profile, and a hosted instance whose blueprint applies the `vertex`
+provider, use this binding with `STUDIO_VERTEX_TRANSPORT=broker`. Hosted instances on AWS
+do not use it: they use Particle-1 through OpenRouter
+([Model broker contract](model-broker-contract.md)). With this binding the trusted
+model broker claims each call, and `STUDIO_VERTEX_BROKER_AUTHORITY` holds its separate
 authority, injected from the `model-broker-authority` Secret. Nothing enrolls the
 platform connection into Studio.
 
