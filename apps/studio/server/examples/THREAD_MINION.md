@@ -173,6 +173,8 @@ created and never began to boot (`neverStarted`) is deleted without a copy.
 A thread's sandbox that waits to start is kept in the same way
 (`apps/agent/src/sandbox_owner/delivery/start_wait.rs`): while no machine takes it, while
 the gateway refuses the start for a limit of its own, and when the start ends in a timeout.
+After 90 seconds without a machine the owner tells Studio so about once a minute
+(`machine_wait`), and the thread says that it waits for a free machine, without a time.
 After 10 minutes the owner alerts once (`thread_waits_to_start`). A move to Docker or to a
 larger size whose new sandbox waits is no failed copy, and the old sandbox stays. After an
 hour without a machine the move ends (`thread_move_without_a_machine`): the owner deletes the

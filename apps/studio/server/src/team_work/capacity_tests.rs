@@ -280,6 +280,54 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(want(&state, second).await?, "stop");
     assert_eq!(want(&state, unfinished).await?, "stop");
 
+    // A finished thread whose wake waits for a running slot keeps its sandbox for as long as
+    // that takes: stopped, never retired. It wakes once there is room.
+    let finished = thread(&pool, scope, "completed", "suspended", Some(24 * 60)).await?;
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '3 hours' WHERE thread_id=$1")
+        .bind(finished)
+        .execute(&pool)
+        .await?;
+    unsafe {
+        std::env::set_var(RUNNING_VAR, "1");
+        std::env::set_var(RETAINED_VAR, "9");
+    }
+    assert_eq!(
+        want(&state, finished).await?,
+        "stop",
+        "a wake queued for hours keeps its sandbox"
+    );
+    let waits = queued(&mut *pool.acquire().await?).await?;
+    assert!(waits.contains(&finished));
+    unsafe {
+        std::env::set_var(RUNNING_VAR, "2");
+    }
+    assert_eq!(
+        want(&state, finished).await?,
+        "run",
+        "and it is the first to wake"
+    );
+    // Its sandbox turns out to be gone, and it cannot get a new one. It is lost, which holds
+    // its place, until the owner reports it retired.
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"lost","threadId":finished,"generation":1,
+            "reason":"restarts stopped after 1 failed tries; last cause: sandbox access denied"}),
+    )
+    .await?;
+    assert_eq!(want(&state, finished).await?, "retire");
+    assert_eq!(
+        want(&state, first).await?,
+        "stop",
+        "a lost thread holds its place until it is retired"
+    );
+    crate::team_work::minion::lifecycle_action(
+        &state,
+        &json!({"action":"retired","threadId":finished,"sandboxId":finished.to_string()}),
+    )
+    .await?;
+    assert_eq!(want(&state, finished).await?, "absent");
+    assert_eq!(want(&state, first).await?, "run", "the place is free again");
+
     // Leave storage room for both queued starts; isolate the running-slot boundary.
     unsafe {
         std::env::set_var(RETAINED_VAR, "4");
