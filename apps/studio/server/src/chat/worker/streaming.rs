@@ -2121,6 +2121,48 @@ mod tests {
                 expected.push(title(at));
                 assert_eq!(closings.lock().unwrap().pop().unwrap(), json!(expected));
             }
+            // A clean line means the answer is ready, even when a failed step had no retry: the
+            // last step alone, then every step.
+            let unfinished = "Didn't finish this step";
+            for (first, output) in [(found("c1"), "Found 1 result"), (refused("c1"), unfinished)] {
+                let mut draft = Draft {
+                    mode: Some(Mode::Plan),
+                    ..Draft::default()
+                };
+                for event in [
+                    asked("c1", "recent"),
+                    first,
+                    asked("c2", "shipped"),
+                    refused("c2"),
+                ] {
+                    draft.observe(&event);
+                }
+                let shown: Vec<_> = draft.chunks()[1..]
+                    .iter()
+                    .map(|c| json!([c["id"], c["status"], c["output"]]))
+                    .collect();
+                assert_eq!(
+                    shown,
+                    [
+                        json!(["c1", "complete", output]),
+                        json!(["c2", "complete", unfinished])
+                    ]
+                );
+                remember_stream("1800.1", draft.closing().unwrap());
+                stop(
+                    &test_slack_install(),
+                    "D_TEST",
+                    "1800.0",
+                    "1800.1",
+                    "Answer ready",
+                    "complete",
+                )
+                .await;
+                assert_eq!(
+                    closings.lock().unwrap().pop().unwrap(),
+                    json!([title("Answer ready")])
+                );
+            }
         })
         .await;
     }
