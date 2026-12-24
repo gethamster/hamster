@@ -125,7 +125,7 @@ impl Asked<'_> {
 
     /// The event ran on its first try. When it did not, says why: the worker logs the error of
     /// a try it repeats, and the rows show what that try left behind.
-    async fn done(&self, id: &str) -> anyhow::Result<()> {
+    pub(super) async fn done(&self, id: &str) -> anyhow::Result<()> {
         let event: Value = sqlx::query_scalar("SELECT to_jsonb(e) FROM (SELECT state,failure_code,attempts,next_attempt_at,updated_at FROM chat_events WHERE event_id=$1) e")
             .bind(id)
             .fetch_one(self.pool)
@@ -161,12 +161,23 @@ impl Asked<'_> {
             .await?)
     }
 
-    fn said(&self) -> String {
+    /// How many posted messages contain `words`. A changed message is not another one.
+    pub(super) fn posts(&self, words: &str) -> usize {
+        let posted = self.posted.lock().unwrap();
+        posted
+            .iter()
+            .filter(|fields| {
+                !fields.contains_key("edited") && format!("{fields:?}").contains(words)
+            })
+            .count()
+    }
+
+    pub(super) fn said(&self) -> String {
         format!("{:?}", self.posted.lock().unwrap())
     }
 
     /// A mention written after the question appeared.
-    async fn mention(&self, id: &str, user: &str, text: &str) -> anyhow::Result<()> {
+    pub(super) async fn mention(&self, id: &str, user: &str, text: &str) -> anyhow::Result<()> {
         let ts = format!("{}.1", chrono::Utc::now().timestamp() + 60);
         sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state) VALUES($1,$2,$3,'queued')")
             .bind(self.app)

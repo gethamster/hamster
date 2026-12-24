@@ -117,10 +117,9 @@ impl FlexpaneChangeClick {
         let trigger_id = envelope["triggerId"].as_str().filter(|s| !s.is_empty())?;
         let project_id = Uuid::parse_str(envelope["projectId"].as_str()?).ok()?;
         let submission_id = Uuid::parse_str(envelope["submissionId"].as_str()?).ok()?;
-        let head_sha = envelope["headSha"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let head_sha = envelope["headSha"].as_str().map(str::trim).filter(|s| {
+            !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+        })?;
         Some(Self {
             action: action.to_owned(),
             user: user.to_owned(),
@@ -1316,7 +1315,11 @@ async fn unfurl_change(
             StateEmphasis::Active,
         ),
         "held" => ("Held", ThreadCardState::Held, StateEmphasis::Active),
-        "rejected" => ("Closed", ThreadCardState::Closed(None), StateEmphasis::Muted),
+        "rejected" => (
+            "Closed",
+            ThreadCardState::Closed(None),
+            StateEmphasis::Muted,
+        ),
         _ => (
             "In review",
             ThreadCardState::InReview,
@@ -2401,21 +2404,19 @@ async fn handle_flexpane_change_inner(
 ) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
     let product = studio_core::product_name!();
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(false);
     };
 
-    let project_org: Option<Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
-            .bind(click.project_id)
-            .fetch_optional(&state.pool)
-            .await?;
+    let project_org: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+        .bind(click.project_id)
+        .fetch_optional(&state.pool)
+        .await?;
     if project_org != Some(install_org_id) {
         present_entity_error_best_effort(
             &install.token,
@@ -2768,22 +2769,20 @@ async fn handle_flexpane_thread_lifecycle_inner(
 ) -> AppResult<bool> {
     let public_origin = super::public_origin(state);
     let product = studio_core::product_name!();
-    let Some(install_org_id): Option<Uuid> = sqlx::query_scalar(
-        "SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL",
-    )
-    .bind(install.id)
-    .fetch_optional(&state.pool)
-    .await?
+    let Some(install_org_id): Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM chat_installs WHERE id=$1 AND revoked_at IS NULL")
+            .bind(install.id)
+            .fetch_optional(&state.pool)
+            .await?
     else {
         return Ok(false);
     };
 
-    let row: Option<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT org_id, project_id FROM resources WHERE id=$1 AND kind='thread'",
-    )
-    .bind(click.thread_id)
-    .fetch_optional(&state.pool)
-    .await?;
+    let row: Option<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT org_id, project_id FROM resources WHERE id=$1 AND kind='thread'")
+            .bind(click.thread_id)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some((org_id, project_id)) = row else {
         present_entity_error_best_effort(
             &install.token,
@@ -3958,7 +3957,10 @@ fn incident_display_status(incident: &Value) -> String {
     if !incident["closed_at"].is_null() {
         return "closed".to_owned();
     }
-    incident["status"].as_str().unwrap_or("open").to_ascii_lowercase()
+    incident["status"]
+        .as_str()
+        .unwrap_or("open")
+        .to_ascii_lowercase()
 }
 
 pub(super) fn incident_can_close(incident: &Value) -> bool {
@@ -4366,11 +4368,9 @@ mod tests {
         assert_eq!(build_flexpane_knowledge_note(false, false, None), None);
     }
 
-    static SLACK_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
     async fn present_entity_details_or_error_falls_back_to_error_on_none() {
-        let _env_guard = SLACK_ENV_LOCK.lock().await;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let (slack_url, calls) = stub_slack_unfurl().await;
         let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
         // SAFETY: test restores env var before exit.
@@ -6233,7 +6233,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let _env_guard = SLACK_ENV_LOCK.lock().await;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let prev = std::env::var("STUDIO_SLACK_API_URL").ok();
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
@@ -8392,7 +8392,7 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_flexpane_actionable_changes_threads_incidents_postgres_suite()
     -> anyhow::Result<()> {
-        let _guard = SLACK_ENV_LOCK.lock().await;
+        let _guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let _identity = crate::identity_fixture::Fixture::start().await?;
         use axum::{Router, routing::post};
         use std::sync::{Arc, Mutex};

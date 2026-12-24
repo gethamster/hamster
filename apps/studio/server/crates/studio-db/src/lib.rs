@@ -477,6 +477,7 @@ mod tests {
     /// Studio migrated; a build with its own migrations pending still refuses to migrate
     /// under it.
     #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_migrate_starts_over_a_newer_schema_and_never_migrates_under_it() {
         test_util::isolated("newer_schema", |pool| async move {
             let newest: i64 = sqlx::query_scalar("SELECT max(version) FROM _sqlx_migrations")
