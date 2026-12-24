@@ -723,6 +723,17 @@ async fn postgres_s3_vocabulary_run_never_settles_a_text_it_was_not_given() -> a
         assert_eq!(ended, "failed");
         let waiting = texts("pending").await?;
         assert!(waiting.len() == 6 && waiting.iter().all(Option::is_some), "every text is kept");
+
+        // It does not fail like that again: the next runs take fewer, here one text at a time.
+        for left in (0..6).rev() {
+            let run = w.claim().await?;
+            let snapshot = w.snapshot(run.id).await?;
+            let given = snapshot["evidence"].as_array().context("texts")?;
+            assert_eq!(given.len(), 1);
+            assert_eq!(given[0]["text"].as_str().map(str::len), Some(4_000), "the text is whole");
+            w.propose(json!({"runId":run.id,"noChange":{"reason":"nothing to learn"}})).await?;
+            assert_eq!(texts("pending").await?.len(), left);
+        }
         Ok(())
     })
     .await

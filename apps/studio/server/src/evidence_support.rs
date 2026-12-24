@@ -224,6 +224,8 @@ mod tests {
         assert_eq!(taken.len(), 14);
         assert!(taken.iter().eq(long.iter().take(14).map(|(id, _)| id)));
 
+        // The longest text the tables store, in characters that take six bytes, still fits.
+        assert!(size(&"\u{1}".repeat(4_000)) <= TEXT_BYTES);
         // Text that takes six bytes a character, and one that no run could read whole.
         assert_eq!(readable(waiting(&vec!["\u{1}".repeat(2_000); 20])).len(), 2);
         assert_eq!(
