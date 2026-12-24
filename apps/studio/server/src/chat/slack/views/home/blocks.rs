@@ -611,7 +611,7 @@ mod tests {
             labels,
             ["Open in Hamster", "Snooze 1 day", "Ask about this"]
         );
-        assert_eq!(blocks[1]["accessory"]["options"][1]["value"], "snooze:t:0");
+        assert_eq!(controls[1]["options"][1]["value"], "snooze:t:0");
 
         // A link primary opens Hamster.
         r.primary = Some(Primary::Link("Answer"));
