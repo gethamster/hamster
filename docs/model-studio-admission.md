@@ -521,8 +521,10 @@ Studio again. The Agent sends both as their sentence in the failed turn's `messa
 When a hosted call is still rate limited after the Agent's wait (`apps/agent/src/model_rate_limit.rs`:
 up to 120 seconds, following the provider's `Retry-After` or `X-RateLimit-Reset`, which the
 model broker passes on as `retryAfterMs`), the failed turn carries
-`team_model_busy` (the provider limited it) or `team_model_calls_full` (the
-team's share of the broker was full). A long-lasting provider class (`credit`, `key`,
+`team_model_busy` (the provider limited it), `team_model_calls_full` (the
+team's share of the broker was full) or `installation_credit_held` (calls that still ran held the
+rest of the credit; it needs `agent-harness` level 11, and a broker below level 8 sends no class for
+it, so the Agent reads a full share). A long-lasting provider class (`credit`, `key`,
 `model_not_found`) fails at once as `team_model_out_of_credit`, `team_model_key_invalid` or
 `team_model_not_offered`. On a person's own provider connection the same classes fail as
 `personal_model_out_of_credit`, `personal_model_key_invalid` or `personal_model_not_offered`,
@@ -560,6 +562,7 @@ share names no Settings step, because another model shares the same limit.
 |---|---|---|
 | `model_provider_rate_limited` | An earlier Agent still sent this after a provider rate limit | Nobody: a later message works, or the person chooses another model |
 | `team_model_calls_full` | The team's share of the model broker is still full after the Agent waited | Nobody: a later message works |
+| `installation_credit_held` | Calls that still run hold the rest of the organization's credit after the Agent waited | Nobody: a later message works |
 | `team_model_busy` | The model is still rate limited after the Agent waited | Nobody: a later message works |
 | `team_model_out_of_credit` | The team's model account is out of credit | An instance admin: restore credit on the team's model |
 | `team_model_key_invalid` | The team's model key no longer works | An instance admin: replace the key |

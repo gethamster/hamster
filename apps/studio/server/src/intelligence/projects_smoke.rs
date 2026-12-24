@@ -6,7 +6,8 @@
 use super::{
     ExecutionContext,
     projects::{
-        AllowedProjects, directory_for_conversation, read_with_storage, search_with_storage,
+        AllowedProjects, DocumentKey, directory_for_conversation, find_document, read_with_storage,
+        search_with_storage,
     },
     sources,
 };
@@ -938,6 +939,24 @@ Quartz decision content in Open project.
         let refused = read_with_storage(&priv_fenced, &priv_ctx, key.clone(), &storage).await;
         assert!(matches!(refused, Err(AppError::NotFound)), "{key}");
     }
+    // A project ID that does not exist and one this conversation may not read answer alike.
+    for unknown in [restricted_a, Uuid::new_v4()] {
+        let none = search_with_storage(
+            &priv_fenced,
+            &priv_ctx,
+            json!({ "query": "quartz", "projectIds": [unknown] }),
+            &storage,
+            Duration::from_secs(3),
+        )
+        .await?;
+        assert_eq!(none["results"], json!([]));
+        assert_eq!(none["notSearched"]["projectIds"], json!([unknown]));
+        assert!(
+            none["notSearched"]["note"]
+                .as_str()
+                .is_some_and(|n| n.starts_with("No project was found"))
+        );
+    }
     // Neither or both keys, and a thread without its project, are refused.
     for args in [
         json!({ "kind": "knowledge" }),
@@ -1051,6 +1070,69 @@ Quartz decision content in Open project.
         "healthy Open project hit must still be returned"
     );
     assert!(!serde_json::to_string(&partial_res)?.contains(&restricted_ab.to_string()));
+
+    // Each publication holds one file, so these come after everything that reads the first.
+    // A channel anyone can join finds only its own project's documents and those of projects
+    // every active member may read, even when everyone in the ask can read more: Alice and Bob
+    // can read RestrictedAB, and Carol cannot.
+    let id = Uuid::new_v4();
+    publish_knowledge_doc(
+        &pool,
+        &storage,
+        org,
+        restricted_ab,
+        alice,
+        id,
+        "lessons/ab.md",
+        &format!("---\nid: {id}\ntype: lesson\ntitle: Quartz lesson\n---\n# Quartz lesson\n"),
+    )
+    .await?;
+    let lesson = json!({ "kind": "knowledge", "path": "lessons/ab.md" });
+    let elsewhere = read_with_storage(&state, &pub_ctx, lesson.clone(), &storage).await;
+    assert!(matches!(elsewhere, Err(AppError::NotFound)));
+    let at_home = read_with_storage(&state, &pub_ctx2, lesson, &storage).await?;
+    assert_eq!(at_home["project"]["id"], json!(restricted_ab));
+
+    // The same path in two projects: the home project's is meant, and without a home one the
+    // answer names the other instead of passing for the only match.
+    for project in [open, restricted_ab] {
+        let id = Uuid::new_v4();
+        publish_knowledge_doc(
+            &pool,
+            &storage,
+            org,
+            project,
+            alice,
+            id,
+            "lessons/shared.md",
+            &format!("---\nid: {id}\ntype: lesson\ntitle: Quartz lesson\n---\n# Quartz lesson\n"),
+        )
+        .await?;
+    }
+    let shared = json!({ "kind": "knowledge", "path": "lessons/shared.md" });
+    let at_home = read_with_storage(&state, &pub_ctx2, shared.clone(), &storage).await?;
+    assert_eq!(at_home["project"]["id"], json!(restricted_ab));
+    assert!(at_home.get("otherMatches").is_none(), "{at_home}");
+    let either = read_with_storage(&state, &dm_ctx, shared.clone(), &storage).await?;
+    let others = either["otherMatches"].as_array().expect("the other match");
+    assert_eq!(others.len(), 1, "{either}");
+    assert_ne!(others[0]["project"]["id"], either["project"]["id"]);
+    assert_ne!(others[0]["id"], either["document"]["id"]);
+    let hidden = read_with_storage(&state, &pub_ctx, shared, &storage).await?;
+    assert_eq!(hidden["project"]["id"], json!(open));
+    assert!(hidden.get("otherMatches").is_none(), "{hidden}");
+
+    // A project that does not answer in time is a failure to try again, not a missing document.
+    let slow = find_document(
+        &state,
+        &pub_ctx2,
+        &pub_allowed2,
+        DocumentKey::Path("lessons/ab.md"),
+        &storage,
+        Duration::ZERO,
+    )
+    .await;
+    assert!(matches!(slow, Err(AppError::Unavailable(_))));
 
     // 10. audience_moved() catches fallback: false -> true even when audience and external are identical.
     let kept: Option<(Vec<Uuid>, bool, bool)> = sqlx::query_as(

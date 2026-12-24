@@ -829,7 +829,11 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                     {
                         refusals.push(Refusal::NotProven {
                             at: at.clone(),
-                            detail: format!("{anchor} has not dangled in two consecutive scans."),
+                            detail: if current.represents.contains(anchor) {
+                                format!("{anchor} has not dangled in two consecutive scans.")
+                            } else {
+                                missing_anchor(ctx, current, anchor)
+                            },
                         });
                         break 'op;
                     }
@@ -1133,6 +1137,26 @@ fn current_target<'a>(
         return None;
     }
     Some(working.get(&target).map(|w| &w.0).unwrap_or(&current.spec))
+}
+
+/// Why an anchor cannot be dropped from a term that does not have it, with the terms that do.
+fn missing_anchor(ctx: &RunContext, term: &TermSpec, anchor: &str) -> String {
+    let carriers: Vec<String> = ctx
+        .terms
+        .values()
+        .filter(|t| t.spec.represents.iter().any(|a| a == anchor))
+        .take(10)
+        .map(|t| format!("{} ({})", t.id, t.spec.preferred))
+        .collect();
+    let place = if carriers.is_empty() {
+        "No current term has it.".to_owned()
+    } else {
+        format!("It is on {}.", carriers.join(", "))
+    };
+    format!(
+        "{} does not have the anchor {anchor}. {place}",
+        term.preferred
+    )
 }
 
 /// The names of the term a relation points at, preferred first, when it is a current term:
@@ -1718,6 +1742,54 @@ mod tests {
         assert_eq!(spec.preferred, "Ticket");
         assert_eq!(spec.aliases, vec!["Task".to_owned()]);
         assert_eq!(spec.origin, Origin::Learned);
+    }
+
+    #[test]
+    fn several_anchors_leave_one_term_and_an_anchor_it_does_not_have_is_named() {
+        let with = |name: &str, anchors: &[&str]| {
+            let mut term = current(name, &[], Origin::Learned);
+            term.spec.represents = anchors.iter().map(|a| (*a).to_owned()).collect();
+            term
+        };
+        let proxy = with("Guest egress proxy", &["table:a", "table:b", "table:c"]);
+        let brief = with("Brief", &["table:d"]);
+        let (target, other) = (proxy.id, brief.id);
+        let mut ctx = ctx(Vec::new(), vec![proxy, brief]);
+        ctx.review.insert(target);
+        ctx.dangling_twice
+            .insert(target, ["table:a", "table:b"].map(str::to_owned).into());
+        let drop = |anchor: &str| Operation::DropAnchor {
+            target,
+            expected_sha: "sha".into(),
+            anchor: anchor.into(),
+        };
+        let verified = verify(
+            &ctx,
+            &proposal(
+                ["table:a", "table:b", "table:c", "table:d", "table:e"]
+                    .map(drop)
+                    .into(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(verified.outcomes.len(), 1);
+        assert_eq!(verified.outcomes[0].spec.represents, ["table:c"]);
+        let details: Vec<String> = verified
+            .dropped
+            .iter()
+            .map(|refusal| refusal.json()["detail"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            details,
+            [
+                "table:c has not dangled in two consecutive scans.".to_owned(),
+                format!(
+                    "Guest egress proxy does not have the anchor table:d. It is on {other} (Brief)."
+                ),
+                "Guest egress proxy does not have the anchor table:e. No current term has it."
+                    .to_owned(),
+            ]
+        );
     }
 
     #[test]

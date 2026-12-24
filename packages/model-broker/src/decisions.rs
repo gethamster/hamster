@@ -305,7 +305,7 @@ async fn gate(tenant: &Tenant) -> Result<(), (StatusCode, &'static str)> {
     crate::sessions::credits(tenant).await.map_err(|denied| {
         let error = match denied {
             BillingDenied::NoCredit => "payment_required",
-            BillingDenied::CreditHeld => "credit_held",
+            BillingDenied::CreditHeld => crate::contract::CLASS_CREDIT_HELD,
             BillingDenied::Ended => crate::contract::CLASS_BILLING_ENDED,
             BillingDenied::Refused => "billing_refused",
             BillingDenied::Unavailable => "billing_unavailable",
