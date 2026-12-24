@@ -136,7 +136,7 @@ pub(super) async fn reply(
 }
 
 /// How an ended question's card is settled: with the plain ending.
-fn outcome(event_id: &str) -> serde_json::Value {
+pub(super) fn outcome(event_id: &str) -> serde_json::Value {
     json!({
         "note": ENDED,
         "ended": true,

@@ -1274,14 +1274,27 @@ pub(crate) async fn record(
         closing.push(("approval", thread, None, change_id));
     }
     let pending_stale_before = chrono::Utc::now().timestamp() - PENDING_STALE_SECS;
+    // Nobody answered a question that ended, or that Chief put aside for other words: its card
+    // closes with the plain ending. A failed ask leaves the card of an ended question, where a
+    // click still carries the conversation on (`ended`).
+    let question = |unanswered: &str| {
+        format!(
+            "(p.kind='discovery_input' AND EXISTS(SELECT 1 FROM intelligence_native_inputs i \
+               WHERE i.conversation_id=p.target_id AND i.input_request_id=p.request_id AND {unanswered}))"
+        )
+    };
+    let ended = question(crate::integrations::conversations::questions::ENDED);
+    let put_aside = question("i.state='resolved' AND i.reply_operation_id IS NULL");
+    let ended_outcome = ended::outcome(event["eventId"].as_str().unwrap_or_default());
     for (kind, target, open, only_change) in closing {
         // Leave an open prompt alone while a non-stale Slack click is in flight (for example,
         // while Chief's workspace is cold-starting) so a concurrent sweep cannot flip the card
         // to "Answered in Hamster" before the click settles or fails.
         sqlx::query(&format!(
             "UPDATE chat_prompts p \
-             SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() \
+             SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',CASE WHEN {ended} OR {put_aside} THEN $12::jsonb ELSE $6::jsonb END),updated_at=now() \
              WHERE p.install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 \
+               AND NOT ($13 AND {ended}) \
                AND ((state='open' AND (NOT detail ? 'pending' OR COALESCE((detail->'pending'->>'at')::bigint, 0) < $8)) \
                     OR ($7 AND kind='approval' AND state='closed')) \
                AND ($5::text[] IS NULL OR NOT request_id=ANY($5)) \
@@ -1300,6 +1313,8 @@ pub(crate) async fn record(
         .bind(only_change)
         .bind(kind == "review" && event["data"]["change"] == "withdrawn" && event["data"]["standing"] == "gone")
         .bind(recipient)
+        .bind(&ended_outcome)
+        .bind(event["data"]["change"] == "failed")
         .execute(&state.pool)
         .await?;
     }
