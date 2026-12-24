@@ -19,6 +19,9 @@ mod approval_turn_tests;
 #[path = "verdict_claim_tests.rs"]
 mod verdict_claim_tests;
 
+#[path = "verdict_sandbox_tests.rs"]
+mod verdict_sandbox_tests;
+
 /// Commit `path` with its name as content, so commits of different paths merge cleanly.
 fn change(root: &std::path::Path, path: &str) -> anyhow::Result<String> {
     std::fs::write(root.join(path), path)?;
