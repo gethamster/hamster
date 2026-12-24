@@ -581,6 +581,8 @@ pub(super) fn apply_job(check: &mut Value, failure: Option<&str>) {
         "running"
     });
     check["refreshFailure"] = json!(failure);
+    // No later attempt can run on this thread, so readers get a way on instead of a retry.
+    check["sandboxDeleted"] = json!(failure == Some(NO_SANDBOX));
     check["state"] = json!("pending");
     check["verdictPayload"] = Value::Null;
 }

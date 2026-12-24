@@ -61,6 +61,7 @@ export type VerdictPanel = {
   tone: "done" | "waiting" | "attention";
   reviewInStudio: boolean;
   evidence: string; retryUrl: string; reviseUrl: string; followUpUrl: string;
+  settingsNote: string; settingsUrl: string;
 };
 export type VerdictCard = VerdictPanel & { contract: boolean; title: string; row: VerdictRow | null };
 export type ThreadCard = {
@@ -231,7 +232,7 @@ export function changeRows(changes: SourceChange[]): ChangeRow[];
 export const THREAD_WORDS: {
   verdict: {
     title: string; contract: string; locked: string; open: string; evidence: string; revise: string; request: string;
-    retry: string; openFollowUp: string;
+    retry: string; openFollowUp: string; openVariables: string;
   };
   delivered: string; media: (images: number, videos: number) => string; files: (count: number, additions: number, deletions: number) => string;
   mergingInto: (base: string) => string; mergedInto: (base: string) => string;

@@ -4471,6 +4471,8 @@ CREATE TABLE public.team_delivery_environments (
     retire_reason text,
     hosted_coding boolean DEFAULT false NOT NULL,
     stop_requested_at timestamp with time zone,
+    machine_wait_at timestamp with time zone,
+    machine_wait_kind text,
     CONSTRAINT team_delivery_environments_generation_check CHECK ((generation >= 0)),
     CONSTRAINT team_delivery_environments_provider_check CHECK ((provider = 'openshell'::text))
 );

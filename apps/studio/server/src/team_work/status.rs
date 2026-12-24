@@ -130,6 +130,7 @@ fn detail(wf: &Value) -> Option<String> {
         "message" => text("Waiting for a message"),
         "failed" => text("The agent session failed; retry it"),
         "blocked" | "retry" | "environment_stopped" => text("Delivery needs attention"),
+        "environment" if wf["waitsForMachine"] == true => text("Waiting for a free machine"),
         "environment" => text("Preparing the delivery environment"),
         _ => None,
     }
@@ -974,6 +975,22 @@ mod tests {
         assert_eq!(joined["detail"], "Reopened: new work joined the thread");
         // A later close-out clears `rejoined` (the SQL compares with it): Done again.
         assert_eq!(read_with(done, BASE)["key"], "done");
+    }
+
+    #[test]
+    fn a_start_says_when_it_waits_for_a_free_machine() {
+        let start = |waiting: Value| {
+            let attention = json!({"key":"in_progress","state":"Working","waitingFor":waiting});
+            read_with(attention, BASE)["detail"].clone()
+        };
+        assert_eq!(
+            start(json!({"kind":"environment","actionRequired":false})),
+            "Preparing the delivery environment"
+        );
+        assert_eq!(
+            start(json!({"kind":"environment","actionRequired":false,"waitsForMachine":true})),
+            "Waiting for a free machine"
+        );
     }
 
     #[test]
