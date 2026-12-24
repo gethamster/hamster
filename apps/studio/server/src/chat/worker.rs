@@ -2850,6 +2850,15 @@ pub(super) async fn route_chief_turn(
             return Ok(false);
         }
     }
+    if home.question.is_none()
+        && !home.guess
+        && !home.fallback
+        && message.files.is_empty()
+        && super::telemetry_guess::asks_to_set_up(state, active.org_id, project, &message.text)
+            .await?
+    {
+        home.question = Some(message.text.clone());
+    }
     let Some(grant) = grant_for_project(state, install, message, active, project).await? else {
         return Ok(false);
     };
@@ -3141,7 +3150,8 @@ struct HomePick {
     guess: bool,
     /// The project a reply chose: the thread's previous request runs again there.
     redo: Option<String>,
-    /// The telemetry question that reply repeats, answered by Studio's guide with no work started.
+    /// The telemetry question Studio answers with its guide, with no work started: the one that
+    /// reply repeats, or the message's own request to set telemetry up.
     question: Option<String>,
 }
 
@@ -4911,9 +4921,15 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
     };
     let turn_started_at: chrono::DateTime<chrono::Utc> = row.get("started_at");
     let mut result = result;
-    // A failure here leaves the model's answer as it is.
-    let settled = if result["status"] == "completed" {
-        super::telemetry_guess::settle(
+    let working = ask.state == "working";
+    let asked = (working && result["status"] == "input_required").then(|| result.clone());
+    // The guide's turn whose question an earlier try ended before it could post the guide.
+    let resumed = working
+        && result["status"] == "cancelled"
+        && super::telemetry_guess::question_ended(state, grant.org_id, invocation, last_event_id)
+            .await?;
+    let settled = if result["status"] == "completed" || asked.is_some() || resumed {
+        match super::telemetry_guess::settle(
             state,
             &install,
             &grant,
@@ -4923,12 +4939,50 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             &mut result,
         )
         .await
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, %invocation, "telemetry answer for a guessed project not settled");
-            None
-        })
+        {
+            Ok(settled) => settled,
+            // Only the guide can answer now, so the next check tries again.
+            Err(error) if resumed => return Err(error),
+            // The model's answer, or its question, stays as it is.
+            Err(error) => {
+                tracing::warn!(%error, %invocation, "telemetry answer for a guessed project not settled");
+                None
+            }
+        }
     } else {
         None
+    };
+    // The guide takes the place of a question the person never sees. It ends before the reply
+    // releases the messages that wait, because an open question refuses them. When it cannot
+    // end, the person gets the question instead.
+    let settled = match asked {
+        Some(asked) if settled.is_some() => {
+            let cancel = run(
+                state,
+                &grant,
+                "chief.cancel",
+                json!({"invocationId": invocation, "operationId": super::telemetry_guess::QUESTION_STOP}),
+            )
+            .await;
+            let ended = super::telemetry_guess::question_ended(
+                state,
+                grant.org_id,
+                invocation,
+                last_event_id,
+            )
+            .await?;
+            match cancel {
+                _ if ended => settled,
+                // Someone answered or stopped the ask meanwhile: the next check reads it.
+                Ok(_) => return Ok(true),
+                Err(error) => {
+                    tracing::warn!(%error, %invocation, "question behind a telemetry guide not ended");
+                    result = asked;
+                    None
+                }
+            }
+        }
+        _ => settled,
     };
     let (project_cue, turn_prompt) =
         if matches!(result["status"].as_str(), Some("completed" | "failed")) {
@@ -11523,6 +11577,166 @@ pub(in crate::chat) mod tests {
                     assert!(shown.contains(&format!("settings/projects/{system}/telemetry")), "{shown}");
                     assert!(!shown.contains("Echo:"), "{shown}");
                     assert!(refuses_work(conversation, system).await);
+                }
+
+                // A message that only asks to set telemetry up in a named project gets the guide
+                // too, in a direct message and in a channel, and says how to get the code change.
+                const CHANGE: &str = "Open a thread that adds OpenTelemetry to my app";
+                for (who, text) in [(DM, "Set up telemetry for System"), (("U_MEMBER", "C_TEAM"), "Set up error telemetry for the System project")] {
+                    let (conversation, home, chat, shown) = say(who, text, None).await?;
+                    assert_eq!((home, chat["telemetryQuestion"].as_str()), (system, Some(text)), "{chat}");
+                    assert!(shown.contains(&format!("settings/projects/{system}/telemetry")), "{shown}");
+                    assert!(!shown.contains("Echo:") && shown.contains(CHANGE), "{shown}");
+                    assert!(refuses_work(conversation, system).await);
+                    let (conversation, _, chat, shown) = say(who, CHANGE, Some(&root_of(&chat))).await?;
+                    assert!(chat["telemetryQuestion"].is_null() && shown.contains("Echo:"), "{chat} {shown}");
+                    assert!(!refuses_work(conversation, system).await, "the code change is an ordinary request");
+                }
+                // Anything more, or a guessed project, is for the model.
+                for (text, guess) in [("In System, set up a telemetry dashboard", false), ("In System, is the telemetry thread done?", false), ("Set up telemetry", true)] {
+                    let (_, _, chat, shown) = say(DM, text, None).await?;
+                    assert!(chat["telemetryQuestion"].is_null() && shown.contains("Echo:"), "{text}: {chat} {shown}");
+                    assert_eq!(chat["projectGuess"], guess, "{text}: {chat}");
+                }
+
+                // The model asks a question instead of answering: the guide still shows, the
+                // question does not, and nothing stays open.
+                harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
+                sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,'asks',$2)")
+                    .bind(install).bind(dm_event("asks", "U_MEMBER", "D_TEST", "1900.1", None, "Set up telemetry for System")).execute(&pool).await?;
+                posts.lock().unwrap().clear();
+                assert!(super::next_event(&state).await?);
+                let (conversation, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id='1900.1'").fetch_one(&pool).await?;
+                let delivery = harness.events(&session).last().unwrap()["meta"]["deliveryIds"].clone();
+                harness.emit(&session, json!({"type":"input.requested","meta":{"id":"which-app","deliveryIds":delivery},"data":{"requests":[{"requestId":"which-app","kind":"question","prompt":"Which app is it?","allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":"which-app","input":{}}}]}}));
+                finish_open_asks(&state, &harness).await?;
+                let shown = posts.lock().unwrap().join("\n");
+                assert!(shown.contains(&format!("settings/projects/{system}/telemetry")) && !shown.contains("Which app is it?"), "{shown}");
+                let ended: i64 = sqlx::query_scalar("SELECT count(*) FROM conversation_ask_cancellations WHERE conversation_id=$1").bind(conversation).fetch_one(&pool).await?;
+                assert_eq!(ended, 1, "the question behind the guide ended");
+                Ok(())
+            }).await
+        })
+    }
+
+    /// The model ends a turn that Studio answers with the telemetry guide by asking a question.
+    /// The question ends before the guide is posted and the waiting messages are released.
+    enum BehindGuide {
+        Ends,
+        CannotEnd,
+        StudioStops,
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_message_that_waits_behind_a_guide_reaches_the_model() -> anyhow::Result<()> {
+        question_behind_guide(BehindGuide::Ends)
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_question_that_cannot_end_shows_instead_of_the_guide() -> anyhow::Result<()> {
+        question_behind_guide(BehindGuide::CannotEnd)
+    }
+
+    #[test]
+    #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
+    fn postgres_a_guide_still_posts_when_studio_stops_after_its_question_ended()
+    -> anyhow::Result<()> {
+        question_behind_guide(BehindGuide::StudioStops)
+    }
+
+    fn question_behind_guide(case: BehindGuide) -> anyhow::Result<()> {
+        super::slack_fixture::on_large_stack(move || async move {
+            let posts: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+            let api = coalesce_slack_api(posts.clone());
+            super::slack_fixture::with_linked_member("guide_question", api, move |member| async move {
+                const ASKED: &str = "Which app is it?";
+                const NEXT: &str = "Fix the login page in System";
+                let super::slack_fixture::Member { state, pool, harness, project: system, install, .. } = member;
+                let put = async |id: String, ts: String, thread: Option<&str>, text: &str| -> anyhow::Result<()> {
+                    sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3)")
+                        .bind(install).bind(&id).bind(dm_event(&id, "U_MEMBER", "D_TEST", &ts, thread, text)).execute(&pool).await?;
+                    assert!(super::next_event(&state).await?);
+                    Ok(())
+                };
+                // A setup request, a second message that waits for its answer, and the model's question.
+                let ask = async || -> anyhow::Result<Uuid> {
+                    let root = "1900.1".to_owned();
+                    harness.scripted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    put("setup".into(), root.clone(), None, "Set up telemetry for System").await?;
+                    put("next".into(), "1900.2".into(), Some(&root), NEXT).await?;
+                    let (id, session): (Uuid, String) = sqlx::query_as("SELECT c.id,c.harness_session_id FROM chat_asks a JOIN agent_conversations c ON c.id=a.invocation_id WHERE a.thread_id=$1").bind(&root).fetch_one(&pool).await?;
+                    let (request, delivery) = ("which-app", harness.events(&session).last().unwrap()["meta"]["deliveryIds"].clone());
+                    harness.emit(&session, json!({"type":"input.requested","meta":{"id":request,"deliveryIds":delivery},"data":{"requests":[{"requestId":request,"kind":"question","prompt":ASKED,"allowFreeform":true,"action":{"kind":"tool-call","toolName":"ask_question","callId":request,"input":{}}}]}}));
+                    harness.scripted.store(false, std::sync::atomic::Ordering::SeqCst);
+                    posts.lock().unwrap().clear();
+                    Ok(id)
+                };
+                let due = async || sqlx::query("UPDATE chat_asks SET next_check_at=now() WHERE state='working'").execute(&pool).await;
+                let asked = async || sqlx::query_scalar::<_, String>("SELECT state FROM chat_asks").fetch_one(&pool).await;
+                // The waiting message's state, and whether the model got it.
+                let next = async || sqlx::query_as::<_, (String, bool)>("SELECT state,EXISTS(SELECT 1 FROM backend_operations WHERE action='agent_message' AND request->'chat'->>'eventId'='next') FROM chat_events WHERE event_id='next'").fetch_one(&pool).await;
+                let ended = async || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM conversation_ask_cancellations").fetch_one(&pool).await;
+                let shown = || std::mem::take(&mut *posts.lock().unwrap()).join("\n");
+                let guide = format!("settings/projects/{system}/telemetry");
+                let refuse = async |event: &str| {
+                    sqlx::raw_sql(&format!("CREATE OR REPLACE FUNCTION refuse_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; CREATE TRIGGER refuse_write BEFORE {event} EXECUTE FUNCTION refuse_write();")).execute(&pool).await
+                };
+
+                let id = ask().await?;
+                match case {
+                    // The message lane runs all the time, also while the question cannot end yet.
+                    BehindGuide::Ends => {
+                        let mut lock = pool.begin().await?;
+                        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))").bind(format!("agent-send:{id}")).execute(&mut *lock).await?;
+                        due().await?;
+                        let (answered, _) = tokio::join!(super::next_answer(&state), async {
+                            for _ in 0..200 {
+                                let _ = super::next_event(&state).await;
+                                if next().await.unwrap().0 != "queued" {
+                                    break;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                            }
+                            drop(lock);
+                        });
+                        answered?;
+                        let text = shown();
+                        assert!(text.contains(&guide) && !text.contains(ASKED), "{text}");
+                        super::next_event(&state).await?;
+                        assert_eq!(next().await?, ("done".into(), true), "the waiting message reaches the model: {}", shown());
+                        finish_open_asks(&state, &harness).await?;
+                    }
+                    // The question cannot end: the person gets it, as in any other turn, and the
+                    // waiting message stays in the queue.
+                    BehindGuide::CannotEnd => {
+                        refuse("INSERT ON conversation_question_endings FOR EACH ROW").await?;
+                        due().await?;
+                        super::next_answer(&state).await?;
+                        let text = shown();
+                        assert!(text.contains(ASKED) && !text.contains(&guide), "{text}");
+                        assert_eq!(asked().await?, "waiting");
+                        assert_eq!(next().await?, ("queued".into(), false));
+                        assert_eq!(ended().await?, 0, "nothing says that the ask ended while its question is open");
+                    }
+                    // Studio stops after the question ended and before the guide is posted: the ask is
+                    // picked up again, and the person gets the guide.
+                    BehindGuide::StudioStops => {
+                        refuse("UPDATE ON chat_asks FOR EACH ROW WHEN (NEW.state='posting')").await?;
+                        due().await?;
+                        assert!(super::next_answer(&state).await.is_err());
+                        assert_eq!((asked().await?.as_str(), shown().as_str()), ("working", ""));
+                        assert_eq!(ended().await?, 1, "the question ended before the reply");
+                        assert_eq!(next().await?, ("queued".into(), false));
+                        sqlx::raw_sql("DROP TRIGGER refuse_write ON chat_asks").execute(&pool).await?;
+                        due().await?;
+                        super::next_answer(&state).await?;
+                        let text = shown();
+                        assert!(text.contains(&guide) && !text.contains(ASKED) && !text.contains("cancelled"), "{text}");
+                        super::next_event(&state).await?;
+                        assert_eq!(next().await?, ("done".into(), true), "the waiting message reaches the model: {}", shown());
+                    }
                 }
                 Ok(())
             }).await

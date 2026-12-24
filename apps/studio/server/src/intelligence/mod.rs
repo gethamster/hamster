@@ -1563,7 +1563,7 @@ async fn guard_fallback_home_write(
             .await?
     {
         return Err(AppError::Invalid(
-            "This turn only repeats the member's earlier question for the project they named. Answer it and start no work.".into(),
+            "Studio answers this message with the telemetry setup guide, so start no work. A later message that asks for the code change can start it.".into(),
         ));
     }
     if !host_context::fallback_home_guards_write(true, capability, args) {

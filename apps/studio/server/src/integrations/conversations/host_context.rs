@@ -430,6 +430,10 @@ pub(crate) fn message(
             ),
             None => redo_project_entry(name),
         });
+    } else if chat.is_some_and(|c| c[crate::chat::telemetry_guess::QUESTION].is_string()) {
+        entries.push(format!(
+            "{PREFIX} Studio answers this message with the telemetry setup guide and its setup button, in place of what you write. Read that guide now (`workspace_setup_help`, topic `telemetry`), start no work and ask no question. A later message that asks for the code change is an ordinary request."
+        ));
     }
     if let Some(unknown) = chat.and_then(|c| unknown_project_entry(&c["unknownProject"])) {
         entries.push(unknown);
@@ -438,8 +442,8 @@ pub(crate) fn message(
     entries
 }
 
-/// Whether this conversation's latest message only repeats an earlier question for the project
-/// the person named (`chat::telemetry_guess`), so nothing may start work in its turn.
+/// Whether Studio answers this conversation's latest message with the telemetry guide
+/// (`chat::telemetry_guess`), so nothing may start work in its turn.
 pub(crate) async fn repeats_question(
     pool: &sqlx::PgPool,
     org_id: Uuid,
@@ -1132,6 +1136,10 @@ mod tests {
             entries[1].contains("previous request in this thread again in Platform Operations")
         );
         assert!(entries[1].contains("without asking anything"));
+        let setup = json!({"place":"channel","speaker":"Edwin Chow","telemetryQuestion":"Set up telemetry"});
+        let entries = facts("external_agent", Some("slack"), None, Some(&setup));
+        assert_eq!(entries.len(), 2);
+        assert!(entries[1].contains("start no work and ask no question"));
         let named = json!({"place":"channel","speaker":"Edwin Chow","homeFallback":false});
         let entries = facts("external_agent", Some("slack"), None, Some(&named));
         assert_eq!(entries.len(), 1);

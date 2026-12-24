@@ -1260,6 +1260,10 @@ pub(super) async fn follow(
         return Ok(());
     };
     let mut draft = Draft::new(state.config.origin(), grant.project_id);
+    // Studio's guide replaces what the model writes here, so only its steps show meanwhile.
+    draft.full =
+        crate::chat::telemetry_guess::answered_by_guide(state, grant.org_id, invocation, &event)
+            .await?;
     let started = Instant::now();
     draft.status_shown = Some(("is thinking…".to_owned(), started));
     // The reply starts here, once Chief has a step or answer to show. A restarted worker
