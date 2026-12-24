@@ -11637,7 +11637,8 @@ pub(in crate::chat) mod tests {
 
     #[test]
     #[ignore = "requires TEST_DATABASE_URL; local Slack/Adam HTTP fixtures and isolated PostgreSQL"]
-    fn postgres_a_guide_still_posts_when_studio_stops_after_its_question_ended() -> anyhow::Result<()> {
+    fn postgres_a_guide_still_posts_when_studio_stops_after_its_question_ended()
+    -> anyhow::Result<()> {
         question_behind_guide(BehindGuide::StudioStops)
     }
 
