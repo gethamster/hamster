@@ -123,7 +123,7 @@ async fn capture_native_inputs_from_history(state:&AppState,context:&ExecutionCo
         if routed.is_some() {scoped.audience=vec![respondent];}
         sources::revalidate(state,&scoped).await?;
         let mut tx=state.pool.begin().await?;
-        let revision:i64=sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE").bind(conversation.org).fetch_one(&mut *tx).await?;
+        let revision=crate::authz::share_organization(&mut tx,conversation.org).await?.ok_or(sqlx::Error::RowNotFound)?;
         if revision!=scoped.policy_revision {return Err(AppError::Forbidden);}
         let version:i64=sqlx::query_scalar("SELECT version FROM resources WHERE org_id=$1 AND id=$2 FOR SHARE").bind(conversation.org).bind(target).fetch_one(&mut *tx).await?;
         let (snapshot,drifted)=match super::runtime_limits::capture(state,&mut tx,&scoped,conversation,&request).await? {
@@ -516,6 +516,8 @@ async fn input_reason(
     conversation: &conversations::Conversation,
     row: &PgRow,
 ) -> AppResult<Option<&'static str>> {
+    // Only reads. A reply checks again in the transaction that records it.
+    let state = &state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     let result = input_reason_in_connection(state, &mut tx, context, conversation, row).await?;
     tx.commit().await?;
@@ -1503,11 +1505,9 @@ async fn check_dispatch(
     first: Option<&Value>,
 ) -> AppResult<Checked> {
     let mut tx = state.pool.begin().await?;
-    let revision: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(conversation.org)
-            .fetch_one(&mut *tx)
-            .await?;
+    let revision = crate::authz::share_organization(&mut tx, conversation.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     if revision != context.policy_revision {
         return Err(AppError::Conflict(AUTHORITY_CHANGED.into()));
     }
@@ -1672,6 +1672,8 @@ pub(crate) use routed::{
 /// Ordinary questions return a person's answer, not an artifact approval or grant.
 /// Recheck the owning session and current policy; the caller still checks the
 /// exact target, source versions, audience, respondent and comment permission.
+/// Anyone who may comment on a thread answers there as themselves, so their own
+/// context names them and not the person who started the conversation.
 async fn current_question_review(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
@@ -1689,8 +1691,14 @@ async fn current_question_review(
     {
         return Ok(false);
     }
+    let own_context = context.initiating_actor_id == context.actor_id;
+    let starter = if conversation.thread.is_some() && own_context {
+        conversation.creator
+    } else {
+        context.initiating_actor_id
+    };
     Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN organizations o ON o.id=c.org_id WHERE c.id=$1 AND c.org_id=$2 AND c.creator_id=$3 AND c.harness_session_id=$4 AND c.application_id='system-agent' AND c.application_revision IS NOT DISTINCT FROM $5 AND o.auth_revision=$6 AND NOT EXISTS(SELECT 1 FROM intelligence_external_native_sessions e WHERE e.conversation_id=c.id))")
-        .bind(conversation.id).bind(context.organization_id).bind(context.initiating_actor_id)
+        .bind(conversation.id).bind(context.organization_id).bind(starter)
         .bind(&conversation.session).bind(&conversation.application_revision)
         .bind(context.policy_revision).fetch_one(&mut *conn).await?)
 }
@@ -1705,8 +1713,14 @@ mod answer_sources_smoke;
 #[path = "ended_session_answer_smoke.rs"]
 mod ended_session_answer_smoke;
 #[cfg(test)]
+#[path = "history_smoke.rs"]
+mod history_smoke;
+#[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;
+#[cfg(test)]
+#[path = "teammate_question_smoke.rs"]
+mod teammate_question_smoke;
 
 /// Refuses `answers`, `(request, answer)` to questions of one conversation, when `actor` may not
 /// give one of them in their own words, so none of them is recorded.

@@ -170,6 +170,17 @@ and alerts (`workspace_replaced_empty`); the second takeover within a day also a
 `workspace_replaced_repeatedly`, once. The old disk stays. Only a sandbox this owner
 created and never began to boot (`neverStarted`) is deleted without a copy.
 
+A thread's sandbox that waits to start is kept in the same way
+(`apps/agent/src/sandbox_owner/delivery/start_wait.rs`): while no machine takes it, while
+the gateway refuses the start for a limit of its own, and when the start ends in a timeout.
+After 10 minutes the owner alerts once (`thread_waits_to_start`). A move to Docker or to a
+larger size whose new sandbox waits is no failed copy, and the old sandbox stays. After an
+hour without a machine the move ends (`thread_move_without_a_machine`): the owner deletes the
+new sandbox, starts the old one again with its files, and does not try that kind of move
+again for 24 hours. A thread's sandbox is replaced
+when the cluster no longer has it, when the volume behind its disk no longer exists for 3
+minutes, or when it fails for another cause.
+
 Then the owner uploads the generation's boot: `binding.json` first, the ready marker
 (the generation) last. The entry consumes a boot once the two agree. A boot already
 in `boot/` when the sandbox starts is an earlier generation's upload that no entry
@@ -209,11 +220,11 @@ by `sandboxes/environments/Dockerfile` and carry no agent (see delivery above). 
 assertion valid for the current generation. The owner deletes a replaced workspace
 environment once its successor serves only when the successor holds a verified copy
 of its files; any other replaced workspace keeps its disk, stopped. After 7 days it is
-reported once for a person to decide (`kept_disks.rs`), and still kept: in an alert that
+reported once (`kept_disks.rs`), and still kept until a person decides: in a notice that
 names it (`workspace_disk_uncopied`), or, when its sandbox is gone or could not be looked
-up, in one summary with the count (`workspace_disk_unchecked`). Its entry stays in the
-owner's record, because it names the disk. Each alert covers the installation and comes at
-most once a day; the owner's journal lists every sandbox. It retires finished threads: completed ones once their previews go
+up, in one summary with the count (`workspace_disk_unchecked`). Neither opens an incident.
+Its entry stays in the owner's record, because it names the disk. Each notice covers the
+installation and comes at most once a day; the owner's journal lists every sandbox. It retires finished threads: completed ones once their previews go
 idle, and stopped ones at once, in any phase. Where the tenant's sandbox quota
 bounds thread sandboxes, Studio hands the owner no start beyond that budget
 (`team_work::capacity`): the thread stays queued until a slot frees, and a new one

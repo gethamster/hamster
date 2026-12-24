@@ -119,6 +119,32 @@ impl Asked {
         .await
     }
 
+    /// An admin takes "comment" on `resource` from `member`, who can still read it. As every
+    /// change of an access rule, it moves the organization's policy on.
+    async fn withdraw_comment(&self, member: usize, resource: Uuid) -> anyhow::Result<()> {
+        let role: Uuid = sqlx::query_scalar("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Comment only',ARRAY['comment']) ON CONFLICT(org_id,name) DO UPDATE SET name=excluded.name RETURNING id")
+            .bind(Uuid::new_v4())
+            .bind(self.fixture.org)
+            .fetch_one(&self.fixture.state.pool)
+            .await?;
+        crate::authz::create_grant_as(
+            &self.fixture.state,
+            self.fixture.founder,
+            self.fixture.org,
+            crate::authz::GrantInput {
+                resource_id: resource,
+                subject_type: "user".into(),
+                subject_id: self.fixture.members[member],
+                role_id: role,
+                effect: "deny".into(),
+                delegable: false,
+                expires_at: None,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Studio as `member` reaches it from their coding tool, and the connection it uses.
     async fn tool(&self, member: usize) -> anyhow::Result<(AppState, Uuid)> {
         let (state, org, grant) = (&self.fixture.state, self.fixture.org, Uuid::new_v4());
@@ -564,6 +590,150 @@ async fn failed(pool: sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+const CHANGED: &str = "The session or authority changed.";
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_teammate_answers_in_a_thread_after_an_access_rule_changed() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("answer_send_policy", teammate).await
+}
+
+async fn teammate(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = Asked::ask(pool.clone(), &["date"]).await?;
+    let (state, id) = (&asked.fixture.state, asked.conversation);
+    let row = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    let captured: i64 = row.get("policy_revision");
+
+    // Somebody else's access to another thread changes.
+    let elsewhere = asked.fixture.plain().await?;
+    asked.withdraw_comment(5, elsewhere).await?;
+    // The teammate may comment on the thread and did not start its conversation.
+    let teammate = asked.fixture.members[1];
+    let conversation = conversations::authorized(state, teammate, id, "comment").await?;
+    assert_eq!(conversation.creator, asked.actor);
+    assert_eq!(conversation.thread, Some(asked.fixture.thread));
+    let early = input_context(state, teammate, &conversation, conversation.steers).await?;
+    assert!(captured < early.policy_revision, "the policy moved on");
+    assert_eq!(
+        input_reason(state, &early, &conversation, &row).await?,
+        None,
+        "a teammate can answer after an unrelated access rule changed"
+    );
+
+    // Someone who can read the thread and no longer comment on it.
+    asked.withdraw_comment(2, asked.fixture.thread).await?;
+    let silenced = asked.fixture.members[2];
+    let context = input_context(state, silenced, &conversation, conversation.steers).await?;
+    assert_eq!(
+        input_reason(state, &context, &conversation, &row).await?,
+        Some("You cannot reply to this question.")
+    );
+    let refused = asked.answer(2, "date").await;
+    assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+
+    // A context from before that change, and one from before the question.
+    for revision in [early.policy_revision, captured - 1] {
+        let mut older = early.clone();
+        older.policy_revision = revision;
+        assert_eq!(
+            input_reason(state, &older, &conversation, &row).await?,
+            Some(CHANGED)
+        );
+    }
+
+    // A member of the organization without access to the thread, also with a context of their own.
+    let outsider = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Outsider')")
+        .bind(outsider)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
+        .bind(asked.fixture.org)
+        .bind(outsider)
+        .execute(&pool)
+        .await?;
+    let context = input_context(state, teammate, &conversation, conversation.steers).await?;
+    let mut outside = context.clone();
+    outside.actor_id = outsider;
+    outside.initiating_actor_id = outsider;
+    let reason = input_reason(state, &outside, &conversation, &row).await?;
+    assert!(
+        reason.is_some_and(|reason| reason != CHANGED),
+        "their access refuses them, not the policy: {reason:?}"
+    );
+    let refused = reply_as(
+        state,
+        outsider,
+        id,
+        Reply {
+            input_request_id: "date".into(),
+            operation_id: "answer-outside".into(),
+            value: json!({"text":"Friday"}),
+        },
+    )
+    .await;
+    assert!(matches!(refused, Err(AppError::Forbidden)), "{refused:?}");
+
+    // Another session than the one that asked.
+    let request: Value = row.get("native_request");
+    let mut replaced = conversation.clone();
+    replaced.session = Some("session-2".into());
+    assert_eq!(
+        input_reason(state, &context, &replaced, &row).await?,
+        Some(CHANGED)
+    );
+    let mut conn = pool.acquire().await?;
+    assert!(!current_question_review(&mut conn, &context, &replaced, &request).await?);
+    drop(conn);
+
+    // An approval keeps the policy it was asked under.
+    let mut approval = request.clone();
+    approval["kind"] = json!("approval");
+    let approval = sqlx::query("SELECT (jsonb_populate_record(NULL::intelligence_native_inputs,to_jsonb(i)||jsonb_build_object('native_request',$2::jsonb))).* FROM intelligence_native_inputs i WHERE conversation_id=$1")
+        .bind(id)
+        .bind(&approval)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(
+        input_reason(state, &context, &conversation, &approval).await?,
+        Some(CHANGED)
+    );
+
+    // The teammate answers, and the answer is recorded and sent once.
+    assert!(asked.sent().is_empty(), "no refused answer was sent");
+    assert_eq!(asked.answer(1, "date").await?["state"], "submitted");
+    assert_eq!(asked.answer(1, "date").await?["state"], "submitted");
+    let late = asked.answer(0, "date").await;
+    assert!(matches!(late, Err(AppError::Conflict(_))), "{late:?}");
+    let sent = asked.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(
+        sent[0]["inputResponses"],
+        json!([{"requestId":"date","text":"For the date"}])
+    );
+    let recorded: Vec<(Option<Uuid>, Option<Value>, String)> = sqlx::query_as(
+        "SELECT replied_by,reply_value,state FROM intelligence_native_inputs WHERE conversation_id=$1",
+    )
+    .bind(id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        recorded,
+        [(
+            Some(teammate),
+            Some(json!({"text":"For the date"})),
+            "submitted".to_owned()
+        )]
+    );
+    asked.server.abort();
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
 async fn postgres_an_only_answer_the_agent_could_not_take_is_sent_later() -> anyhow::Result<()> {
@@ -857,6 +1027,70 @@ async fn rules(pool: sqlx::PgPool) -> anyhow::Result<()> {
     asked.open().await?;
     asked.outcome("date", "complete").await?;
     assert_eq!(asked.sent().len(), 1, "{:?}", asked.sent());
+    asked.server.abort();
+    Ok(())
+}
+
+/// A teammate answers "date" in the thread, the agent cannot take it, and the answer is saved.
+async fn saved_by_a_teammate(pool: sqlx::PgPool) -> anyhow::Result<Asked> {
+    let asked = Asked::ask(pool, &["date"]).await?;
+    asked.harness.refuse_next.store(true, Ordering::SeqCst);
+    let given = asked.answer(1, "date").await;
+    assert!(matches!(given, Err(AppError::Unavailable(_))), "{given:?}");
+    assert_eq!(asked.operation("date").await?.as_deref(), Some("unknown"));
+    asked.age("date").await?;
+    Ok(asked)
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_teammates_saved_answer_is_sent_after_an_access_rule_changed()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_saved_policy", saved_policy).await
+}
+
+async fn saved_policy(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = saved_by_a_teammate(pool.clone()).await?;
+    // Somebody else's access to another thread changes before the answer is sent again.
+    let elsewhere = asked.fixture.plain().await?;
+    asked.withdraw_comment(5, elsewhere).await?;
+    asked.open().await?;
+    asked.outcome("date", "complete").await?;
+    asked.open().await?;
+    let sent = asked.sent();
+    assert_eq!(sent.len(), 1, "the answer is sent once: {sent:?}");
+    assert_eq!(sent[0]["inputResponses"][0]["text"], "For the date");
+    let by: Option<Uuid> = sqlx::query_scalar(
+        "SELECT replied_by FROM intelligence_native_inputs WHERE conversation_id=$1",
+    )
+    .bind(asked.conversation)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(by, Some(asked.fixture.members[1]));
+    let ended = questions::ended(&pool, asked.conversation, asked.actor).await?;
+    assert!(ended.is_empty(), "{ended:?}");
+    asked.server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real owning commands/Pg, mocked harness; no model calls"]
+async fn postgres_a_saved_answer_of_someone_who_may_no_longer_comment_is_not_sent()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("answer_send_saved_withdrawn", saved_withdrawn).await
+}
+
+async fn saved_withdrawn(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let asked = saved_by_a_teammate(pool.clone()).await?;
+    asked.withdraw_comment(1, asked.fixture.thread).await?;
+    asked.open().await?;
+    asked.outcome("date", "rejected").await?;
+    asked.nothing_sent().await;
+    let ended = questions::ended(&pool, asked.conversation, asked.actor).await?;
+    let endings: Vec<&Value> = ended.iter().map(|question| &question["ending"]).collect();
+    assert_eq!(endings, ["answer_not_sent"], "{ended:?}");
     asked.server.abort();
     Ok(())
 }

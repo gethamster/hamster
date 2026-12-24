@@ -873,7 +873,7 @@ export const THREAD_WORDS = {
   reviewChangeInStudio: surfaceWords.reviewChangeInStudio,
   needsWrite: project => `Submitting for review needs write access to Git${project ? ` on ${project}` : ""}.`,
   needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
-  needsAdmin: "Approving a pull request here needs organization admin access in Hamster.",
+  needsPullRequestMerge: "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it.",
   held: "This change needs attention in Hamster.",
   showMedia: "Show the media",
   earlier: "Earlier on this thread",
@@ -896,7 +896,7 @@ export function changeStep(change) {
       return { act: "", note: !change.access.review ? THREAD_WORDS.needsWrite(change.project) : blocker };
     case "pending":
       if (change.canApprove) return { act: "approve", note: "" };
-      if (!change.access.approve) return { act: "", note: change.provider === "github" ? THREAD_WORDS.needsAdmin : THREAD_WORDS.needsMerge(change.project, change.access.review) };
+      if (!change.access.approve) return { act: "", note: change.provider === "github" ? THREAD_WORDS.needsPullRequestMerge : THREAD_WORDS.needsMerge(change.project, change.access.review) };
       return { act: "", note: blocker };
     case "held": return { act: "", note: blocker || THREAD_WORDS.held };
     default: return { act: "", note: "" };

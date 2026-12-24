@@ -113,6 +113,10 @@ pub struct Record {
     /// Docker-capable one, so its replacement starts on Docker (`Owner::move_by_replacement`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub docker_wanted: bool,
+    /// Moves of this thread that ended because no machine took their target
+    /// (`Owner::end_waiting_move`), at most one of each kind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub move_holds: Vec<MoveHold>,
     /// Access's start image report for a sandbox, kept until Studio accepts
     /// the activation that carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -202,8 +206,10 @@ pub struct Promotion {
     /// (hosted p55f, 30 Nov 2026). An image update gives up at `SOURCE_NOT_READY_LIMIT`.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unready_sources: u32,
-    /// The target that waits for a node and since when, in Unix seconds
-    /// (`Owner::bound_capacity_wait`). Saved, so an owner restart cannot extend the wait.
+    /// Since when the move waits for a node, in Unix seconds, and the target that waited
+    /// last (`Owner::bound_capacity_wait`). Saved, so an owner restart cannot extend the
+    /// wait. A target that never started passes it to the next one. A thread's move ends
+    /// after `docker_move::MOVE_WAIT` of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capacity_wait: Option<CapacityWait>,
 }
@@ -212,7 +218,8 @@ fn is_zero(count: &u32) -> bool {
     *count == 0
 }
 
-/// A move target that waits for a node, by identity, and since when in Unix seconds.
+/// A move's wait for a node: the target that waited last, by identity, and since when the
+/// move waits, in Unix seconds.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CapacityWait {
@@ -267,6 +274,17 @@ pub struct ImageHold {
     /// How long the hold lasts, in seconds; none is the full hold (`workspace/image.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
+}
+
+/// A kind of move that no machine was free for, and when the owner ended it, in Unix
+/// seconds. The same kind is not tried again for `docker_move::MOVE_HOLD`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MoveHold {
+    /// A move to a larger size; otherwise the move to Docker.
+    #[serde(default)]
+    pub step_up: bool,
+    pub since: u64,
 }
 
 /// Original create inputs for one uncommitted physical target, without credentials.

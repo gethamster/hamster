@@ -638,7 +638,7 @@ test("a GitHub pull request starts awaiting approval: Approve and merge for an a
   assert.deepEqual(plan(github("pending")), ["*Approve and merge", "Open preview"]);
   assert.deepEqual(plan(github("merged")), ["*Open pull request", "Open preview"]);
   const member = github("pending", { canApprove: false, access: { review: false, approve: false } });
-  assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request here needs organization admin access in Hamster." });
+  assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it." });
   const failing = github("pending", { canApprove: false, blockers: ["Checks have not passed."] });
   assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Hamster"]]);
 });

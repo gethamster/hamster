@@ -5,6 +5,7 @@
 pub(super) mod docker_move;
 pub(super) mod preparation;
 pub(super) mod size;
+mod start_wait;
 mod wind_down;
 
 use super::*;
@@ -272,7 +273,8 @@ impl Owner {
     /// less than the startup window, or fewer than three times, the error stands and the
     /// start is retried. After that, a sandbox the provider still reports stopped or failed
     /// never starts again (a Docker-capable sandbox past its 24-hour limit, Foundry,
-    /// 29 Nov 2026): it is deleted and replaced, as a sandbox stuck starting is.
+    /// 29 Nov 2026): it is deleted and replaced. A start the gateway refused for a reason of
+    /// its own, or that only waits (`thread_start_wait`), never counts.
     pub(super) async fn replace_unstartable(
         &mut self,
         thread: &str,
@@ -280,14 +282,23 @@ impl Owner {
         prior: &Record,
         error: anyhow::Error,
     ) -> Result<()> {
-        if !self.start_keeps_failing(thread, Instant::now(), STARTUP_WINDOW) {
+        if backoff::refused_by_caller(&error) {
+            return Err(error);
+        }
+        let presence = self.presence(prior).await;
+        if let Some(wait) = self.thread_start_wait(thread, prior, &presence) {
+            return Err(wait);
+        }
+        if presence != Presence::DiskLost
+            && !self.start_keeps_failing(thread, Instant::now(), STARTUP_WINDOW)
+        {
             return Err(error);
         }
         let sandbox = prior.sandbox_id.as_deref().context("no recorded sandbox")?;
-        match self.presence(prior).await {
-            Presence::Stopped | Presence::Failed(_) => {}
+        match presence {
+            Presence::Stopped | Presence::Failed(_) | Presence::DiskLost => {}
             Presence::Missing(_) => {
-                self.start_failing.remove(thread);
+                self.forget_refusals(thread);
                 return Ok(());
             }
             _ => return Err(error),
@@ -296,7 +307,7 @@ impl Owner {
             .record(json!({"event": "replacing_unstartable", "threadId": thread,
             "sandboxId": sandbox,
             "error": format!("{error:#}").chars().take(200).collect::<String>()}));
-        self.start_failing.remove(thread);
+        self.forget_refusals(thread);
         if let Err(error) = self.placement.delete(authority, &prior.name, sandbox).await {
             // The replacement takes a new name; the leftover stays in `replaced`.
             self.store

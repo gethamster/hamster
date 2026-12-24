@@ -1,11 +1,11 @@
 //! What the owner tells people about replaced workspaces past their retention whose files no
-//! successor holds. Nothing is deleted for it.
+//! successor holds. Nothing is deleted for it, and nobody has to act on it, so each is a
+//! notice that opens no incident.
 //!
 //! - The sandbox is there: its disk is kept, and it is named (`workspace_disk_uncopied`).
 //! - The sandbox is gone, or the owner could not look: whether a disk is left is unknown,
-//!   as the owner can ask only for sandboxes. Nobody has to act on that, so it is a
-//!   notice that opens no incident (`workspace_disk_unchecked`).
-//! - The provider says the volume no longer exists: nothing to look at, so no alert.
+//!   as the owner can ask only for sandboxes (`workspace_disk_unchecked`).
+//! - The provider says the volume no longer exists: nothing to look at, so no notice.
 //!
 //! An installation can hold thousands of such records (hosted, December 2026), so each kind
 //! is one summary with the count, at most once a day, and each record is in one summary.
@@ -19,8 +19,10 @@ use std::time::{Duration, Instant};
 const COLLECT: Duration = Duration::from_secs(15 * 60);
 /// The next summary of the same kind comes this much later at the earliest.
 const AGAIN: Duration = Duration::from_secs(24 * 60 * 60);
-/// The longest list in one alert, in bytes: an alert carries 1024 characters.
+/// The longest list in one notice, in bytes: a notice carries 1024 characters.
 const LISTED: usize = 650;
+/// What the owner knows of a disk whose sandbox is there. No file is lost.
+const NOT_COPIED: &str = "not copied into the new workspace; the old disk is kept";
 /// What the owner knows of a disk whose sandbox it did not find.
 const NOT_CHECKED: &str =
     "the sandbox is gone or could not be looked up, so whether a disk is left is not known";
@@ -162,7 +164,7 @@ impl Owner {
             if !named.is_empty() {
                 self.kept_disks.kept_reported = Some(now);
                 let text = uncopied(&named);
-                self.alerts.send_count(
+                self.alerts.notice(
                     "workspace_disk_uncopied",
                     "installation",
                     &text,
@@ -226,10 +228,7 @@ impl Owner {
                     let (event, detail) = if unchecked {
                         ("retained_workspace_unchecked", NOT_CHECKED)
                     } else {
-                        (
-                            "retained_workspace_uncopied_kept",
-                            "its files were never copied",
-                        )
+                        ("retained_workspace_uncopied_kept", NOT_COPIED)
                     };
                     self.journal_disks(event, detail, &owner_key, &names);
                     let project = owner_key.strip_prefix("workspace:").unwrap_or(&owner_key);
@@ -295,7 +294,7 @@ fn count(named: &Named) -> usize {
     named.values().map(Vec::len).sum()
 }
 
-/// Which sandboxes one alert is about, by project, at most `each` names for one, and where
+/// Which sandboxes one notice is about, by project, at most `each` names for one, and where
 /// the full list is.
 fn listed(named: &Named, each: usize, event: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
@@ -332,7 +331,7 @@ fn listed(named: &Named, each: usize, event: &str) -> String {
 fn uncopied(named: &Named) -> String {
     let days = cleanup::RETENTION.as_secs() / (24 * 60 * 60);
     format!(
-        "{} disk(s) of replaced workspaces: older than {days} days, files never copied. Kept, stopped, until someone decides. Sandboxes: {}",
+        "{} disk(s) of replaced workspaces, older than {days} days: files {NOT_COPIED}. Nothing was deleted. Sandboxes: {}",
         count(named),
         listed(named, usize::MAX, "retained_workspace_uncopied_kept")
     )
@@ -340,7 +339,7 @@ fn uncopied(named: &Named) -> String {
 
 fn unchecked(named: &Named) -> String {
     format!(
-        "{} replaced workspace(s) whose files were never copied: {}. Nothing was deleted. Sandboxes: {}",
+        "{} replaced workspace(s) whose files were not copied into the new workspace: {}. Nothing was deleted. Sandboxes: {}",
         count(named),
         NOT_CHECKED,
         listed(named, 3, "retained_workspace_unchecked")
@@ -352,7 +351,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_summary_fits_an_alert_and_says_where_the_full_list_is() {
+    fn a_summary_fits_a_notice_and_says_where_the_full_list_is() {
         let project = |n: usize| format!("{n:08}-0000-4000-8000-000000000000");
         let names = |count: usize| (0..count).map(|n| format!("tw-5805f6ae9d19-{n}")).collect();
         let few = Named::from([(project(1), names(2)), (project(2), names(1))]);
@@ -361,6 +360,14 @@ mod tests {
                 "Sandboxes: project 00000001-0000-4000-8000-000000000000: tw-5805f6ae9d19-0, \
                  tw-5805f6ae9d19-1; project 00000002-0000-4000-8000-000000000000: \
                  tw-5805f6ae9d19-0. Full list: event retained_workspace_uncopied_kept"
+            ),
+            "{}",
+            uncopied(&few)
+        );
+        assert!(
+            uncopied(&few).starts_with(
+                "3 disk(s) of replaced workspaces, older than 7 days: files not copied into the \
+                 new workspace; the old disk is kept. Nothing was deleted."
             ),
             "{}",
             uncopied(&few)
