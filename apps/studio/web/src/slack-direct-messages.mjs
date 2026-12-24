@@ -14,5 +14,5 @@ export function slackNotificationLevels(levels) {
 /** The row's one line of help: Slack not linked, or what the switch does. */
 export function directMessagesHelp(state) {
   if (!state?.linked) return `Slack isn't linked. In Slack, send /hamster updates to the ${PRODUCT_NAME} app and open the link it sends.`;
-  return state.enabled ? `The ${PRODUCT_NAME} app sends you questions and teammates’ messages in Slack.` : `The ${PRODUCT_NAME} app does not send you questions in Slack. Find them here.`;
+  return state.enabled ? `The ${PRODUCT_NAME} app sends you updates in a direct message when something needs you.` : `The ${PRODUCT_NAME} app does not send you updates in a direct message. Find what needs you here and on the app's Home in Slack.`;
 }

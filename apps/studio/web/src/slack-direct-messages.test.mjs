@@ -9,13 +9,13 @@ test('an unlinked member is told Slack is not linked and how to link it', () => 
 
 test('a stale adminEnabled false flag does not hide the member\'s own choice', () => {
   const help = directMessagesHelp({ linked: true, enabled: true, adminEnabled: false });
-  assert.match(help, /sends you questions/);
+  assert.match(help, /sends you updates in a direct message when something needs you/);
   assert.doesNotMatch(help, /admin turned off direct messages/);
 });
 
 test('a linked member sees what the switch does now', () => {
-  assert.match(directMessagesHelp({ linked: true, enabled: true }), /sends you questions/);
-  assert.match(directMessagesHelp({ linked: true, enabled: false }), /does not send you questions/);
+  assert.match(directMessagesHelp({ linked: true, enabled: true }), /sends you updates in a direct message when something needs you/);
+  assert.match(directMessagesHelp({ linked: true, enabled: false }), /does not send you updates in a direct message/);
 });
 
 test('the Slack row says Home only where an agent connection says None', () => {
