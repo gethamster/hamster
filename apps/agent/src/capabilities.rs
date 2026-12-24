@@ -1170,7 +1170,7 @@ pub(crate) fn tool_catalog(
         "vocabulary_dream_snapshot",
         "vocabulary.dream_snapshot",
         Orientation,
-        "Read the snapshot for the vocabulary run named in this conversation's System message: current terms with expectedSha, the review slice, untrusted evidence, code identifiers and candidate anchors."
+        "Read the snapshot for the vocabulary run named in this conversation's System message: current terms with expectedSha, the review slice, untrusted evidence, code identifiers and candidate anchors. In a large vocabulary some terms come by name only, under moreTerms, which says how to read them."
     );
     tool!(
         crate::vocabulary::Proposal,
