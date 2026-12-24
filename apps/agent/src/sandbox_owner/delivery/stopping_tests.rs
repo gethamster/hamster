@@ -280,6 +280,65 @@ async fn a_restarted_owner_goes_on_with_a_deletion_and_starts_nothing() {
     }
 }
 
+/// The entry of a deletion that names another sandbox is all that still knows it. The end of the
+/// thread waits until that sandbox is gone and never writes over the entry.
+#[tokio::test]
+async fn the_end_of_a_thread_keeps_the_entry_of_another_sandbox() {
+    for (name, id) in [("tm-thread1-old", "old-sandbox"), (NAME, "old-sandbox")] {
+        let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("retired", 200)]).await;
+        let entry = state::PendingDeletion {
+            name: name.into(),
+            sandbox_id: id.into(),
+            request_id: "earlier-cleanup".into(),
+            acknowledged: false,
+            retires: false,
+        };
+        h.owner
+            .store
+            .update(THREAD, |record| Record {
+                pending_deletion: Some(entry.clone()),
+                ..record
+            })
+            .unwrap();
+        let retire = desired("retire", "suspended");
+        assert!(h.owner.retire_thread(&retire).await.is_err(), "{name}");
+        let record = h.owner.store.get(THREAD).unwrap();
+        assert_eq!(record.pending_deletion, Some(entry), "{name}");
+        assert!(h.placement.calls().is_empty(), "{name}");
+        assert!(h.sent("retired").await.is_empty(), "{name}");
+    }
+
+    // The whole pass goes on once the other sandbox is confirmed gone.
+    let mut h = Harness::thread(Some(Phase::Stopped), vec![lifecycle("retired", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |record| Record {
+            pending_deletion: Some(state::PendingDeletion {
+                name: "tm-thread1-old".into(),
+                sandbox_id: "old-sandbox".into(),
+                request_id: "earlier-cleanup".into(),
+                acknowledged: false,
+                retires: false,
+            }),
+            ..record
+        })
+        .unwrap();
+    let old = ("old-sandbox".to_owned(), Phase::Deleting);
+    let provider = h.placement.clone();
+    let mut sandboxes = provider.sandboxes.lock().unwrap();
+    sandboxes.insert("tm-thread1-old".into(), old);
+    drop(sandboxes);
+    let retire = desired("retire", "suspended");
+    assert!(
+        h.owner.converge(&retire).await.is_err(),
+        "it is still there"
+    );
+    assert!(h.placement.calls().is_empty());
+    provider.sandboxes.lock().unwrap().remove("tm-thread1-old");
+    converge_until(&mut h, &retire, "the thread ends", forgotten).await;
+    assert_eq!(h.placement.calls(), [format!("delete {NAME}")]);
+}
+
 /// Access did not answer, so the sandbox may be going: the owner repeats the same request and
 /// starts nothing in between.
 #[tokio::test]

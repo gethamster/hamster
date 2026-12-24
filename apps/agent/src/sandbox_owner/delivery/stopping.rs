@@ -141,15 +141,24 @@ impl Record {
             .is_some_and(|attempt| attempt.retires)
     }
 
+    /// Whether the deletion it has written down, if any, is of its current sandbox.
+    fn deletes_current(&self) -> bool {
+        self.pending_deletion.as_ref().is_none_or(|attempt| {
+            attempt.name == self.name
+                && self.sandbox_id.as_deref() == Some(attempt.sandbox_id.as_str())
+        })
+    }
+
     /// The record with the deletion of its current sandbox written down. One that has no
     /// answer yet goes on under its own request.
     fn retiring(mut self) -> Self {
         let Some(sandbox) = self.sandbox_id.clone() else {
             return self;
         };
-        let begun = self.pending_deletion.take().filter(|attempt| {
-            !attempt.acknowledged && attempt.name == self.name && attempt.sandbox_id == sandbox
-        });
+        let begun = self
+            .pending_deletion
+            .take()
+            .filter(|attempt| !attempt.acknowledged);
         let request_id = begun.map_or_else(|| uuid::Uuid::new_v4().to_string(), |b| b.request_id);
         self.pending_deletion = Some(state::PendingDeletion {
             name: self.name.clone(),
@@ -253,6 +262,12 @@ impl Owner {
     pub(super) async fn delete_sandboxes(&mut self, thread: &str, wanted: bool) -> Result<()> {
         let first = !self.ending.contains_key(thread);
         if first {
+            // Another sandbox's entry is all that names it: replaced, nobody would delete it.
+            // `reconcile_prior_cleanup` clears it once that sandbox is gone.
+            anyhow::ensure!(
+                self.store.get(thread)?.deletes_current(),
+                "another cleanup remains pending"
+            );
             self.store.update(thread, Record::retiring)?;
             let (placement, turns) = (self.placement.clone(), self.deletion_turns.clone());
             let record = self.store.get(thread)?.clone();
