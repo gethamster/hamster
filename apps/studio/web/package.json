@@ -57,6 +57,7 @@
     "test:thread-list-project": "node tests/thread-list-project.browser.mjs",
     "test:thread-list-open": "node tests/thread-list-open.browser.mjs",
     "test:thread-start-chief": "node tests/thread-start-chief.browser.mjs",
+    "test:thread-comment-typing": "node tests/thread-comment-typing.browser.mjs",
     "test:thread-activity": "node tests/thread-activity.browser.mjs",
     "test:thread-activity-list": "node tests/thread-activity-list.browser.mjs",
     "test:thread-activity-chief": "node tests/thread-activity-chief.browser.mjs",
