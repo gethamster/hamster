@@ -7,6 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod again;
 mod ended;
 
 #[test]
@@ -308,6 +309,9 @@ fn postgres_shared_slack_question_channel_too_large() -> anyhow::Result<()> {
     shared_question(Scenario::Crowd)
 }
 
+/// A card with these words is refused by the Slack fixture; the same words as text are not.
+const REFUSED_CARD: &str = "Slack refuses this card.";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Scenario {
     Reader,
@@ -330,6 +334,8 @@ enum Scenario {
     Expire,
     Ambiguous,
     Ended(ended::Case),
+    Again,
+    Once,
 }
 
 fn shared_question(case: Scenario) -> anyhow::Result<()> {
@@ -342,7 +348,12 @@ fn shared_question(case: Scenario) -> anyhow::Result<()> {
             let captured = captured.clone();
             let crowded = crowd.load(std::sync::atomic::Ordering::SeqCst);
             async move {
-                let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                let mut fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes()).into_owned().collect();
+                if uri.path() == "/chat.update" {
+                    fields.insert("edited".into(), "true".into());
+                }
+                let said = format!("{fields:?}");
+                let refused = said.contains(REFUSED_CARD) && said.contains("actions");
                 Json(match uri.path() {
                     "/chat.postEphemeral" | "/chat.update" => {
                         captured.lock().unwrap().push(fields);
@@ -350,7 +361,11 @@ fn shared_question(case: Scenario) -> anyhow::Result<()> {
                     }
                     "/chat.postMessage" => {
                         captured.lock().unwrap().push(fields);
-                        json!({"ok":true,"ts":"1700.5","channel":"C_TEST"})
+                        if refused {
+                            json!({"ok":false,"error":"invalid_blocks"})
+                        } else {
+                            json!({"ok":true,"ts":"1700.5","channel":"C_TEST"})
+                        }
                     }
                     "/conversations.info" => json!({"ok":true,"channel":{"id":"C_TEST","is_private":true,"is_ext_shared":false}}),
                     "/conversations.members" if crowded => json!({"ok":true,"members":(0..=1000).map(|n| format!("U{n}")).collect::<Vec<_>>()}),
@@ -652,6 +667,22 @@ async fn exercise_question(
             other,
         };
         return ended::exercise(ended, asked).await;
+    }
+    if matches!(case, Scenario::Again | Scenario::Once) {
+        let asked = ended::Asked {
+            state: &state,
+            pool: &pool,
+            harness: &harness,
+            posted: &posted,
+            app,
+            conversation: id,
+            member: actor,
+            other,
+        };
+        if case == Scenario::Once {
+            return again::once(asked, &session).await;
+        }
+        return again::exercise(asked, &session, question).await;
     }
     if case == Scenario::Repeat {
         let fresh = run(

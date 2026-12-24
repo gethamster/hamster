@@ -508,7 +508,12 @@ mod tests {
         images::remember((install, preview_bytes), "F_PREVIEW");
 
         // PNG uses original object.
-        let png = make_item(media::MediaType::Png, 1024, Some(&orig_sha), Some(&preview_sha));
+        let png = make_item(
+            media::MediaType::Png,
+            1024,
+            Some(&orig_sha),
+            Some(&preview_sha),
+        );
         let resolved_png = media::direct_slack_image_object(&png).expect("png object");
         assert_eq!(resolved_png.media_type, media::MediaType::Png);
         assert_eq!(
@@ -545,7 +550,12 @@ mod tests {
         );
 
         // Video is skipped.
-        let video = make_item(media::MediaType::Mp4, 1024, Some(&orig_sha), Some(&preview_sha));
+        let video = make_item(
+            media::MediaType::Mp4,
+            1024,
+            Some(&orig_sha),
+            Some(&preview_sha),
+        );
         assert!(media::direct_slack_image_object(&video).is_none());
 
         images::forget(install);

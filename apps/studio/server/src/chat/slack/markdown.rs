@@ -1155,8 +1155,7 @@ pub(crate) fn format_context_descriptor_mrkdwn(mrkdwn: &str) -> String {
     if let Some(idx) = split_at {
         let actor = trimmed[..idx].trim();
         let action = trimmed[idx..].trim_start();
-        let actor_is_clean =
-            !actor.is_empty() && !actor.contains(['*', '\n', '\r', '<', '>']);
+        let actor_is_clean = !actor.is_empty() && !actor.contains(['*', '\n', '\r', '<', '>']);
         if actor_is_clean && !action.is_empty() {
             return format!("*{actor}* · {action}");
         }
@@ -3078,7 +3077,9 @@ Second table:
 
         let long_attr = format!("{} commented on the thread", "x".repeat(4_000));
         let rendered = format_comment_for_slack(Some(&long_attr), "Body", &[], "");
-        let blocks = rendered.blocks.expect("truncated long attribution still fits");
+        let blocks = rendered
+            .blocks
+            .expect("truncated long attribution still fits");
         assert_eq!(blocks[0]["type"], "context");
         assert!(
             blocks[0]["elements"][0]["text"]

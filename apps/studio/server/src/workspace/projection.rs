@@ -1685,9 +1685,17 @@ mod lifecycle_tests {
         ];
         let evidence = vec![
             (m1, "chg-visible-1".to_string(), Some("aaa111".to_string())),
-            (m1, "chg-hidden-foreign".to_string(), Some("bbb222".to_string())),
+            (
+                m1,
+                "chg-hidden-foreign".to_string(),
+                Some("bbb222".to_string()),
+            ),
             (m1, "chg-visible-2".to_string(), None),
-            (m2, "chg-hidden-foreign".to_string(), Some("ccc333".to_string())),
+            (
+                m2,
+                "chg-hidden-foreign".to_string(),
+                Some("ccc333".to_string()),
+            ),
         ];
         let team_work = json!({
             "sourceChanges": [
