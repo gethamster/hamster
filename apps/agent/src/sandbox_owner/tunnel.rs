@@ -242,9 +242,7 @@ mod tests {
     async fn closed_local_connection_releases_its_forward() {
         let placement = Arc::new(Silent::default());
         let open = placement.open.clone();
-        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let local = probe.local_addr().unwrap().port();
-        drop(probe);
+        let local = crate::sandbox_owner::test_ports::free_port();
         let task = super::open(
             placement,
             Authority::default(),
@@ -277,9 +275,7 @@ mod tests {
     async fn a_declined_connection_is_recorded_until_one_opens() {
         let placement = Arc::new(Silent::default());
         placement.refuse.store(true, Ordering::SeqCst);
-        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let local = probe.local_addr().unwrap().port();
-        drop(probe);
+        let local = crate::sandbox_owner::test_ports::free_port();
         let refused = Refused::default();
         let task = super::open(
             placement.clone(),

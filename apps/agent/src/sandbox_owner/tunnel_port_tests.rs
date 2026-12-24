@@ -25,8 +25,8 @@ async fn never_booted() -> (Harness, String, Value) {
 #[tokio::test]
 async fn a_port_someone_else_holds_delays_the_activation_and_keeps_the_sandbox() {
     let (mut h, key, work) = never_booted().await;
-    let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = other.local_addr().unwrap().port();
+    let port = free_port();
+    let other = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
     h.owner
         .store
         .update(&key, |r| Record { port, ..r })

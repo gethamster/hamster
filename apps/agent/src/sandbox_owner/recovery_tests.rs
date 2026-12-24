@@ -11,6 +11,7 @@ use std::{
     sync::Mutex,
 };
 use system_identity::test_util::IdentityFixture;
+use test_ports::free_port;
 use wiremock::{
     Mock, MockServer, ResponseTemplate,
     matchers::{body_partial_json, method, path},
@@ -819,22 +820,6 @@ impl Placement for Scripted {
     }
 }
 
-/// A free port the owner can count up from: workspace ports start
-/// `WORKSPACE_PORT_OFFSET` above it, so an ephemeral port near 65535 is skipped.
-fn first_port() -> u16 {
-    std::iter::repeat_with(free_port)
-        .find(|port| *port <= u16::MAX - 1024)
-        .unwrap()
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 struct Harness {
     owner: Owner,
     placement: Arc<Scripted>,
@@ -983,8 +968,8 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         ingress_listen: "127.0.0.1:0".parse().unwrap(),
         ingress_url: "http://127.0.0.1:1".into(),
         vault_dir: root.join("oauth-vault"),
-        first_port: first_port(),
-        relay_first_port: first_port(),
+        first_port: free_port(),
+        relay_first_port: free_port(),
         interval_ms: 100,
         identity_file: identity.to_owned(),
         identity: system_identity::ServiceClient::load(identity).unwrap(),

@@ -51,6 +51,8 @@ mod sandbox_access;
 mod state;
 mod step_timing;
 #[cfg(test)]
+mod test_ports;
+#[cfg(test)]
 mod transfer_tests;
 mod tunnel;
 mod workspace;
