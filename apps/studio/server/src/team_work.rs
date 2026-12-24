@@ -62,13 +62,15 @@ mod start_image;
 pub(crate) mod usage;
 mod validation;
 mod verdict_refresh;
+pub use verdict_refresh::settle_checks_without_sandbox;
 
-/// Wake a completed delivery only for its queued checks-only review work.
+/// Wake a completed delivery only for its queued checks-only review work. It never asks for a
+/// new sandbox: Studio places none for completed work (`sandbox_access`).
 pub(crate) async fn wake_verdict_refresh(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE team_delivery_environments SET phase=CASE WHEN phase='retired' THEN 'requested' ELSE phase END, sandbox_id=CASE WHEN phase='retired' THEN NULL ELSE sandbox_id END, sandbox_name=CASE WHEN phase='retired' THEN NULL ELSE sandbox_name END,route_url=CASE WHEN phase='retired' THEN NULL ELSE route_url END,retire_reason=CASE WHEN phase='retired' THEN NULL ELSE retire_reason END,wake_requested_at=CASE WHEN phase IN ('suspended','lost') THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END,updated_at=now() WHERE thread_id=$1 AND phase IN ('retired','suspended','lost')")
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND phase IN ('suspended','lost')")
         .bind(thread).execute(&mut **tx).await?;
     Ok(())
 }
