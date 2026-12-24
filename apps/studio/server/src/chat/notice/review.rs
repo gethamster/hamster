@@ -18,8 +18,8 @@ use sqlx::Row;
 use uuid::Uuid;
 
 pub(in crate::chat) const KIND: &str = "delivery_review";
-const APPROVE: &str = "delivery_approve";
-const REQUEST: &str = "delivery_request_changes";
+pub(super) const APPROVE: &str = "delivery_approve";
+pub(super) const REQUEST: &str = "delivery_request_changes";
 const STOP: &str = "delivery_stop";
 const RETRY: &str = "delivery_retry";
 const SUBMIT: &str = "delivery_submit";
@@ -28,7 +28,7 @@ const REOPEN: &str = "delivery_reopen_thread";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Version {
-    token: Uuid,
+    pub(super) token: Uuid,
     change: String,
     head: String,
     base: Option<String>,
@@ -46,11 +46,18 @@ impl Version {
 
 pub(super) struct Review {
     pub version: Version,
-    summary: Option<String>,
+    pub(super) summary: Option<String>,
     image: Option<(String, String)>,
     pub(super) verdict: Option<crate::chat::card_render::verdict::Message>,
-    approve: bool,
+    /// The reviewer may approve this version, which merges it.
+    pub(super) approve: bool,
+    /// The person who started the delivery must review it: nobody else was asked.
     pub notify: bool,
+    pub(super) title: String,
+    /// The change in Hamster, linked directly.
+    pub(super) url: Option<String>,
+    pub(super) evidence: &'static str,
+    pub(super) size: String,
 }
 
 pub(in crate::chat) fn ready(detail: &Value) -> bool {
@@ -213,7 +220,10 @@ pub(super) async fn load(
     } else {
         None
     };
+    // Only the starter is named, and only when they can act on it and nobody else was asked.
     let notify = super::notice_change(data) == "submitted"
+        && detail["state"] == "pending"
+        && (detail["canReview"] == true || detail["canApprove"] == true)
         && crate::thread_conversation::operations::reviewers(
             &mut *state.pool.acquire().await?,
             grant.org_id,
@@ -237,8 +247,17 @@ pub(super) async fn load(
         verdict,
         summary: show_content.then(|| summary(&detail)).flatten(),
         image,
-        approve: super::notice_change(data) == "submitted" && ready(&detail),
+        approve: super::notice_change(data) == "submitted"
+            && ready(&detail)
+            && detail["canApprove"] == true,
         notify,
+        title: words(&detail["title"])
+            .or_else(|| words(&detail["threadTitle"]))
+            .unwrap_or("Change")
+            .to_owned(),
+        url: Some(links::change(state.config.origin(), project, id)),
+        evidence: super::review_ask::evidence(&detail),
+        size: super::review_ask::size(&detail),
     }))
 }
 
@@ -295,27 +314,6 @@ impl Review {
         }
         live.children.splice(1..1, body);
     }
-}
-
-pub(super) async fn point(install: &Install, origin: &Origin, ts: &str) -> AppResult<()> {
-    let Some(user) = &origin.starter else {
-        return Ok(());
-    };
-    let link = slack::api::call(
-        &install.token,
-        "chat.getPermalink",
-        json!({"channel":origin.conversation,"message_ts":ts}),
-    )
-    .await?;
-    let url = words(&link["permalink"]).ok_or(AppError::NotFound)?;
-    let text = format!("<@{user}> <{url}|Review it here>.");
-    slack::api::post_in_thread_raw_mrkdwn(
-        &install.token,
-        &origin.conversation,
-        &origin.thread,
-        &text,
-    )
-    .await
 }
 
 use adam_channel_slack::chat_adapter_slack::webhook::{
@@ -419,7 +417,6 @@ pub(super) fn has_controls(change: &str) -> bool {
         change,
         "started"
             | "progress"
-            | "ready"
             | "answered"
             | "blocked"
             | "failed"
@@ -519,7 +516,7 @@ async fn load_controls_for_grant(
     data: &Value,
 ) -> AppResult<Option<Controls>> {
     match change {
-        "started" | "progress" | "ready" | "answered" => {
+        "started" | "progress" | "answered" => {
             if state
                 .authz
                 .check(grant.actor_id, grant.org_id, thread, "execute")
@@ -872,7 +869,7 @@ async fn check(
         "SELECT t.resource_id,r.project_id,t.notice_card->'review'
          FROM intelligence_channel_threads t JOIN resources r ON r.id=t.resource_id AND r.org_id=t.org_id
          JOIN chat_installs i ON t.connection_id=i.id AND i.org_id=t.org_id
-         WHERE i.id=$1 AND i.workspace_id=$2 AND t.origin_channel=$3 AND t.notice_card->>'ts'=$4
+         WHERE i.id=$1 AND i.workspace_id=$2 AND t.origin_channel=$3 AND $4 IN (t.notice_card->>'ts',t.notice_card->'asked'->>'ts')
            AND t.notice_card->'review'->>'token'=$5 AND r.kind='thread'
            AND NOT EXISTS (SELECT 1 FROM thread_closures c WHERE c.thread_id=r.id AND c.state='closed')")
         .bind(install.id).bind(team).bind(&request.channel).bind(&request.ts).bind(request.token.to_string())
@@ -1077,6 +1074,7 @@ async fn execute_lifecycle(
         thread: row.get("origin_thread"),
         external,
         starter: row.get("starter"),
+        respondents: Vec::new(),
         review: None,
         controls: None,
         sync_link,
@@ -1313,6 +1311,45 @@ async fn handle_lifecycle(
     Ok(true)
 }
 
+/// Once the named reviewer decided from their review message, it keeps one line saying who
+/// decided and how, so nobody acts on it twice.
+async fn shrink(pool: &sqlx::PgPool, install: &Install, request: &Interaction) -> AppResult<()> {
+    let asked: Option<Value> = sqlx::query_scalar(
+        "WITH o AS (SELECT connection_id,thread_key,notice_card->'asked' AS asked
+           FROM intelligence_channel_threads
+           WHERE connection_id=$1 AND origin_channel=$2 AND notice_card->'asked'->>'ts'=$3
+             AND notice_card->'asked'->>'review'='true' FOR UPDATE)
+         UPDATE intelligence_channel_threads t SET notice_card=t.notice_card-'asked' FROM o
+         WHERE t.connection_id=o.connection_id AND t.thread_key=o.thread_key RETURNING o.asked",
+    )
+    .bind(install.id)
+    .bind(&request.channel)
+    .bind(&request.ts)
+    .fetch_optional(pool)
+    .await?;
+    let Some(asked) = asked else {
+        return Ok(());
+    };
+    let asked: super::asked::Asked = serde_json::from_value(asked).map_err(anyhow::Error::from)?;
+    let line = super::review_ask::decided(install.provider, &asked, request.approve, &request.user);
+    let text = if request.approve {
+        "Approved."
+    } else {
+        "Changes requested."
+    };
+    install
+        .provider
+        .update_card(
+            install,
+            &request.channel,
+            &asked.ts,
+            slack::card_blocks(&line, install.app_version),
+            text,
+        )
+        .await?;
+    Ok(())
+}
+
 pub(in crate::chat) async fn handle(
     state: &AppState,
     install: &Install,
@@ -1355,6 +1392,12 @@ pub(in crate::chat) async fn handle(
             }
             Err(error) => Err(error),
         };
+        // A merge that did not happen or a missing note is not a decision.
+        let decided = matches!(&outcome, Ok(text)
+            if !text.starts_with("The change did not merge") && !text.starts_with("Enter a short note"));
+        if decided && let Err(error) = shrink(&state.pool, install, &request).await {
+            tracing::warn!(%error, "decided review message kept its actions");
+        }
         let text = outcome.unwrap_or_else(|error| {
             tracing::warn!(%error,"delivery review was not confirmed");
             refusal(&error)
@@ -1375,6 +1418,29 @@ pub(in crate::chat) async fn handle(
     Ok(true)
 }
 
+/// Shrinks the review message `ts` as if `user` decided there.
+#[cfg(test)]
+pub(super) async fn decide_for_test(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    channel: &str,
+    ts: &str,
+    user: &str,
+    approve: bool,
+) -> AppResult<()> {
+    let request = Interaction {
+        user: user.into(),
+        channel: channel.into(),
+        ts: ts.into(),
+        thread_ts: None,
+        token: Uuid::new_v4(),
+        approve,
+        actor: None,
+        operation: Uuid::new_v4(),
+    };
+    shrink(pool, install, &request).await
+}
+
 #[cfg(test)]
 pub(super) fn fixture() -> Review {
     Review {
@@ -1392,6 +1458,10 @@ pub(super) fn fixture() -> Review {
         )),
         approve: true,
         notify: false,
+        title: "Load the soundfont first".into(),
+        url: Some("https://example.test/change".into()),
+        evidence: "Evidence attached.",
+        size: "2 files, +12 −3.".into(),
     }
 }
 
