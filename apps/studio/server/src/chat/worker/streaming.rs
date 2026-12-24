@@ -2032,6 +2032,39 @@ mod tests {
         assert_eq!(retried, [retry]);
     }
 
+    /// A clean line means the answer is ready, even when no later step worked: the last search can
+    /// fail, or all of them.
+    #[test]
+    fn a_plan_whose_failed_steps_had_no_retry_closes_without_an_error() {
+        for events in [
+            vec![
+                asked("c1", "recent"),
+                found("c1"),
+                asked("c2", "shipped"),
+                refused("c2"),
+            ],
+            vec![
+                asked("c1", "recent"),
+                refused("c1"),
+                asked("c2", "shipped"),
+                refused("c2"),
+            ],
+        ] {
+            let mut draft = Draft {
+                mode: Some(Mode::Plan),
+                ..Draft::default()
+            };
+            for event in &events {
+                draft.observe(event);
+            }
+            let chunks = draft.chunks();
+            let last = chunks.last().unwrap();
+            assert_eq!(last["output"], "Didn't finish this step");
+            assert!(chunks.iter().all(|c| c["status"] != "error"), "{chunks:?}");
+            assert!(draft.closing().unwrap().open.is_empty());
+        }
+    }
+
     /// The closing call changes only what is still running. A finished step is never sent again:
     /// Slack would add its line to the one it has.
     #[tokio::test]
