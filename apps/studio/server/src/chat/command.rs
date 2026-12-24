@@ -10,8 +10,8 @@
 //!
 //! - `/hamster quiet on|off`: the person's own messages stay out of ambient engagement. Mentions and
 //!   direct messages still work. It affects only the person who runs it.
-//! - `/hamster dm off|on`: whether the app sends this person questions and messages that wait
-//!   for them in a direct message (`prompts`). It works anywhere, a direct message included.
+//! - `/hamster dm off|on`: whether the app sends this person updates in a direct message
+//!   (`prompts`). It works anywhere, a direct message included.
 //! - `/hamster updates`: the person chooses Slack for all their Supabuild updates (decision
 //!   "Where should updates reach you?"): questions, decisions and teammates' messages, and a short
 //!   line for progress and results. An unlinked person gets the link first. It works anywhere.
@@ -218,7 +218,10 @@ pub(crate) async fn run(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
                 Some(()) if on => dm_on_reply().into(),
-                Some(()) => concat!("I will not send you updates in a direct message. Find them in ", studio_core::product_name!(), ". Run `/hamster dm on` to start again.").into(),
+                Some(()) => provider.markup(&format!(
+                    "I will not send you updates in a direct message. {} Run `/hamster dm on` to start again.",
+                    super::prompts::in_supabuild("Find what needs you on my Home tab and", state.config.origin().trim_end_matches('/'))
+                )),
             },
         );
     }
@@ -660,7 +663,7 @@ fn ambient_status(mode: Mode) -> String {
 }
 
 fn dm_on_reply() -> &'static str {
-    "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
+    "I will send you updates in a direct message when something needs you. Reply under one to answer it. Run `/hamster dm off` to stop."
 }
 
 #[cfg(test)]
@@ -765,7 +768,7 @@ mod tests {
         let reply = dm_on_reply();
         assert_eq!(
             reply,
-            "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
+            "I will send you updates in a direct message when something needs you. Reply under one to answer it. Run `/hamster dm off` to stop."
         );
         assert!(!reply.contains("admin"));
     }
