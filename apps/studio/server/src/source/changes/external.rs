@@ -436,7 +436,7 @@ async fn adopt_with_mode(
         )
         .await?;
     }
-    crate::authz::Authorization::bump_in_tx(
+    crate::authz::Authorization::audit_in_tx(
         &mut tx,
         org,
         actor,

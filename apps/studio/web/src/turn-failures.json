@@ -40,6 +40,14 @@
       "reason": "The model refused this request.",
       "next": "Start a new conversation, or select another model."
     },
+    "conversation_too_long": {
+      "reason": "This conversation does not fit in the model's context.",
+      "next": "Start a new conversation with a short message, or select a model with a larger context."
+    },
+    "model_context_too_small": {
+      "reason": "This model's context is too small for Hamster.",
+      "next": "Select a model with a larger context."
+    },
     "model_configuration_invalid": {
       "reason": "The model settings on this installation are not valid.",
       "next": "Ask the people who run this Hamster installation to check the model settings."

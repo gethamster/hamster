@@ -78,7 +78,7 @@ await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
 });
 try {
  const base=server.resolvedUrls.local[0];
- await page.goto(`${base}tests/thread-list.html`);
+ await page.goto(`${base}tests/thread-list.html#threads`);
  const forwardedRow=page.getByRole('row',{name:/Forwarded thread/});
  await forwardedRow.waitFor();
  assert.equal(await forwardedRow.locator('.list-row-trailing').innerText(),'New message','a summary’s forwarded latest message marks its row');
@@ -109,9 +109,12 @@ try {
  await page.getByRole('button',{name:/Quiet thread/}).click();
  await until(()=>reads.detail>=1,'opening a thread reads its detail');
  await page.getByText('Loading thread…',{exact:true}).waitFor({state:'attached'});
+ // The thread's header shows at once, from the list's row; the mark has the pane below it, down to the page's end.
+ await page.locator('.conversation-header').getByRole('heading',{name:'Quiet thread'}).waitFor();
  const loadingOffset=await page.getByText('Loading thread…',{exact:true}).evaluate(status=>{
   const mark=status.parentElement.firstElementChild.getBoundingClientRect(),shell=document.querySelector('.page-shell').getBoundingClientRect();
-  return Math.abs(mark.y+mark.height/2-(shell.y+shell.height/2));
+  const top=document.querySelector('.conversation-header').getBoundingClientRect().bottom;
+  return Math.abs(mark.y+mark.height/2-(top+shell.bottom)/2);
  });
  assert.ok(loadingOffset<24,`the loading mark sits in the middle of the thread's pane, not at its top (${Math.round(loadingOffset)}px off)`);
  await page.waitForTimeout(7000);

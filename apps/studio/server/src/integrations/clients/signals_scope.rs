@@ -1,6 +1,8 @@
 use crate::error::{AppError, AppResult};
 use serde_json::Value;
 
+/// Signals' lists end at this many records, newest first.
+pub(crate) const LIST_LIMIT: usize = 500;
 /// The telemetry sources a project on the private platform Signals can filter by.
 pub(crate) const PLATFORM_SCOPES: [&str; 4] = ["system", "inference", "delivery", "product"];
 /// The one source a project on shared Signals can filter by: its own Product telemetry.
@@ -213,7 +215,12 @@ pub(super) fn response(
         }
         ["v1", "telemetry", "sources" | "credentials"]
         | ["v1", "issues" | "incidents" | "inference"] => {
+            let sent = data["items"].as_array().map_or(0, Vec::len);
             keep(&mut data, "items", product);
+            // Counted before the filter: a full page can miss older records.
+            if sent >= LIST_LIMIT {
+                data["limited"] = Value::Bool(true);
+            }
         }
         ["v1", "findings", _, "resolutions"] => {
             keep(&mut data, "items", |r| owned(r, tenant, project))
@@ -398,6 +405,7 @@ mod tests {
 
         let output = Arc::new(Mutex::new(Vec::new()));
         let captured = Arc::clone(&output);
+        crate::logging::keep_log_lines_for_captures();
         let subscriber = tracing_subscriber::fmt()
             .without_time()
             .with_ansi(false)

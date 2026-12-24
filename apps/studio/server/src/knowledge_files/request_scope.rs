@@ -103,7 +103,6 @@ pub(crate) async fn publish(
     let storage = Storage::configured()?;
     let mut tx = state.pool.begin().await?;
     apply_system_tx(
-        state,
         &mut tx,
         grant.project_id,
         grant.actor_id,
@@ -196,16 +195,52 @@ pub(crate) async fn accepted(
 }
 
 /// Reject incomplete handoffs before using the member's approval. Verdict itself
-/// validates the full contract and hashes any referenced files in the checkout.
-pub(crate) fn contract_project(document: &str) -> AppResult<String> {
-    contract_summary(document).map(|(name, _)| name)
+/// validates the full contract and hashes any referenced files in the checkout. The refusal
+/// says what is wrong and carries the block to send, started for the work named `title`.
+pub(crate) fn contract_project(document: &str, title: &str) -> AppResult<String> {
+    match contract_summary(document) {
+        Ok((name, _)) => Ok(name),
+        Err(problem) => Err(AppError::InvalidCode {
+            code: "verdict_contract_incomplete",
+            message: format!(
+                "No thread was started: code delivery in this project needs one complete ```toml oss-verdict-contract block, and {problem}. Send the request again with this block below it in message, not indented. Replace every {OPEN}…{CLOSE} and keep the quotes around it:\n\n{}\n\nThe command must fail when the outcome is wrong. With a scopeId, the block belongs in that scope instead. For work that changes no code, set readOnly true instead",
+                contract_template(title)
+            ),
+        }),
+    }
+}
+
+/// Marks what the author still has to write in [`contract_template`].
+const OPEN: &str = "<<";
+const CLOSE: &str = ">>";
+
+/// The values stand in literal quotes, because a command or a sentence often holds quotes itself.
+fn contract_template(title: &str) -> String {
+    format!(
+        r#"```toml oss-verdict-contract
+author = "Chief"
+project = "{OPEN}repository to change, or this project's name if you are not sure{CLOSE}"
+thread = "{}"
+version = 1
+[[check]]
+id = "outcome"
+run = '''{OPEN}one safe shell command in the checkout that prints PASS only when the outcome holds{CLOSE}'''
+expect = "PASS"
+timeout_secs = 60
+[[obligation]]
+id = "outcome-holds"
+claim = '''{OPEN}what must be true afterwards{CLOSE}'''
+falsifier = '''{OPEN}the wrong result that makes the command fail{CLOSE}'''
+check = "outcome"
+```"#,
+        slug(title)
+    )
 }
 
 /// Keep the displayable obligations beside the pin so an unrun contract
-/// doesn't need to be read from the latest, potentially different revision.
-pub(super) fn contract_summary(document: &str) -> AppResult<(String, Vec<serde_json::Value>)> {
-    const MISSING: &str = "Code delivery requires one complete ```toml oss-verdict-contract block in the scope. Include a falsifiable check for the requested outcome in message, or use a scopeId whose approved revision contains the contract.";
-    let invalid = || AppError::Invalid(MISSING.into());
+/// doesn't need to be read from the latest, potentially different revision. An error says
+/// what is missing, to follow "and".
+pub(super) fn contract_summary(document: &str) -> Result<(String, Vec<serde_json::Value>), String> {
     let mut lines = document.lines();
     let mut project = None;
     while let Some(line) = lines.next() {
@@ -217,18 +252,33 @@ pub(super) fn contract_summary(document: &str) -> AppResult<(String, Vec<serde_j
             continue;
         }
         if project.is_some() {
-            return Err(invalid());
+            return Err("there is more than one".into());
         }
         let mut block = String::new();
         loop {
-            let line = lines.next().ok_or_else(invalid)?;
+            let line = lines
+                .next()
+                .ok_or("the block is not closed with a line of three backticks")?;
             if line == "```" {
                 break;
             }
             block.push_str(line);
             block.push('\n');
         }
-        let contract: toml::Table = toml::from_str(&block).map_err(|_| invalid())?;
+        let contract: toml::Table = toml::from_str(&block)
+            .map_err(|error| format!("the block is not valid TOML ({})", error.message()))?;
+        let text = |entry: Option<&toml::Value>, name: &str| -> Result<String, String> {
+            let value = entry
+                .and_then(toml::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| format!("{name} is missing or is not text"))?;
+            // Accepting the template as it was sent would start work with no real check.
+            if value.starts_with(OPEN) && value.ends_with(CLOSE) {
+                return Err(format!("{name} still holds the template's own words"));
+            }
+            Ok(value.to_owned())
+        };
+        let name = text(contract.get("project"), "project")?;
         for (key, fields) in [
             ("check", &["id", "run"][..]),
             ("obligation", &["id", "claim", "falsifier", "check"][..]),
@@ -236,35 +286,28 @@ pub(super) fn contract_summary(document: &str) -> AppResult<(String, Vec<serde_j
             let entries = contract
                 .get(key)
                 .and_then(toml::Value::as_array)
-                .ok_or_else(invalid)?;
-            if entries.is_empty()
-                || !entries.iter().all(|entry| {
-                    fields.iter().all(|field| {
-                        entry
-                            .get(*field)
-                            .and_then(toml::Value::as_str)
-                            .is_some_and(|s| !s.trim().is_empty())
-                    })
-                })
-            {
-                return Err(invalid());
+                .filter(|entries| !entries.is_empty())
+                .ok_or_else(|| format!("the block has no [[{key}]]"))?;
+            for entry in entries {
+                for field in fields {
+                    text(entry.get(*field), &format!("a [[{key}]]'s {field}"))?;
+                }
             }
         }
         let obligations=contract["obligation"].as_array().into_iter().flatten().map(|row| {
             let field=|key:&str|row.get(key).and_then(toml::Value::as_str);
             serde_json::json!({"id":field("id"),"claim":field("claim"),"falsifier":field("falsifier"),"decisionRef":field("decision_ref")})
         }).collect();
-        project = Some((
-            contract
-                .get("project")
-                .and_then(toml::Value::as_str)
-                .filter(|name| !name.trim().is_empty())
-                .ok_or_else(invalid)?
-                .to_owned(),
-            obligations,
-        ));
+        project = Some((name, obligations));
     }
-    project.ok_or_else(invalid)
+    project.ok_or_else(|| {
+        if document.contains("oss-verdict-contract") {
+            "its opening line is not exactly ```toml oss-verdict-contract, or stands inside another block"
+        } else {
+            "there is none"
+        }
+        .into()
+    })
 }
 
 /// A member asking in chat to deliver a scope they wrote decides it there, as when
@@ -282,7 +325,9 @@ pub(crate) async fn accept_authored(
     let snapshot = load_unchecked(state, grant.project_id, None, &storage).await?;
     let file = snapshot.files.iter().find(|f| f.0 == scope);
     if require_contract {
-        contract_project(&file.ok_or(AppError::NotFound)?.2)?;
+        let content = &file.ok_or(AppError::NotFound)?.2;
+        let title = okf::parse(content).map(|concept| concept.title);
+        contract_project(content, title.as_deref().unwrap_or_default())?;
     }
     let status = file
         .and_then(|f| okf::parse(&f.2).ok())
@@ -356,7 +401,7 @@ falsifier = "wrong total"
 check = "total"
 ```"#;
         let drafted = draft("Totals", &format!("Add prices.\n\n{block}")).unwrap();
-        assert_eq!(contract_project(&drafted).unwrap(), "shop");
+        assert_eq!(contract_project(&drafted, "Totals").unwrap(), "shop");
         let rows = contract_summary(&drafted).unwrap().1;
         assert_eq!(rows[0]["claim"], "adds two prices");
         assert!(rows[0].get("run").is_none());
@@ -369,7 +414,67 @@ check = "total"
             format!("{block}\n```toml oss-verdict-contract"),
             format!("```text\n{block}\n```"),
         ] {
-            assert!(contract_project(&invalid).is_err(), "{invalid}");
+            assert!(contract_project(&invalid, "Totals").is_err(), "{invalid}");
+        }
+    }
+
+    /// One turn was refused 38 times with a sentence that named the block and not its shape.
+    #[test]
+    fn a_refused_contract_says_what_is_wrong_and_carries_the_block_to_fill_in() {
+        let refusal = |message: &str| match contract_project(message, "Fix the cart total") {
+            Err(AppError::InvalidCode { code, message }) => {
+                assert_eq!(code, "verdict_contract_incomplete");
+                message
+            }
+            other => panic!("{other:?}"),
+        };
+        let missing = refusal("Fix the cart total.");
+        assert!(missing.contains("there is none"), "{missing}");
+        assert!(missing.contains("No thread was started"), "{missing}");
+        assert!(
+            missing.contains("thread = \"fix-the-cart-total\""),
+            "{missing}"
+        );
+
+        // The template sent back as it is starts nothing; filled in, it is complete.
+        let template = contract_template("Fix the cart total");
+        let copied = refusal(&format!("Fix the cart total.\n\n{template}"));
+        assert!(
+            copied.contains("project still holds the template's own words"),
+            "{copied}"
+        );
+        let filled = template
+            .replace(
+                "<<repository to change, or this project's name if you are not sure>>",
+                "shop",
+            )
+            .replace(OPEN, "")
+            .replace(CLOSE, "");
+        assert_eq!(contract_project(&filled, "Fix").unwrap(), "shop");
+        // A command with quotes and backslashes fits as it is.
+        let quoted = filled.replace(
+            "one safe shell command in the checkout that prints PASS only when the outcome holds",
+            r#"[ "$(./cart total 1 2)" = '3' ] && printf "PASS\n""#,
+        );
+        assert_ne!(quoted, filled);
+        assert_eq!(contract_project(&quoted, "Fix").unwrap(), "shop");
+        // Chief reads it whole and copies it, so it stays short.
+        assert!(missing.len() < 1_000, "{}", missing.len());
+
+        for (wrong, said) in [
+            (filled.replace("[[check]]", "[[test]]"), "has no [[check]]"),
+            (
+                filled.replace("falsifier =", "wrong ="),
+                "[[obligation]]'s falsifier",
+            ),
+            (filled.replace("version = 1", "version ="), "not valid TOML"),
+            (format!("{filled}\n{filled}"), "more than one"),
+            (filled.trim_end_matches('`').to_owned(), "not closed"),
+            (filled.replacen("contract", "contract ", 1), "opening line"),
+            (format!("> {filled}"), "opening line"),
+        ] {
+            let refused = refusal(&wrong);
+            assert!(refused.contains(said), "{said}: {refused}");
         }
     }
 

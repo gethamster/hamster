@@ -57,27 +57,18 @@ impl Alerts {
     /// Sends the alert without waiting for it. A failed send is logged; the caller has
     /// journaled the alert already.
     pub(super) fn send(&self, code: &str, subject: &str, message: &str) {
-        self.alert(code, subject, message, None);
-    }
-
-    /// An alert about `count` things. Hosted removes the message, which names projects,
-    /// and keeps the count.
-    pub(super) fn send_count(&self, code: &str, subject: &str, message: &str, count: usize) {
-        self.alert(code, subject, message, Some(count));
-    }
-
-    fn alert(&self, code: &str, subject: &str, message: &str, count: Option<usize>) {
         let at = std::time::SystemTime::now();
         self.post(vec![
             ("/v1/traces", span(code, subject, message, at)),
             (
                 "/v1/logs",
-                log(Level::Failed, code, subject, message, count, at),
+                log(Level::Failed, code, subject, message, None, at),
             ),
         ]);
     }
 
-    /// Records `count` things nobody has to act on. It opens no incident.
+    /// Records `count` things nobody has to act on. It opens no incident. Hosted removes the
+    /// message, which names projects, and keeps the count.
     pub(super) fn notice(&self, code: &str, subject: &str, message: &str, count: usize) {
         let at = std::time::SystemTime::now();
         let record = log(Level::Notice, code, subject, message, Some(count), at);
@@ -108,6 +99,20 @@ impl Alerts {
 
 fn attribute(key: &str, value: &str) -> Value {
     json!({"key": key, "value": {"stringValue": value}})
+}
+
+/// This owner's source commit, read once: a replaced executable must not lend its own.
+fn revision() -> Option<&'static str> {
+    static REVISION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    REVISION
+        .get_or_init(|| system_service_lifecycle::version::source_commit(None))
+        .as_deref()
+}
+
+fn resource(revision: Option<&str>) -> Value {
+    let mut attributes = vec![attribute("service.name", SERVICE)];
+    attributes.extend(revision.map(|revision| attribute("source.revision", revision)));
+    json!({ "attributes": attributes })
 }
 
 fn nanos(at: std::time::SystemTime) -> String {
@@ -161,7 +166,7 @@ fn log(
         .chain(count)
         .collect();
     json!({"resourceLogs": [{
-        "resource": {"attributes": [attribute("service.name", SERVICE)]},
+        "resource": resource(revision()),
         "scopeLogs": [{"scope": {"name": "hamster.sandbox.owner"}, "logRecords": [{
             "timeUnixNano": nanos, "observedTimeUnixNano": nanos,
             "severityNumber": number, "severityText": severity,
@@ -178,7 +183,7 @@ fn span(code: &str, subject: &str, message: &str, at: std::time::SystemTime) -> 
     let trace = uuid::Uuid::new_v4().simple().to_string();
     let span_id = trace[..16].to_owned();
     json!({"resourceSpans": [{
-        "resource": {"attributes": [attribute("service.name", SERVICE)]},
+        "resource": resource(revision()),
         "scopeSpans": [{"scope": {"name": "hamster.sandbox.owner"}, "spans": [{
             "traceId": trace, "spanId": span_id, "name": "service.error",
             "startTimeUnixNano": nanos, "endTimeUnixNano": nanos,
@@ -260,6 +265,13 @@ mod tests {
             payload["resourceLogs"][0]["resource"]["attributes"][0]["value"]["stringValue"],
             SERVICE
         );
+    }
+
+    #[test]
+    fn an_alert_names_the_owners_release_only_when_it_is_known() {
+        let known = resource(Some("abc"));
+        assert_eq!(known["attributes"][1], attribute("source.revision", "abc"));
+        assert_eq!(resource(None)["attributes"].as_array().unwrap().len(), 1);
     }
 
     /// The hosted forwarder accepts exactly these shapes (`oss-sre` telemetry-forwarder).

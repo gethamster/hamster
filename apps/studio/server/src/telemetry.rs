@@ -30,10 +30,13 @@ pub(crate) mod application;
 mod browse;
 pub(crate) mod exporter;
 pub(crate) mod host;
+mod incident_answer;
 mod incident_destinations;
 mod installation;
 #[cfg(test)]
 mod instance_scope_tests;
+#[cfg(test)]
+mod platform_source_tests;
 mod sending;
 #[cfg(test)]
 mod settings_page_tests;
@@ -43,20 +46,21 @@ mod signal_releases;
 mod trace_errors;
 pub(crate) mod trace_snapshot;
 
-#[cfg(test)]
-pub(crate) use setup_guide::{GuideFacts, Repository, SetupState, receipt as guide_receipt};
 pub(crate) use setup_guide::{
     CHECK_FIRST, KnownCredentials, RepositoryChoice, admin_names, answer_above_card,
     connected_repositories, contains_token_key, drop_thread_offer, env_block, env_lines,
     full_answer_if_short, merge_order_ask, names_with, not_configured_message, setup_guide_with,
     telemetry_link,
 };
+#[cfg(test)]
+pub(crate) use setup_guide::{GuideFacts, Repository, SetupState, receipt as guide_receipt};
 
 pub(crate) use browse::{
     Browse, ERROR_QUERY, METRIC_QUERY, SERIES_QUERY, Search, TRACE_DETAIL_QUERY,
     TRACE_ERRORS_QUERY, TRACE_QUERY, WINDOW, browse, fix_not_deployed, read_incident, shipping_for,
     sources_for, work_for,
 };
+pub(crate) use incident_answer::execute as answer_incidents;
 pub use installation::retire as retire_installation_projects;
 pub(crate) use signal_releases::is_source_revision;
 pub use signal_releases::watch::run as watch_releases;
@@ -147,20 +151,15 @@ pub(crate) async fn records(
         view if VIEWS.contains(&view) => view,
         _ => return Err(AppError::Invalid("Choose a supported Signals view.".into())),
     };
-    let data =
-        if name == "telemetry/credentials" && client.uses_private_signals(&backend, &tenant)? {
-            json!({"items":[]})
-        } else {
-            client
-                .signals_read(
-                    &backend,
-                    &tenant,
-                    &std::iter::once("v1")
-                        .chain(name.split('/'))
-                        .collect::<Vec<_>>(),
-                )
-                .await?
-        };
+    let data = client
+        .signals_read(
+            &backend,
+            &tenant,
+            &std::iter::once("v1")
+                .chain(name.split('/'))
+                .collect::<Vec<_>>(),
+        )
+        .await?;
     Ok(data["items"]
         .as_array()
         .ok_or_else(|| {
@@ -195,6 +194,10 @@ async fn list(
     if view.unwrap_or("credentials") == "credentials" {
         let endpoint = data["endpoint"].as_str().unwrap_or_default();
         data["envLines"] = json!(setup_guide::env_lines(endpoint));
+        let (tenant, backend) =
+            crate::integrations::telemetry_scope(&state.pool, org, project).await?;
+        let client = Clients::configured(org)?.within_signals_project(project);
+        data["addRefusal"] = json!(add_refusal(&client, &backend, &tenant)?);
         // A row knows only its own token; the application's state covers a replaced one too.
         data["applications"] = json!(
             sending::applications(&items, chrono::Utc::now())
@@ -307,12 +310,18 @@ pub(crate) async fn revoke_credential(
 ) -> AppResult<Value> {
     let (tenant, backend) = scope(state, actor, org, project, true).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
-    require_local_producer(&client, &backend, &tenant)?;
     let id = credential.to_string();
     // The read refuses a credential that is not this project's (`signals_scope`).
-    client
+    let record = client
         .signals_read(&backend, &tenant, &["v1", "telemetry", "credentials", &id])
         .await?;
+    // People add product applications only; the installer makes the others for the services
+    // this platform runs.
+    if record["scope"] != "product" {
+        return Err(AppError::Conflict(
+            "The platform uses this application, so it cannot be revoked here. Ask an installation administrator to change it.".into(),
+        ));
+    }
     let revoked = client
         .signals(
             &backend,
@@ -328,17 +337,17 @@ pub(crate) async fn revoke_credential(
     Ok(revoked)
 }
 
-pub(crate) fn require_local_producer(
+/// Why an application added to this project could not work, or `None`. A project can keep its
+/// telemetry in a Signals of its own; when the public telemetry address feeds another one, a
+/// token issued there is refused.
+pub(crate) fn add_refusal(
     client: &Clients,
     backend: &str,
     tenant: &str,
-) -> AppResult<()> {
-    if client.uses_private_signals(backend, tenant)? {
-        return Err(AppError::Conflict(
-            "This project receives telemetry from a platform source. Choose a local project to add an application.".into(),
-        ));
-    }
-    Ok(())
+) -> AppResult<Option<&'static str>> {
+    Ok((!client.takes_public_telemetry(backend, tenant)?).then_some(
+        "This project's telemetry is kept in a separate Signals, which your app cannot reach. Add the application in another project.",
+    ))
 }
 
 async fn ingest(
@@ -396,7 +405,13 @@ async fn ingest(
     let status = StatusCode::from_u16(upstream.status().as_u16()).map_err(anyhow::Error::from)?;
     let forwarded_headers = [header::CONTENT_TYPE, header::RETRY_AFTER]
         .into_iter()
-        .filter_map(|key| upstream.headers().get(&key).cloned().map(|value| (key, value)))
+        .filter_map(|key| {
+            upstream
+                .headers()
+                .get(&key)
+                .cloned()
+                .map(|value| (key, value))
+        })
         .collect::<HeaderMap>();
     let mut upstream = upstream;
     let mut body = Vec::new();

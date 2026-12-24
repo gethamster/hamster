@@ -274,10 +274,10 @@ const ASK_AGAIN: &str = r#"Ask again (create discovery?key=<key>) with a new key
 const REDELIVER: &str = r#"Call the same tool again with the same path, key and body to deliver it now (it is delivered at most once), or with a new key to ask separately."#;
 
 pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
-    if let Some(reason) = &facts.ended {
+    if facts.ended.is_some() {
         return failed(
             "session_ended",
-            format!("Chief's session ended ({reason}) before it answered."),
+            "Chief's session ended before it answered.".into(),
             ASK_AGAIN,
         );
     }
@@ -348,7 +348,7 @@ pub(super) fn verdict(facts: &Facts, now: DateTime<Utc>) -> Verdict {
     if facts.restarted.is_some_and(|at| at >= last_activity) {
         return failed(
             "session_ended",
-            "Chief's session restarted before it answered this ask. Follow up in this conversation to continue.".into(),
+            "Chief's session restarted before it answered this ask.".into(),
             ASK_AGAIN,
         );
     }
@@ -638,7 +638,10 @@ mod tests {
         };
         let error = failure(&facts);
         assert_eq!(error["reason"], "session_ended");
-        assert!(error["message"].as_str().unwrap().contains("replaced"));
+        assert_eq!(
+            error["message"],
+            "Chief's session ended before it answered."
+        );
     }
 
     #[test]

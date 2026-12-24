@@ -127,7 +127,7 @@
       "when": "Lena gives him a role with approve on the Tessera project",
       "then": "a read of his permissions on the project lists approve, and Jordan's does not",
       "falsifier": "Marcus lacks approve on the project, or the grant reaches another project",
-      "friction": "Approve in Reviewer covers scopes and decisions, not code, and Studio merges a GitHub pull request only for Manage organization, so Lena can't let Marcus merge without making him an organization administrator."
+      "friction": "Approve in Reviewer covers scopes and decisions, not code, and Studio merges a GitHub pull request only for Manage organization, or for Merge Git on the project with write access to the repository on GitHub, so Marcus can't merge as a Reviewer. The Contributor role grants Merge Git."
     },
     {
       "id": "marcus-connects-bot",

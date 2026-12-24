@@ -109,10 +109,9 @@ pub(super) async fn accept(
     let mut tx = state.pool.begin().await?;
     // Admission changes no policy. Share the dispatch guard so another runtime
     // request cannot delay acknowledgement, while revocation still waits for commit.
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-        .bind(conversation.org)
-        .fetch_one(&mut *tx)
-        .await?;
+    crate::authz::share_organization(&mut tx, conversation.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     state
         .authz
         .check(actor, conversation.org, id, "comment")

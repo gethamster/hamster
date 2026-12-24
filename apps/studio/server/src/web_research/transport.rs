@@ -198,6 +198,10 @@ pub(super) struct Page {
     pub truncated: bool,
 }
 pub(super) async fn fetch(raw: &str) -> AppResult<Page> {
+    #[cfg(test)]
+    if let Some(html) = super::tests::stand_in_page(raw) {
+        return Ok(page(html, &url(raw)?, true));
+    }
     tokio::time::timeout(Duration::from_secs(20), fetch_inner(raw))
         .await
         .map_err(|_| unavailable())?

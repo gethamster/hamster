@@ -79,6 +79,8 @@ export function toolProgressLabel(tool:unknown,input?:unknown):string|null {
     case "signals_inspect":
     case "signals_investigate": return "Checking your project’s telemetry…";
     case "signals_lookup_error": return "Looking up an error record…";
+    case "incidents_list":
+    case "incident_get": return "Checking your project’s incidents…";
     default: return null;
   }
 }
@@ -170,14 +172,27 @@ export function observeChiefResponse(events:ChiefEvent[],previous?:ChiefResponse
   }
   return {sessionId:sessionId===null?undefined:runtimeId(sessionId)?sessionId:session,sessions};
 }
+function turnActive(session:ChiefSession|undefined):session is ChiefSession {
+  return !!session&&!session.terminal&&!session.waiting&&session.active.size>0;
+}
+/** Whether a turn of the observed session has started and not ended. */
+export function chiefTurnActive(observation:ChiefResponseObservation):boolean {
+  return turnActive(observation.sessionId?observation.sessions.get(observation.sessionId):undefined);
+}
 export function chiefResponsePresentation(observation:ChiefResponseObservation,contact:ChiefResponseContact,now:number,options?:{awaitingDelivery?:boolean;waitingForInput?:boolean}):{working:boolean;reconnecting:boolean;label:string} {
   const denied=[401,403,404].includes(contact.accessStatus??0);
   const session=observation.sessionId?observation.sessions.get(observation.sessionId):undefined;
-  const activeTurn=!denied&&!options?.waitingForInput&&!!session&&!session.terminal&&!session.waiting&&session.active.size>0;
+  const activeTurn=!denied&&!options?.waitingForInput&&turnActive(session);
   const streaming=activeTurn&&[...session.active].every(turnId=>session.streaming.has(turnId));
   const reconnecting=activeTurn&&contact.down&&(contact.receivedAt===null||now-contact.receivedAt>=THREAD_ACTIVITY_FRESHNESS_MS);
   const awaiting=!denied&&!reconnecting&&!streaming&&Boolean(options?.awaitingDelivery);
   return {working:(activeTurn&&!reconnecting&&!streaming)||awaiting,reconnecting,label:activeTurn?session?.stage||AGENT_WORKING_LABEL:AGENT_WORKING_LABEL};
+}
+/** Whether an ask still runs, so that it can be stopped: from its delivery until its turn has
+ * ended. `working` above is only the working label, which hides while the answer's text streams. */
+export function chiefResponseRunning(observation:ChiefResponseObservation,contact:ChiefResponseContact,options?:{awaitingDelivery?:boolean;waitingForInput?:boolean}):boolean {
+  if([401,403,404].includes(contact.accessStatus??0))return false;
+  return (!options?.waitingForInput&&chiefTurnActive(observation))||Boolean(options?.awaitingDelivery);
 }
 
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */

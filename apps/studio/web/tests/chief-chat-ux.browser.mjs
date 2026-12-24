@@ -1,10 +1,11 @@
 // End-to-end browser test for Chief chat working indicator across real Adam events
 // (session.started/turn.started without data.sessionId, input.requested parking) and
 // the unified single bottom Answer Chief composer.
+// CHIEF_CHAT_BUILT=1 runs it against the built app in dist (npm run build first).
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const session = {
@@ -17,8 +18,12 @@ const session = {
 let deliveryId = '';
 let streamRes = null;
 let pendingInputs = [];
+let endedQuestions = [];
 let access = 'owner';
 let failNextInput = false;
+let refuseNextInput = null;
+let saveNextInput = false;
+let cancellations = 0;
 let nextMessageError = null;
 const sentMessages = [];
 const submittedInputs = [];
@@ -30,12 +35,15 @@ const json = (res, body, status = 200) => {
   res.end(JSON.stringify(body));
 };
 
-const server = await createServer({
+const built = process.env.CHIEF_CHAT_BUILT === '1';
+const listen = { host: '127.0.0.1', port: 0 };
+const server = await (built ? preview : createServer)({
   root,
-  server: { host: '127.0.0.1', port: 0 },
+  server: listen,
+  preview: listen,
   plugins: [{
     name: 'chief-chat-ux-fixture',
-    configureServer(server) {
+    [built ? 'configurePreviewServer' : 'configureServer'](server) {
       server.middlewares.use(async (req, res, next) => {
         const path = new URL(req.url, 'http://fixture').pathname;
         if (path === '/auth/session') return json(res, session);
@@ -67,6 +75,10 @@ const server = await createServer({
           res.write('\n');
           return;
         }
+        if (path === '/api/v1/conversations/conv-1/cancellation' && req.method === 'POST') {
+          cancellations++;
+          return json(res, { ok: true });
+        }
         if (path === '/api/v1/intelligence/presentation') {
           return json(res, { inputs: pendingInputs, records: [] });
         }
@@ -77,19 +89,32 @@ const server = await createServer({
             failNextInput = false;
             return json(res, { error: 'Temporary failure.' }, 503);
           }
+          if (refuseNextInput) {
+            const refusal = refuseNextInput;
+            refuseNextInput = null;
+            if (refusal.answered || refusal.ended) pendingInputs = [];
+            if (refusal.ended) endedQuestions = refusal.ended;
+            return json(res, { error: refusal.error }, 409);
+          }
+          // Recorded, and Chief cannot be reached: the question stays, with the answer's operation.
+          if (saveNextInput) {
+            saveNextInput = false;
+            pendingInputs = pendingInputs.map(input => ({ ...input, operationId: payload.operationId }));
+            return json(res, { error: 'Your answer is saved. Chief gets it as soon as it can be reached.', code: 'answer_saved' }, 503);
+          }
           submittedInputs.push(payload);
           pendingInputs = [];
           return json(res, { ok: true });
         }
         if (path.endsWith('/outbound-connections')) return json(res, { requests: [] });
-        if (path.endsWith('/ended-questions')) return json(res, { questions: [] });
+        if (path.endsWith('/ended-questions')) return json(res, { endedQuestions });
         return json(res, {});
       });
     },
   }],
 });
 
-await server.listen();
+if (!built) await server.listen();
 server.httpServer.on('connection', s => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
 
 const browser = await chromium.launch({
@@ -191,7 +216,7 @@ try {
   await page.getByText('Checking', { exact: false }).waitFor();
   await waitFor(async () => (await page.locator(ownMark).count()) === 0);
   assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator hides once response text starts streaming');
-  assert.equal(await page.getByRole('button', { name: 'Waiting for Chief', exact: true }).isDisabled(), true, 'Send stays disabled while response text is streaming');
+  assert.equal(await stopBtn.isEnabled({ timeout: 5000 }), true, 'Stop work stays while response text is streaming');
   emit({ type: 'action.started', meta: { id: 'e9b', at: now }, data: { sequence: 1, stepIndex: 1, turnId: 'turn_1' } });
   await page.locator(ownActivity).getByText('Working on it…', { exact: true }).waitFor();
   assert.equal(await page.locator(ownMark).count(), 1, 'Working indicator resumes if Chief runs a tool call after streaming text');
@@ -204,6 +229,31 @@ try {
   await page.getByText('All clear.', { exact: true }).waitFor();
   await waitFor(async () => (await page.locator(ownMark).count()) === 0);
   assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator clears after turn.completed');
+  assert.equal(await stopBtn.count(), 0, 'Stop work goes once the turn has ended');
+
+  // 4b. A long answer is stopped in the middle: Stop is there while its text streams, the text
+  //     written so far stays, and the conversation says that it was stopped.
+  emit({ type: 'turn.started', meta: { id: 's1', at: now }, data: { sequence: 2, turnId: 'turn_long' } });
+  emit({ type: 'message.appended', meta: { id: 's2', at: now }, data: { sequence: 2, stepIndex: 0, turnId: 'turn_long', messageDelta: 'The first part of a long answer' } });
+  await page.getByText('The first part of a long answer', { exact: true }).waitFor();
+  assert.equal(await page.locator(ownMark).count(), 0, 'Working indicator stays hidden while the long answer streams');
+  if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-writing.png` });
+  await stopBtn.click({ timeout: 5000 });
+  await waitFor(() => cancellations === 1);
+  await page.waitForTimeout(300);
+  assert.equal(await stopBtn.count(), 1, 'Stop work stays until the turn has ended');
+  assert.equal(await stopBtn.isDisabled(), true, 'One Stop is enough: it stays pressed after its request returned, until the turn has ended');
+  emit({ type: 'turn.cancelled', meta: { id: 's3', at: now }, data: { sequence: 2, turnId: 'turn_long' } });
+  await page.getByText('Stopped', { exact: true }).waitFor();
+  assert.equal(await page.getByText('The first part of a long answer', { exact: true }).count(), 1, 'The text written before Stop stays');
+  await waitFor(async () => (await stopBtn.count()) === 0);
+  await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
+  if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-stopped.png` });
+  emit({ type: 'turn.started', meta: { id: 's4', at: now }, data: { sequence: 3, turnId: 'turn_next' } });
+  await stopBtn.waitFor();
+  assert.equal(await stopBtn.isEnabled(), true, 'The next turn can be stopped again');
+  emit({ type: 'turn.completed', meta: { id: 's5', at: now }, data: { sequence: 3, turnId: 'turn_next' } });
+  await waitFor(async () => (await stopBtn.count()) === 0);
 
   // 5. >1 simultaneous freeform inputs fall back to inline inputs.
   pendingInputs = [
@@ -214,6 +264,33 @@ try {
   await page.getByText('Second question?', { exact: true }).waitFor();
   assert.equal(await page.getByPlaceholder('Your answer…').count(), 2, 'Multiple freeform questions fall back to inline composers');
   assert.equal(await page.getByRole('textbox', { name: 'Message Chief', exact: true }).count(), 1, 'Bottom composer stays Message Chief when multiple freeform questions are open');
+
+  // 5b. A refused answer: while the question stays open the page says why and nothing is ticked.
+  //     Once somebody answered elsewhere, the question goes and no reason stays.
+  const refusable = id => ({ id, inputEventId: `evt-${id}`, inputRequestId: `req-${id}`, kind: 'question', prompt: `Which season, ${id}?`, question: `Which season, ${id}?`, options: [{ id: 'summer', label: 'Summer' }, { id: 'winter', label: 'Winter' }], state: 'pending', canReply: true });
+  for (const answered of [false, true]) {
+    const question = refusable(answered ? 'elsewhere' : 'refused');
+    pendingInputs = [question];
+    emit({ type: 'input.requested', meta: { id: `e-${question.id}`, at: now }, data: { sequence: 2, turnId: 'turn_2', requests: [{ requestId: question.inputRequestId }] } });
+    await page.getByText(question.prompt, { exact: true }).waitFor();
+    refuseNextInput = { answered, error: 'Access changed. Answer again.' };
+    await page.getByRole('radio', { name: 'Summer' }).click();
+    await waitFor(() => refuseNextInput === null);
+    if (answered) {
+      await page.getByText(question.prompt, { exact: true }).waitFor({ state: 'detached' });
+      assert.equal(await page.getByText('Access changed. Answer again.').count(), 0, 'No reason stays for a question answered elsewhere');
+      continue;
+    }
+    await page.getByRole('alert').getByText('Access changed. Answer again.', { exact: true }).waitFor();
+    assert.equal(await page.getByRole('radio', { name: 'Summer' }).getAttribute('aria-checked'), 'false', 'A refused answer is not shown as chosen');
+    assert.equal(await page.getByRole('radio', { name: 'Winter' }).isEnabled(), true, 'The question can be answered again');
+    if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-refused.png` });
+    const before = submittedInputs.length;
+    await page.getByRole('radio', { name: 'Winter' }).click();
+    await waitFor(() => submittedInputs.length === before + 1);
+    assert.deepEqual(submittedInputs.at(-1).value, { optionId: 'winter' });
+    submittedInputs.pop();
+  }
 
   // 6. Multi-question AskQuestionsFlow: Enter on Back / Close activates the button instead of advancing/submitting,
   //    and returning via Back to an "other" step focuses the Something else textarea.
@@ -276,7 +353,7 @@ try {
   emit({ type: 'turn.started', meta: { id: 'e14', at: now }, data: { sequence: 4, turnId: 'turn_4' } });
   emit({ type: 'message.received', meta: { id: 'e15', at: now }, data: { sequence: 4, turnId: 'turn_4', message: 'Long task' } });
   emit({ type: 'turn.cancelled', meta: { id: 'e16', at: now }, data: { sequence: 4, turnId: 'turn_4' } });
-  await page.getByRole('status').filter({ hasText: 'Stopped' }).waitFor();
+  await waitFor(async () => (await page.getByRole('status').filter({ hasText: 'Stopped' }).count()) === 2);
 
   emit({ type: 'turn.started', meta: { id: 'e17', at: now }, data: { sequence: 5, turnId: 'turn_5' } });
   emit({ type: 'message.received', meta: { id: 'e18', at: now }, data: { sequence: 5, turnId: 'turn_5', message: 'Empty reply task' } });
@@ -361,6 +438,66 @@ try {
   assert.equal(submittedInputs.at(-1).inputRequestId, 'color');
   assert.equal(submittedInputs.at(-1).value.optionId, 'green');
   await shared.close();
+
+  // An answer that is saved while Chief cannot be reached is no failure: the page says so in
+  // plain text, offers to send it now, and still says so after a reload.
+  for (const typed of [false, true]) {
+    const question = { ...refusable(typed ? 'saved-text' : 'saved'), ...(typed ? { options: [], allowFreeform: true } : {}) };
+    pendingInputs = [question];
+    const asked = await browser.newPage();
+    asked.on('pageerror', error => errors.push(error.message));
+    await asked.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
+    const answer = asked.getByRole('textbox', { name: 'Answer Chief', exact: true });
+    saveNextInput = true;
+    if (typed) {
+      await answer.fill('Autumn');
+      await asked.getByRole('button', { name: 'Answer', exact: true }).click();
+    } else {
+      await asked.getByRole('radio', { name: 'Summer' }).click();
+    }
+    await waitFor(() => !saveNextInput);
+    const sendNow = asked.getByRole('button', { name: 'Send now', exact: true });
+    for (const reloaded of [false, true]) {
+      if (reloaded) await asked.reload();
+      await sendNow.waitFor({ timeout: 5000 });
+      assert.equal(await asked.getByRole('status').filter({ hasText: 'Your answer is saved. Chief gets it as soon as it can be reached.' }).count(), 1, 'The saved answer is said once');
+      assert.equal(await asked.getByRole('alert').count(), 0, 'A saved answer is not shown as a failure');
+      assert.equal(await asked.getByRole('button', { name: 'Retry answer', exact: true }).count(), 0, 'A saved answer is not asked for again');
+      if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await asked.screenshot({ animations: 'disabled', path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-${question.id}${reloaded ? '-reloaded' : ''}.png` });
+    }
+    const prior = submittedInputs.length;
+    await sendNow.click();
+    await waitFor(() => submittedInputs.length === prior + 1);
+    assert.deepEqual(submittedInputs.at(-1).value, typed ? { text: 'Autumn' } : { optionId: 'summer' });
+    await asked.close();
+  }
+
+  // A question that ended leaves the page, and the page says so at once, not only after a reload:
+  // when the person's own answer finds it ended, and when the news comes by itself.
+  access = 'owner';
+  for (const pressed of [true, false]) {
+    const question = refusable(pressed ? 'pressed' : 'news');
+    const ended = [{ requestId: question.inputRequestId, prompt: question.prompt, question: question.prompt, reason: 'This conversation ended, so this question can no longer be answered.', step: 'Reply below to carry on, or dismiss it.' }];
+    pendingInputs = [question];
+    endedQuestions = [];
+    const asked = await browser.newPage();
+    asked.on('pageerror', error => errors.push(error.message));
+    await asked.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
+    const summer = asked.getByRole('radio', { name: 'Summer' });
+    await summer.waitFor();
+    if (pressed) {
+      refuseNextInput = { ended, error: 'Access rules changed since Chief asked. Send a new message to ask again.' };
+      await summer.click();
+    } else {
+      pendingInputs = [];
+      endedQuestions = ended;
+      emit({ type: 'input.resolved', meta: { id: 'news', at: now }, data: { sequence: 2, turnId: 'turn_9', resolutions: [{ requestId: question.inputRequestId, reason: 'cancelled' }] } });
+    }
+    await asked.getByRole('status').filter({ hasText: `Chief asked: ${question.prompt}` }).getByText('Reply below to carry on').waitFor({ timeout: 5000 });
+    assert.equal(await summer.count(), 0, 'An ended question takes no answer');
+    if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await asked.screenshot({ path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-ended-${question.id}.png` });
+    await asked.close();
+  }
 
   assert.deepEqual(errors, []);
   console.log('PASS Chief working indicator persists across unnamed session.started/turn.started, pauses on input.requested, and unifies single freeform answers into the bottom composer');

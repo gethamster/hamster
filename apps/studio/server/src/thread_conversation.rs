@@ -2397,7 +2397,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn media_links_emits_media_type_for_gif_and_other_media() -> anyhow::Result<()> {
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_media_links_emits_media_type_for_gif_and_other_media() -> anyhow::Result<()> {
         use uuid::Uuid;
 
         let _env_guard = crate::chat::slack::api::SLACK_API_URL_LOCK.lock().await;

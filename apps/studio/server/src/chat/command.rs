@@ -49,6 +49,9 @@ pub(crate) const USAGE: &str = concat!(
     " updates to you here, in direct messages."
 );
 
+const CHANNELS_ONLY: &str =
+    "That command works in channels. In a direct message I answer every message.";
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
     Channel,
@@ -207,7 +210,10 @@ pub(crate) async fn run(
     let command = match parse(text, conversation) {
         Ok(command) => command,
         // `/hamster ambient` with no mode is how a person asks what this channel does now.
-        Err(_) if ambient_query(text) && !provider.private_conversation(conversation) => {
+        Err(_) if ambient_query(text) => {
+            if provider.private_conversation(conversation) {
+                return Ok(CHANNELS_ONLY.into());
+            }
             let mode = channels::mode(&state.pool, install, conversation).await?;
             return Ok(ambient_status(mode));
         }
@@ -238,7 +244,7 @@ pub(crate) async fn run(
         return project(state, install, user, name.as_deref()).await;
     }
     if provider.private_conversation(conversation) {
-        return Ok("Commands work in channels. In a direct message I answer every message.".into());
+        return Ok(CHANNELS_ONLY.into());
     }
     match command {
         Command::Ambient(mode) => {
@@ -276,7 +282,7 @@ pub(crate) async fn run(
                 Some(d) => format!("for {}", describe(d)),
             };
             Ok(format!(
-                "Muted {what} {until}. I will not post there, and a mention gets a private note on how to unmute. I still answer direct messages."
+                "Muted {what} {until}. I will not reply there, and a mention gets a private note on how to unmute. Delivery updates still post there, and I still answer direct messages."
             ))
         }
         Command::Quiet(quiet) => {

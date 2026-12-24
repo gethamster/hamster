@@ -14,6 +14,17 @@ fn thread_question(thread: Uuid, question: Uuid, answer_with: bool) -> Value {
     json!({"name": "thread.updated", "data": data})
 }
 
+/// A refusal that already says the answer was not recorded is not told twice.
+#[test]
+fn a_refused_answer_says_once_that_it_was_not_recorded() {
+    use crate::intelligence::presentation::AUTHORITY_CHANGED;
+    assert_eq!(refused_answer(AUTHORITY_CHANGED.into()), AUTHORITY_CHANGED);
+    assert_eq!(
+        refused_answer("You cannot reply to this question.".into()),
+        "I could not record that answer. You cannot reply to this question."
+    );
+}
+
 #[test]
 fn only_items_the_member_can_act_on_become_prompts() {
     let (thread, question, ask) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
@@ -659,7 +670,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
         )
         .await?;
         assert!(
-            refused.starts_with("You cannot answer this as yourself."),
+            refused.starts_with(CANNOT_ANSWER),
             "{refused}"
         );
         assert_eq!(read().await?.state, "open");
@@ -673,7 +684,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             None,
         )
         .await?;
-        assert!(click.starts_with("You cannot answer this as yourself."), "{click}");
+        assert!(click.starts_with(CANNOT_ANSWER), "{click}");
         assert_eq!(read().await?.state, "open");
         // A reply from another chat user under Bob's prompt is not taken as Bob's.
         assert_eq!(
@@ -1222,7 +1233,7 @@ async fn postgres_a_decision_from_chat_runs_as_the_member_and_is_shown_once() ->
         };
         // Olga has no approve right: refused, and the prompt stays open.
         let refused = answer(&state, &olga, &read("UBOB").await?, Given::Option("accept".into()), "chat:e1").await?;
-        assert!(refused.starts_with("You cannot answer this as yourself."), "{refused}");
+        assert!(refused.starts_with(CANNOT_ANSWER), "{refused}");
         assert_eq!(read("UBOB").await?.state, "open");
         // Another publication moves the project's knowledge revision; the proposal's text is
         // unchanged, so Bob's answer still counts.
@@ -3397,7 +3408,7 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
             .expect("app DM mute");
         let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
-        assert!(reply.contains("Commands work in channels"), "{reply}");
+        assert!(reply.starts_with("That command works in channels."), "{reply}");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
         Ok(())
     })
@@ -3434,6 +3445,47 @@ async fn postgres_dm_off_names_slack_home_only_where_the_app_has_it() -> anyhow:
         let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
         assert_eq!(reply, without, "the read failed");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        Ok(())
+    })
+    .await
+}
+
+/// `/hamster ambient` alone asks what a channel does. A direct message has no ambient mode, so it
+/// says so instead of suggesting a command it would then refuse.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("chat_dm_ambient", |pool| async move {
+        use super::super::Provider;
+        use super::super::command::run;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        let say = async |conversation: &str, text: &str| {
+            run(
+                &state,
+                Provider::Slack,
+                install,
+                bob.org_id,
+                conversation,
+                "U1",
+                text,
+            )
+            .await
+        };
+        for text in ["ambient", " Ambient ", "ambient off"] {
+            assert_eq!(
+                say("D0123ABC", text).await?,
+                "That command works in channels. In a direct message I answer every message.",
+                "{text:?}"
+            );
+        }
+        let status = say("C1", "ambient").await?;
+        assert!(
+            status.contains("in this channel") && status.contains("`/hamster ambient off`"),
+            "{status}"
+        );
         Ok(())
     })
     .await
@@ -3781,7 +3833,8 @@ async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_an
 
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_refused_decision_click_redacts_private_card_and_tells_member() -> anyhow::Result<()> {
+async fn postgres_refused_decision_click_redacts_private_card_and_tells_member()
+-> anyhow::Result<()> {
     let (slack_url, calls, _server) = mock_slack_server().await;
     // SAFETY: database smokes run one at a time.
     unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
@@ -4516,9 +4569,11 @@ fn thread_comment_mention_aims_and_renders_only_for_targeted_non_author() {
         .as_array()
         .expect("action elements");
     assert!(
-        actions.iter().any(|b| b["action_id"] == super::super::slack::views::MENTION_REPLY
-            && b["text"]["text"] == "Reply on thread"
-            && b["value"] == prompt_id.to_string()),
+        actions.iter().any(
+            |b| b["action_id"] == super::super::slack::views::MENTION_REPLY
+                && b["text"]["text"] == "Reply on thread"
+                && b["value"] == prompt_id.to_string()
+        ),
         "expected Reply on thread modal button: {rendered}"
     );
     assert!(
@@ -5283,6 +5338,9 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
             (waiting_question, "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
             ("Status for #unmapped", "Waiting on you (1)", Some("1 teammate message"), "Waiting on you (1)"),
             (waiting_question, "Waiting on you (3)", Some("3 teammate messages"), "Waiting on you (3)"),
+            // A message whose words do not open still counts.
+            (waiting_question, "Waiting on you (3)", Some("3 teammate messages"), "Waiting on you (3)"),
+            // The inbox itself cannot be read.
             (waiting_question, "Waiting on you", None, "Waiting on you: I couldn't check your teammate messages."),
         ].into_iter().enumerate() {
             let ts = format!("10.00020{index}");
@@ -5303,6 +5361,12 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                     sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
                         .bind(m_seen)
                         .bind(vec![0_u8])
+                        .execute(&pool)
+                        .await?;
+                }
+                // Only sending and reading messages use this column.
+                4 => {
+                    sqlx::query("ALTER TABLE team_messages RENAME COLUMN media_ids TO unavailable_media_ids")
                         .execute(&pool)
                         .await?;
                 }
@@ -5332,6 +5396,9 @@ async fn postgres_message_reply_direct_seen_and_mention_routing_end_to_end() -> 
                 assert!(blocks.as_array().unwrap().iter().all(|block| block["type"] != "table"));
             }
         }
+        sqlx::query("ALTER TABLE team_messages RENAME COLUMN unavailable_media_ids TO media_ids")
+            .execute(&pool)
+            .await?;
         sqlx::query("UPDATE team_messages SET body_sealed=$2 WHERE id=$1")
             .bind(m_seen)
             .bind(sealed_body)
@@ -9498,8 +9565,12 @@ fn project_buttons_suggest_first_choice_and_keep_the_missing_project_explanation
         project_suggestion("This would start work. Which project?", &choices),
         Some("This would start work. System looks most likely.".into())
     );
-    let explained = "This would start work. System looks most likely (there is no project called Foundry).";
-    assert_eq!(project_suggestion(explained, &choices).as_deref(), Some(explained));
+    let explained =
+        "This would start work. System looks most likely (there is no project called Foundry).";
+    assert_eq!(
+        project_suggestion(explained, &choices).as_deref(),
+        Some(explained)
+    );
     let answer = json!([{"label":"Yes"}, {"label":"No"}]);
     assert!(project_suggestion("Open a thread?", &answer).is_none());
 }

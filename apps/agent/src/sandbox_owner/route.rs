@@ -131,7 +131,7 @@ fn refuse(status: StatusCode) -> Response<Body> {
 fn version() -> Response<Body> {
     use system_service_lifecycle::version::Version;
     static VERSION: std::sync::OnceLock<Version> = std::sync::OnceLock::new();
-    let version = VERSION.get_or_init(|| Version::of("thread-owner", option_env!("GIT_SHA")));
+    let version = VERSION.get_or_init(|| Version::of("thread-owner", None));
     let mut response = Response::new(
         Full::new(Bytes::from(serde_json::to_vec(version).unwrap_or_default()))
             .map_err(|never| match never {})
@@ -321,9 +321,8 @@ mod tests {
 
     #[tokio::test]
     async fn an_unpublished_route_says_nothing_was_forwarded() {
-        let probe = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let listen = probe.local_addr().unwrap();
-        drop(probe);
+        let port = crate::sandbox_owner::test_ports::free_port();
+        let listen = std::net::SocketAddr::from(([127, 0, 0, 1], port));
         let server = tokio::spawn(serve(listen, Routes::default(), "adam-studio".into()));
         let url = format!("http://{listen}/sandboxes/tw-0123456789ab-1/eve/v1/session");
         let response = loop {

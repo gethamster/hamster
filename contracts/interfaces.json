@@ -94,7 +94,7 @@
       "consumers": {}
     },
     "releases-release-holds": {
-      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds, beside the settings they already read; a failed read keeps the last read's holds until their own expiry. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
+      "summary": "Releases relays the owning Studio's hold read to controllers and followers at GET /v1/managed/{tenant}/{project}/holds. A failed read keeps the last good read's holds until their own expiry; after 4 hours, releases that change that repository's components wait (contracts/v1/README.md). Only Foundry acts on holds today. Level 1 is contracts/v1/release-holds-read.schema.json unchanged.",
       "provider": "releases",
       "consumers": {}
     },
@@ -194,9 +194,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 optional Chief knowledge deltas and media changes/lookup. L46 opt-in projectFiles version in context, policyRevision and opaque removal keys. L47 team.delegate gate and receipt delivery. L48 projects.read by path or without projectId. L49 optional repository in workspace.setup_help.",
+      "summary": "Native ops through L42. L43 conversation.readers, L44 collaboration.decisions detail, q. L45 knowledge deltas, media changes/lookup. L46 opt-in projectFiles version in context, policyRevision, opaque removal keys. L47 team.delegate gate, receipt delivery. L48 projects.read by path or without projectId. L49 setup_help repo. L50 model.selection job, budget codingModel. L51 incidents.list, .get.",
       "provider": "studio",
-      "serves": {"min": 30, "max": 49},
+      "serves": {"min": 30, "max": 51},
       "consumers": {
         "agent": {"speaks": 40}
       }
@@ -230,9 +230,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting a lost environment (old 409 keeps park).",
+      "summary": "Owner reads state, reports lifecycle, gets tokens and relays calls. Levels: 2 resume; 3\u20134 hosting/activation; 5 media; 6 removes stepUp; 7 sizes/Docker; 8 thread-only knowledge; 9\u201311 retires Docker move/trigger; 12 transcript sync before replacement (old 400 holds); 13 records an owner that gave up restarting (old 409 keeps park); 14 waits for a machine (old 400); 15 origin of sandbox files.",
       "provider": "studio",
-      "serves": {"min": 1, "max": 13},
+      "serves": {"min": 1, "max": 15},
       "consumers": {
         "agent": {"speaks": 1}
       }
