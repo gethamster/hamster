@@ -8096,6 +8096,43 @@ pub(crate) async fn ask_in_thread(
     Ok(Asked::Text(rendered))
 }
 
+/// Whether `requests` can be asked together on one [`ask_set_in_thread`] card.
+fn fits_set(install: &Install, requests: &serde_json::Map<String, Value>) -> bool {
+    install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+        && (2..=super::slack::SET_MAX).contains(&requests.len())
+        && requests.values().all(|request| {
+            let options = options(&request["options"]);
+            super::slack::can_be_radio_question(
+                Uuid::nil(),
+                options.as_array().map(Vec::as_slice).unwrap_or_default(),
+            )
+        })
+}
+
+/// Whether Chief's open questions were never shown in the chat thread that follows
+/// `invocation`. A question the thread can answer has a row from when it was asked there, and
+/// none before (`started_in_chat`). The others are only linked to and never count as missing.
+pub(crate) async fn unasked(
+    pool: &sqlx::PgPool,
+    install: &Install,
+    invocation: Uuid,
+    result: &Value,
+) -> AppResult<bool> {
+    let Some(requests) = result["inputRequests"].as_object() else {
+        return Ok(false);
+    };
+    if requests.len() != 1 && !fits_set(install, requests) {
+        return Ok(false);
+    }
+    let shown: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND kind='discovery_input' AND target_id=$2 AND request_id=ANY($3))")
+        .bind(install.id)
+        .bind(invocation)
+        .bind(requests.keys().cloned().collect::<Vec<_>>())
+        .fetch_one(pool)
+        .await?;
+    Ok(!shown)
+}
+
 /// Posts a 2..=5 question `radio_buttons` set card in a channel thread (when the app supports
 /// interactivity and every request fits Slack's `radio_buttons` limits), recording one
 /// `chat_prompts` row per request with `message_ts = thread` (for thread-reply correlation) and
@@ -8113,13 +8150,10 @@ pub(crate) async fn ask_set_in_thread(
     result: &Value,
     link: &str,
 ) -> AppResult<bool> {
-    if install.app_version < super::slack::MANIFEST_VERSION_ACTIONS {
-        return Ok(false);
-    }
     let Some(requests) = result["inputRequests"].as_object() else {
         return Ok(false);
     };
-    if requests.len() < 2 || requests.len() > super::slack::SET_MAX {
+    if !fits_set(install, requests) {
         return Ok(false);
     }
     let teammate_ask = result["teammateAsk"] == true;
@@ -8129,9 +8163,6 @@ pub(crate) async fn ask_set_in_thread(
         let asked = request["prompt"].as_str().unwrap_or_default().to_owned();
         let opts = options(&request["options"]);
         let opts_slice = opts.as_array().map(Vec::as_slice).unwrap_or_default();
-        if !super::slack::can_be_radio_question(prompt_id, opts_slice) {
-            return Ok(false);
-        }
         let freeform = discovery_freeform_allowed(request, !opts_slice.is_empty());
         prepared.push((prompt_id, req_id.clone(), asked, opts, freeform));
     }

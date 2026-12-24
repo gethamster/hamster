@@ -5258,6 +5258,15 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 }
             }
         }
+        // Chief put the question this thread waits on aside and asked another one, before the
+        // thread was read in between: text from Hamster does that. The next read asks it.
+        Some("input_required")
+            if ask.state == "waiting"
+                && super::prompts::unasked(&state.pool, &install, invocation, &result).await? =>
+        {
+            ask.set(state, "waiting", "working").await?;
+            notify_invocation_updated(&state.pool, invocation).await;
+        }
         // Self-heal an ask stuck in `waiting` once Chief reports `working`.
         Some("working") if ask.state == "waiting" => {
             ask.set(state, "waiting", "working").await?;
