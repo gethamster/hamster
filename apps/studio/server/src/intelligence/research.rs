@@ -1,5 +1,7 @@
 //! Read-only access to connected repositories and operator-approved sources.
 mod connected;
+#[cfg(test)]
+mod connected_smoke;
 mod public;
 mod repository;
 pub(super) use connected::revalidate;
