@@ -5,7 +5,7 @@ import { formatHistoryDate } from '../history-timeline.mjs';
 import { SettingsStatus } from '@/components/SettingsSection';
 import type { Activity, AdminData } from './admin-types';
 const labels: Record<string, string> = {
-  'unit.create': 'Created business unit', 'project.create': 'Created project', 'project.connect': 'Connected repository',
+  'unit.create': 'Created business unit', 'project.create': 'Created project', 'project.connect': 'Connected repository', 'project.archive': 'Archived project', 'project.restore': 'Restored project',
   'group.create': 'Created group', 'group.membership': 'Updated group membership',
   'role.create': 'Created role', 'role.update': 'Updated role', 'access.grant': 'Granted access',
   'access.revoke': 'Revoked access', 'access.inheritance': 'Changed access inheritance', 'resource.move': 'Changed access parent',

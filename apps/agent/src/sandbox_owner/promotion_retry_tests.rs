@@ -211,6 +211,7 @@ async fn owned_target_retry_cut_copy_is_not_reused_without_every_reuse_condition
                         sandbox_id: target_id.clone(),
                         request_id: uuid::Uuid::new_v4().to_string(),
                         acknowledged: true,
+                        retires: false,
                     }),
                     ..record
                 })
@@ -1517,6 +1518,8 @@ async fn a_changed_workspace_waits_for_its_transfer_without_activating_stale_sta
 #[tokio::test]
 async fn retiring_a_thread_waits_for_its_transfer_then_removes_both_owned_allocations() {
     let (mut h, key, work) = pending(false).await;
+    // The owner forgets the thread once Studio has heard that it ended.
+    h.system.register(lifecycle("retired", 200)).await;
     let gate = Arc::new(tokio::sync::Notify::new());
     h.placement
         .transfer_gates

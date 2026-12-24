@@ -144,7 +144,7 @@ async fn settled(ledger: &Mutex<Ledger>) {
 }
 
 /// 50 calls at once, and credit for the holds of 20: about 1.10 dollars. The others are
-/// refused as too many at once (429), never as no credit (402): the credit is not used up.
+/// refused for now (429), as credit that is held, never as no credit (402): it is not used up.
 /// It never falls below zero, the next call runs, and only a balance too small for one call
 /// with nothing running is no credit. The same with an account site that sends no code.
 #[tokio::test]
@@ -160,7 +160,8 @@ async fn credit_held_by_running_calls_is_never_called_used_up() {
         let (f, _billing) = hosted(&ledger, outbox.path()).await;
         let mut ended = BTreeMap::new();
         for (status, class) in join_all((0..50).map(|_| call(&f))).await {
-            assert_ne!(class.as_deref(), Some("billing"), "codes: {codes}");
+            let held = (status == StatusCode::TOO_MANY_REQUESTS).then_some("credit_held");
+            assert_eq!(class.as_deref(), held, "codes: {codes}");
             *ended.entry(status.as_u16()).or_insert(0) += 1;
         }
         assert_eq!(

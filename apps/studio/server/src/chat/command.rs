@@ -4,9 +4,9 @@
 //!   a chat user linked to a member who may manage the organization. That includes the person
 //!   who connected the app.
 //! - `/hamster mute [thread <message link>|channel] [for 1d|forever]` and
-//!   `/hamster unmute [thread <message link>|channel]`: the bot stops unprompted posts in the
-//!   channel or one thread. Anyone in the channel may run them. A mute lasts one day unless it
-//!   says otherwise.
+//!   `/hamster unmute [thread <message link>|channel]`: the bot stops its unasked replies and its
+//!   answers to mentions in the channel or one thread. Delivery updates still post. Anyone in the
+//!   channel may run them. A mute lasts one day unless it says otherwise.
 //!
 //! - `/hamster quiet on|off`: the person's own messages stay out of ambient engagement. Mentions and
 //!   direct messages still work. It affects only the person who runs it.
@@ -38,7 +38,7 @@ const LONGEST_MUTE: Duration = Duration::days(365);
 pub(crate) const USAGE: &str = concat!(
     "Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
-    • `/hamster mute [channel|thread <message link>]` stops unasked replies and answers to mentions, for one day by default. Add a length at the end, as in `/hamster mute for 1d` or `/hamster mute forever`.\n\
+    • `/hamster mute [channel|thread <message link>]` stops unasked replies and answers to mentions, for one day by default. Delivery updates still post. Add a length at the end, as in `/hamster mute for 1d` or `/hamster mute forever`.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
     • `/hamster dm off|on` sets whether I send you updates in a direct message.\n\
@@ -209,11 +209,12 @@ pub(crate) async fn run(
 ) -> AppResult<String> {
     let command = match parse(text, conversation) {
         Ok(command) => command,
+        // No advice for a command that a direct message then refuses.
+        Err(_) if provider.private_conversation(conversation) && channel_verb(text) => {
+            return Ok(CHANNELS_ONLY.into());
+        }
         // `/hamster ambient` with no mode is how a person asks what this channel does now.
         Err(_) if ambient_query(text) => {
-            if provider.private_conversation(conversation) {
-                return Ok(CHANNELS_ONLY.into());
-            }
             let mode = channels::mode(&state.pool, install, conversation).await?;
             return Ok(ambient_status(mode));
         }
@@ -282,7 +283,7 @@ pub(crate) async fn run(
                 Some(d) => format!("for {}", describe(d)),
             };
             Ok(format!(
-                "Muted {what} {until}. I will not reply there, and a mention gets a private note on how to unmute. Delivery updates still post there, and I still answer direct messages."
+                "Muted {what} {until}. I will not reply there. The first time each person mentions me, I tell them privately how to unmute. Delivery updates still post there, and I still answer direct messages."
             ))
         }
         Command::Quiet(quiet) => {
@@ -642,6 +643,11 @@ pub(crate) const UPDATES_ON: &str = concat!(
     " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop."
 );
 
+fn channel_verb(text: &str) -> bool {
+    let verb = text.split_whitespace().next().map(str::to_lowercase);
+    verb.is_some_and(|verb| ["ambient", "mute", "unmute", "quiet"].contains(&verb.as_str()))
+}
+
 /// `/hamster ambient` and nothing else: the person wants the channel's current mode.
 fn ambient_query(text: &str) -> bool {
     let mut words = text.split_whitespace();
@@ -835,6 +841,27 @@ mod tests {
             Ok(Command::Mute(Scope::Channel, None))
         );
         assert_eq!(parse("unmute", "C1"), Ok(Command::Unmute(Scope::Channel)));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_the_mute_reply_says_what_a_mute_leaves_on() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests as events;
+        studio_db::test_util::isolated("chat_mute_reply", |pool| async move {
+            let state = events::state_for(pool.clone()).await?;
+            let (org, install) = super::super::worker::tests::install(&pool).await?;
+            let reply = run(&state, Provider::Slack, install, org, "C1", "U1", "mute").await?;
+            assert!(channels::muted(&pool, install, "C1", "1.1").await?);
+            for kept in [
+                "Delivery updates still post",
+                "The first time each person mentions me",
+            ] {
+                assert!(reply.contains(kept), "{reply}");
+            }
+            assert!(USAGE.contains("Delivery updates still post"));
+            Ok(())
+        })
+        .await
     }
 
     #[test]

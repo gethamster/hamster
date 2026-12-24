@@ -299,6 +299,8 @@ pub(super) async fn stop(
 /// gets a small link below the actions in case Slack refuses a following message.
 pub(super) struct Edit<'a> {
     pub ts: &'a str,
+    /// The heading of a turn that finished, whose steps settle with it.
+    pub finished: Option<&'a str>,
     pub conversation_url: Option<String>,
 }
 
@@ -316,6 +318,25 @@ pub(super) async fn cards(install: &Install, channel: &str, thread: &str, ts: &s
         Err(error) => {
             tracing::debug!(%error, "Slack stream cards not read; the answer posts without them");
             Vec::new()
+        }
+    }
+}
+
+/// Closes the cards of a turn that finished: a restart leaves the old heading and open steps.
+/// A step in any other state, failed included, stays exactly as Slack returned it.
+pub(super) fn close_cards(cards: &mut [Value], title: &str) {
+    let finish = |step: &mut Value| {
+        if matches!(step["status"].as_str(), Some("pending" | "in_progress")) {
+            step["status"] = json!("complete");
+        }
+    };
+    for card in cards {
+        if card["type"] == "plan" {
+            card["title"] = json!(title);
+            let tasks = card.get_mut("tasks").and_then(Value::as_array_mut);
+            tasks.into_iter().flatten().for_each(finish);
+        } else {
+            finish(card);
         }
     }
 }
@@ -338,13 +359,15 @@ fn card_blocks(response: &Value, ts: &str) -> Vec<Value> {
 /// Chief stopped to ask something. The questions post next with their own preface, so the
 /// stream keeps only its cards; with none, the stream message goes.
 pub(super) async fn settle_for_questions(install: &Install, channel: &str, thread: &str, ts: &str) {
-    let kept = cards(install, channel, thread, ts).await;
+    let title = "Waiting for your reply";
+    let mut kept = cards(install, channel, thread, ts).await;
+    close_cards(&mut kept, title);
     let outcome = if kept.is_empty() {
         api::delete_message(&install.token, channel, ts)
             .await
             .map(drop)
     } else {
-        api::update_blocks(&install.token, channel, ts, "Waiting for your reply", kept)
+        api::update_blocks(&install.token, channel, ts, title, kept)
             .await
             .map(drop)
     };
@@ -2098,6 +2121,48 @@ mod tests {
                 expected.push(title(at));
                 assert_eq!(closings.lock().unwrap().pop().unwrap(), json!(expected));
             }
+            // A clean line means the answer is ready, even when a failed step had no retry: the
+            // last step alone, then every step.
+            let unfinished = "Didn't finish this step";
+            for (first, output) in [(found("c1"), "Found 1 result"), (refused("c1"), unfinished)] {
+                let mut draft = Draft {
+                    mode: Some(Mode::Plan),
+                    ..Draft::default()
+                };
+                for event in [
+                    asked("c1", "recent"),
+                    first,
+                    asked("c2", "shipped"),
+                    refused("c2"),
+                ] {
+                    draft.observe(&event);
+                }
+                let shown: Vec<_> = draft.chunks()[1..]
+                    .iter()
+                    .map(|c| json!([c["id"], c["status"], c["output"]]))
+                    .collect();
+                assert_eq!(
+                    shown,
+                    [
+                        json!(["c1", "complete", output]),
+                        json!(["c2", "complete", unfinished])
+                    ]
+                );
+                remember_stream("1800.1", draft.closing().unwrap());
+                stop(
+                    &test_slack_install(),
+                    "D_TEST",
+                    "1800.0",
+                    "1800.1",
+                    "Answer ready",
+                    "complete",
+                )
+                .await;
+                assert_eq!(
+                    closings.lock().unwrap().pop().unwrap(),
+                    json!([title("Answer ready")])
+                );
+            }
         })
         .await;
     }
@@ -2146,6 +2211,7 @@ mod tests {
             .await;
             let edit = Edit {
                 ts: "1820.1",
+                finished: None,
                 conversation_url: None,
             };
             let text = "**Answer cancelled**";
@@ -2177,6 +2243,90 @@ mod tests {
         let blocks: Value = serde_json::from_str(&sent["blocks"]).unwrap();
         assert_eq!(blocks[0], plan);
         assert!(blocks[1].to_string().contains("Answer cancelled"));
+    }
+
+    #[test]
+    fn closing_cards_ends_open_steps_and_leaves_every_other_state() {
+        let steps = |kind: &str, statuses: [Value; 6]| {
+            let mut steps: Vec<_> = statuses
+                .into_iter()
+                .map(|status| json!({"type":kind,"title":"Searching","status":status}))
+                .collect();
+            steps.push(json!({"type":kind,"title":"No state"}));
+            steps.push(json!("not a step"));
+            steps
+        };
+        let cards = |title: &str, statuses: [Value; 6]| {
+            let mut cards = steps("task_card", statuses.clone());
+            cards.push(json!({"type":"plan","title":title,"tasks":steps("task", statuses)}));
+            cards.push(json!({"type":"plan","title":title}));
+            cards
+        };
+        let [open, waiting, done, failed, unknown, odd] = [
+            json!("in_progress"),
+            json!("pending"),
+            json!("complete"),
+            json!("error"),
+            json!("skipped"),
+            json!(7),
+        ];
+        let mut closed = cards(
+            "Writing the answer",
+            [
+                open,
+                waiting,
+                done.clone(),
+                failed.clone(),
+                unknown.clone(),
+                odd.clone(),
+            ],
+        );
+        close_cards(&mut closed, "Answer ready");
+        let expected = [done.clone(), done.clone(), done, failed, unknown, odd];
+        assert_eq!(closed, cards("Answer ready", expected));
+    }
+
+    /// After a restart nothing here remembers the stream, so only the last edit can close it.
+    #[tokio::test]
+    async fn a_question_after_a_restart_leaves_no_step_running() {
+        use super::super::working_reply_tests::{test_slack_install, with_mock_slack_api};
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> = Arc::default();
+        let log = calls.clone();
+        let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let fields = url::form_urlencoded::parse(body.as_bytes())
+                .into_owned()
+                .collect();
+            log.lock().unwrap().push((uri.path().to_owned(), fields));
+            async {
+                Json(json!({"ok":true,"messages":[{"ts":"1830.1","blocks":[
+                    {"type":"plan","title":"Chief is working · 1 step done","tasks":[
+                        {"task_id":"c1","title":"Searched","status":"complete"},
+                        {"task_id":"c2","title":"Searching","status":"in_progress"}]},
+                    {"type":"markdown","text":"Let me check."}]}]}))
+            }
+        });
+        with_mock_slack_api(router, || async {
+            let install = test_slack_install();
+            let title = "Waiting for your reply";
+            stop(&install, "D_TEST", "1830.0", "1830.1", title, "complete").await;
+            settle_for_questions(&install, "D_TEST", "1830.0", "1830.1").await;
+        })
+        .await;
+        let calls = calls.lock().unwrap();
+        let sent = |path: &str, field: &str| -> Value {
+            let (_, fields) = calls.iter().find(|(called, _)| called == path).unwrap();
+            serde_json::from_str(&fields[field]).unwrap()
+        };
+        assert_eq!(
+            sent("/chat.stopStream", "chunks"),
+            json!([task("Waiting for your reply", "complete")])
+        );
+        assert_eq!(
+            sent("/chat.update", "blocks"),
+            json!([{"type":"plan","title":"Waiting for your reply","tasks":[
+                {"task_id":"c1","title":"Searched","status":"complete"},
+                {"task_id":"c2","title":"Searching","status":"complete"}]}])
+        );
     }
 
     #[test]

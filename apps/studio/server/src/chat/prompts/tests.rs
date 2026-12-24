@@ -3374,6 +3374,41 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
     .await
 }
 
+/// The off reply names Slack Home only when the app has it. A missing version, or one that cannot
+/// be read, leaves Home out, and the switch is still saved.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_dm_off_names_slack_home_only_where_the_app_has_it() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_dm_off_home", |pool| async move {
+        use super::super::{Provider, command::run, slack::MANIFEST_VERSION_HOME};
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let link = format!("<{}|{PRODUCT_NAME}>", state.config.origin().trim_end_matches('/'));
+        let with_home = format!("I will not send you updates in a direct message. Find what needs you in Slack Home and in {link}. Run `/hamster dm on` to start again.");
+        let without = with_home.replace("in Slack Home and ", "");
+        for (version, expected) in [
+            (Some(MANIFEST_VERSION_HOME), &with_home),
+            (Some(MANIFEST_VERSION_HOME - 1), &without),
+            (None, &without),
+        ] {
+            sqlx::query("UPDATE chat_installs SET app_version=$2 WHERE id=$1")
+                .bind(install).bind(version).execute(&pool).await?;
+            let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
+            assert_eq!(&reply, expected, "{version:?}");
+        }
+        set_dm(&pool, install, "U1", true).await?;
+        sqlx::query("ALTER TABLE chat_installs RENAME COLUMN app_version TO unreadable")
+            .execute(&pool).await?;
+        let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
+        assert_eq!(reply, without, "the read failed");
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        Ok(())
+    })
+    .await
+}
+
 /// `/hamster dm off` and `dm on` submitted as a private DM with the app. The form is the one
 /// Slack posts for that conversation (`channel_name=directmessage`), including when `channel_id`
 /// is empty. That form used to be refused before the profile write. Mute there does not change it.
@@ -3415,43 +3450,8 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
     .await
 }
 
-/// The off reply names Slack Home only when the app has it. A missing version, or one that cannot
-/// be read, leaves Home out, and the switch is still saved.
-#[tokio::test]
-#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_dm_off_names_slack_home_only_where_the_app_has_it() -> anyhow::Result<()> {
-    studio_db::test_util::isolated("chat_dm_off_home", |pool| async move {
-        use super::super::{Provider, command::run, slack::MANIFEST_VERSION_HOME};
-        let state = events::state_for(pool.clone()).await?;
-        let bob = events::member(&state, "Bob").await?;
-        let install = app(&pool, &bob).await?;
-        link(&pool, install, "U1", &bob).await?;
-        let link = format!("<{}|{PRODUCT_NAME}>", state.config.origin().trim_end_matches('/'));
-        let with_home = format!("I will not send you updates in a direct message. Find what needs you in Slack Home and in {link}. Run `/hamster dm on` to start again.");
-        let without = with_home.replace("in Slack Home and ", "");
-        for (version, expected) in [
-            (Some(MANIFEST_VERSION_HOME), &with_home),
-            (Some(MANIFEST_VERSION_HOME - 1), &without),
-            (None, &without),
-        ] {
-            sqlx::query("UPDATE chat_installs SET app_version=$2 WHERE id=$1")
-                .bind(install).bind(version).execute(&pool).await?;
-            let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
-            assert_eq!(&reply, expected, "{version:?}");
-        }
-        set_dm(&pool, install, "U1", true).await?;
-        sqlx::query("ALTER TABLE chat_installs RENAME COLUMN app_version TO unreadable")
-            .execute(&pool).await?;
-        let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
-        assert_eq!(reply, without, "the read failed");
-        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
-        Ok(())
-    })
-    .await
-}
-
-/// `/hamster ambient` alone asks what a channel does. A direct message has no ambient mode, so it
-/// says so instead of suggesting a command it would then refuse.
+/// A direct message refuses the channel commands, so a mistyped one says that instead of
+/// suggesting a form it would then refuse. The other commands keep their own advice there.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() -> anyhow::Result<()>
@@ -3474,12 +3474,42 @@ async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() 
             )
             .await
         };
-        for text in ["ambient", " Ambient ", "ambient off"] {
+        for text in [
+            "ambient",
+            " Ambient ",
+            "ambient off",
+            "ambient foo",
+            "quiet",
+            "Quiet foo",
+            "mute soon",
+            "mute for soon",
+            "mute thread",
+            "unmute forever",
+            "unmute thread nonsense",
+        ] {
             assert_eq!(
                 say("D0123ABC", text).await?,
                 "That command works in channels. In a direct message I answer every message.",
                 "{text:?}"
             );
+        }
+        for (text, advice) in [
+            ("dm", "Say `/hamster dm off`"),
+            ("updates now", "Say `/hamster updates`."),
+            ("pending now", "Commands:"),
+            ("dance", "Commands:"),
+        ] {
+            let reply = say("D0123ABC", text).await?;
+            assert!(reply.starts_with(advice), "{text:?}: {reply}");
+        }
+        for (text, advice) in [
+            ("ambient foo", "Say `/hamster ambient off`"),
+            ("quiet", "Say `/hamster quiet on`"),
+            ("mute soon", "I did not understand \"soon\"."),
+            ("unmute forever", "I did not understand \"forever\"."),
+        ] {
+            let reply = say("C1", text).await?;
+            assert!(reply.starts_with(advice), "{text:?}: {reply}");
         }
         let status = say("C1", "ambient").await?;
         assert!(

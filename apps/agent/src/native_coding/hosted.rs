@@ -95,14 +95,15 @@ pub(crate) fn classify(error: ModelError) -> Failure {
         {
             Failure::Budget
         }
-        // The provider or the team's broker share limits calls: a throttle, which the session
-        // waits out like any other.
+        // The provider, the team's broker share or credit that running calls hold limits calls:
+        // a throttle, which the session waits out like any other.
         ModelError::AdmissionRefused {
             reason, message, ..
         } if matches!(
             reason.as_str(),
             "model_provider_rate_limited"
                 | "team_model_calls_full"
+                | "installation_credit_held"
                 | "team_model_busy"
                 | "team_model_provider_problems"
                 | "team_model_unreachable"

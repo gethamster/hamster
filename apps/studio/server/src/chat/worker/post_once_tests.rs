@@ -52,3 +52,56 @@ async fn postgres_two_claims_of_one_ask_post_the_answer_and_card_once() -> anyho
     })
     .await
 }
+
+/// Studio restarted while the reply streamed, so nothing in memory can close its steps. A finished
+/// answer closes them in its last edit; a reply that failed keeps them as Slack has them.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_an_answer_after_a_restart_no_longer_looks_busy() -> anyhow::Result<()> {
+    let plan = |title: &str, statuses: [&str; 2]| {
+        json!({"type":"plan","title":title,"tasks":[
+            {"task_id":"c1","title":"Searched your team's records","status":statuses[0]},
+            {"task_id":"c2","title":"Searching your team's records","status":statuses[1]}]})
+    };
+    let left = plan("Writing the answer · 2 steps", ["complete", "in_progress"]);
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (log, returned) = (calls.clone(), left.clone());
+    let router = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+        let fields: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(body.as_bytes())
+                .into_owned()
+                .collect();
+        log.lock().unwrap().push((uri.path().to_owned(), fields));
+        let messages = json!([{"ts":"1840.2","blocks":[returned.clone()]}]);
+        async move { Json(json!({"ok":true,"messages":messages})) }
+    });
+    with_linked_member("post_once_after_restart", router, move |m: Member| async move {
+        let install = super::super::install(&m.state, m.install).await?.expect("install");
+        for (thread, to, expected) in [
+            ("1840.1", "answered", plan("Answer ready", ["complete"; 2])),
+            ("1841.1", "failed", left),
+        ] {
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,slack_stream_ts) VALUES($1,'C_TEST',$2,$3,$4,$2,'working','1840.2')")
+                .bind(m.install).bind(thread).bind(m.link).bind(Uuid::new_v4()).execute(&m.pool).await?;
+            let ask = Ask {
+                event_id: thread.into(),
+                install: m.install,
+                conversation: "C_TEST".into(),
+                thread: thread.into(),
+                state: "working",
+            };
+            calls.lock().unwrap().clear();
+            ask.post_once(&m.state, &install, "working", to, "The reply.").await?;
+            let calls = calls.lock().unwrap();
+            let sent = |path: &str, field: &str| -> serde_json::Value {
+                let (_, fields) = calls.iter().find(|(called, _)| called == path).unwrap();
+                serde_json::from_str(&fields[field]).unwrap()
+            };
+            let blocks = sent("/chat.update", "blocks");
+            assert_eq!(blocks[0], expected, "{to}");
+            assert!(blocks[1].to_string().contains("The reply."), "{to}");
+        }
+        Ok(())
+    })
+    .await
+}
