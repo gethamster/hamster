@@ -15,7 +15,7 @@ const id=n=>`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`;
 const knowledge=[{id:id(1),title:'Alpha document',type:'note',standing:'reference',path:'notes/alpha.md',revision},{id:id(2),title:'Zulu decision',type:'decision',standing:'proposed',path:'decisions/zulu.md',revision}];
 const threads=[{id:'thread-a',title:'Alpha thread',creator:'Owner',creatorId:'owner',stage:'In progress',state:'Working',updatedAt:'2026-11-24T23:00:00Z'},{id:'thread-z',title:'Zulu thread',creator:'Contributor',creatorId:'contributor',stage:'Open',state:'Open',updatedAt:'2026-11-24T22:00:00Z'}].map(row=>({...row,orgId:'org',projectId:project,project:'System',version:1,phase:'discovery',revision:0,brief:row.title,summary:'',pinned:false,teamWork:{attention:{stage:row.stage,state:row.state,waitingFor:null}},records:{artifacts:[],prototypes:[]},discussions:[],lastMessage:null}));
 const conversation={id:'44444444-4444-4444-8444-444444444444',orgId:'org',projectId:project,scope:'personal',title:'Alpha conversation',startedBy:'studio',client:null,createdAt:'2026-11-24T23:00:00Z',firstAsk:'Alpha conversation',produced:[],waiting:0,endedQuestions:0,state:'active',agentSessionId:null,events:[],pendingMessages:[]};
-let empty=false;const errors=[];page.on('pageerror',error=>errors.push(error.message));
+let empty=false,longProposal=false;const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json)=>route.fulfill({status:200,json}).catch(()=>{});
 await page.route('**/api/**',route=>{
  const url=new URL(route.request().url()),path=url.pathname;
@@ -27,7 +27,7 @@ await page.route('**/api/**',route=>{
  if(path.endsWith('/first-run'))return reply(route,{sourceConnected:true,localAgentConnected:true,codingSubscription:false,hostedCoding:true,ourGitAvailable:false,ourGitCreationAvailable:false});
  if(path==='/api/v1/projects')return reply(route,[{id:project,name:'System',orgId:'org',canReadGit:true}]);
  const document=knowledge.find(item=>path.endsWith(`/knowledge/documents/${item.id}`));
- if(document)return reply(route,{revision,head:revision,canEdit:false,canDecide:document.standing==='proposed',document:{...document,content:document.standing==='proposed'?'Use the shared work drawer on phones. Keep the list in place when opening a document.':'Shared pane geometry document.'},history:[],receipts:[],links:{outgoing:[],backlinks:[],unresolved:[]},sharedWith:[]});
+ if(document)return reply(route,{revision,head:revision,canEdit:false,canDecide:document.standing==='proposed',document:{...document,content:document.standing==='proposed'?longProposal?Array.from({length:40},(_,i)=>`Paragraph ${i+1}.`).join('\n\n'):'Use the shared work drawer on phones. Keep the list in place when opening a document.':'Shared pane geometry document.'},history:[],receipts:[],links:{outgoing:[],backlinks:[],unresolved:[]},sharedWith:[]});
  if(path.includes('/telemetry'))return reply(route,{items:[]});
  if(path.endsWith('/knowledge/documents'))return reply(route,{revision,documents:empty?[]:knowledge,types:['note','decision'],total:empty?0:knowledge.length,nextOffset:null});
  if(path.endsWith('/releases/changes'))return reply(route,{changes:[]});
@@ -105,7 +105,7 @@ try {
   await page.getByRole('textbox',{name:'Message Chief'}).fill('Preserve this draft across search');
   await page.getByRole('button',{name:'Search',exact:true}).click();const search=page.getByRole('dialog');await search.getByRole('combobox').waitFor();
   await page.keyboard.press('Escape');await search.waitFor({state:'detached'});
-  assert.deepEqual(await chiefTools(),tools,'Chief tools remain fixed when search opens and closes');assert.equal(await page.getByRole('textbox',{name:'Message Chief'}).inputValue(),'Preserve this draft across search');
+  const toolsAfter=await chiefTools();assert.deepEqual(toolsAfter,tools,`Chief tools remain fixed when search opens and closes: ${JSON.stringify(tools)} became ${JSON.stringify(toolsAfter)}`);assert.equal(await page.getByRole('textbox',{name:'Message Chief'}).inputValue(),'Preserve this draft across search');
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#system&conversation=${conversation.id}`);await page.getByRole('heading',{level:1,name:conversation.title,exact:true}).waitFor();await theme(dark);
   await inChatColumn('Chief',threadHeading[1]);
   assert.deepEqual(await chiefTools(),tools,'Chief tools keep their place in a conversation');
@@ -180,17 +180,31 @@ try {
    await page.getByRole('button',{name:'Add knowledge',exact:true}).click();
    await documentSurface.getByRole('textbox',{name:'Document title',exact:true}).waitFor();
    await page.getByRole('button',{name:'Back to knowledge',exact:true}).click();await documentSurface.waitFor({state:'hidden'});await anchored('knowledge-new-cancelled');
+   assert.equal(await page.getByRole('button',{name:'Add knowledge',exact:true}).evaluate(el=>el===document.activeElement),true,'Cancelling a new document returns focus to Add, even after reading a document');
    await page.getByRole('button',{name:'Zulu decision',exact:true}).click();
    await documentSurface.waitFor();
    await documentSurface.getByRole('region',{name:'Document review',exact:true}).getByText('Proposed',{exact:true}).waitFor();
    await shot(`pane-knowledge-proposal-${viewport.width}-${dark?'dark':'light'}`);
-   const footer=await documentSurface.getByRole('region',{name:'Document review',exact:true}).boundingBox();assert.ok(footer.y+footer.height<=viewport.height,'The document review footer stays on the screen');
+   // The review footer is the last thing in the page card, however little or much the document holds.
+   const review=documentSurface.getByRole('region',{name:'Document review',exact:true});
+   const footerAtEnd=async when=>{
+    const {footer,end}=await review.evaluate(el=>{const shell=document.querySelector('.page-shell'),style=getComputedStyle(shell);return {footer:el.getBoundingClientRect().bottom,end:shell.getBoundingClientRect().bottom-parseFloat(style.paddingBottom)-parseFloat(style.borderBottomWidth)};});
+    assert.ok(Math.abs(footer-end)<1&&footer<=viewport.height,`The document review footer stays at the bottom of the screen ${when}: ${footer} of ${end}`);
+   };
+   await footerAtEnd('for a short proposal');
    await documentSurface.getByRole('button',{name:'Share',exact:true}).click();
    const peopleSearch=page.getByRole('combobox',{name:'Search people…',exact:true});await peopleSearch.waitFor();await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='Search people…');await settled();
    assert.equal(await peopleSearch.evaluate(el=>el===document.activeElement),true,'Knowledge Share focuses its nested people search');
    await page.keyboard.press('Escape');await peopleSearch.waitFor({state:'hidden'});assert.equal(await documentSurface.isVisible(),true,'The first Escape closes Share before the document');
    await page.keyboard.press('Escape');await documentSurface.waitFor({state:'hidden'});
    assert.equal(await page.getByRole('button',{name:'Zulu decision',exact:true}).evaluate(el=>el===document.activeElement),true,'Escape returns focus to the document row');
+   longProposal=true;await page.goto(`${base}tests/thread-list.html?panes=true&layout=${++navigation}#knowledge&project=${project}&doc=${id(2)}`);await theme(dark);
+   const lastLine=page.getByText('Paragraph 40.',{exact:true});await lastLine.waitFor();
+   await footerAtEnd('for a long proposal');
+   await shot(`pane-knowledge-proposal-long-${viewport.width}-${dark?'dark':'light'}`);
+   await lastLine.scrollIntoViewIfNeeded();await footerAtEnd('while the proposal scrolls');
+   const line=await lastLine.boundingBox(),bar=await review.boundingBox();assert.ok(line.y+line.height<=bar.y,'The end of a long proposal is read above the footer');
+   longProposal=false;
   }
   await page.goto(`${base}tests/thread-list.html?panes=true&layout=${++navigation}#signals&project=${project}&view=incidents`);await page.getByRole('heading',{name:'Signals',exact:true}).waitFor();await theme(dark);await anchored('signals-primary');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'Shared pane geometry fits the viewport');
