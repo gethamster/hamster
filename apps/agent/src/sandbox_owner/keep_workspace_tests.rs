@@ -101,8 +101,9 @@ async fn a_workspace_whose_start_sleeps_is_started_again_in_its_own_sandbox() {
         .insert(key.clone(), (SANDBOX.into(), 3));
     let starts = &h.placement.unschedulable_starts;
     starts.lock().unwrap().insert("tw-project1".into());
-    for _ in 0..3 {
-        *h.placement.asleep.lock().unwrap() = true;
+    // Between two of these the provider names no cause for about 30 s.
+    for asleep in [true, false, true, false] {
+        *h.placement.asleep.lock().unwrap() = asleep;
         let _ = attempt(&mut h, &env).await;
         assert!(h.owner.start_waits.for_room("project-1"));
         assert_kept(&h, &key);
@@ -113,7 +114,7 @@ async fn a_workspace_whose_start_sleeps_is_started_again_in_its_own_sandbox() {
     assert_kept(&h, &key);
     let calls = h.placement.calls();
     let count = |verb: &str| calls.iter().filter(|call| call.starts_with(verb)).count();
-    assert_eq!((count("start "), count("stop ")), (4, 0), "{calls:?}");
+    assert_eq!((count("start "), count("stop ")), (5, 0), "{calls:?}");
 }
 
 #[tokio::test]
