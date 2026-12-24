@@ -4366,11 +4366,9 @@ mod tests {
         assert_eq!(build_flexpane_knowledge_note(false, false, None), None);
     }
 
-    static SLACK_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
     #[tokio::test]
     async fn present_entity_details_or_error_falls_back_to_error_on_none() {
-        let _env_guard = SLACK_ENV_LOCK.lock().await;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let (slack_url, calls) = stub_slack_unfurl().await;
         let prev_slack = std::env::var("STUDIO_SLACK_API_URL").ok();
         // SAFETY: test restores env var before exit.
@@ -6233,7 +6231,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let _env_guard = SLACK_ENV_LOCK.lock().await;
+        let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let prev = std::env::var("STUDIO_SLACK_API_URL").ok();
         unsafe {
             std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
@@ -8392,7 +8390,7 @@ mod tests {
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_flexpane_actionable_changes_threads_incidents_postgres_suite()
     -> anyhow::Result<()> {
-        let _guard = SLACK_ENV_LOCK.lock().await;
+        let _guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
         let _identity = crate::identity_fixture::Fixture::start().await?;
         use axum::{Router, routing::post};
         use std::sync::{Arc, Mutex};
