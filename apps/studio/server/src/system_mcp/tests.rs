@@ -1077,7 +1077,7 @@ fn ontology_a_member_approves_their_own_github_code() {
 }
 
 #[tokio::test]
-#[ignore = "runs identity configuration cases in isolated child processes; no database required"]
+#[ignore = "requires TEST_DATABASE_URL; runs identity configuration cases in isolated child processes"]
 async fn commissioned_hosted_invitations_use_private_links_without_bot_credentials()
 -> anyhow::Result<()> {
     const CASE: &str = "SYSTEM_MCP_INVITATION_TEST_CASE";
@@ -1177,8 +1177,17 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         }
         return Ok(());
     };
-    let mut state = state().await?;
+    studio_db::test_util::isolated("mcp_invitation_case", |pool| invitation_case(pool, case)).await
+}
+
+/// One identity configuration of the test above, in its own process. The caller is an admin:
+/// only someone who may invite is given the steps.
+async fn invitation_case(pool: sqlx::PgPool, case: String) -> anyhow::Result<()> {
+    let mut state = events::tests::state_for(pool).await?;
+    let mut grant = events::tests::member(&state, "Owner").await?;
+    grant.client_id = "claude-code".into();
     let config = Arc::make_mut(&mut state.config);
+    config.public_origin = ORIGIN.into();
     if case == "tenant" {
         config.federation.mode = crate::auth::federation::config::Mode::Tenant;
     }
@@ -1186,7 +1195,6 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
     // A private link depends on local passwords, not federation or deployment mode.
-    let grant = grant_for("claude-code");
     if case.ends_with("_disabled") {
         let refused = call_as(
             state,
@@ -1256,6 +1264,7 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
         error["message"].as_str().unwrap().contains("five minutes"),
         "{refused}"
     );
+    // Without a revocation guard no operation that needs one runs.
     for (verb, arguments) in [
         ("read", json!({"path":"members"})),
         (
