@@ -513,6 +513,8 @@ async fn input_reason(
     conversation: &conversations::Conversation,
     row: &PgRow,
 ) -> AppResult<Option<&'static str>> {
+    // Only reads. A reply checks again in the transaction that records it.
+    let state = &state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     let result = input_reason_in_connection(state, &mut tx, context, conversation, row).await?;
     tx.commit().await?;
@@ -1546,6 +1548,9 @@ mod answer_sources_smoke;
 #[cfg(test)]
 #[path = "ended_session_answer_smoke.rs"]
 mod ended_session_answer_smoke;
+#[cfg(test)]
+#[path = "history_smoke.rs"]
+mod history_smoke;
 #[cfg(test)]
 #[path = "runtime_limits_smoke.rs"]
 pub(crate) mod runtime_limit_smoke;

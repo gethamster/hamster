@@ -86,6 +86,14 @@ pub(super) async fn connection(
     args: Value,
 ) -> AppResult<Value> {
     let id = store::id(&args, "id")?;
+    // Reading a request shares the organization's row; completing or withdrawing one does not.
+    let sharing;
+    let state = if operation == "connection.get" {
+        sharing = state.sharing_revision();
+        &sharing
+    } else {
+        state
+    };
     let mut tx = state.pool.begin().await?;
     let row =
         sqlx::query("SELECT * FROM intelligence_connection_requests WHERE id=$1 AND org_id=$2")

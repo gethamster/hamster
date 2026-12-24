@@ -725,7 +725,6 @@ async fn render_view(
         pulse,
         art: &pictures,
         now: chrono::Utc::now(),
-        offset: slack.offset,
     })
 }
 
@@ -746,7 +745,6 @@ struct Page<'a> {
     pulse: Option<Value>,
     art: &'a blocks::Art,
     now: chrono::DateTime<chrono::Utc>,
-    offset: i32,
 }
 
 /// Home in Block Kit: the pulse band, the tab bar, one scope line, the rows, then the ask box,
@@ -826,9 +824,10 @@ fn footer(page: &Page<'_>) -> Value {
         option("Balanced", "balanced"),
         option("Home only", "none"),
     ];
-    let at = (page.now + chrono::Duration::seconds(i64::from(page.offset))).format("%H:%M");
+    let at = page.now.timestamp();
+    let fallback = page.now.format("%Y-%m-%d %H:%M UTC");
     json!({"type":"section","text":{"type":"mrkdwn",
-        "text":format!("*Direct messages*\nUpdated {at}  ·  redraws when your work changes")},
+        "text":format!("*Direct messages*\nUpdated <!date^{at}^{{time}}|{fallback}>  ·  redraws when your work changes")},
         "accessory":select(PROFILE,levels,Some(page.profile))})
 }
 
@@ -1314,7 +1313,6 @@ mod tests {
             pulse: Some(json!({"type":"image","slack_file":{"id":"FP"},"alt_text":"pulse"})),
             art,
             now: chrono::Utc::now(),
-            offset: 0,
         }
     }
 
@@ -1386,6 +1384,19 @@ mod tests {
         assert_eq!(metadata["tab"], "shipped");
         assert_eq!(metadata["expanded"], true);
         assert_eq!(metadata["project"], json!(projects[0].id));
+    }
+
+    #[test]
+    fn the_footer_time_is_left_to_each_readers_slack() {
+        let snapshot = model::Snapshot::default();
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        let mut home = page(&snapshot, &projects, &art, Tab::Needs, false);
+        home.now = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        assert_eq!(
+            compose(&home)["blocks"].as_array().unwrap().last().unwrap()["text"]["text"],
+            "*Direct messages*\nUpdated <!date^1700000000^{time}|2023-11-14 22:13 UTC>  ·  redraws when your work changes"
+        );
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! Studio-owned intelligence records and the scoped native harness adapter.
+mod ancestry;
 pub mod broker;
 pub mod budgets;
 pub mod channels;
@@ -432,6 +433,9 @@ const RETRIED_READS: &[&str] = &[
     "memory.search",
     "guidance.list",
     "guidance.get",
+    // Records what a turn works with, in the one statement after its check: a refused try has
+    // recorded nothing.
+    "guidance.package",
     "people.list",
     "vocabulary.glossary",
     "vocabulary.terms",

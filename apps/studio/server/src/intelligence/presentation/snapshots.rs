@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// Outcome of capturing a source snapshot against already-observed conversation versions.
@@ -104,11 +104,10 @@ impl SourceScope {
 
     /// Whether [`Self::valid_source`] says yes for every one of `ids`.
     ///
-    /// The sources derived from no other are checked together, those of another project with
-    /// that project's view, so a long conversation costs about as much as a short one. A
-    /// derived source, and one that is not shown together with the others, is checked alone. A
-    /// caller that decides on the answer holds the organization's row, which every change of
-    /// access waits for.
+    /// They are checked together, those of another project with that project's view, so a long
+    /// conversation costs about as much as a short one. One that is not shown together with the
+    /// others is checked alone. A caller that decides on the answer holds the organization's
+    /// row, which every change of access waits for.
     pub(super) async fn valid_sources(
         &mut self,
         state: &AppState,
@@ -116,24 +115,12 @@ impl SourceScope {
         ctx: &ExecutionContext,
         ids: &[Uuid],
     ) -> AppResult<bool> {
-        let derived: HashSet<Uuid> = sqlx::query_scalar(
-            "SELECT resource_id FROM intelligence_records WHERE resource_id=ANY($1)",
-        )
-        .bind(ids)
-        .fetch_all(&mut *conn)
-        .await?
-        .into_iter()
-        .collect();
-        let plain: Vec<Uuid> = ids
-            .iter()
-            .copied()
-            .filter(|id| !derived.contains(id))
-            .collect();
-        let mut accessible = knowledge::accessible_among(state, conn, ctx, &plain).await?;
-        if accessible.len() < plain.len() && state.authz.external_grant_id().is_some() {
-            let elsewhere: Vec<Uuid> = plain
-                .into_iter()
-                .filter(|id| !accessible.contains(id))
+        let mut valid = knowledge::valid_among(state, conn, ctx, ids).await?;
+        if valid.len() < ids.len() && state.authz.external_grant_id().is_some() {
+            let elsewhere: Vec<Uuid> = ids
+                .iter()
+                .copied()
+                .filter(|id| !valid.contains(id))
                 .collect();
             let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
                 "SELECT id,project_id FROM resources WHERE id=ANY($1) AND org_id=$2",
@@ -150,13 +137,12 @@ impl SourceScope {
                 if let Some((routed, scoped)) =
                     self.routed(state, conn, ctx, project, &group).await?
                 {
-                    accessible
-                        .extend(knowledge::accessible_among(routed, conn, scoped, &group).await?);
+                    valid.extend(knowledge::valid_among(routed, conn, scoped, &group).await?);
                 }
             }
         }
         for &id in ids {
-            if !accessible.contains(&id) && !self.valid_source(state, conn, ctx, id).await? {
+            if !valid.contains(&id) && !self.valid_source(state, conn, ctx, id).await? {
                 return Ok(false);
             }
         }

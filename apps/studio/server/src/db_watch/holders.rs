@@ -36,6 +36,8 @@ struct Entry {
 #[derive(Debug, Clone)]
 pub(super) struct Hold {
     pub part: Arc<str>,
+    /// The trace of the request it was taken in; none in a job of Studio's own.
+    trace: Option<Arc<str>>,
     pub since: Instant,
 }
 
@@ -43,7 +45,21 @@ impl Hold {
     fn now() -> Self {
         Self {
             part: studio_core::db_pool::current_part(),
+            trace: studio_core::onboarding::current_trace(),
             since: Instant::now(),
+        }
+    }
+
+    /// The request's trace, or nothing.
+    pub(super) fn trace(&self) -> &str {
+        self.trace.as_deref().unwrap_or("")
+    }
+
+    /// The part and, for a request, its trace.
+    fn named(&self) -> String {
+        match &self.trace {
+            Some(trace) => format!("{}, trace {trace}", self.part),
+            None => self.part.to_string(),
         }
     }
 }
@@ -90,7 +106,7 @@ impl Ledger {
     }
 
     /// Who holds backend `pid`.
-    fn hold(&self, pid: i32) -> Option<Hold> {
+    pub(super) fn hold(&self, pid: i32) -> Option<Hold> {
         self.entries()
             .iter()
             .find(|entry| entry.pid == pid)
@@ -116,6 +132,7 @@ pub(super) struct Holder {
     pub pid: i32,
     /// The part of Studio that took it, when known.
     pub part: Option<Arc<str>>,
+    pub trace: Option<Arc<str>>,
     pub held_secs: f64,
     pub in_transaction: bool,
     pub state: String,
@@ -185,6 +202,7 @@ pub(super) async fn read(
                 },
                 |hold| hold.since.elapsed().as_secs_f64(),
             ),
+            trace: hold.as_ref().and_then(|hold| hold.trace.clone()),
             part: hold.map(|hold| hold.part),
             in_transaction: backend.transaction_secs.is_some(),
             state: backend.state.unwrap_or_default(),
@@ -216,7 +234,7 @@ pub(super) async fn blockers(
         .map(|session| {
             let part = LEDGER
                 .hold(session.pid)
-                .map(|hold| format!("{}, ", hold.part))
+                .map(|hold| format!("{}, ", hold.named()))
                 .unwrap_or_default();
             format!(
                 "pid {} ({}, {part}{}): {}",
@@ -244,6 +262,7 @@ pub(super) fn log(pool: &sqlx::PgPool, holders: &[Holder]) {
         tracing::warn!(
             pid = holder.pid,
             part = holder.part.as_deref().unwrap_or("unknown"),
+            trace = holder.trace.as_deref().unwrap_or(""),
             held_secs = holder.held_secs,
             in_transaction = holder.in_transaction,
             state = holder.state,
