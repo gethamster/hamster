@@ -721,8 +721,11 @@ mod tests {
 
         // A change to review that gains or loses Request changes changes fingerprint.
         let mut review = base.read.clone();
-        review.snapshot.needs[0].kind = Kind::Change;
-        review.snapshot.needs[0].head = Some("abc123".to_owned());
+        let row = &mut review.snapshot.needs[0];
+        row.key = "c:submission:1".to_owned();
+        row.kind = Kind::Change;
+        row.primary = Some(Primary::Review);
+        row.head = Some("abc123".to_owned());
         let [without, with] = [false, true].map(|can_reject| {
             review.snapshot.needs[0].can_reject = can_reject;
             fingerprint(
