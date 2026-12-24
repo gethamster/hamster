@@ -31,6 +31,12 @@ test('only fresh active and starting animate; every other kind stays static', ()
   }
 });
 
+test('a start that waits for a free machine says so, and says Starting… again once it has one', () => {
+  const waiting = read('starting', { activity: { ...input('starting').activity, reason: 'machine' } });
+  assert.equal(waiting.label, 'Waiting for a free machine');
+  assert.equal(read('starting', {}, waiting.state).label, 'Starting…');
+});
+
 test('waiting, needs-you and merged outcomes read the stored stage, else the waiting or list label', () => {
   assert.equal(read('waiting', { work: { attention: { stage: 'Connect a coding subscription' } } }).label, 'Connect a coding subscription');
   const merged = { state: 'failed', progress: 'Old failure', attention: { state: 'Done', stage: 'Merged' } };

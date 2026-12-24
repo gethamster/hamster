@@ -276,7 +276,7 @@
                 "kind": "comment",
                 "at": "2026-11-27T09:18:00Z",
                 "summary": "Lena's delivery sandbox commented on the thread",
-                "body": "Moved this sandbox up to Large because the work ran out of memory.",
+                "body": "The work ran out of memory. This sandbox is moving up to Large.",
                 "by": {
                   "memberId": "lena",
                   "name": "Lena"
@@ -309,7 +309,7 @@
       ],
       "given": "Lena's delivery runs in a Standard sandbox and a build in it runs out of memory",
       "when": "the system ends the build's process for memory",
-      "then": "the work moves into a Large sandbox by itself, carries on there, and the thread says once, in plain words, “Moved this sandbox up to Large because the work ran out of memory.”",
+      "then": "the work moves into a Large sandbox by itself, carries on there, and the thread says once, in plain words, “The work ran out of memory. This sandbox is moving up to Large.”",
       "falsifier": "The work stops and waits for a person, the sandbox moves above Large, the thread says nothing or names Kata, tables or ids, or it says so more than once for one move"
     },
     {

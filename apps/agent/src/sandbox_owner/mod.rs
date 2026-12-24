@@ -439,6 +439,14 @@ const STARTUP_WINDOW: Duration = system_identity::SANDBOX_START_WITHIN;
 /// sandbox (`delivery/start_wait.rs`). Its startup window opens once a node takes it. The
 /// preview open page waits it out too.
 const CAPACITY_WINDOW: Duration = system_identity::SANDBOX_CAPACITY_WITHIN;
+/// What Studio wants of an environment, as a park remembers it. A park ends when any of it
+/// changes. What Studio wants is part of it: a thread the owner gave up on may be stopped or
+/// finished later, in the same phase and generation, and must then still be retired. Until
+/// 24 December 2026 it was not, and kept its place until this process restarted.
+fn park_state(want: &Value, phase: &Value, generation: &Value) -> String {
+    format!("{want}:{phase}:{generation}")
+}
+
 /// Why a starting generation that no boot will report ready is reported lost.
 const UNBOOTED: &str = "starting with no boot in progress";
 /// Where the owner uploads a generation's boot; the entry consumes it into `current/`.
@@ -737,7 +745,7 @@ impl Owner {
                             .and_then(Value::as_str)
                             .unwrap_or_default()
                             .to_owned();
-                        let state = format!("{}:{}", env["phase"], env["generation"]);
+                        let state = park_state(&env["want"], &env["phase"], &env["generation"]);
                         let workspace_key = workspace_key(&subject);
                         if env["kind"] == "workspace" {
                             self.publish_workspace_start_status(&env).await;
@@ -746,23 +754,37 @@ impl Owner {
                             if env["want"] != "run" || env["phase"] == "active" {
                                 self.start_waits.over(&subject);
                             }
-                            // Nobody asks to retry a team workspace: its park lapses.
-                            if self.backoff.lapse(
-                                &subject,
-                                Instant::now(),
-                                workspace::ready_watch::PARK_LAPSE,
-                            ) {
-                                self.store.record(json!({"event": "workspace_park_lapsed",
-                                    "subject": workspace_key, "state": state}));
-                            }
                         } else {
                             self.watch_thread_wait(&subject, &env);
+                            self.report_machine_wait(&subject, &env).await;
                         }
                         let key = if env["kind"] == "workspace" {
                             &workspace_key
                         } else {
                             &subject
                         };
+                        // Studio passes on a person's retry only for a lost thread it wants to
+                        // run. Nobody can end any other park, so it lapses: a stop or a
+                        // deletion that gave up kept its thread's place until this process
+                        // restarted.
+                        let person_resumes = env["kind"] == "thread"
+                            && env["want"] == "run"
+                            && env["phase"] == "lost";
+                        if !person_resumes
+                            && self.backoff.lapse(
+                                &subject,
+                                Instant::now(),
+                                workspace::ready_watch::PARK_LAPSE,
+                            )
+                        {
+                            let event = if env["kind"] == "workspace" {
+                                "workspace_park_lapsed"
+                            } else {
+                                "thread_park_lapsed"
+                            };
+                            self.store
+                                .record(json!({"event": event, "subject": key, "state": state}));
+                        }
                         let pending = self.promotions.contains_key(key)
                             || self.deletions.contains_key(key)
                             || (env["kind"] == "workspace"
@@ -906,8 +928,10 @@ impl Owner {
             "generation": generation, "reason": reason});
         let outcome = match self.api(body).await {
             Ok(_) => {
-                self.backoff
-                    .park_after_loss(subject, &format!("{}:{generation}", json!("lost")));
+                self.backoff.park_after_loss(
+                    subject,
+                    &park_state(&json!("run"), &json!("lost"), generation),
+                );
                 "thread_parked_reported"
             }
             Err(error) if format!("{error:#}").contains("409") => "thread_parked_refused",
@@ -919,7 +943,8 @@ impl Owner {
     }
 
     /// Records one convergence outcome and returns only failures to report to Studio.
-    /// A permanent failure parks the subject until its phase or generation changes.
+    /// A permanent failure parks the subject until what Studio wants of it, its phase or
+    /// its generation changes.
     fn settled(
         &mut self,
         subject: &str,
@@ -945,14 +970,16 @@ impl Owner {
             backoff::waiting(&error)
         };
         let retry = if permanent {
-            self.backoff.park(subject, &format!("{phase}:{generation}"));
+            self.backoff
+                .park(subject, &park_state(want, phase, generation));
             Duration::ZERO
         } else if let Some(delay) = retry_delay {
             self.backoff.wait(subject, Instant::now(), delay)
         } else {
             let delay = self.backoff.failed(subject, Instant::now());
             if self.backoff.exhausted(subject) {
-                self.backoff.park(subject, &format!("{phase}:{generation}"));
+                self.backoff
+                    .park(subject, &park_state(want, phase, generation));
                 permanent = true;
                 Duration::ZERO
             } else {
@@ -1129,9 +1156,10 @@ impl Owner {
                 );
             }
             if again
-                && !self
-                    .backoff
-                    .parked(&subject, &format!("{}:{}", json!("starting"), generation))
+                && !self.backoff.parked(
+                    &subject,
+                    &park_state(&json!("run"), &json!("starting"), &generation),
+                )
                 && let Ok(record) = self.store.get(&key)
             {
                 let delay = self.backoff.retry_in(&subject, Instant::now());
@@ -2526,8 +2554,10 @@ impl Owner {
         if loss == Loss::Counted {
             let (streak, delay) = self.backoff.lost(subject, Instant::now());
             if streak >= backoff::MAX_LOSSES {
-                self.backoff
-                    .park_after_loss(subject, &format!("{}:{generation}", json!("lost")));
+                self.backoff.park_after_loss(
+                    subject,
+                    &park_state(&json!("run"), &json!("lost"), &json!(generation)),
+                );
                 parked = true;
                 // Studio parses this fixed prefix; `loss_reason` cuts only the cause.
                 reason =
