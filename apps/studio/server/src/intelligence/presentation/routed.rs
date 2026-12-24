@@ -171,10 +171,15 @@ pub(super) async fn held_batch(
 ///   batch can be answered;
 /// - an answer whose send was interrupted ([`unfinished`]), with the answers held for it. The
 ///   read does not wait for these.
+///
+/// A question whose answer was refused before Studio ended such questions ends now instead.
 pub(super) async fn flush_held(
     state: &AppState,
     conversation: &conversations::Conversation,
 ) -> AppResult<()> {
+    if let Some(session) = conversation.session.as_deref() {
+        questions::end_refused(&state.pool, conversation.id, session).await?;
+    }
     // Held answers in a batch where a routed teammate question is still unanswered.
     let held = sqlx::query("SELECT i.* FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.reply_operation_id IS NOT NULL AND EXISTS(SELECT 1 FROM intelligence_native_inputs s WHERE s.conversation_id=i.conversation_id AND s.session_id=i.session_id AND s.input_event_id=i.input_event_id AND s.id<>i.id AND s.state='pending' AND s.reply_operation_id IS NULL AND s.native_request->'action'->'input' ? 'teammateRouteId') ORDER BY i.created_at LIMIT 20")
         .bind(conversation.id).bind(&conversation.session).fetch_all(&state.pool).await?;
@@ -252,23 +257,10 @@ async fn finish_send(
         Ok(_) => true,
         Err(failure) => failure.is_final(),
     };
-    let result = result.map_err(|failure| failure.error);
-    // The question then ends, so that a message carries the conversation on. A session that ended
-    // has ended its questions already.
-    if decided
-        && !matches!(
-            result,
-            Ok(_) | Err(AppError::AgentSessionEnded | AppError::AnswerSessionEnded)
-        )
-    {
-        questions::end_unsent(
-            &state.pool,
-            conversation.id,
-            &row.get::<String, _>("session_id"),
-            &row.get::<String, _>("input_event_id"),
-        )
-        .await?;
+    if let Err(failure) = &result {
+        end_if_final(state, row, failure).await?;
     }
+    let result = result.map_err(|failure| failure.error);
     if decided {
         operations::finish(
             state,

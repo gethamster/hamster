@@ -3981,6 +3981,10 @@ async fn answer_waiting_ask(
             .bind(event_id)
             .execute(&state.pool)
             .await?;
+            // Questions shown as text have their record too, which now says who answered.
+            if let Err(error) = super::prompts::answered_outside_slack(state, invocation).await {
+                tracing::warn!(conversation=%invocation, %error, "answered Slack questions not settled");
+            }
             wake_answers();
             Ok(EventOutcome::Done)
         }
@@ -5252,11 +5256,23 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     }
                     super::prompts::Asked::NotSingle => {
                         let text = questions(&result, state.config.origin(), invocation);
+                        let at = chrono::Utc::now();
                         ask.post_once(state, &install, "working", "waiting", &text)
+                            .await?;
+                        super::prompts::shown_as_text(&state.pool, ask.install, invocation, at)
                             .await?;
                     }
                 }
             }
+        }
+        // Chief put the question this thread waits on aside and asked another one, before the
+        // thread was read in between: text from Hamster does that. The next read asks it.
+        Some("input_required")
+            if ask.state == "waiting"
+                && super::prompts::unasked(&state.pool, &install, invocation, &result).await? =>
+        {
+            ask.set(state, "waiting", "working").await?;
+            notify_invocation_updated(&state.pool, invocation).await;
         }
         // Self-heal an ask stuck in `waiting` once Chief reports `working`.
         Some("working") if ask.state == "waiting" => {

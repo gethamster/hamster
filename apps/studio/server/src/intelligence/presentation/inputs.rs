@@ -1042,13 +1042,16 @@ async fn reply_in(
         operations::Reservation::Held(lease) => lease,
     };
     let input_id: Uuid = row.get("id");
-    let already_frozen = row.get::<Option<String>, _>("reply_operation_id").is_some();
-    // Resolve the runtime route before freezing `reply_operation_id` when this reply will
-    // dispatch immediately, so cold-start or unavailable-route errors do not hide the
-    // undelivered question from `stored_channel_requests`.
-    let destination = if sends_now {
+    // An answer that goes now is recorded together with its last checks, so a refused one leaves
+    // the question open. The runtime route is resolved before either, so cold-start or
+    // unavailable-route errors do not hide the undelivered question from
+    // `stored_channel_requests`.
+    let first = if sends_now {
         match resolve_destination(state, conversation).await {
-            Ok(destination) => Some(destination),
+            Ok(destination) => Some(First {
+                destination,
+                value: &input.value,
+            }),
             Err(error) => {
                 let result = Err(error);
                 operations::finish(
@@ -1064,33 +1067,36 @@ async fn reply_in(
             }
         }
     } else {
+        let recorded = async {
+            let mut conn = state.pool.acquire().await?;
+            record_answer(
+                state,
+                &mut conn,
+                context,
+                input_id,
+                &input.operation_id,
+                &input.value,
+            )
+            .await
+        };
+        if let Err(error) = recorded.await {
+            let result = Err(AppError::Database(error));
+            operations::finish(
+                state,
+                conversation.org,
+                actor,
+                &input.operation_id,
+                &lease,
+                &result,
+            )
+            .await?;
+            return result;
+        }
         None
     };
-    // The operation keeps the connection this answer was given over, for a later send of it.
-    let frozen=sqlx::query("WITH given AS (UPDATE backend_operations SET request=jsonb_set(request,'{connection}',$6) WHERE org_id=$5 AND actor_id=$4 AND operation_id=$2) UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL").bind(input_id).bind(&input.operation_id).bind(&input.value).bind(actor).bind(conversation.org).bind(json!(state.authz.external_grant_id())).execute(&state.pool).await;
-    if let Err(error) = frozen {
-        let result = Err(AppError::Database(error));
-        operations::finish(
-            state,
-            conversation.org,
-            actor,
-            &input.operation_id,
-            &lease,
-            &result,
-        )
-        .await?;
-        return result;
-    }
-    // A concurrent response may have won the freeze while this caller acquired its lease.
-    // Never report a different losing answer as held or dispatch it to the runtime. Two people
-    // who pick the same answer share its operation id, so the person must match as well.
-    let committed: (Option<String>, Option<Uuid>) = sqlx::query_as(
-        "SELECT reply_operation_id,replied_by FROM intelligence_native_inputs WHERE id=$1",
-    )
-    .bind(input_id)
-    .fetch_one(&state.pool)
-    .await?;
-    if committed != (Some(input.operation_id.clone()), Some(actor)) {
+    // A concurrent response may have been recorded while this caller acquired its lease.
+    // Never report a different losing answer as held or dispatch it to the runtime.
+    if first.is_none() && !answer_recorded(state, input_id, actor, &input.operation_id).await? {
         let result = Err(already_answered(&state.pool, input_id, actor).await?);
         operations::finish(
             state,
@@ -1103,7 +1109,7 @@ async fn reply_in(
         .await?;
         return result;
     }
-    if routed::batch_waiting(state, &row).await? {
+    if first.is_none() && routed::batch_waiting(state, &row).await? {
         let result = Ok(
             json!({"id":input_id,"inputRequestId":row.get::<String,_>("input_request_id"),"operationId":input.operation_id,"state":"held"}),
         );
@@ -1125,15 +1131,18 @@ async fn reply_in(
         &row,
         &input.operation_id,
         &response,
-        destination,
+        first,
         hold,
     )
     .await;
-    if let Err(ref failure) = dispatch
-        && !already_frozen
-        && (failure.pre_dispatch || crate::team_work::workspace::is_starting(&failure.error))
+    // The question takes no other answer once this one is recorded, so a failure of its send
+    // either ends the question or leaves the answer to be sent later.
+    let mut undecided = false;
+    if let Err(failure) = &dispatch
+        && answer_recorded(state, input_id, actor, &input.operation_id).await?
     {
-        clear_reply_freeze(&state.pool, input_id, &input.operation_id).await?;
+        undecided = !failure.is_final();
+        end_if_final(state, &row, failure).await?;
     }
     let mut result: AppResult<Value> = dispatch.map_err(|failure| failure.error);
     // A teammate's refused private answer (`AgentSessionEnded`) changes nothing: they cannot carry
@@ -1143,15 +1152,29 @@ async fn reply_in(
     {
         result = Err(error);
     }
-    operations::finish(
-        state,
-        conversation.org,
-        actor,
-        &input.operation_id,
-        &lease,
-        &result,
-    )
-    .await?;
+    if undecided {
+        // The next one who opens the conversation sends it again.
+        operations::finish_as(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            "unknown",
+            None,
+        )
+        .await?;
+    } else {
+        operations::finish(
+            state,
+            conversation.org,
+            actor,
+            &input.operation_id,
+            &lease,
+            &result,
+        )
+        .await?;
+    }
     if result.is_ok() {
         sqlx::query("UPDATE intelligence_native_inputs SET state=CASE WHEN state='resolved' THEN state ELSE 'submitted' END,replied_at=coalesce(replied_at,now()) WHERE id=$1").bind(input_id).execute(&state.pool).await?;
     }
@@ -1211,6 +1234,26 @@ impl DispatchFailure {
     }
 }
 
+/// Ends the question of `row`, and those asked with it, when `failure` says that its recorded
+/// answer can never be sent, so that a message carries the conversation on. A session that ended
+/// has ended its questions already.
+async fn end_if_final(state: &AppState, row: &PgRow, failure: &DispatchFailure) -> AppResult<()> {
+    let session_ended = matches!(
+        failure.error,
+        AppError::AgentSessionEnded | AppError::AnswerSessionEnded
+    );
+    if session_ended || !failure.is_final() {
+        return Ok(());
+    }
+    questions::end_unsent(
+        &state.pool,
+        row.get("conversation_id"),
+        &row.get::<String, _>("session_id"),
+        &row.get::<String, _>("input_event_id"),
+    )
+    .await
+}
+
 async fn resolve_destination(
     state: &AppState,
     conversation: &conversations::Conversation,
@@ -1248,17 +1291,48 @@ async fn end_refused_session(
     .await
 }
 
-async fn clear_reply_freeze(pool: &sqlx::PgPool, id: Uuid, operation: &str) -> AppResult<()> {
-    sqlx::query(
-        "UPDATE intelligence_native_inputs \
-         SET reply_operation_id=NULL,reply_value=NULL,replied_by=NULL,replied_at=NULL \
-         WHERE id=$1 AND reply_operation_id=$2 AND state='pending'",
-    )
-    .bind(id)
-    .bind(operation)
-    .execute(pool)
-    .await?;
+/// The first try of an answer that goes at once: it is recorded only when its checks pass.
+struct First<'a> {
+    destination: conversations::Conversation,
+    value: &'a Value,
+}
+
+/// Records `value` as the answer of `context`'s actor, unless the question has one. The
+/// operation keeps the connection this answer was given over, for a later send of it.
+async fn record_answer(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    context: &ExecutionContext,
+    input: Uuid,
+    operation: &str,
+    value: &Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("WITH given AS (UPDATE backend_operations SET request=jsonb_set(request,'{connection}',$6) WHERE org_id=$5 AND actor_id=$4 AND operation_id=$2) UPDATE intelligence_native_inputs SET reply_operation_id=$2,reply_value=$3,replied_by=$4,replied_at=now() WHERE id=$1 AND reply_operation_id IS NULL")
+        .bind(input)
+        .bind(operation)
+        .bind(value)
+        .bind(context.actor_id)
+        .bind(context.organization_id)
+        .bind(json!(state.authz.external_grant_id()))
+        .execute(conn)
+        .await?;
     Ok(())
+}
+
+/// Whether the question's answer is the one `actor` gave as `operation`. Two people who pick the
+/// same answer share its operation id, so the person must match as well.
+async fn answer_recorded(
+    state: &AppState,
+    input: Uuid,
+    actor: Uuid,
+    operation: &str,
+) -> AppResult<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_native_inputs WHERE id=$1 AND reply_operation_id=$2 AND replied_by=$3)")
+        .bind(input)
+        .bind(operation)
+        .bind(actor)
+        .fetch_one(&state.pool)
+        .await?)
 }
 
 /// Sends a recorded answer if nothing else is being sent now; otherwise it stays as it is.
@@ -1292,7 +1366,7 @@ async fn dispatch_reply_with(
     row: &PgRow,
     operation: &str,
     response: &Value,
-    destination: Option<conversations::Conversation>,
+    first: Option<First<'_>>,
     hold: Hold,
 ) -> Result<Value, DispatchFailure> {
     let sender = hold
@@ -1306,7 +1380,7 @@ async fn dispatch_reply_with(
         row,
         operation,
         response,
-        destination,
+        first,
     )
     .await;
     // The answer's outcome is decided; a lock that fails to end closes with its connection.
@@ -1354,11 +1428,20 @@ async fn dispatch_as_sender(
     row: &PgRow,
     operation: &str,
     response: &Value,
-    destination: Option<conversations::Conversation>,
+    first: Option<First<'_>>,
 ) -> Result<Value, DispatchFailure> {
-    let checked = check_dispatch(state, context, conversation, row, operation, response)
-        .await
-        .map_err(DispatchFailure::pre)?;
+    let value = first.as_ref().map(|first| first.value);
+    let checked = check_dispatch(
+        state,
+        context,
+        conversation,
+        row,
+        operation,
+        response,
+        value,
+    )
+    .await
+    .map_err(DispatchFailure::pre)?;
     let outgoing = match checked {
         Checked::Sent(receipt) => return Ok(receipt),
         Checked::Send(outgoing) => outgoing,
@@ -1366,8 +1449,8 @@ async fn dispatch_as_sender(
     let clients = Clients::configured(conversation.org).map_err(DispatchFailure::pre)?;
     // Persisted question reads deliberately omit the runtime route. Resolve it only
     // for an actual dispatch, after completed receipts have already returned.
-    let destination = match destination {
-        Some(destination) => destination,
+    let destination = match first {
+        Some(first) => first.destination,
         None => resolve_destination(state, conversation)
             .await
             .map_err(DispatchFailure::pre)?,
@@ -1409,8 +1492,9 @@ async fn dispatch_as_sender(
     )
 }
 
-/// Every check of an answer under today's authority, in one transaction that writes nothing and
-/// has ended when this returns.
+/// Every check of an answer under today's authority, in one transaction that has ended when this
+/// returns. It writes only `first`, the value of an answer that is not recorded yet, and only when
+/// every check passes.
 async fn check_dispatch(
     state: &AppState,
     context: &ExecutionContext,
@@ -1418,6 +1502,7 @@ async fn check_dispatch(
     row: &PgRow,
     operation: &str,
     response: &Value,
+    first: Option<&Value>,
 ) -> AppResult<Checked> {
     let mut tx = state.pool.begin().await?;
     let revision = crate::authz::share_organization(&mut tx, conversation.org)
@@ -1436,6 +1521,9 @@ async fn check_dispatch(
     if session_binding != conversation.session {
         return Err(AppError::Conflict("The input session changed.".into()));
     }
+    if let Some(value) = first {
+        record_answer(state, &mut tx, context, row.get("id"), operation, value).await?;
+    }
     let current = sqlx::query("SELECT * FROM intelligence_native_inputs WHERE id=$1 FOR UPDATE")
         .bind(row.get::<Uuid, _>("id"))
         .fetch_one(&mut *tx)
@@ -1446,6 +1534,11 @@ async fn check_dispatch(
         != Some(operation)
         || current.get::<Option<Uuid>, _>("replied_by") != Some(context.actor_id)
     {
+        if first.is_some() {
+            // Another answer was recorded while this one waited.
+            tx.rollback().await?;
+            return Err(already_answered(&state.pool, row.get("id"), context.actor_id).await?);
+        }
         return Err(AppError::Conflict("Native reply identity changed.".into()));
     }
     // Already sent with its batch by the batch's last answer.

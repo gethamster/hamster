@@ -20,6 +20,8 @@ mod failed_recovery;
 mod idle_disk;
 #[path = "minion_tests/model.rs"]
 mod model;
+#[path = "minion_tests/moved_files.rs"]
+mod moved_files;
 #[path = "minion_tests/parked.rs"]
 mod parked;
 #[path = "minion_tests/preview.rs"]
@@ -260,7 +262,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     assert!(route(&state, unplaced_conversation).await?.is_none());
 
     let activate = |generation: i64, sandbox: &str, port: u16| {
-        json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,
+        json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,"disk":{"origin":"empty"},
             "sandboxName":"tm-contract","routeUrl":format!("http://127.0.0.1:{port}/sandboxes/tm-contract/")})
     };
     for invalid in [
@@ -1230,7 +1232,7 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     place_in_tx(&mut tx, unplaced).await?;
     tx.commit().await?;
     let replace_activate = |generation: i64, sandbox: &str, port: u16| {
-        json!({"action":"activate","threadId":unplaced,"generation":generation,"sandboxId":sandbox,
+        json!({"action":"activate","threadId":unplaced,"generation":generation,"sandboxId":sandbox,"disk":{"origin":"empty"},
             "sandboxName":"tm-replaced","routeUrl":format!("http://127.0.0.1:{port}/sandboxes/tm-replaced/")})
     };
     let original = lifecycle_action(&state, &replace_activate(1, "sandbox-r1", 18830)).await?;
@@ -2265,6 +2267,11 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     .await??;
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
+        async move { moved_files::told(&state, &pool, (org, project, actor, grant)).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
         async move {
             blocked_recovery::stays_blocked(&state, &pool, (org, project, actor, grant)).await
         }
@@ -2426,7 +2433,7 @@ async fn superseded_chain(
         lifecycle_action(state, &json!({"action":"lost","threadId":thread,"generation":lost,"reason":"sandbox deleted"})).await?;
         lifecycle_action(
             state,
-            &json!({"action":"activate","threadId":thread,"generation":lost+1,"sandboxId":sandbox,
+            &json!({"action":"activate","threadId":thread,"generation":lost+1,"sandboxId":sandbox,"disk":{"origin":"empty"},
             "sandboxName":"tm-chain","routeUrl":"http://127.0.0.1:18850/sandboxes/tm-chain/"}),
         )
         .await
@@ -2562,7 +2569,7 @@ async fn retried_continuation(
     sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'retry-1','tm-retry')")
         .bind(thread).execute(pool).await?;
     let activate = move |generation: i64, sandbox: &'static str| {
-        json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,
+        json!({"action":"activate","threadId":thread,"generation":generation,"sandboxId":sandbox,"disk":{"origin":"empty"},
             "sandboxName":"tm-retry","routeUrl":"http://127.0.0.1:18851/sandboxes/tm-retry/"})
     };
     let lost = |generation: i64| async move {
