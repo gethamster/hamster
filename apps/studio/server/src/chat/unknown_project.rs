@@ -97,8 +97,9 @@ fn named_project_in_line(line: &str) -> Option<String> {
         }
         let mut name: Vec<&str> = Vec::new();
         for (n, w) in rest.iter().enumerate() {
-            // Slack writes a mention as `<@U0ABC>`.
-            if w.contains('<') {
+            // Slack writes a mention as `<@U0ABC>`. A person can type `<Foundry>`.
+            let start = w.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '<');
+            if ["<@", "<#", "<!"].iter().any(|e| start.starts_with(e)) {
                 break;
             }
             let clean = w.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
@@ -287,20 +288,45 @@ mod tests {
         }
     }
 
+    /// The message text as it arrives from Slack, where a typed `<` comes as `&lt;`.
+    fn from_slack(text: &str) -> String {
+        let event = json!({"type": "app_mention", "user": "U1", "channel": "C1", "ts": "1.1",
+            "text": format!("<@UBOT> {text}")});
+        let message = crate::chat::slack::message(&json!({"event": event}), "UBOT");
+        message.expect("a message").text
+    }
+
     #[test]
     fn a_mention_is_not_a_project_name() {
         for text in [
             "Who owns this project <@U0ABC>",
             "Who owns this project (<@U0ABC>)",
-            "Post about this project <#C0ABC>",
+            "Who owns this project <@U0ABC|Jo Smith>",
+            "Post about this project <#C0ABC|general>",
+            "Tell the project called <!here>",
+            "Look at this project <https://example.com/a|Titles>",
         ] {
-            assert_eq!(named_project(text), None, "{text}");
+            assert_eq!(named_project(&from_slack(text)), None, "{text}");
         }
         for text in [
-            "Alerts for the project Foundry <@U0ABC>",
-            "<@U0ABC> alerts for the project Foundry",
+            "Alerts for the project Red Team <@U0ABC>",
+            "Alerts for the project Red Team <https://example.com|Titles>",
+            "<@U0ABC> alerts for the project Red Team",
         ] {
-            assert_eq!(named_project(text).as_deref(), Some("Foundry"), "{text}");
+            let name = named_project(&from_slack(text));
+            assert_eq!(name.as_deref(), Some("Red Team"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_name_typed_in_angle_brackets_is_still_a_project_name() {
+        for (text, name) in [
+            ("Look at the project &lt;Platfrm&gt;", "Platfrm"),
+            ("Look at the project named &lt;Platfrm&gt;", "Platfrm"),
+            ("Look at the project &lt;Red Team&gt; <@U0ABC>", "Red Team"),
+        ] {
+            let found = unknown_project(&from_slack(text), &readable()).expect(text);
+            assert_eq!(found.name, name, "{text}");
         }
     }
 
