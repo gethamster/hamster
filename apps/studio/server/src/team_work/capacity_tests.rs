@@ -427,7 +427,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     }
     assert_eq!(want(&state, second).await?, "stop");
     assert!(queued(&mut *pool.acquire().await?).await?.contains(&second));
-    sqlx::query("UPDATE team_workspaces SET phase='suspended',sandbox_id=NULL WHERE sandbox_id IN ('two','three')")
+    sqlx::query("UPDATE team_workspaces SET phase='suspended' WHERE sandbox_id IN ('two','three')")
         .execute(&pool)
         .await?;
     assert_eq!(want(&state, second).await?, "run");

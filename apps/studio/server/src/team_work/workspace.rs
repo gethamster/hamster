@@ -456,6 +456,20 @@ pub(crate) async fn lifecycle(state: &AppState, action: &str, input: &Value) -> 
     if row.get::<bool, _>("archived")
         && !matches!(action, "workspace_acknowledge" | "workspace_stopped")
     {
+        // The owner created this workspace's first sandbox while the project was being
+        // archived. It never serves, but it is recorded as idle, so the owner stops it
+        // and a restore wakes it.
+        if action == "workspace_activate"
+            && generation > row.get::<i64, _>("generation")
+            && row.get::<Option<String>, _>("sandbox_id").is_none()
+        {
+            let name = text(input, "sandboxName", 256)?;
+            let route = text(input, "routeUrl", 256)?;
+            super::minion::owner_route(route, name)?;
+            sqlx::query("UPDATE team_workspaces SET phase='idle',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,start_attempt_at=NULL,start_failure_class=NULL,start_retry_at=NULL,wake_requested_at=NULL,updated_at=now() WHERE project_id=$1")
+                .bind(project).bind(generation).bind(text(input, "sandboxId", 256)?).bind(name).bind(route).execute(&mut *tx).await?;
+            tx.commit().await?;
+        }
         return Err(AppError::NotFound);
     }
     let phase: String = row.get("phase");
@@ -690,6 +704,10 @@ pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
     let archived: Vec<Uuid> = sqlx::query_scalar("SELECT w.project_id FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NOT NULL")
         .fetch_all(&mut *tx).await?;
     archive_in_tx(&mut tx, &archived).await?;
+    // A restored project's workspace that was archived before it had a sandbox has nothing
+    // to wake: it starts for the first time, on the sandbox its owner created meanwhile if any.
+    sqlx::query("UPDATE team_workspaces w SET phase='requested',start_attempt_at=NULL,start_failure_class=NULL,start_retry_at=NULL,updated_at=now() FROM projects p WHERE p.id=w.project_id AND p.archived_at IS NULL AND w.phase='suspended' AND w.sandbox_id IS NULL")
+        .execute(&mut *tx).await?;
     tx.commit().await?;
     let mut environments: Vec<Value> = sqlx::query("SELECT w.project_id,w.org_id,w.phase,w.generation,w.provider_revision,w.applied_provider_revision,w.sandbox_id,w.sandbox_name,GREATEST(0,EXTRACT(EPOCH FROM now()-w.last_activity_at))::bigint AS quiet,(SELECT b.application_revision FROM team_workspace_bindings b WHERE b.project_id=w.project_id AND b.generation=w.generation AND b.state='active') AS application_revision,CASE WHEN w.phase IN ('requested','lost') THEN w.wake_requested_at END AS resume,CASE WHEN p.archived_at IS NULL AND (w.phase IN ('requested','starting','active','lost') OR (w.phase='suspended' AND w.wake_requested_at IS NOT NULL)) THEN 'run' ELSE 'stop' END AS want FROM team_workspaces w JOIN projects p ON p.id=w.project_id WHERE p.archived_at IS NULL OR w.phase IN ('idle','stopping') OR (w.phase='suspended' AND w.sandbox_id IS NOT NULL) ORDER BY w.updated_at")
         .fetch_all(&state.pool).await?.iter().map(|r| json!({"kind":"workspace",

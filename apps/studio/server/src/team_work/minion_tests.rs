@@ -28,6 +28,7 @@ mod preview;
 mod proof_rotation;
 #[path = "minion_tests/restarted.rs"]
 mod restarted;
+mod restored;
 #[path = "minion_tests/resumed.rs"]
 mod resumed;
 #[path = "minion_tests/screenshot.rs"]
