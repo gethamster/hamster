@@ -638,7 +638,10 @@ mod tests {
         };
         let error = failure(&facts);
         assert_eq!(error["reason"], "session_ended");
-        assert!(error["message"].as_str().unwrap().contains("replaced"));
+        assert_eq!(
+            error["message"],
+            "Chief's session ended before it answered."
+        );
     }
 
     #[test]

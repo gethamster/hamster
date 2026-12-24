@@ -212,11 +212,15 @@ impl Asked<'_> {
         Ok(())
     }
 
-    /// Chief's `answer` to the thread's current turn reaches Slack.
-    async fn answered(&self, answer: &str) -> anyhow::Result<()> {
-        let session: String = sqlx::query_scalar("SELECT c.harness_session_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id")
+    async fn session(&self) -> anyhow::Result<String> {
+        Ok(sqlx::query_scalar("SELECT c.harness_session_id FROM agent_conversations c JOIN chat_asks a ON a.invocation_id=c.id")
             .fetch_one(self.pool)
-            .await?;
+            .await?)
+    }
+
+    /// The agent ends the thread's current turn with `answer`.
+    async fn end_turn(&self, answer: &str) -> anyhow::Result<()> {
+        let session = self.session().await?;
         self.harness.emit(
             &session,
             json!({"type":"message.completed","data":{"message":answer}}),
@@ -225,6 +229,45 @@ impl Asked<'_> {
             &session,
             json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
         );
+        Ok(())
+    }
+
+    /// The agent ends its turn once it has the answer to its question.
+    async fn end_turn_once_answered(&self) -> anyhow::Result<()> {
+        for _ in 0..600 {
+            if self.answers() > 0 {
+                self.harness.emit(
+                    &self.session().await?,
+                    json!({"type":"input.resolved","data":{"resolutions":[{"requestId":"color"}]}}),
+                );
+                return self.end_turn("Green it is").await;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        anyhow::bail!("the agent got no answer\nsaid: {}", self.said())
+    }
+
+    /// Reads the thread as the worker does until Chief's turn is over and the answer is sent.
+    async fn read_to_the_end(&self) -> anyhow::Result<()> {
+        for _ in 0..200 {
+            sqlx::query("UPDATE chat_asks SET next_check_at=now()")
+                .execute(self.pool)
+                .await?;
+            next_answer(self.state).await?;
+            let over: bool = sqlx::query_scalar("SELECT (SELECT bool_and(state='answered') FROM chat_asks) AND (SELECT bool_and(state='complete') FROM backend_operations WHERE action='agent_input')")
+                .fetch_one(self.pool)
+                .await?;
+            if over {
+                return Ok(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        anyhow::bail!("Chief's turn is not over\nsaid: {}", self.said())
+    }
+
+    /// Chief's `answer` to the thread's current turn reaches Slack.
+    async fn answered(&self, answer: &str) -> anyhow::Result<()> {
+        self.end_turn(answer).await?;
         sqlx::query("UPDATE chat_asks SET next_check_at=now()")
             .execute(self.pool)
             .await?;
@@ -413,16 +456,17 @@ pub(super) async fn exercise(case: Case, asked: Asked<'_>) -> anyhow::Result<()>
             sqlx::query("UPDATE backend_operations SET updated_at=updated_at-interval '2 minutes' WHERE action='agent_input'")
                 .execute(asked.pool)
                 .await?;
-            for _ in 0..200 {
-                sqlx::query("UPDATE chat_asks SET next_check_at=now()")
-                    .execute(asked.pool)
-                    .await?;
-                assert!(next_answer(asked.state).await?);
-                if asked.answers() > 0 {
-                    break;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
+            // A read follows Chief's new turn until it ends, so the agent ends it meanwhile.
+            tokio::try_join!(asked.read_to_the_end(), asked.end_turn_once_answered())?;
+            assert_eq!(asked.answers(), 1);
+            // Another read of the thread sends nothing more.
+            sqlx::query("UPDATE backend_operations SET updated_at=updated_at-interval '2 minutes' WHERE action='agent_input'")
+                .execute(asked.pool)
+                .await?;
+            sqlx::query("UPDATE chat_asks SET state='working',next_check_at=now()")
+                .execute(asked.pool)
+                .await?;
+            asked.read_to_the_end().await?;
             assert_eq!(asked.answers(), 1);
         }
     }
