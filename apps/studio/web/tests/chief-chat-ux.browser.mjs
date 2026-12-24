@@ -22,6 +22,7 @@ let endedQuestions = [];
 let access = 'owner';
 let failNextInput = false;
 let refuseNextInput = null;
+let saveNextInput = false;
 let cancellations = 0;
 let nextMessageError = null;
 const sentMessages = [];
@@ -94,6 +95,12 @@ const server = await (built ? preview : createServer)({
             if (refusal.answered || refusal.ended) pendingInputs = [];
             if (refusal.ended) endedQuestions = refusal.ended;
             return json(res, { error: refusal.error }, 409);
+          }
+          // Recorded, and Chief cannot be reached: the question stays, with the answer's operation.
+          if (saveNextInput) {
+            saveNextInput = false;
+            pendingInputs = pendingInputs.map(input => ({ ...input, operationId: payload.operationId }));
+            return json(res, { error: 'Your answer is saved. Chief gets it as soon as it can be reached.', code: 'answer_saved' }, 503);
           }
           submittedInputs.push(payload);
           pendingInputs = [];
@@ -432,6 +439,39 @@ try {
   assert.equal(submittedInputs.at(-1).value.optionId, 'green');
   await shared.close();
 
+  // An answer that is saved while Chief cannot be reached is no failure: the page says so in
+  // plain text, offers to send it now, and still says so after a reload.
+  for (const typed of [false, true]) {
+    const question = { ...refusable(typed ? 'saved-text' : 'saved'), ...(typed ? { options: [], allowFreeform: true } : {}) };
+    pendingInputs = [question];
+    const asked = await browser.newPage();
+    asked.on('pageerror', error => errors.push(error.message));
+    await asked.goto(`${server.resolvedUrls.local[0]}#system&conversation=conv-1`);
+    const answer = asked.getByRole('textbox', { name: 'Answer Chief', exact: true });
+    saveNextInput = true;
+    if (typed) {
+      await answer.fill('Autumn');
+      await asked.getByRole('button', { name: 'Answer', exact: true }).click();
+    } else {
+      await asked.getByRole('radio', { name: 'Summer' }).click();
+    }
+    await waitFor(() => !saveNextInput);
+    const sendNow = asked.getByRole('button', { name: 'Send now', exact: true });
+    for (const reloaded of [false, true]) {
+      if (reloaded) await asked.reload();
+      await sendNow.waitFor({ timeout: 5000 });
+      assert.equal(await asked.getByRole('status').filter({ hasText: 'Your answer is saved. Chief gets it as soon as it can be reached.' }).count(), 1, 'The saved answer is said once');
+      assert.equal(await asked.getByRole('alert').count(), 0, 'A saved answer is not shown as a failure');
+      assert.equal(await asked.getByRole('button', { name: 'Retry answer', exact: true }).count(), 0, 'A saved answer is not asked for again');
+      if (process.env.CHIEF_CHAT_SCREENSHOT_DIR) await asked.screenshot({ animations: 'disabled', path: `${process.env.CHIEF_CHAT_SCREENSHOT_DIR}/chief-${question.id}${reloaded ? '-reloaded' : ''}.png` });
+    }
+    const prior = submittedInputs.length;
+    await sendNow.click();
+    await waitFor(() => submittedInputs.length === prior + 1);
+    assert.deepEqual(submittedInputs.at(-1).value, typed ? { text: 'Autumn' } : { optionId: 'summer' });
+    await asked.close();
+  }
+
   // A question that ended leaves the page, and the page says so at once, not only after a reload:
   // when the person's own answer finds it ended, and when the news comes by itself.
   access = 'owner';
@@ -446,7 +486,7 @@ try {
     const summer = asked.getByRole('radio', { name: 'Summer' });
     await summer.waitFor();
     if (pressed) {
-      refuseNextInput = { ended, error: 'The session or authority changed.' };
+      refuseNextInput = { ended, error: 'Access rules changed since Chief asked. Send a new message to ask again.' };
       await summer.click();
     } else {
       pendingInputs = [];

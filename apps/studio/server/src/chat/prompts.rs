@@ -4957,7 +4957,7 @@ async fn answer_inner(
                 .await? =>
         {
             Ok(format!(
-                "You cannot answer this as yourself. {}",
+                "{CANNOT_ANSWER} {}",
                 in_supabuild("Open it", &link)
             ))
         }
@@ -5154,12 +5154,15 @@ fn answered_by_someone(reason: &str) -> bool {
     reason.starts_with(crate::intelligence::presentation::ANSWERED_BY)
 }
 
-const CANNOT_ANSWER: &str = "You cannot answer this as yourself.";
+const CANNOT_ANSWER: &str = "You do not have permission to answer this.";
 
 /// What a person hears whose answer was refused while the question stays open.
 fn refused_answer(reason: String) -> String {
-    use crate::intelligence::presentation::{SENDER_GONE, YOUR_ANSWER};
-    if answered_by_someone(&reason) || reason == SENDER_GONE || reason.starts_with(YOUR_ANSWER) {
+    use crate::intelligence::presentation::{AUTHORITY_CHANGED, SENDER_GONE, YOUR_ANSWER};
+    if answered_by_someone(&reason)
+        || [SENDER_GONE, AUTHORITY_CHANGED].contains(&reason.as_str())
+        || reason.starts_with(YOUR_ANSWER)
+    {
         reason
     } else {
         format!("I could not record that answer. {reason}")
@@ -7885,10 +7888,7 @@ pub(crate) async fn click_set(
             worker::tell(
                 install,
                 &message,
-                &format!(
-                    "You cannot answer this as yourself. {}",
-                    in_supabuild("Open it", link)
-                ),
+                &format!("{CANNOT_ANSWER} {}", in_supabuild("Open it", link)),
             )
             .await?;
             Ok(true)

@@ -102,7 +102,7 @@ fn assemble(context: &RunContext, run: Uuid, revision: Option<Uuid>, lists: &Lis
         "proposalShape": {
             "operations":[
                 {"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":["candidate anchor"]},"evidence":["evidenceId"]},
-                {"op":"reviseTerm","target":"termId","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
+                {"op":"reviseTerm","target":"id of a term in terms, never its path or name","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
                 {"op":"mergeTerms","keep":"termId","retire":"termId","evidence":["evidenceId"]},
                 {"op":"dropAnchor","target":"termId","expectedSha":"…","anchor":"anchor dangling twice"},
                 {"op":"retireTerm","target":"termId","expectedSha":"…","reason":"…"},

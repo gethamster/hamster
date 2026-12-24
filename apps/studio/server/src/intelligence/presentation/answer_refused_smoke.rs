@@ -48,7 +48,7 @@ async fn again(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     let refused = answer.await;
     assert!(
-        matches!(&refused, Err(AppError::Conflict(reason)) if reason == "The audience changed."),
+        matches!(&refused, Err(AppError::Conflict(reason)) if reason == READERS_CHANGED),
         "the person reads the real reason: {refused:?}"
     );
     assert!(asked.sent().is_empty(), "{:?}", asked.sent());

@@ -247,7 +247,7 @@ async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
         std::env::set_var("STUDIO_VERTEX_BROKER_URL", broker);
         std::env::set_var("STUDIO_VERTEX_BROKER_AUTHORITY", "isolated-routing-fixture");
     }
-    let (state, chief, _platform, system) = fixture(&pool, url).await?;
+    let (state, chief, platform, system) = fixture(&pool, url).await?;
 
     let risky = json!({
         "title": "Fix invite codes refused after three claims",
@@ -364,6 +364,50 @@ async fn gate(pool: PgPool, url: String) -> anyhow::Result<()> {
         "{receipt}"
     );
     assert_eq!(receipt["project"]["id"], json!(system), "{receipt}");
+
+    // In a chat with no clear project, Chief is told to call again naming one. A project's name
+    // is enough for that, and wins over the project the code would choose.
+    let mut naming = chief.context.clone();
+    naming.conversation_id = Some(
+        conversations::ensure_isolated(
+            &state,
+            chief.context.actor_id,
+            chief.context.organization_id,
+            None,
+            Some(chief.grant.project_id),
+            "chief-named-project",
+        )
+        .await?,
+    );
+    sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request_hash,request,state) VALUES($1,$2,$3,'unclear-0','agent_message','unclear-0',$4,'complete')")
+        .bind(naming.organization_id)
+        .bind(naming.conversation_id)
+        .bind(naming.actor_id)
+        .bind(json!({"chat": {"homeFallback": true}}))
+        .execute(&pool)
+        .await?;
+    let start = async |project: Option<&str>| {
+        let mut args = ask.clone();
+        if let Some(project) = project {
+            args["projectId"] = json!(project);
+        }
+        crate::intelligence::execute(&state, &naming, "team.delegate", args).await
+    };
+    match start(None).await {
+        Err(AppError::InvalidCode { code, .. }) => assert_eq!(code, "project_unclear"),
+        other => anyhow::bail!("the project is not clear: {other:?}"),
+    }
+    match start(Some("Finance")).await {
+        Err(AppError::Invalid(why)) => assert!(why.contains("organization_list"), "{why}"),
+        other => anyhow::bail!("no project has that name: {other:?}"),
+    }
+    let receipt = start(Some("platform")).await?;
+    let opened: Uuid = receipt["threadId"].as_str().unwrap().parse()?;
+    let home: Uuid = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(opened)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(home, platform, "{receipt}");
     server.abort();
     Ok(())
 }

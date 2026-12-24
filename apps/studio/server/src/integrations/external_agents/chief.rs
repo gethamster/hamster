@@ -1518,13 +1518,10 @@ async fn invocation_with(
     let parked_on_ended = requests.is_empty()
         && !asked.is_empty()
         && super::super::conversations::questions::any_ended(&state.pool, id, &asked).await?;
-    let ended_reason = ended.first().map(|q| {
-        format!(
-            "{} {}",
-            q["reason"].as_str().unwrap_or_default(),
-            q["step"].as_str().unwrap_or_default()
-        )
-    });
+    let ended_reason = ended
+        .first()
+        .and_then(|q| q["reason"].as_str())
+        .map(str::to_owned);
     if !ended.is_empty() {
         value["endedQuestions"] = json!(
             ended
@@ -1553,7 +1550,7 @@ async fn invocation_with(
         }
         _ if parked_on_ended => {
             value["status"] = json!("completed");
-            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace(super::super::conversations::questions::ENDED_STEP, "Send a follow-up to carry on."))});
+            value["result"] = json!({"text": format!("Chief asked a question. {} Send a follow-up to carry on.", ended_reason.as_deref().unwrap_or("It can no longer be answered."))});
             value["published"] = json!(published(events));
         }
         ("failed", error) => {
