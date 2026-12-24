@@ -161,7 +161,7 @@ impl Asked<'_> {
             .await?)
     }
 
-    fn said(&self) -> String {
+    pub(super) fn said(&self) -> String {
         format!("{:?}", self.posted.lock().unwrap())
     }
 
