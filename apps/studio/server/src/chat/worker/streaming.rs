@@ -275,10 +275,8 @@ pub(super) async fn stop(
                 Mode::Timeline => {}
             }
         }
-        // A stream from before a restart: a card shows in either mode, and the final edit
-        // settles a finished one.
-        None if status != "complete" => chunks.push(task(title, status)),
-        None => {}
+        // A stream from before a restart: a card shows in either mode.
+        None => chunks.push(task(title, status)),
     }
     if take_button(ts) {
         // Reusing the block ID replaces the button even when the turn needs input and the next
@@ -324,11 +322,11 @@ pub(super) async fn cards(install: &Install, channel: &str, thread: &str, ts: &s
     }
 }
 
-/// Closes the cards of a turn that finished. A restart or a lost update leaves the old heading,
-/// and a step still running or failed by Slack. One that says it didn't finish keeps its state.
+/// Closes the cards of a turn that finished: a restart leaves the old heading and open steps.
+/// A step in any other state, failed included, stays exactly as Slack returned it.
 pub(super) fn close_cards(cards: &mut [Value], title: &str) {
     let finish = |step: &mut Value| {
-        if step.is_object() && !step["output"].to_string().contains(steps::UNFINISHED) {
+        if matches!(step["status"].as_str(), Some("pending" | "in_progress")) {
             step["status"] = json!("complete");
         }
     };
@@ -2206,53 +2204,44 @@ mod tests {
     }
 
     #[test]
-    fn closing_cards_ends_open_steps_and_keeps_what_did_not_finish() {
-        let step = |status: &str, output: &str| {
-            json!({"task_id":"c1","title":"Searching","status":status,"output":{"type":"rich_text",
-                "elements":[{"type":"rich_text_section","elements":[{"type":"text","text":output}]}]}})
+    fn closing_cards_ends_open_steps_and_leaves_every_other_state() {
+        let steps = |kind: &str, statuses: [Value; 6]| {
+            let mut steps: Vec<_> = statuses
+                .into_iter()
+                .map(|status| json!({"type":kind,"title":"Searching","status":status}))
+                .collect();
+            steps.push(json!({"type":kind,"title":"No state"}));
+            steps.push(json!("not a step"));
+            steps
         };
-        let bare = |status: &str| json!({"task_id":"c2","title":"Searching","status":status});
-        let card = |status: &str| json!({"type":"task_card","task_id":"c3","status":status});
-        let plan =
-            |title: &str, tasks: &[Value]| json!({"type":"plan","title":title,"tasks":tasks});
-        let unfinished = [
-            step("error", steps::UNFINISHED),
-            step("complete", steps::UNFINISHED),
+        let cards = |title: &str, statuses: [Value; 6]| {
+            let mut cards = steps("task_card", statuses.clone());
+            cards.push(json!({"type":"plan","title":title,"tasks":steps("task", statuses)}));
+            cards.push(json!({"type":"plan","title":title}));
+            cards
+        };
+        let [open, waiting, done, failed, unknown, odd] = [
+            json!("in_progress"),
+            json!("pending"),
+            json!("complete"),
+            json!("error"),
+            json!("skipped"),
+            json!(7),
         ];
-        let mut cards = [
-            plan(
-                "Writing the answer · 5 steps",
-                &[
-                    bare("in_progress"),
-                    bare("error"),
-                    step("in_progress", "Found 1 result"),
-                    unfinished[0].clone(),
-                    unfinished[1].clone(),
-                ],
-            ),
-            card("in_progress"),
-            card("error"),
-            unfinished[0].clone(),
-        ];
-        close_cards(&mut cards, "Answer ready");
-        assert_eq!(
-            cards,
+        let mut closed = cards(
+            "Writing the answer",
             [
-                plan(
-                    "Answer ready",
-                    &[
-                        bare("complete"),
-                        bare("complete"),
-                        step("complete", "Found 1 result"),
-                        unfinished[0].clone(),
-                        unfinished[1].clone(),
-                    ],
-                ),
-                card("complete"),
-                card("complete"),
-                unfinished[0].clone(),
-            ]
+                open,
+                waiting,
+                done.clone(),
+                failed.clone(),
+                unknown.clone(),
+                odd.clone(),
+            ],
         );
+        close_cards(&mut closed, "Answer ready");
+        let expected = [done.clone(), done.clone(), done, failed, unknown, odd];
+        assert_eq!(closed, cards("Answer ready", expected));
     }
 
     /// After a restart nothing here remembers the stream, so only the last edit can close it.
@@ -2286,7 +2275,10 @@ mod tests {
             let (_, fields) = calls.iter().find(|(called, _)| called == path).unwrap();
             serde_json::from_str(&fields[field]).unwrap()
         };
-        assert_eq!(sent("/chat.stopStream", "chunks"), json!([]));
+        assert_eq!(
+            sent("/chat.stopStream", "chunks"),
+            json!([task("Waiting for your reply", "complete")])
+        );
         assert_eq!(
             sent("/chat.update", "blocks"),
             json!([{"type":"plan","title":"Waiting for your reply","tasks":[

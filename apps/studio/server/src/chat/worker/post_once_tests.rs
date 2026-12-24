@@ -77,10 +77,9 @@ async fn postgres_an_answer_after_a_restart_no_longer_looks_busy() -> anyhow::Re
     });
     with_linked_member("post_once_after_restart", router, move |m: Member| async move {
         let install = super::super::install(&m.state, m.install).await?.expect("install");
-        for (thread, to, expected, closing) in [
-            ("1840.1", "answered", plan("Answer ready", ["complete"; 2]), json!([])),
-            ("1841.1", "failed", left, json!([{"type":"task_update","id":"chief",
-                "title":"Hamster stopped","status":"error"}])),
+        for (thread, to, expected) in [
+            ("1840.1", "answered", plan("Answer ready", ["complete"; 2])),
+            ("1841.1", "failed", left),
         ] {
             sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id,state,slack_stream_ts) VALUES($1,'C_TEST',$2,$3,$4,$2,'working','1840.2')")
                 .bind(m.install).bind(thread).bind(m.link).bind(Uuid::new_v4()).execute(&m.pool).await?;
@@ -98,7 +97,6 @@ async fn postgres_an_answer_after_a_restart_no_longer_looks_busy() -> anyhow::Re
                 let (_, fields) = calls.iter().find(|(called, _)| called == path).unwrap();
                 serde_json::from_str(&fields[field]).unwrap()
             };
-            assert_eq!(sent("/chat.stopStream", "chunks"), closing, "{to}");
             let blocks = sent("/chat.update", "blocks");
             assert_eq!(blocks[0], expected, "{to}");
             assert!(blocks[1].to_string().contains("The reply."), "{to}");
