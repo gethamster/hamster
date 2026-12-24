@@ -57,6 +57,8 @@ export function ThreadMessageAction({
   // An outcome not known closes it, so it cannot cover the line under the header; no read of this thread can show
   // whether the message reached the other one, so that line stays until the next forward, leaving, or Dismiss.
   async function send(target: ThreadNode) {
+    // The closing menu fades out with the keyboard still in its search: it takes no further choice.
+    if (!open || sending) return;
     setSending(target.id);
     const outcome = await runThreadAction(async () => onSend(target.id, message), {
       toastId: "thread:forward", settledBy: "nothing",

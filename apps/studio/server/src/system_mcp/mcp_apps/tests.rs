@@ -1270,18 +1270,16 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             recovery(AppError::Forbidden),
             (json!(false), json!(forbidden))
         );
-        // A pull request's approval needs an admin of this instance, as the card says.
+        // A pull request's approval also needs write access on GitHub, as the card says.
         let pull_request = action.outcome(true, Err(AppError::Forbidden));
         fits(&pull_request);
         assert_eq!(
             pull_request["structuredContent"]["error"]["recovery"],
             match action {
                 ChangeAction::Approve => {
-                    json!(concat!(
-                        "Approving a pull request here needs an admin of this instance in ",
-                        studio_core::product_name!(),
-                        "."
-                    ))
+                    json!(
+                        "Approving a pull request needs merge access to Git on this project and write access to the repository on GitHub. An admin of this instance can also approve it."
+                    )
                 }
                 _ => json!(forbidden),
             }
@@ -1468,9 +1466,21 @@ async fn chatgpt_state() -> anyhow::Result<AppState> {
     .await
 }
 
+/// `chatgpt_state` on a database that answers nothing, quickly.
+async fn chatgpt_state_without_database() -> anyhow::Result<AppState> {
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy("postgres://127.0.0.1:1/unused")?;
+    Ok(AppState {
+        authz: std::sync::Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+        pool,
+        ..chatgpt_state().await?
+    })
+}
+
 #[tokio::test]
 async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
-    let state = chatgpt_state().await?;
+    let state = chatgpt_state_without_database().await?;
     let era = [("mcp-protocol-version", "2025-06-18")];
     let rpc = |grant: Grant, method: &str, params: Value| {
         let state = state.clone();
@@ -1662,13 +1672,7 @@ async fn mcp_apps_surface_is_gated() -> anyhow::Result<()> {
 /// a retryable `unavailable`, never an unknown tool or resource.
 #[tokio::test]
 async fn a_failed_classification_is_retryable_for_cards() -> anyhow::Result<()> {
-    // A database that answers nothing, quickly.
-    let state = AppState {
-        pool: sqlx::postgres::PgPoolOptions::new()
-            .acquire_timeout(std::time::Duration::from_millis(200))
-            .connect_lazy("postgres://127.0.0.1:1/unused")?,
-        ..chatgpt_state().await?
-    };
+    let state = chatgpt_state_without_database().await?;
     let grant = || grant_for(&format!("dcr_{}", "u".repeat(43)));
     let era = [("mcp-protocol-version", "2025-06-18")];
     let rpc = |method: &str, params: Value| {
@@ -1745,6 +1749,27 @@ async fn view_assets_are_served_cross_origin() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// OpenAI's device sign-in on a loopback port: it issues a code nobody approves. Returns its
+/// address.
+async fn codex_sign_in() -> anyhow::Result<String> {
+    let code = || async {
+        axum::Json(json!({"device_auth_id":"card-tools","user_code":"CARD-TOOL","interval":"5"}))
+    };
+    let app = axum::Router::new()
+        .route(
+            "/api/accounts/deviceauth/usercode",
+            axum::routing::post(code),
+        )
+        .route(
+            "/api/accounts/deviceauth/token",
+            axum::routing::post(|| async { StatusCode::FORBIDDEN }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    Ok(address)
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
@@ -1762,6 +1787,9 @@ async fn postgres_card_tools_run_under_the_grant() -> anyhow::Result<()> {
         // SAFETY: as above. Coding subscriptions are read in this installation's tenant.
         unsafe { std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "card-tools-test") };
     }
+    let codex = codex_sign_in().await?;
+    // SAFETY: as above. The Codex sign-in below starts here, not at OpenAI.
+    unsafe { std::env::set_var("STUDIO_CODEX_ISSUER", &codex) };
     studio_db::test_util::isolated("mcp_card_tools", card_paths).await
 }
 
@@ -1922,7 +1950,9 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert!(
-        text["structuredContent"]["authorizationUrl"].is_string(),
+        text["structuredContent"]["authorizationUrl"]
+            .as_str()
+            .is_some_and(|url| url.ends_with("/codex/device")),
         "{text}"
     );
 

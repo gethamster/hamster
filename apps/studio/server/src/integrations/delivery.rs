@@ -337,10 +337,9 @@ async fn dispatch_as(
     // Keep authorization revisions fixed throughout nested database work and
     // backend dispatch. Use read-only authz.check below: check_in_tx takes an
     // exclusive organization lock and deadlocks across these nested connections.
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-        .bind(scope.org)
-        .fetch_one(&mut *guard)
-        .await?;
+    crate::authz::share_organization(&mut guard, scope.org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     state.authz.check(actor, scope.org, id, permission).await?;
     if action == "answer_question" && origin == AnswerOrigin::Agent {
         state.authz.check(actor, scope.org, id, "execute").await?;

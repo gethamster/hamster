@@ -37,6 +37,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 mod approval_wait;
 mod delegate_claim;
 pub(crate) mod delivery_gate;
+mod machine_wait;
 pub(crate) mod preview;
 pub(crate) mod project_move;
 // The held-delivery tests sit beside the move they test.
@@ -62,13 +63,18 @@ mod start_image;
 pub(crate) mod usage;
 mod validation;
 mod verdict_refresh;
+pub(crate) use verdict_refresh::check_has_no_sandbox;
+pub use verdict_refresh::settle_checks_without_sandbox;
 
-/// Wake a completed delivery only for its queued checks-only review work.
+/// Wake a completed delivery only for its queued checks-only review work, in the sandbox it
+/// kept: Studio places no new one for completed work (`sandbox_access`), so a check whose
+/// sandbox is gone ends before it gets here (`check_has_no_sandbox`). The wake may wait long
+/// for a place and keeps its first time, so a newer check does not lose its turn.
 pub(crate) async fn wake_verdict_refresh(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE team_delivery_environments SET phase=CASE WHEN phase='retired' THEN 'requested' ELSE phase END, sandbox_id=CASE WHEN phase='retired' THEN NULL ELSE sandbox_id END, sandbox_name=CASE WHEN phase='retired' THEN NULL ELSE sandbox_name END,route_url=CASE WHEN phase='retired' THEN NULL ELSE route_url END,retire_reason=CASE WHEN phase='retired' THEN NULL ELSE retire_reason END,wake_requested_at=CASE WHEN phase IN ('suspended','lost') THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END,updated_at=now() WHERE thread_id=$1 AND phase IN ('retired','suspended','lost')")
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND phase='suspended'")
         .bind(thread).execute(&mut **tx).await?;
     Ok(())
 }
@@ -2222,7 +2228,8 @@ pub(crate) async fn native(
     if operation == "team.verdict_refresh.claim" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         // Only the current sandbox generation and the member's live execute right can
-        // claim a pending review belonging to this thread.
+        // claim a pending review belonging to this thread. The check is exclusive, so two
+        // claims for one sandbox run one after the other and the second is given the same job.
         let mut tx = state.pool.begin().await?;
         state
             .authz
@@ -5280,10 +5287,9 @@ async fn share_existing_delivery(state: &AppState) -> AppResult<bool> {
     let project: Uuid = row.get("project_id");
     let mut tx = state.pool.begin().await?;
     // Match authorization mutation lock order before changing the resource.
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_one(&mut *tx)
-        .await?;
+    crate::authz::lock_organization(&mut tx, org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     let changed = sqlx::query("UPDATE resources SET private=false,parent_id=$3,version=version+1,updated_at=now() WHERE id=$1 AND org_id=$2 AND kind='thread' AND (private OR parent_id IS DISTINCT FROM $3)")
         .bind(thread).bind(org).bind(project).execute(&mut *tx).await?;
     if changed.rows_affected() == 0 {

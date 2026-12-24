@@ -51,7 +51,7 @@ pub(super) fn over(state: &AppState, pool: &PgPool) -> AppState {
 /// `FOR KEY SHARE` do not wait. `FOR UPDATE` held every other model call, and every insert into
 /// `audit_events`, until that check committed (Foundry, 2026-11-26).
 fn share_reads(mut state: AppState) -> AppState {
-    state.authz = Arc::new(state.authz.for_callback_reads());
+    state.authz = Arc::new(state.authz.sharing_revision());
     state
 }
 

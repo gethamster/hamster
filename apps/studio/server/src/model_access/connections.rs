@@ -123,8 +123,8 @@ pub(super) async fn authorized(
     // lock in the same transaction made two concurrent claims each wait for the other's
     // share, and Postgres ended one as a deadlock (a 500 instead of the claim).
     let authz = crate::authz::Authorization::new(state.pool.clone()).await?;
-    let authz = if state.authz.callback_reads() {
-        authz.for_callback_reads()
+    let authz = if state.authz.shares_revision() {
+        authz.sharing_revision()
     } else {
         authz
     };
@@ -181,9 +181,7 @@ pub(super) async fn enroll(
     let owner = text(args, "ownership", 16)?;
     let revision = number(args, "connection_revision")?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_optional(&mut *tx)
+    crate::authz::lock_organization(&mut tx, org)
         .await?
         .ok_or(AppError::Forbidden)?;
     // Lock every hosted enrollment update, including platform entries: customers must

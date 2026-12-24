@@ -672,7 +672,7 @@
       "name": "approve_change",
       "description": "Approves the exact reviewed version of a change and starts its Source merge from an app card. Requires a pinned card-capable host. A covered project may be selected explicitly. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Merge Git permission for Our Git, or the authority of an admin of this instance for a GitHub pull request.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Merge Git permission. A GitHub pull request also requires write access to the repository on GitHub. An admin of this instance can also approve a pull request.",
       "journeySteps": [],
       "surface": "tool",
       "cardOnly": true,
@@ -2390,7 +2390,7 @@
       "name": "read changes",
       "description": "Lists authorized open and recent Source changes with their exact versions, blockers, checks and available actions. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require the authority of an admin of this instance.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require read access to the repository on GitHub, or the authority of an admin of this instance.",
       "journeySteps": [],
       "surface": "path",
       "cardOnly": false,
@@ -2403,7 +2403,7 @@
       "name": "read changes/<changeId>",
       "description": "Shows one Source change with its changed files and diff. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require the authority of an admin of this instance.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires Read Git permission on the project or repository; GitHub pull requests also require read access to the repository on GitHub, or the authority of an admin of this instance.",
       "journeySteps": [
         {
           "flow": "deliver",
@@ -2474,7 +2474,7 @@
       "name": "update changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash|merge|rebase]",
       "description": "Approves a pending submission and starts its Source merge. A pull request also requires the exact reviewed base and an allowed merge method. Read the receipt again to establish that the merge completed. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "write",
-      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member Merge Git permission, or the authority of an admin of this instance for a GitHub pull request; you may approve a change written by your own agent.",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires your own member Merge Git permission. A GitHub pull request also requires write access to the repository on GitHub. An admin of this instance can also approve a pull request. You may approve a change written by your own agent.",
       "journeySteps": [
         {
           "flow": "deliver",
