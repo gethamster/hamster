@@ -114,7 +114,7 @@ fn attribute(key: &str, value: &str) -> Value {
 fn revision() -> Option<&'static str> {
     static REVISION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     REVISION
-        .get_or_init(|| system_service_lifecycle::version::source_commit(option_env!("GIT_SHA")))
+        .get_or_init(|| system_service_lifecycle::version::source_commit(None))
         .as_deref()
 }
 

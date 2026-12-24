@@ -32,6 +32,21 @@ fn operation_spans_omit_missing_parents_and_keep_trace_context() {
     }
 }
 
+#[test]
+fn operation_records_name_studios_release_for_every_component() {
+    for component in ["delivery", "discovery", "studio"] {
+        let resource = |revision| {
+            operation_request(component, revision, json!({"name": "poll"}))["resourceSpans"][0]["resource"]
+                ["attributes"]
+                .clone()
+        };
+        let name = json!({"key": "service.name", "value": {"stringValue": component}});
+        let release = json!({"key": "source.revision", "value": {"stringValue": "abc123"}});
+        assert_eq!(resource(Some("abc123")), json!([name, release]));
+        assert_eq!(resource(None), json!([name]));
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires scratch PostgreSQL in TEST_DATABASE_URL"]
 async fn postgres_platform_telemetry_retries_exact_window_until_acknowledged() -> Result<()> {
