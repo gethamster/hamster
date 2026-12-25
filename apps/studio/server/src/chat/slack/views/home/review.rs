@@ -292,6 +292,13 @@ async fn thread_review(
             changes.retain(|listed| id(&listed["threadId"]) == Some(thread));
         }
         crate::source::read_listed_checks(state, grant, &mut listed).await;
+        // The opened change was read in full, also when the list is too long or too slow for it.
+        if let (Some(detail), Some(changes)) = (&detail, listed["changes"].as_array_mut()) {
+            changes.retain(|listed| listed["id"] != detail["id"]);
+            let mut opened = detail.clone();
+            opened["threadId"] = json!(thread);
+            changes.push(opened);
+        }
         crate::team_work::name_listed_checks(state, actor, &listed, summaries.iter_mut()).await;
     }
     let summary = summaries.into_iter().next().ok_or(AppError::NotFound)?;

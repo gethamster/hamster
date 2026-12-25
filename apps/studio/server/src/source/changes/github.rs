@@ -878,6 +878,8 @@ fn oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+const MERGE_CONFLICT: &str = "Resolve the merge conflict before approving this change.";
+
 fn project(row: &Value, repository: &Repository, write: bool) -> Change {
     let merged = !row["merged_at"].is_null() || row["merged"] == true;
     let state = if merged {
@@ -897,7 +899,7 @@ fn project(row: &Value, repository: &Repository, write: bool) -> Change {
         blockers.push("This pull request is still a draft.".into());
     }
     if row["mergeable"] == false {
-        blockers.push("Resolve the merge conflict before approving this change.".into());
+        blockers.push(MERGE_CONFLICT.into());
     }
     Change {
         id: format!(
@@ -1804,7 +1806,7 @@ async fn fetch_pr_details(
         }
         Err(_) => {
             blocks_approval = true;
-            blockers.push("GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.".into());
+            blockers.push(CHECKS_UNREADABLE.into());
             (
                 vec![json!({"name":"GitHub checks","state":"pending"})],
                 None,
@@ -1832,13 +1834,15 @@ async fn fetch_pr_details(
     ))
 }
 
-/// The checks of one listed change at the head its list names: one round trip to GitHub, where
+const CHECKS_UNREADABLE: &str = "GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.";
+
+/// What stops one listed change at the head its list names: one round trip to GitHub, where
 /// `detail` makes several. Returns the checks it waits for and its other blockers.
 pub(super) async fn listed_checks(
     state: &AppState,
     org: Uuid,
     project_id: Uuid,
-    id: i64,
+    (id, number): (i64, u64),
     head_sha: &str,
 ) -> AppResult<(Option<checks_wait::ChecksWait>, Vec<String>)> {
     if !oid(head_sha) {
@@ -1847,6 +1851,7 @@ pub(super) async fn listed_checks(
     let repository = selected(state, org, project_id, id).await?;
     let app = GitHubApp::configured().await?;
     let token = app.review_token(&repository.binder.grant()?, false).await?;
+    let pr_path = format!("/pulls/{number}");
     let checks_path = format!("/commits/{head_sha}/check-runs?per_page=100");
     let statuses_path = format!("/commits/{head_sha}/status?per_page=100");
     let read = |suffix| {
@@ -1860,10 +1865,38 @@ pub(super) async fn listed_checks(
             None,
         )
     };
-    let (checks, statuses) = tokio::try_join!(read(&checks_path), read(&statuses_path))?;
+    let (pr, checks, statuses) =
+        tokio::join!(read(&pr_path), read(&checks_path), read(&statuses_path));
+    let pr = pr?;
+    if pr["head"]["sha"] != json!(head_sha) {
+        return Err(stale());
+    }
+    Ok(listed_stops(&pr, checks, statuses))
+}
+
+/// The checks a listed change waits for, and the blockers only its own read shows.
+fn listed_stops(
+    pr: &Value,
+    checks: AppResult<Value>,
+    statuses: AppResult<Value>,
+) -> (Option<checks_wait::ChecksWait>, Vec<String>) {
     let mut blockers = Vec::new();
-    let checks = evaluate_checks(&[], &checks, &statuses, &mut blockers, &mut false)?;
-    Ok((checks_wait::of(&checks), blockers))
+    if pr["mergeable"] == false {
+        blockers.push(MERGE_CONFLICT.into());
+    }
+    // `evaluate_checks` only counts the files; a page holds at most 100.
+    let files = vec![Value::Null; pr["changed_files"].as_u64().unwrap_or(0).min(100) as usize];
+    let read = checks.and_then(|checks| Ok((checks, statuses?)));
+    let wait = read.and_then(|(checks, statuses)| {
+        evaluate_checks(&files, &checks, &statuses, &mut blockers, &mut false)
+    });
+    match wait {
+        Ok(checks) => (checks_wait::of(&checks), blockers),
+        Err(_) => {
+            blockers.push(CHECKS_UNREADABLE.into());
+            (None, blockers)
+        }
+    }
 }
 
 fn apply_pr_details(change: &mut Change, details: super::cache::GithubPrDetails) {
@@ -2695,6 +2728,30 @@ mod tests {
         // Nothing waits on the checks of a change that already merged.
         let merged = read(row(json!({"state":"closed","merged":true})), true, 1);
         assert!(merged.blockers.is_empty() && merged.checks_wait.is_none());
+    }
+
+    #[test]
+    fn a_listed_change_shows_the_blockers_its_own_read_shows() {
+        let runs = || {
+            Ok(
+                json!({"total_count":1,"check_runs":[{"name":"build","status":"completed","conclusion":"failure"}]}),
+            )
+        };
+        let none = || Ok(json!({"total_count":0,"statuses":[]}));
+        let (wait, blockers) =
+            listed_stops(&json!({"mergeable":true,"changed_files":3}), runs(), none());
+        assert_eq!(wait.unwrap().label, "Checks failed");
+        assert!(blockers.is_empty());
+        let (_, blockers) = listed_stops(
+            &json!({"mergeable":false,"changed_files":240}),
+            runs(),
+            none(),
+        );
+        assert_eq!(blockers[0], MERGE_CONFLICT);
+        assert!(blockers[1].contains("review limit"));
+        let (wait, blockers) = listed_stops(&json!({}), runs(), Err(AppError::Forbidden));
+        assert!(wait.is_none());
+        assert_eq!(blockers, [CHECKS_UNREADABLE]);
     }
 
     #[test]

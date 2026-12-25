@@ -148,12 +148,12 @@ pub(crate) async fn read_listed(state: &AppState, grant: &Grant, listed: &mut Va
             let member = &member;
             async move {
                 let read = match ChangeId::parse(&id) {
-                    Ok(ChangeId::Github(repository, _)) => {
+                    Ok(ChangeId::Github(repository, number)) => {
                         github::listed_checks(
                             member,
                             grant.org_id,
                             grant.project_id,
-                            repository,
+                            (repository, number),
                             &head,
                         )
                         .await
