@@ -38,7 +38,7 @@ const LONGEST_MUTE: Duration = Duration::days(365);
 pub(crate) const USAGE: &str = concat!(
     "Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
-    • `/hamster mute [channel|thread <message link>]` stops my replies, even to mentions, for one day. Add `for 7d` or `forever` to change how long.\n\
+    • `/hamster mute [channel|thread <message link>]` stops me answering, even when mentioned, for one day. Add `for 7d` or `forever` to change how long.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
     • `/hamster dm off|on` turns DM updates off or on.\n\
@@ -285,7 +285,7 @@ pub(crate) async fn run(
                 Some(d) => format!("for {}", describe(d)),
             };
             Ok(format!(
-                "Muted {what} {until}. I won't reply, even to mentions. Delivery updates still post."
+                "Muted {what} {until}. I won't answer, even when mentioned. Delivery updates still post."
             ))
         }
         Command::Quiet(quiet) => {
@@ -850,7 +850,7 @@ mod tests {
             assert!(channels::muted(&pool, install, "C1", "1.1").await?);
             assert_eq!(
                 reply,
-                "Muted this channel for 1d. I won't reply, even to mentions. Delivery updates still post."
+                "Muted this channel for 1d. I won't answer, even when mentioned. Delivery updates still post."
             );
             Ok(())
         })
