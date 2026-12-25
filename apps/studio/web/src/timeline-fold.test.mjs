@@ -124,3 +124,8 @@ test('consecutive overlaps share one line with the same links on the page and th
   assert.deepEqual(timelineEvents({ conversation: [grouped, lone] }), lines);
   assert.equal(timelineEvents({ conversation: [first, { ...last, data: { matchedBy: 'meaning' } }] })[0].text, 'Overlaps with 2 threads');
 });
+
+test('a fold counts a change that checks stop apart from one awaiting review', () => {
+  const change = extra => ({ kind: 'change', actor: 'Sam Chen', at: '2026-12-25T10:00:00Z', state: 'pending', ...extra });
+  assert.match(foldSummary([change(), change({ waitsForChecks: true })], new Date('2026-12-25T11:00:00Z')), /1 awaiting review, 1 waiting for checks to pass/);
+});
