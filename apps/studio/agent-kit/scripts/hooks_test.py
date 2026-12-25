@@ -862,7 +862,9 @@ class WorkFileTest(Base):
         self.assertIn("raw logs optional and collapsed", out["hookSpecificOutput"]["additionalContext"])
 
     def test_upload_advice_names_the_pair(self):
-        self.assertIn("pair=<name>", hooks.fixture_evidence_line(self.repo, ["web/src/Page.tsx"]))
+        advice = hooks.fixture_evidence_line(self.repo, ["web/src/Page.tsx"])
+        self.assertIn("side=before/after, the same pair=<name> and target=change:<changeId>", advice)
+        self.assertNotIn("&media=", advice)
         self.raised_work_file(media="media-before: yes\nmedia-after: yes")
         self.write("apps/studio/web/src/Page.tsx")
         self.assertIn("&side=before&pair=<name>", self.run_hook("stop")["reason"])
