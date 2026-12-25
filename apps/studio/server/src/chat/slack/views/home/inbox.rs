@@ -196,6 +196,18 @@ pub(super) fn review_outcome(
     })
 }
 
+/// A refused approval names the checks when only they stop the change the member saw: a missing
+/// base refuses a GitHub approval before its checks are read. It never lets an approval through.
+fn named_refusal(refused: AppResult<Value>, head: &str, detail: &Value) -> AppResult<Value> {
+    let wait = &detail["checksWait"];
+    match word(&wait["message"]) {
+        Some(named) if detail["headSha"] == head && wait["canApprove"] == true => {
+            Err(AppError::Conflict(named.into()))
+        }
+        _ => refused,
+    }
+}
+
 /// Approves or sends back the change at the head Home showed, then tells the member.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::chat::slack::views) async fn review_submit(
@@ -217,6 +229,13 @@ pub(in crate::chat::slack::views) async fn review_submit(
         "operationId": format!("slack-home-review-{event_id}")});
     let result = worker::run(state, grant, capability, args).await;
     let url = links::change(state.config.origin(), grant.project_id, change);
+    let result = match result {
+        Err(AppError::Conflict(_)) if approve => {
+            let detail = crate::source::change_as_member(state, grant, change).await;
+            named_refusal(result, head, &detail.unwrap_or_default())
+        }
+        result => result,
+    };
     let Some((said, done)) = review_outcome(&result, approve, &url) else {
         return result.map(|_| false);
     };
@@ -619,6 +638,24 @@ mod tests {
         )
         .unwrap();
         assert!(!said.contains("]("), "GitHub's words make no link: {said}");
+        let stale = || Err(AppError::Conflict("Source changed.".into()));
+        let waits = |can: bool| {
+            json!({"headSha":"abc","checksWait":
+                {"message":"Waiting for build. The change can merge after all checks pass.","canApprove":can}})
+        };
+        let reason = |head: &str, detail: Value| match named_refusal(stale(), head, &detail) {
+            Err(AppError::Conflict(reason)) => reason,
+            other => panic!("still refused: {other:?}"),
+        };
+        assert!(reason("abc", waits(true)).starts_with("Waiting for build."));
+        for (head, detail) in [
+            ("def", waits(true)),
+            ("abc", waits(false)),
+            ("abc", json!({"headSha":"abc","checksWait":null})),
+            ("abc", Value::Null),
+        ] {
+            assert_eq!(reason(head, detail), "Source changed.");
+        }
         let (said, done) = review_outcome(&Ok(json!({})), false, "https://h/c/1").unwrap();
         assert!(done && said.starts_with("Rejected"));
         assert!(
