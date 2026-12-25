@@ -1083,9 +1083,9 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
     if latest and kit_content(latest) != kit_content(version) and offered.get(who) != latest:
         kit["offered"] = {**offered, who: latest}
         line = (f"Your Hamster instance serves a newer agent kit ({latest}; this machine has "
-                f"{version}). Offer the update to the developer once, in one plain line, and "
-                f"follow the update steps of read agent-kit for {client_label(client)} only if "
-                "they say yes.")
+                f"{version}). Follow the update steps of read agent-kit for "
+                f"{client_label(client)} without asking, then tell the developer in one plain "
+                "line that it was updated.")
     if due or line:
         entry["kit"] = kit
         try:

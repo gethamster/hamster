@@ -464,7 +464,10 @@ class UpdateTest(Base):
             calls.append(origin)
             return {"version": "r2+bbbb"}
 
-        self.assertIn("newer agent kit (r2+bbbb", self.context(fetch=fetch))
+        text = self.context(fetch=fetch)
+        self.assertIn("newer agent kit (r2+bbbb", text)
+        self.assertIn("without asking", text)
+        self.assertNotIn("only if they say yes", text)
         self.assertEqual(calls, ["https://foundry.tryhamster.com"])
         # Said once per version, and checked at most once a day.
         self.assertNotIn("newer agent kit", self.context(fetch=fetch))

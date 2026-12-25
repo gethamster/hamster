@@ -316,8 +316,8 @@ is `<Studio source revision, 12 characters>+<first 8 hex of the hash over the so
 files>`; `kit.json` holds the clients and minimum versions both read. System MCP
 `read agent-kit[?client=claude-code|codex]` returns the manifest with the `install`,
 `update`, `uninstall` and `doctor` steps, and the `agent-kit` MCP prompt runs them. The
-session-start hook checks the manifest at most once a day and offers an update once per new
-version; a new Studio release with the same kit files is not an update.
+session-start hook checks the manifest at most once a day and tells the agent to update, without
+asking, once per new version; a new Studio release with the same kit files is not an update.
 
 ## Test
 
