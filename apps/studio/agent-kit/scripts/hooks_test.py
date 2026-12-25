@@ -1135,11 +1135,58 @@ class ProgressTest(Base):
         self.assertEqual(self.fields()["last-shared"], "2026-11-20T00:00:00Z")
         self.shared(f"{project}/media?key=m1&target=thread:{THREAD}&side=before")
         self.assertEqual(self.fields()["media-before"], "yes")
+        self.shared(f"{project}/knowledge/decisions/a.md?key=d1&thread={THREAD}")
+        self.assertEqual(self.fields()["proposed"], "2026-11-20T00:00:00Z")
+        self.shared(f"{project}/threads/{THREAD}/changes?key=r1&repository=x&branch=feature&media=m1")
+        self.assertEqual(self.fields()["evidence-on-change"], "yes")
+        self.own_change()
         self.shared(f"{project}/media/m2/attachments?key=a1&target=change:submission:c1&side=after")
         self.assertEqual(self.fields()["media-after"], "yes")
         self.assertEqual(self.fields()["evidence-on-change"], "yes")
-        self.shared(f"{project}/knowledge/{THREAD}/revisions?key=r1")
-        self.assertEqual(self.fields()["proposed"], "2026-11-20T00:00:00Z")
+
+    def own_change(self):
+        path = self.work()
+        path.write_text(path.read_text().replace(
+            "change: none", "change: https://foundry.tryhamster.com/#releases?change=submission%3Ac1"))
+
+    def installed_post(self, path):
+        """The finished call through the shell command the Claude Code plugin installs."""
+        kit = Path(hooks.__file__).resolve().parents[1]
+        config = json.loads((kit / "claude/plugin/hooks/hooks.json").read_text())
+        command = config["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
+        payload = {"cwd": str(self.repo), "session_id": "s1", "tool_name": "mcp__foundry__create",
+                   "tool_input": {"path": path}, "tool_response": '{"id":"x"}'}
+        done = subprocess.run(["sh", "-c", command], cwd=self.repo, input=json.dumps(payload),
+                              text=True, capture_output=True, timeout=30,
+                              env={**os.environ, "HOME": str(self.home), "CLAUDE_PLUGIN_ROOT": str(kit)})
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_another_project_counts_only_for_this_works_thread_and_change(self):
+        project = "projects/6347876f-a50f-4660-8610-786d3694b582"
+        other = "11111111-2222-3333-4444-555555555555"
+        self.own_change()
+        before = self.fields()
+        for path in (
+            f"threads/{other}/participants?key=j1&repository=r&branch=feature",
+            f"threads/{other}/comments?key=c1",
+            f"threads/{other}/changes?key=r1&repository=r&branch=feature&media=m1,m2",
+            f"threads/{THREAD}/changes?key=r2&repository=r&branch=another&media=m1,m2",
+            f"media?key=m1&target=thread:{other}&side=before",
+            f"knowledge/decisions/a.md?key=d1&thread={other}",
+            f"knowledge/{other}/revisions?key=v1&links=threads/{other}",
+        ):
+            self.installed_post(f"{project}/{path}")
+            self.assertEqual(self.fields(), before, path)
+        self.installed_post(f"{project}/media?key=m2&target=thread:{THREAD},change:submission:c12&side=after")
+        self.assertIn("last-shared", self.fields())
+        self.assertNotIn("media-after", self.fields())
+        self.assertNotIn("evidence-on-change", self.fields())
+        self.installed_post(f"{project}/media?key=m3&target=thread:{THREAD},change:submission:c1&side=after")
+        self.assertEqual(self.fields()["media-after"], "yes")
+        self.assertEqual(self.fields()["evidence-on-change"], "yes")
+        self.work(joined="")
+        self.installed_post(f"{project}/threads/{THREAD}/participants?key=j2&repository=r&branch=feature")
+        self.assertEqual(self.fields()["joined"], "yes")
 
     def test_a_refused_or_unrelated_call_records_nothing(self):
         self.shared(f"threads/{THREAD}/comments?key=c1",
