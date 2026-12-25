@@ -48,7 +48,7 @@ url = "https://<instance>.tryhamster.dev/mcp"
 ### Codex hooks
 
 Codex loads hooks from the developer's own `~/.codex/hooks.json`; the agent kit's
-install adds its three hooks there. A repository may also ship `.codex/hooks.json`, but
+install adds its four hooks there. A repository may also ship `.codex/hooks.json`, but
 Codex loads project hooks only from a trusted project, and Codex 0.163 did not load
 them at all in testing (its `/hooks` view listed only the user's own hooks). Codex asks
 the developer to trust new hooks once: at the next interactive session it shows "Hooks
@@ -98,7 +98,8 @@ token and removes the helper. `hooks.py git-logout --origin <origin>` does the r
 ## Other clients
 
 Any MCP client with Streamable HTTP and OAuth works: add the same address as a remote
-server and sign in. The hooks only recognize Claude Code and Codex configuration.
+server and sign in. The hooks recognize only Claude Code, Codex, Cursor,
+Antigravity, Capy and OMP configuration.
 
 ## After signing in
 
