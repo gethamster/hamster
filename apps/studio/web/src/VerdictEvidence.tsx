@@ -10,6 +10,7 @@ import { Button } from './components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { knowledgeUrl } from './navigation.mjs';
+import { dateAndTime } from './reader-dates.mjs';
 import type { ReleaseChange, VerdictCheck as Check } from './release-changes';
 import { ChangeStatus } from './release-parts';
 import { latencyComparison } from './verdict-measurement.mjs';
@@ -212,7 +213,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, b
         {(showTime || (guidance && label === 'Passed')) &&
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t pt-2.5 text-xs text-muted-foreground">
             {showTime &&
-              <p>{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
+              <p>{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} on {dateAndTime(checkedAt, undefined, undefined, { timeZoneName: 'short' })}</p>}
             {guidance && label === 'Passed' && <span className="font-medium text-foreground">{guidance}</span>}
           </div>}
       </div>

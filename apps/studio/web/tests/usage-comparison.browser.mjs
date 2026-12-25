@@ -16,8 +16,14 @@ const monthsAgo = count => {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - count, 1)).toISOString().slice(0, 7);
 };
-const [, nov, oct, sep, aug, jul] = [0, 1, 2, 3, 4, 5].map(monthsAgo);
+const [, nov, oct, sep, aug, jul, jun] = [0, 1, 2, 3, 4, 5, 6].map(monthsAgo);
 const billed = { [nov]: 30, [oct]: 7, [sep]: 5, [aug]: 3 };
+const listed = [true, true, false].map((running, index) => ({
+  id: `thread-${index}`, title: `Thread ${index}`, projectName: 'Example project', memberName: 'Owner', running,
+  billedUsd: 1, modelUsd: 1, sandboxUsd: 0, tokens: 1000, sandboxSeconds: 0,
+}));
+// Three threads run in July, one of them left out of the most-expensive list. June's reply is an older server's, with no count.
+const running = { [jul]: { threadCount: 24, runningCount: 3, threads: listed }, [jun]: { threadCount: 3, threads: listed } };
 const held = new Map();
 const hold = month => {
   let release;
@@ -39,7 +45,7 @@ await page.route('**/api/**', async route => {
   requested.push(month);
   await held.get(month);
   const amounts = { billedUsd: billed[month] ?? 12, modelUsd: billed[month] ?? 12, sandboxUsd: 0, tokens: 1000, sandboxSeconds: 0 };
-  return reply(route, { billed: true, month, total: amounts, projects: [], members: [], threads: [] });
+  return reply(route, { billed: true, month, total: amounts, projects: [], members: [], threads: [], ...running[month] });
 });
 
 const cards = page.locator('dl > div');
@@ -79,6 +85,15 @@ await requestedBy(jul);
 assert.deepEqual((await read()).map(card => [card.label, card.value]), [[names([aug])[0], '$3.00']]);
 releaseComparison();
 await page.locator('dl').getByText(names([jul])[0], { exact: true }).waitFor();
+
+// Every running environment counts, also one whose thread is not listed.
+const runningNow = page.locator('dl > div', { hasText: 'Environments running now' });
+await pick(jul);
+await runningNow.getByText('3', { exact: true }).waitFor();
+
+// Without the server's count, the page counts the listed threads that run.
+await pick(jun);
+await runningNow.getByText('2', { exact: true }).waitFor();
 
 // Months stay Gregorian for a reader whose own calendar starts its months on other days.
 const persian = await browser.newPage({ locale: 'fa-IR', timezoneId: 'Asia/Tehran' });
