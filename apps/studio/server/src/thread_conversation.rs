@@ -1636,7 +1636,7 @@ fn summary_with_media_kinds(
             }
             // Studio refused to merge it, and its approval was dropped.
             Some("updated") if data["returned"] == true => format!(
-                "The change{title} returned for approval: its merge waits for the contract to pass"
+                "The change{title} needs approval again: it can't merge until the contract passes"
             ),
             Some("updated") => format!("The change{title} was updated to a new head"),
             Some("deployed") => match data["environment"].as_str().filter(|e| !e.is_empty()) {
