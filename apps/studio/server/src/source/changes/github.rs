@@ -2762,7 +2762,7 @@ mod tests {
         let none = || Ok(json!({"total_count":0,"statuses":[]}));
         let (wait, blockers) =
             listed_stops(&json!({"mergeable":true,"changed_files":3}), runs(), none());
-        assert_eq!(wait.unwrap().label, "Checks failed");
+        assert!(wait.unwrap().message.starts_with("Checks failed: build."));
         assert!(blockers.is_empty());
         let (_, blockers) = listed_stops(
             &json!({"mergeable":false,"changed_files":240}),
