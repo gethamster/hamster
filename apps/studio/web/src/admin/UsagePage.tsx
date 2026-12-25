@@ -171,7 +171,8 @@ function Billed({ usage, before, group, setGroup }: {
 }) {
   const total = usage.total.billedUsd;
   const forecast = projected(total, usage.month);
-  const running = usage.runningCount ?? usage.threads.filter(thread => thread.running).length;
+  // "Now" belongs to this month's bill: a past month's count leaves out what started since.
+  const running = usage.month !== thisMonth() ? 0 : usage.runningCount ?? usage.threads.filter(thread => thread.running).length;
   const capped = (usage.threadCount ?? 0) > usage.threads.length;
   const notCharged = usage.sandboxCharging === false;
   return <>
