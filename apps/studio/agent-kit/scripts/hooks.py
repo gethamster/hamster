@@ -1497,7 +1497,8 @@ def join_line(root, branch, thread, home=None):
         f"other work (create threads/{found}/participants?key=<key>&repository="
         f"{repository_name(root, home)}&branch={branch}, with one line on what this session "
         "works on as body). The hooks record 'joined: yes' in the work file when it "
-        "succeeds; on an instance that refuses it, record 'joined: yes' yourself."
+        "succeeds. If that line is not there afterwards (in Cursor, or on an instance that "
+        "refuses the join), record it yourself."
     )
 
 
@@ -2044,8 +2045,8 @@ def gate_reason(root, branch):
         "with its title and what it changes as body), tell the developer who is already on "
         "any overlapping thread, then join the thread it names to join (a finished one "
         "reopens; follow-up work belongs on it), and ask Chief to open a new one only when "
-        f"nothing matches or the developer says the work is separate (skill step 1); the "
-        f"join records 'joined: yes' in {label}. For a small, bounded fix, write "
+        f"nothing matches or the developer says the work is separate (skill step 1); "
+        f"after a successful join, record 'joined: yes' in {label} if it is not there. For a small, bounded fix, write "
         f"'scale: small' in {label} instead, then edit again."
         + ("" if branch and branch not in MAIN_BRANCHES else
            " This checkout is on the main branch: suggest a branch first.")
@@ -2308,7 +2309,9 @@ def progress_reasons(root, home, work):
             "Nothing from this session reached the thread since the last commit, and people "
             "follow the work there: post a short progress comment on the thread (create "
             f"threads/{thread}/comments?key=<key>) and share any screenshot of a working "
-            f"state as media. {COMMENT_STYLE} Raise the change only when the work is done.",
+            f"state as media. {COMMENT_STYLE} Raise the change only when the work is done. If the "
+            "work file has no newer 'last-shared:' line afterwards (in Cursor), record "
+            "'last-shared: <UTC time, such as 2026-12-09T23:40:00Z>' yourself.",
         ))
     return reasons
 
@@ -2683,8 +2686,6 @@ def workspace_hook(event, folder, payload, home, now, fetch):
         except (OSError, UnicodeError):
             continue
         if reason:
-            reason = reason.replace("the join records 'joined: yes'",
-                                    "after a successful join, record 'joined: yes'")
             return pre_output("capy", f"In {root.name}: {reason}")
     triggers = _lesson_triggers() if by_root else None
     if not triggers:

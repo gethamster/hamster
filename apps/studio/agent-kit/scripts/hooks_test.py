@@ -1107,6 +1107,16 @@ class ProgressTest(Base):
         self.assertEqual(text.count("joined:"), 1)
         self.assertLess(text.index("last-shared:"), text.index("## Lessons"))
 
+    def test_a_client_without_the_after_call_hook_is_told_to_write_the_lines(self):
+        self.assertIn("(in Cursor, or on an instance that refuses the join), record it yourself",
+                      self.context())
+        self.assertIn("if it is not there. For a small", hooks.gate_reason(self.repo, "feature"))
+        self.work()
+        self.commit("a.txt")
+        work = hooks.read_work(self.repo)
+        ((_, reason),) = hooks.progress_reasons(self.repo, self.home, work)
+        self.assertIn("record 'last-shared: <UTC time", reason)
+
     def test_calls_in_another_project_are_recorded_like_home_calls(self):
         project = "projects/6347876f-a50f-4660-8610-786d3694b582"
         self.shared(f"{project}/threads/{THREAD}/participants?key=j1&repository=r&branch=feature")
