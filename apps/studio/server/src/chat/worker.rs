@@ -6427,7 +6427,8 @@ async fn handle_assistant_status_shortcut(
     }
 
     if let Some(listed) = threads.as_array_mut() {
-        crate::team_work::name_listed_checks(state, &grant, &changes, listed.iter_mut()).await;
+        crate::team_work::name_listed_checks(state, grant.actor_id, &changes, listed.iter_mut())
+            .await;
     }
     if include_threads && let Some(thread_items) = threads.as_array() {
         for thread in thread_items {
@@ -6946,7 +6947,7 @@ async fn chief_card_action_click(
                         &reply_message,
                         &format!(
                             "Could not update this change. {}",
-                            super::slack::escaped(&msg)
+                            super::media::escape(&msg)
                         ),
                     )
                     .await?;

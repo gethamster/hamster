@@ -899,7 +899,7 @@ async fn name_checks(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid, sta
 /// attention asks for a review.
 pub(crate) async fn name_listed_checks<'a>(
     state: &AppState,
-    grant: &crate::agent_access::Grant,
+    actor: Uuid,
     changes: &Value,
     threads: impl Iterator<Item = &'a mut Value>,
 ) {
@@ -924,7 +924,7 @@ pub(crate) async fn name_listed_checks<'a>(
         if stored["status"]["key"] == "closed" || !attention::asks_for_review(stored) {
             continue;
         }
-        if let Some(named) = attention::checks_wait(changes, &raisers, grant.actor_id) {
+        if let Some(named) = attention::checks_wait(changes, &raisers, actor) {
             for field in ["stage", "state"] {
                 thread[field] = named[field].clone();
                 thread["teamWork"]["attention"][field] = named[field].clone();

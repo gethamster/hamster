@@ -850,6 +850,15 @@ fn modal(request: &Interaction, detail: &Value, origin: &str, url: &str) -> AppR
     )
 }
 
+/// The checks that alone stop an approval; a member who may not merge hears that instead.
+fn stopped_by_checks(detail: &Value) -> AppResult<Option<String>> {
+    let wait = &detail["checksWait"];
+    if wait.is_object() && wait["canApprove"] != true {
+        return Err(AppError::Forbidden);
+    }
+    Ok(words(&wait["message"]).map(str::to_owned))
+}
+
 struct Checked {
     grant: Grant,
     thread: Uuid,
@@ -896,9 +905,11 @@ async fn check(
     if !version.matches(&detail, thread) {
         return Err(AppError::NotFound);
     }
-    let checks = words(&detail["checksWait"]["message"])
-        .filter(|_| request.approve && detail["checksWait"]["canApprove"] == true)
-        .map(str::to_owned);
+    let checks = if request.approve {
+        stopped_by_checks(&detail)?
+    } else {
+        None
+    };
     if request.approve && checks.is_none() {
         if !ready(&detail) {
             return Err(AppError::Conflict("Review the current change.".into()));
@@ -937,7 +948,7 @@ async fn submit(
     } = checked;
     if request.approve {
         if let Some(checks) = checks {
-            let checks = crate::chat::slack::escaped(&checks);
+            let checks = crate::chat::media::escape(&checks);
             return Ok(format!("The change did not merge. {checks}").into());
         }
         let receipt = source::approve_as_member(
@@ -1681,5 +1692,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn checks_stop_an_approval_only_for_a_member_who_may_merge() {
+        let detail =
+            |can| json!({"checksWait":{"message":"Checks failed: build.","canApprove":can}});
+        assert_eq!(
+            stopped_by_checks(&detail(true)).unwrap().as_deref(),
+            Some("Checks failed: build.")
+        );
+        assert!(matches!(
+            stopped_by_checks(&detail(false)),
+            Err(AppError::Forbidden)
+        ));
+        assert!(stopped_by_checks(&json!({})).unwrap().is_none());
     }
 }

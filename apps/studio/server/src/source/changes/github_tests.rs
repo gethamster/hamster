@@ -1639,7 +1639,7 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
         let asks = json!({"stage":"Review the change","state":"Needs you","waitingFor":{"kind":"change_review"}});
         let mut rows = [local_thread, Uuid::new_v4()]
             .map(|id| json!({"id":id,"stage":asks["stage"],"teamWork":{"attention":asks}}));
-        crate::team_work::name_listed_checks(&state, &admin_grant, &listed, rows.iter_mut()).await;
+        crate::team_work::name_listed_checks(&state, admin, &listed, rows.iter_mut()).await;
         assert_eq!(rows[0]["stage"], "Checks failed", "{listed}");
         assert_eq!(rows[1]["stage"], "Review the change");
         let refused = super::super::approve_as_member(

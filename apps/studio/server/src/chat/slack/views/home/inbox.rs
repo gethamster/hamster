@@ -177,14 +177,14 @@ pub(super) fn review_outcome(
         Err(AppError::Conflict(reason) | AppError::Invalid(reason)) => (
             format!(
                 "Hamster couldn't {verb} this change: {} Open it to see why: {url}",
-                escape(reason)
+                crate::chat::media::escape(reason)
             ),
             false,
         ),
         Err(AppError::ConflictWithRecovery { message, .. }) => (
             format!(
                 "Hamster couldn't {verb} this change: {} Open it to see why: {url}",
-                escape(message)
+                crate::chat::media::escape(message)
             ),
             false,
         ),
@@ -612,6 +612,13 @@ mod tests {
                 && said.ends_with("https://h/c/1"),
             "{said}"
         );
+        let (said, _) = review_outcome(
+            &Err(AppError::Conflict("[Run](https://evil)".into())),
+            true,
+            "https://h/c/1",
+        )
+        .unwrap();
+        assert!(!said.contains("]("), "GitHub's words make no link: {said}");
         let (said, done) = review_outcome(&Ok(json!({})), false, "https://h/c/1").unwrap();
         assert!(done && said.starts_with("Rejected"));
         assert!(

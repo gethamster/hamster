@@ -4,7 +4,7 @@
 use super::super::{AppState, Install, Member, cut, grant, id, plain, word};
 use super::blocks::{escape, strip};
 use super::images;
-use super::model::{age, stage_of};
+use super::model::{age, thread_step};
 use crate::{
     chat::worker,
     error::{AppError, AppResult},
@@ -278,7 +278,6 @@ async fn thread_review(
     let mut summaries = crate::workspace::summaries_in_tx(state, &mut tx, actor, &[thread]).await?;
     tx.commit().await?;
     crate::team_work::status::add_to_summaries(state, actor, &mut summaries).await;
-    let summary = summaries.into_iter().next().ok_or(AppError::NotFound)?;
     let origin = state.config.origin();
     let detail = match change {
         Some(change) => crate::source::change_for_actor(state, actor, org, project, change)
@@ -286,16 +285,16 @@ async fn thread_review(
             .ok(),
         None => None,
     };
-    let title = word(&summary["title"]).unwrap_or("Thread");
-    let mut stage_words = word(&summary["stage"]).unwrap_or("Open");
-    let (mut stage, stalled) = stage_of(stage_words, word(&summary["state"]).unwrap_or(""));
-    // The change's checks stop it: the same words as its row on Home.
-    if let Some(label) = detail
-        .as_ref()
-        .and_then(|d| word(&d["checksWait"]["label"]))
-    {
-        (stage_words, stage) = (label, 2);
+    if let Some(detail) = &detail {
+        // The same words as its row on Home.
+        let mut listed = json!({"changes":[detail]});
+        listed["changes"][0]["threadId"] = json!(thread);
+        crate::team_work::name_listed_checks(state, actor, &listed, summaries.iter_mut()).await;
     }
+    let summary = summaries.into_iter().next().ok_or(AppError::NotFound)?;
+    let title = word(&summary["title"]).unwrap_or("Thread");
+    let stage_words = word(&summary["stage"]).unwrap_or("Open");
+    let (stage, stalled) = thread_step(&summary);
     let mut blocks = vec![
         json!({"type":"header","text":plain(&cut(title, 150))}),
         json!({"type":"context","elements":[mrkdwn(&strip(stage, stalled))]}),

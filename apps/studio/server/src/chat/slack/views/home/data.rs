@@ -3,7 +3,7 @@
 //! merged. Every list keeps the member's own
 //! read rights; nothing here is shared between people.
 use super::charts::Kind;
-use super::model::{Person, Primary, Row, Snapshot, Teammate, stage_of};
+use super::model::{Person, Primary, Row, Snapshot, Teammate, thread_step};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -490,10 +490,7 @@ fn in_flight(thread: &Value) -> bool {
     if matches!(activity, Some("active" | "starting" | "queued")) || thread["state"] == "Working" {
         return true;
     }
-    let (stage, _) = stage_of(
-        word(&thread["stage"]).unwrap_or(""),
-        word(&thread["state"]).unwrap_or(""),
-    );
+    let (stage, _) = thread_step(thread);
     (1..=2).contains(&stage) && thread["state"] == "Needs you"
 }
 
@@ -507,10 +504,8 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
         links::thread(origin, &id.to_string()),
     );
     let stage_words = word(&thread["stage"]).unwrap_or("Open");
-    let (stage, stalled) = stage_of(stage_words, word(&thread["state"]).unwrap_or(""));
-    // A change its checks stop is still in review.
-    let checks = thread["teamWork"]["attention"]["waitingFor"]["kind"] == "change_checks";
-    row.stage = Some(if checks { 2 } else { stage });
+    let (stage, stalled) = thread_step(thread);
+    row.stage = Some(stage);
     row.stalled = stalled;
     row.thread = Some(id);
     row.person = owner(thread);
@@ -566,7 +561,7 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
     let (mut threads, mut personal) = (hydrated.project, hydrated.personal);
     crate::team_work::name_listed_checks(
         state,
-        grant,
+        grant.actor_id,
         &changes,
         threads.iter_mut().chain(&mut personal),
     )
@@ -872,10 +867,7 @@ fn team(threads: &[Value], merged: &[Merge]) -> Vec<Teammate> {
         let Some(person) = owner(thread) else {
             continue;
         };
-        let (stage, _) = stage_of(
-            word(&thread["stage"]).unwrap_or(""),
-            word(&thread["state"]).unwrap_or(""),
-        );
+        let (stage, _) = thread_step(thread);
         let mate = entry(&mut people, person);
         if stage == 2 {
             mate.reviewing += 1;
