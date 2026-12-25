@@ -26,7 +26,7 @@ Which host a connection is comes from its OAuth client (`studio-identity` `agent
 `classify`): its redirects first (a host's own HTTPS callback pins it, `HOST_REDIRECTS`; a loopback callback never
 pins), then its configured provider, then its registered name (`registered_kind`).
 
-- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the eight card tools and the view
+- **ChatGPT and Claude: the card.** Kinds in `CARD_KINDS` (`mcp_apps.rs`) get the ten card tools and the view
   whether pinned or not, and pinning decides the rest: only a pinned host is `routed` (its model gets the routing
   instructions) and `decides` (its card may carry the person's own actions). The card renders in our iframe. The
   host draws its own chrome around it and passes its theme, style variables and fonts in `hostContext`, which
@@ -41,7 +41,7 @@ pins), then its configured provider, then its registered name (`registered_kind`
   or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
   `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
   with every app. An event itself carries no images.
-- **Grok Bot and Codex: the card tools and the view, unpinned.** Both are in `CARD_KINDS`, so they get the eight
+- **Grok Bot and Codex: the card tools and the view, unpinned.** Both are in `CARD_KINDS`, so they get the ten
   card tools and the view like any card host; whether a card is drawn is the host's call. Codex registers by name and
   is never pinned (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too.
   Unpinned hosts get no routing paragraph and no card actions (`decides`). Grok Bot's desktop app has an MCP Apps
@@ -103,7 +103,7 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - The status pill sits beside the title, on its first line.
 - Pills and affordances carry the information, not prose.
 - Expand is a small icon button at the top right, on the title's first line, never in the button row.
-- Cards hold no text fields: the host's own message box is the only place to type.
+- Cards hold no text fields: the host's own message box is the only place to type. Two do today: Question and Message.
 - At most two actions inline, primary first; Capture's question options allow three (see Decisions).
 - One filled primary; any other action is outline.
 - Buttons are pills; chips and tags are not.
@@ -164,19 +164,16 @@ Link to the flow files from docs and reviews; never copy their text, which goes 
 - A card acts in the connection's home project unless its call names another with `project` (`mcp_apps.rs`
   `PROJECT_ARGUMENT`). The result then carries the project, and `bridge.callTool` sends it back on every follow-up
   call (`../mcp-apps-cards.mjs` `cardProject`, `inProject`): a card never needs to pass it itself.
-- The eight card tools reach nothing the path tools don't: each is one path call under the connection's own grant
+- The ten card tools reach nothing the path tools don't: each is one path call under the connection's own grant
   (`mcp_apps.rs` module docs). They are drift to fold into paths: a new capability is a path route, never a card tool
   ([system-mcp-routes](../../../../../.agents/skills/system-mcp-routes/SKILL.md)). The person-only actions (`decide_proposal`, `ChangeAction`) have no path tool and
   are gated by `decides`.
 - Tool copy says what each tool returns or does, then "Use this when…", in positive words; a sibling is named as
   the route for its case ("to look something up, use search or read"). Card
-  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; `find_decisions`,
-  `show_message` and `capture` draw none (`Card::draws`), so their descriptions say to answer in words: open a match
-  with `show_decision`, answer a message with `update messages/<messageId>` (no body acknowledges it), and report a
-  capture as saved, still saving, or Chief's question, answered with `update discovery/<invocationId>/requests/<requestId>`.
+  descriptions end by saying card hosts show a card, since unpinned card hosts read the same text; all ten
+  draw one (`Card::draws`).
   A retired card's view code stays while hosts can hold the old tool list: ChatGPT and Claude keep a connector's
-  tools until someone refreshes them, so `find_decisions`, `show_message` and `capture` keep their `TOOL_KINDS` entries
-  and still draw a list, a message card and a capture card there. Remove such an entry with the next bump of `web/chatgpt-view-version`: the
+  tools until someone refreshes them. Remove its `TOOL_KINDS` entry with the next bump of `web/chatgpt-view-version`: the
   server then serves only the new view, which no cached tool list names.
   Listed titles are short actions; a card's own `title` is its tool's noun (`Card::title` in `mcp_apps.rs`), and `open_decisions` keeps its
   organization title for the sidebar. Every card route fits in ROUTING's first 219 characters (`mcp_apps::tests`
