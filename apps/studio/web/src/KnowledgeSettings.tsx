@@ -9,6 +9,7 @@ import { LoadingPulse } from "./components/LoadingPulse";
 import { Switch } from "./components/ui/switch";
 import { Button } from "./components/ui/button";
 import { Shimmer } from "./components/Shimmer";
+import { dateAndTime } from "./reader-dates.mjs";
 
 type ActiveRun = { id: string; state: "queued" | "running"; trigger: string; startedAt: string; deferredReason?: string };
 type Dreaming = {
@@ -71,7 +72,7 @@ function KnowledgeDreaming({ project }: { project: string }) {
     : inCooldown && data?.cooldownUntil
       ? `A review finished recently. Next manual review available at ${formatClock(data.cooldownUntil)}.`
       : data?.lastReview
-        ? `Run one review now on the background pool. Last reviewed ${formatClock(data.lastReview)}.`
+        ? `Run one review now on the background pool. Last reviewed ${dateAndTime(data.lastReview)}.`
         : "Run one review now on the background pool using the configured comparison budget.";
   const runLabel = activeRun
     ? (activeRun.state === "running" ? "Review running" : "Review queued")

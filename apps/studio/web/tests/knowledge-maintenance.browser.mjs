@@ -13,7 +13,7 @@ try {
   const prior = '44444444-4444-4444-8444-444444444444';
   const page = await browser.newPage();
   const reply = (route, json) => route.fulfill({ json });
-  const status = { enabled: false, comparisons: 7, canChange: true, activeRun: null, cooldownUntil: null, lastReview: null };
+  const status = { enabled: false, comparisons: 7, canChange: true, activeRun: null, cooldownUntil: null, lastReview: '2026-12-09T14:00:00Z' };
   const repair = { id: 'repair', survivor: file, other: file, reviewedRevision: prior, resultRevision: revision, reason: 'The later accepted decision removed the cap.', undone: false };
   let permissions = 0;
   let repairReads = 0;
@@ -88,6 +88,7 @@ try {
   // Run review now queues/starts one review and disables the button while active.
   const runNowBtn = page.getByRole('button', { name: 'Run review now' });
   await runNowBtn.waitFor();
+  await page.getByText(/Last reviewed Dec 9\b/).waitFor();
   await runNowBtn.click();
   const runningBtn = page.getByRole('button', { name: 'Review running' });
   await runningBtn.waitFor();

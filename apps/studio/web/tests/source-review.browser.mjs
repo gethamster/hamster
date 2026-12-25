@@ -331,6 +331,7 @@ try {
   await page.goto(evidenceLink('counterexample'));
   await panel.getByText('Actual · account = "team"').waitFor();
   await panel.getByText('Required input · team allowed = true').waitFor();
+  await panel.getByText(/^Checked candida on Dec 19\b/).waitFor();
   await panel.getByRole('button',{name:'Open evidence',exact:true}).click();
   await panel.getByText(/First match wins/).waitFor();
   await panel.getByText(/Table only/).waitFor();
