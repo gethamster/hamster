@@ -1617,6 +1617,7 @@ def tool_event(payload):
     reply_text = reply if isinstance(reply, str) else json.dumps(reply, default=str)
     path = given.get("path")
     if isinstance(path, str) and re.search(r"(?:^|__|[./:])create$", name):
+        path = re.sub(PROJECT_PREFIX, "", path.lstrip("/"))
         return ("posted", path, reply_text, str(given.get("body") or ""))
     command = given.get("command") or given.get("cmd") or given.get("CommandLine") or ""
     if isinstance(command, list):
@@ -1702,28 +1703,6 @@ def thread_work(client, root, home, project_hook):
     return work, thread_id(work["fields"].get("thread") or "")
 
 
-def own_path(root, path):
-    """A call in another project without its project prefix, but only when it is about the work
-    file's own thread, or its own change for evidence: nothing else there is this work's."""
-    rest = re.sub(PROJECT_PREFIX, "", path.lstrip("/"))
-    work = read_work(root) if rest != path.lstrip("/") else None
-    if work is None:
-        return path
-    thread = thread_id(work["fields"].get("thread") or "")
-    route, _, query = rest.partition("?")
-    values = urllib.parse.parse_qs(query)
-    targets = ",".join(values.get("target") or []).split(",")
-    changes = [target[len("change:"):] for target in targets if target.startswith("change:")]
-    own = bool(thread) and about_thread(rest, thread)
-    if changes:
-        link = urllib.parse.unquote(work["fields"].get("change") or "")
-        own = all(re.search(rf"(?<![\w:-]){re.escape(change)}(?![\w:-])", link)
-                  for change in changes)
-    elif re.fullmatch(r"threads/[^/]+/changes", route):
-        own = own and values.get("branch") == [current_branch(root)]
-    return rest if own else path
-
-
 def evidence_updates(path):
     """The work-file fields a media or raise call records as evidence: `media-before` and
     `media-after` for an item created or shown on that side, and `evidence-on-change` for
@@ -1796,8 +1775,6 @@ def post_context(client, root, home, now, payload, project_hook=False):
     if triggers is not None and triggers.cache_index_from_tool(root, payload):
         return None
     event = tool_event(payload) or ("idle", [])
-    if event[0] == "posted":
-        event = ("posted", own_path(root, event[1]), *event[2:])
     record_evidence(root, event)
     asked = raise_nudge(client, root, home, payload, event, project_hook)
     if asked:
