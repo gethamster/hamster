@@ -2,6 +2,7 @@
 //! GitHub's own reason for a failure. The words are written once, here, for the change review,
 //! the thread, Slack and agent cards. They never decide: `blocks_approval` does.
 use super::*;
+use tokio::sync::OnceCell;
 
 /// Names in a label, and in a full sentence. The review lists every check.
 const LABEL_NAMES: usize = 2;
@@ -10,7 +11,7 @@ const NAME_CHARS: usize = 60;
 const REASON_CHARS: usize = 120;
 /// GitHub changes whose checks one list read looks up, and how long it waits for them.
 const LISTED: usize = 10;
-const LIST_READ: std::time::Duration = std::time::Duration::from_secs(2);
+const LIST_READ: std::time::Duration = std::time::Duration::from_secs(4);
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,14 +127,16 @@ pub(crate) async fn read_listed(state: &AppState, grant: &Grant, listed: &mut Va
     let Some(changes) = listed["changes"].as_array_mut() else {
         return;
     };
-    let heads: Vec<(String, String)> = changes
+    let heads: Vec<(String, i64, u64, String)> = changes
         .iter()
-        .filter(|change| change["provider"] == "github" && change["state"] == "pending")
+        .filter(|change| change["state"] == "pending")
         .filter_map(|change| {
-            Some((
-                change["id"].as_str()?.to_owned(),
-                change["headSha"].as_str()?.to_owned(),
-            ))
+            let id = change["id"].as_str()?;
+            let Ok(ChangeId::Github(repository, number)) = ChangeId::parse(id) else {
+                return None;
+            };
+            let head = change["headSha"].as_str()?.to_owned();
+            Some((id.to_owned(), repository, number, head))
         })
         .take(LISTED)
         .collect();
@@ -143,23 +146,29 @@ pub(crate) async fn read_listed(state: &AppState, grant: &Grant, listed: &mut Va
     let Ok(member) = crate::member_state(state).await else {
         return;
     };
+    let readers: HashMap<i64, OnceCell<github::ListedReader>> = heads
+        .iter()
+        .map(|(_, repository, ..)| (*repository, OnceCell::new()))
+        .collect();
     let mut reads = stream::iter(heads)
-        .map(|(id, head)| {
-            let member = &member;
+        .map(|(id, repository, number, head)| {
+            let (member, reader) = (&member, &readers[&repository]);
             async move {
-                let read = match ChangeId::parse(&id) {
-                    Ok(ChangeId::Github(repository, number)) => {
-                        github::listed_checks(
-                            member,
-                            grant.org_id,
-                            grant.project_id,
-                            (repository, number),
-                            &head,
-                        )
+                let read = async {
+                    reader
+                        .get_or_try_init(|| {
+                            github::ListedReader::open(
+                                member,
+                                grant.org_id,
+                                grant.project_id,
+                                repository,
+                            )
+                        })
+                        .await?
+                        .read(&member.pool, number, &head)
                         .await
-                    }
-                    _ => Err(AppError::NotFound),
-                };
+                }
+                .await;
                 (id, read)
             }
         })

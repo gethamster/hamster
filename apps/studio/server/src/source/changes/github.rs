@@ -1836,42 +1836,64 @@ async fn fetch_pr_details(
 
 const CHECKS_UNREADABLE: &str = "GitHub checks could not be verified. Check the connection's Checks and Commit statuses read permissions, then refresh.";
 
-/// What stops one listed change at the head its list names: one round trip to GitHub, where
-/// `detail` makes several. Returns the checks it waits for and its other blockers.
-pub(super) async fn listed_checks(
-    state: &AppState,
-    org: Uuid,
-    project_id: Uuid,
-    (id, number): (i64, u64),
-    head_sha: &str,
-) -> AppResult<(Option<checks_wait::ChecksWait>, Vec<String>)> {
-    if !oid(head_sha) {
-        return Err(stale());
+/// Reads the listed changes of one repository. Two calls to GitHub open it, so the changes of a
+/// list share it.
+pub(super) struct ListedReader {
+    app: std::sync::Arc<GitHubApp>,
+    repository: Repository,
+    token: String,
+}
+
+impl ListedReader {
+    pub(super) async fn open(
+        state: &AppState,
+        org: Uuid,
+        project_id: Uuid,
+        id: i64,
+    ) -> AppResult<Self> {
+        let repository = selected(state, org, project_id, id).await?;
+        let app = GitHubApp::configured().await?;
+        let token = app.review_token(&repository.binder.grant()?, false).await?;
+        Ok(Self {
+            app,
+            repository,
+            token,
+        })
     }
-    let repository = selected(state, org, project_id, id).await?;
-    let app = GitHubApp::configured().await?;
-    let token = app.review_token(&repository.binder.grant()?, false).await?;
-    let pr_path = format!("/pulls/{number}");
-    let checks_path = format!("/commits/{head_sha}/check-runs?per_page=100");
-    let statuses_path = format!("/commits/{head_sha}/status?per_page=100");
-    let read = |suffix| {
-        request(
-            &state.pool,
-            &app,
-            &repository,
-            Method::GET,
-            suffix,
-            &token,
-            None,
-        )
-    };
-    let (pr, checks, statuses) =
-        tokio::join!(read(&pr_path), read(&checks_path), read(&statuses_path));
-    let pr = pr?;
-    if pr["head"]["sha"] != json!(head_sha) {
-        return Err(stale());
+
+    /// What stops one listed change at the head its list names: one round trip to GitHub, where
+    /// `detail` makes several. Returns the checks it waits for and its other blockers.
+    pub(super) async fn read(
+        &self,
+        pool: &sqlx::PgPool,
+        number: u64,
+        head_sha: &str,
+    ) -> AppResult<(Option<checks_wait::ChecksWait>, Vec<String>)> {
+        if !oid(head_sha) {
+            return Err(stale());
+        }
+        let pr_path = format!("/pulls/{number}");
+        let checks_path = format!("/commits/{head_sha}/check-runs?per_page=100");
+        let statuses_path = format!("/commits/{head_sha}/status?per_page=100");
+        let read = |suffix| {
+            request(
+                pool,
+                &self.app,
+                &self.repository,
+                Method::GET,
+                suffix,
+                &self.token,
+                None,
+            )
+        };
+        let (pr, checks, statuses) =
+            tokio::join!(read(&pr_path), read(&checks_path), read(&statuses_path));
+        let pr = pr?;
+        if pr["head"]["sha"] != json!(head_sha) {
+            return Err(stale());
+        }
+        Ok(listed_stops(&pr, checks, statuses))
     }
-    Ok(listed_stops(&pr, checks, statuses))
 }
 
 /// The checks a listed change waits for, and the blockers only its own read shows.
