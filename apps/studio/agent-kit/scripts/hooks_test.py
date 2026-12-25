@@ -864,8 +864,8 @@ class WorkFileTest(Base):
     def test_upload_advice_names_the_pair(self):
         advice = hooks.fixture_evidence_line(self.repo, ["web/src/Page.tsx"])
         self.assertIn("side=before/after, the same pair=<name> and target=change:<changeId>", advice)
-        self.assertIn("A screen change is refused without media, so raise it with the evidence page "
-                      "(&media=<pageId>), then attach the pair to the change.", advice)
+        self.assertIn("When raising a screen change, pass the evidence page with &media=<pageId>, "
+                      "then attach the pair to the change.", advice)
         self.assertNotIn("&media=<beforeId>", advice)
         self.raised_work_file(media="media-before: yes\nmedia-after: yes")
         self.write("apps/studio/web/src/Page.tsx")
