@@ -738,8 +738,9 @@ def fixture_evidence_line(root, names):
         "Capture before/after screenshots of the real component using the repository's "
         "browser fixture with fixture API replies and headless Chromium; no running stack "
         f"is needed. Use {run}, enable its screenshot output, and run the same scenario "
-        "on the base and change head. Attach both with side=before/after and "
-        "target=change:<changeId> (or pass &media=<beforeId>,<afterId> when raising). "
+        "on the base and change head. Attach both to the raised change with side=before/after, "
+        "the same pair=<name> and target=change:<changeId>. When raising a screen change, pass "
+        "the evidence page with &media=<pageId>, then attach the pair to the change. "
         "Show the real pair side by side in one designed evidence page using "
         f"{KIT_ROOT / 'skills' / SKILL / 'templates' / 'evidence.html'}. "
         "For Slack Block Kit, summarize the rendered payload JSON and add a Block Kit preview "
@@ -768,7 +769,7 @@ def evidence_reason(root, work, names):
     if paired:
         need = ("A before and an after are on the thread, but not on the change: show them "
                 "there (create media/<mediaId>/attachments?key=<key>&target=change:<changeId>"
-                "&side=before, then side=after).")
+                "&side=before&pair=<name>, then side=after with the same pair).")
     else:
         need = fixture_evidence_line(root, ui)
     return (
@@ -1083,9 +1084,9 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
     if latest and kit_content(latest) != kit_content(version) and offered.get(who) != latest:
         kit["offered"] = {**offered, who: latest}
         line = (f"Your Hamster instance serves a newer agent kit ({latest}; this machine has "
-                f"{version}). Offer the update to the developer once, in one plain line, and "
-                f"follow the update steps of read agent-kit for {client_label(client)} only if "
-                "they say yes.")
+                f"{version}). Follow the update steps of read agent-kit for "
+                f"{client_label(client)} without asking, then tell the developer in one plain "
+                "line that it was updated.")
     if due or line:
         entry["kit"] = kit
         try:
@@ -1497,7 +1498,9 @@ def join_line(root, branch, thread, home=None):
         f"other work (create threads/{found}/participants?key=<key>&repository="
         f"{repository_name(root, home)}&branch={branch}, with one line on what this session "
         "works on as body). The hooks record 'joined: yes' in the work file when it "
-        "succeeds; on an instance that refuses it, record 'joined: yes' yourself."
+        "succeeds. If the join came back successful and that line is not there (as in Cursor), "
+        "record it yourself. Never record a refused join as joined; when the instance has no "
+        "join route, use the skill's claim note instead."
     )
 
 
@@ -2043,8 +2046,10 @@ def gate_reason(root, branch):
         "with its title and what it changes as body), tell the developer who is already on "
         "any overlapping thread, then join the thread it names to join (a finished one "
         "reopens; follow-up work belongs on it), and ask Chief to open a new one only when "
-        f"nothing matches or the developer says the work is separate (skill step 1); the "
-        f"join records 'joined: yes' in {label}. For a small, bounded fix, write "
+        f"nothing matches or the developer says the work is separate (skill step 1); "
+        f"after a successful join, record 'joined: yes' in {label} if it is not there, never "
+        "after a refused one (when the instance has no join route, use the skill's claim note "
+        "instead). For a small, bounded fix, write "
         f"'scale: small' in {label} instead, then edit again."
         + ("" if branch and branch not in MAIN_BRANCHES else
            " This checkout is on the main branch: suggest a branch first.")
@@ -2307,7 +2312,10 @@ def progress_reasons(root, home, work):
             "Nothing from this session reached the thread since the last commit, and people "
             "follow the work there: post a short progress comment on the thread (create "
             f"threads/{thread}/comments?key=<key>) and share any screenshot of a working "
-            f"state as media. {COMMENT_STYLE} Raise the change only when the work is done.",
+            f"state as media. {COMMENT_STYLE} Raise the change only when the work is done. If the "
+            "post came back successful and the work file has no newer 'last-shared:' line (as in "
+            "Cursor), record 'last-shared: <UTC time, such as 2026-12-09T23:40:00Z>' yourself; "
+            "never for a post that was refused.",
         ))
     return reasons
 
@@ -2682,8 +2690,6 @@ def workspace_hook(event, folder, payload, home, now, fetch):
         except (OSError, UnicodeError):
             continue
         if reason:
-            reason = reason.replace("the join records 'joined: yes'",
-                                    "after a successful join, record 'joined: yes'")
             return pre_output("capy", f"In {root.name}: {reason}")
     triggers = _lesson_triggers() if by_root else None
     if not triggers:
