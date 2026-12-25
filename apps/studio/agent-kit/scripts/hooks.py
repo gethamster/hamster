@@ -1617,7 +1617,6 @@ def tool_event(payload):
     reply_text = reply if isinstance(reply, str) else json.dumps(reply, default=str)
     path = given.get("path")
     if isinstance(path, str) and re.search(r"(?:^|__|[./:])create$", name):
-        path = re.sub(PROJECT_PREFIX, "", path.lstrip("/"))
         return ("posted", path, reply_text, str(given.get("body") or ""))
     command = given.get("command") or given.get("cmd") or given.get("CommandLine") or ""
     if isinstance(command, list):
