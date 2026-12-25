@@ -1497,8 +1497,9 @@ def join_line(root, branch, thread, home=None):
         f"other work (create threads/{found}/participants?key=<key>&repository="
         f"{repository_name(root, home)}&branch={branch}, with one line on what this session "
         "works on as body). The hooks record 'joined: yes' in the work file when it "
-        "succeeds. If that line is not there afterwards (in Cursor, or on an instance that "
-        "refuses the join), record it yourself."
+        "succeeds. If the join came back successful and that line is not there (as in Cursor), "
+        "record it yourself. Never record a refused join as joined; when the instance has no "
+        "join route, use the skill's claim note instead."
     )
 
 
@@ -2069,7 +2070,9 @@ def gate_reason(root, branch):
         "any overlapping thread, then join the thread it names to join (a finished one "
         "reopens; follow-up work belongs on it), and ask Chief to open a new one only when "
         f"nothing matches or the developer says the work is separate (skill step 1); "
-        f"after a successful join, record 'joined: yes' in {label} if it is not there. For a small, bounded fix, write "
+        f"after a successful join, record 'joined: yes' in {label} if it is not there, never "
+        "after a refused one (when the instance has no join route, use the skill's claim note "
+        "instead). For a small, bounded fix, write "
         f"'scale: small' in {label} instead, then edit again."
         + ("" if branch and branch not in MAIN_BRANCHES else
            " This checkout is on the main branch: suggest a branch first.")
@@ -2333,8 +2336,9 @@ def progress_reasons(root, home, work):
             "follow the work there: post a short progress comment on the thread (create "
             f"threads/{thread}/comments?key=<key>) and share any screenshot of a working "
             f"state as media. {COMMENT_STYLE} Raise the change only when the work is done. If the "
-            "work file has no newer 'last-shared:' line afterwards (in Cursor), record "
-            "'last-shared: <UTC time, such as 2026-12-09T23:40:00Z>' yourself.",
+            "post came back successful and the work file has no newer 'last-shared:' line (as in "
+            "Cursor), record 'last-shared: <UTC time, such as 2026-12-09T23:40:00Z>' yourself; "
+            "never for a post that was refused.",
         ))
     return reasons
 

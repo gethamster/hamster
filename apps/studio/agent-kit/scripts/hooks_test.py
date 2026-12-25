@@ -1117,14 +1117,22 @@ class ProgressTest(Base):
         self.assertLess(text.index("last-shared:"), text.index("## Lessons"))
 
     def test_a_client_without_the_after_call_hook_is_told_to_write_the_lines(self):
-        self.assertIn("(in Cursor, or on an instance that refuses the join), record it yourself",
-                      self.context())
-        self.assertIn("if it is not there. For a small", hooks.gate_reason(self.repo, "feature"))
+        start = self.context()
+        self.assertIn("If the join came back successful and that line is not there (as in Cursor), "
+                      "record it yourself. Never record a refused join as joined", start)
+        self.assertIn("no join route, use the skill's claim note", start)
+        gate = hooks.gate_reason(self.repo, "feature")
+        self.assertIn("if it is not there, never after a refused one", gate)
+        self.assertIn("no join route, use the skill's claim note", gate)
         self.work()
         self.commit("a.txt")
         work = hooks.read_work(self.repo)
         ((_, reason),) = hooks.progress_reasons(self.repo, self.home, work)
+        self.assertIn("If the post came back successful and the work file has no newer", reason)
         self.assertIn("record 'last-shared: <UTC time", reason)
+        self.assertIn("never for a post that was refused", reason)
+        self.work(joined="")
+        self.assertIn("Never record a refused join as joined", self.run_hook("stop")["reason"])
 
     def test_calls_in_another_project_are_recorded_like_home_calls(self):
         project = "projects/6347876f-a50f-4660-8610-786d3694b582"
