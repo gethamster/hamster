@@ -18,6 +18,8 @@ const monthsAgo = count => {
 };
 const [, nov, oct, sep, aug, jul] = [0, 1, 2, 3, 4, 5].map(monthsAgo);
 const billed = { [nov]: 30, [oct]: 7, [sep]: 5, [aug]: 3 };
+// Running threads the most-expensive list leaves out.
+const running = { [jul]: { threadCount: 24, runningCount: 3 } };
 const held = new Map();
 const hold = month => {
   let release;
@@ -39,7 +41,7 @@ await page.route('**/api/**', async route => {
   requested.push(month);
   await held.get(month);
   const amounts = { billedUsd: billed[month] ?? 12, modelUsd: billed[month] ?? 12, sandboxUsd: 0, tokens: 1000, sandboxSeconds: 0 };
-  return reply(route, { billed: true, month, total: amounts, projects: [], members: [], threads: [] });
+  return reply(route, { billed: true, month, total: amounts, projects: [], members: [], threads: [], ...running[month] });
 });
 
 const cards = page.locator('dl > div');
@@ -79,6 +81,10 @@ await requestedBy(jul);
 assert.deepEqual((await read()).map(card => [card.label, card.value]), [[names([aug])[0], '$3.00']]);
 releaseComparison();
 await page.locator('dl').getByText(names([jul])[0], { exact: true }).waitFor();
+
+// Every running environment counts, also one whose thread is not listed.
+await pick(jul);
+await page.locator('dl > div', { hasText: 'Environments running now' }).getByText('3', { exact: true }).waitFor();
 
 // Months stay Gregorian for a reader whose own calendar starts its months on other days.
 const persian = await browser.newPage({ locale: 'fa-IR', timezoneId: 'Asia/Tehran' });
