@@ -3386,8 +3386,8 @@ async fn postgres_dm_off_names_slack_home_only_where_the_app_has_it() -> anyhow:
         let install = app(&pool, &bob).await?;
         link(&pool, install, "U1", &bob).await?;
         let link = format!("<{}|{PRODUCT_NAME}>", state.config.origin().trim_end_matches('/'));
-        let with_home = format!("I will not send you updates in a direct message. Find what needs you in Slack Home and in {link}. Run `/hamster dm on` to start again.");
-        let without = with_home.replace("in Slack Home and ", "");
+        let with_home = format!("I won't DM you updates. See what needs you on my Home tab or in {link}. Run `/hamster dm on` to start again.");
+        let without = with_home.replace("on my Home tab or ", "");
         for (version, expected) in [
             (Some(MANIFEST_VERSION_HOME), &with_home),
             (Some(MANIFEST_VERSION_HOME - 1), &without),
@@ -3417,7 +3417,7 @@ async fn postgres_dm_off_names_slack_home_only_where_the_app_has_it() -> anyhow:
 async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() -> anyhow::Result<()>
 {
     studio_db::test_util::isolated("chat_app_dm_slash", |pool| async move {
-        use super::super::command::run;
+        use super::super::command::{UPDATES_ON, run};
         use super::super::slack::command;
         use super::super::Provider;
         let state = events::state_for(pool.clone()).await?;
@@ -3428,11 +3428,12 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
             .expect("app DM dm off");
         let stopped = run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
         let origin = state.config.origin().trim_end_matches('/');
-        assert_eq!(stopped, format!("I will not send you updates in a direct message. Find what needs you in <{origin}|{PRODUCT_NAME}>. Run `/hamster dm on` to start again."));
+        assert_eq!(stopped, format!("I won't DM you updates. See what needs you in <{origin}|{PRODUCT_NAME}>. Run `/hamster dm on` to start again."));
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
         let on = command(b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
             .expect("app DM dm on");
-        run(&state, Provider::Slack, install, bob.org_id, &on.conversation, &on.user, &on.text).await?;
+        let started = run(&state, Provider::Slack, install, bob.org_id, &on.conversation, &on.user, &on.text).await?;
+        assert_eq!(started, UPDATES_ON);
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
         sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
             .bind(bob.actor_id).execute(&pool).await?;
@@ -3443,7 +3444,7 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
             .expect("app DM mute");
         let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
-        assert!(reply.starts_with("That command works in channels."), "{reply}");
+        assert!(reply.starts_with("That command doesn't work here."), "{reply}");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
         Ok(())
     })
@@ -3489,7 +3490,7 @@ async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() 
         ] {
             assert_eq!(
                 say("D0123ABC", text).await?,
-                "That command works in channels. In a direct message I answer every message.",
+                "That command doesn't work here. Run it in a channel.",
                 "{text:?}"
             );
         }

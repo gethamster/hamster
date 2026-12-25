@@ -38,19 +38,18 @@ const LONGEST_MUTE: Duration = Duration::days(365);
 pub(crate) const USAGE: &str = concat!(
     "Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
-    • `/hamster mute [channel|thread <message link>]` stops unasked replies and answers to mentions, for one day by default. Delivery updates still post. Add a length at the end, as in `/hamster mute for 1d` or `/hamster mute forever`.\n\
+    • `/hamster mute [channel|thread <message link>]` stops my replies, even to mentions, for one day. Add `for 7d` or `forever` to change how long.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
-    • `/hamster dm off|on` sets whether I send you updates in a direct message.\n\
+    • `/hamster dm off|on` turns DM updates off or on.\n\
     • `/hamster pending` shows what waits for you.\n\
     • `/hamster project [<name>]` shows or sets your default direct-message project.\n\
     • `/hamster updates` sends your ",
     studio_core::product_name!(),
-    " updates to you in direct messages."
+    " updates to your DMs."
 );
 
-const CHANNELS_ONLY: &str =
-    "That command works in channels. In a direct message I answer every message.";
+const CHANNELS_ONLY: &str = "That command doesn't work here. Run it in a channel.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -224,13 +223,13 @@ pub(crate) async fn run(
         return Ok(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
-                Some(()) if on => dm_on_reply().into(),
+                Some(()) if on => UPDATES_ON.into(),
                 Some(()) => {
                     let version = sqlx::query_scalar::<_, Option<i64>>("SELECT app_version FROM chat_installs WHERE id=$1").bind(install).fetch_one(&state.pool).await;
                     let home = matches!(version, Ok(Some(version)) if version >= super::slack::MANIFEST_VERSION_HOME);
-                    let find = if home { "Find what needs you in Slack Home and" } else { "Find what needs you" };
+                    let find = if home { "See what needs you on my Home tab or" } else { "See what needs you" };
                     let find = super::prompts::in_supabuild(find, state.config.origin().trim_end_matches('/'));
-                    provider.markup(&format!("I will not send you updates in a direct message. {find} Run `/hamster dm on` to start again."))
+                    provider.markup(&format!("I won't DM you updates. {find} Run `/hamster dm on` to start again."))
                 }
             },
         );
@@ -286,7 +285,7 @@ pub(crate) async fn run(
                 Some(d) => format!("for {}", describe(d)),
             };
             Ok(format!(
-                "Muted {what} {until}. I will not reply there. The first time each person mentions me, I tell them privately how to unmute. Delivery updates still post there, and I still answer direct messages."
+                "Muted {what} {until}. I won't reply, even to mentions. Delivery updates still post."
             ))
         }
         Command::Quiet(quiet) => {
@@ -639,12 +638,8 @@ async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppR
     Ok(UPDATES_ON.into())
 }
 
-/// What `/hamster updates` says once the member's updates come here.
-pub(crate) const UPDATES_ON: &str = concat!(
-    "Your ",
-    studio_core::product_name!(),
-    " updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. Run `/hamster dm off` to stop."
-);
+/// What `/hamster updates` and `/hamster dm on` say once updates come as direct messages.
+pub(crate) const UPDATES_ON: &str = "I'll DM you updates. Run `/hamster dm off` to stop.";
 
 fn channel_verb(text: &str) -> bool {
     let verb = text.split_whitespace().next().map(str::to_lowercase);
@@ -678,10 +673,6 @@ fn ambient_status(mode: Mode) -> String {
         }
     };
     format!("{now} An organization admin changes it with `/hamster ambient off`, `shadow` or `on`.")
-}
-
-fn dm_on_reply() -> &'static str {
-    "I will send you updates in a direct message. To answer one, reply under it. Run `/hamster dm off` to stop."
 }
 
 #[cfg(test)]
@@ -781,27 +772,15 @@ mod tests {
         .await
     }
 
-    #[test]
-    fn dm_on_reply_confirms_direct_messages_are_on() {
-        let reply = dm_on_reply();
-        assert_eq!(
-            reply,
-            "I will send you updates in a direct message. To answer one, reply under it. Run `/hamster dm off` to stop."
-        );
-        assert!(!reply.contains("admin"));
-    }
-
     /// Balanced, which the command saves, sends no progress or results.
     #[test]
     fn updates_reply_and_help_promise_only_what_balanced_sends() {
         assert_eq!(
             UPDATES_ON,
-            format!(
-                "Your {PRODUCT_NAME} updates now come to you in direct messages, such as questions, decisions, reviews and teammates' messages. Run `/hamster dm off` to stop."
-            )
+            "I'll DM you updates. Run `/hamster dm off` to stop."
         );
         assert!(USAGE.ends_with(&format!(
-            "`/hamster updates` sends your {PRODUCT_NAME} updates to you in direct messages."
+            "`/hamster updates` sends your {PRODUCT_NAME} updates to your DMs."
         )));
     }
 
@@ -869,13 +848,10 @@ mod tests {
             let (org, install) = super::super::worker::tests::install(&pool).await?;
             let reply = run(&state, Provider::Slack, install, org, "C1", "U1", "mute").await?;
             assert!(channels::muted(&pool, install, "C1", "1.1").await?);
-            for kept in [
-                "Delivery updates still post",
-                "The first time each person mentions me",
-            ] {
-                assert!(reply.contains(kept), "{reply}");
-            }
-            assert!(USAGE.contains("Delivery updates still post"));
+            assert_eq!(
+                reply,
+                "Muted this channel for 1d. I won't reply, even to mentions. Delivery updates still post."
+            );
             Ok(())
         })
         .await

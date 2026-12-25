@@ -3534,6 +3534,7 @@ fn balanced_delivery_sends_a_decision_and_a_message_and_not_progress() {
     let unawaited_decision =
         json!({"name": "decision.requested", "data": {"change": "requested", "awaited": false}});
     let message = json!({"name": "message.updated", "data": {"change": "received"}});
+    let review = json!({"name": "thread.activity", "data": {"change": "review_requested"}});
     let progress = json!({"name": "thread.updated", "data": {"change": "progress"}});
     assert!(super::updates::allows_event("balanced", &decision, None));
     assert!(!super::updates::allows_event(
@@ -3542,6 +3543,7 @@ fn balanced_delivery_sends_a_decision_and_a_message_and_not_progress() {
         None
     ));
     assert!(super::updates::allows_event("balanced", &message, None));
+    assert!(super::updates::allows_event("balanced", &review, None));
     assert!(!super::updates::allows_event("balanced", &progress, None));
     assert!(super::updates::allows_event("all", &progress, None));
     assert!(!super::updates::allows_event("none", &message, None));
