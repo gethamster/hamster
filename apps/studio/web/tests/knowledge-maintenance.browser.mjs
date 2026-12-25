@@ -11,7 +11,7 @@ try {
   const file = '22222222-2222-4222-8222-222222222222';
   const revision = '33333333-3333-4333-8333-333333333333';
   const prior = '44444444-4444-4444-8444-444444444444';
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: 'en-US', timezoneId: 'America/New_York' });
   const reply = (route, json) => route.fulfill({ json });
   const status = { enabled: false, comparisons: 7, canChange: true, activeRun: null, cooldownUntil: null, lastReview: '2026-12-09T14:00:00Z' };
   const repair = { id: 'repair', survivor: file, other: file, reviewedRevision: prior, resultRevision: revision, reason: 'The later accepted decision removed the cap.', undone: false };
