@@ -738,8 +738,8 @@ def fixture_evidence_line(root, names):
         "Capture before/after screenshots of the real component using the repository's "
         "browser fixture with fixture API replies and headless Chromium; no running stack "
         f"is needed. Use {run}, enable its screenshot output, and run the same scenario "
-        "on the base and change head. Attach both with side=before/after and "
-        "target=change:<changeId> (or pass &media=<beforeId>,<afterId> when raising). "
+        "on the base and change head. Attach both with side=before/after, the same "
+        "pair=<name> and target=change:<changeId> (or pass &media=<beforeId>,<afterId> when raising). "
         "Show the real pair side by side in one designed evidence page using "
         f"{KIT_ROOT / 'skills' / SKILL / 'templates' / 'evidence.html'}. "
         "For Slack Block Kit, summarize the rendered payload JSON and add a Block Kit preview "
@@ -768,7 +768,7 @@ def evidence_reason(root, work, names):
     if paired:
         need = ("A before and an after are on the thread, but not on the change: show them "
                 "there (create media/<mediaId>/attachments?key=<key>&target=change:<changeId>"
-                "&side=before, then side=after).")
+                "&side=before&pair=<name>, then side=after with the same pair).")
     else:
         need = fixture_evidence_line(root, ui)
     return (

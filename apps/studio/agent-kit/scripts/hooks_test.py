@@ -861,6 +861,12 @@ class WorkFileTest(Base):
         out = self.raise_call(reply={"evidenceCheck": {"state": "blocked"}})
         self.assertIn("raw logs optional and collapsed", out["hookSpecificOutput"]["additionalContext"])
 
+    def test_upload_advice_names_the_pair(self):
+        self.assertIn("pair=<name>", hooks.fixture_evidence_line(self.repo, ["web/src/Page.tsx"]))
+        self.raised_work_file(media="media-before: yes\nmedia-after: yes")
+        self.write("apps/studio/web/src/Page.tsx")
+        self.assertIn("&side=before&pair=<name>", self.run_hook("stop")["reason"])
+
     def test_named_external_exception_preserves_developer_media_opt_out(self):
         self.raised_work_file(media="media: no")
         self.write("server/src/lib.rs")
