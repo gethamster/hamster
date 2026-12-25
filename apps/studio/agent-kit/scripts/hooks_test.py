@@ -1107,6 +1107,21 @@ class ProgressTest(Base):
         self.assertEqual(text.count("joined:"), 1)
         self.assertLess(text.index("last-shared:"), text.index("## Lessons"))
 
+    def test_calls_in_another_project_are_recorded_like_home_calls(self):
+        project = "projects/6347876f-a50f-4660-8610-786d3694b582"
+        self.shared(f"{project}/threads/{THREAD}/participants?key=j1&repository=r&branch=feature")
+        self.assertEqual(self.fields()["joined"], "yes")
+        self.assertNotIn("last-shared", self.fields())
+        self.shared(f"/{project}/threads/{THREAD}/comments?key=c1")
+        self.assertEqual(self.fields()["last-shared"], "2026-11-20T00:00:00Z")
+        self.shared(f"{project}/media?key=m1&target=thread:{THREAD}&side=before")
+        self.assertEqual(self.fields()["media-before"], "yes")
+        self.shared(f"{project}/media/m2/attachments?key=a1&target=change:submission:c1&side=after")
+        self.assertEqual(self.fields()["media-after"], "yes")
+        self.assertEqual(self.fields()["evidence-on-change"], "yes")
+        self.shared(f"{project}/knowledge/{THREAD}/revisions?key=r1")
+        self.assertEqual(self.fields()["proposed"], "2026-11-20T00:00:00Z")
+
     def test_a_refused_or_unrelated_call_records_nothing(self):
         self.shared(f"threads/{THREAD}/comments?key=c1",
                     reply='{"error":{"code":"forbidden","status":403}}')
