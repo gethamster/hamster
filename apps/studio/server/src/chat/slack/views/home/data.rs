@@ -3,7 +3,7 @@
 //! merged. Every list keeps the member's own
 //! read rights; nothing here is shared between people.
 use super::charts::Kind;
-use super::model::{Person, Primary, Row, Snapshot, Teammate, stage_of};
+use super::model::{Person, Primary, Row, Snapshot, Teammate, thread_step};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -490,10 +490,7 @@ fn in_flight(thread: &Value) -> bool {
     if matches!(activity, Some("active" | "starting" | "queued")) || thread["state"] == "Working" {
         return true;
     }
-    let (stage, _) = stage_of(
-        word(&thread["stage"]).unwrap_or(""),
-        word(&thread["state"]).unwrap_or(""),
-    );
+    let (stage, _) = thread_step(thread);
     (1..=2).contains(&stage) && thread["state"] == "Needs you"
 }
 
@@ -507,7 +504,7 @@ fn thread_row(origin: &str, thread: &Value, kind: Kind) -> Option<Row> {
         links::thread(origin, &id.to_string()),
     );
     let stage_words = word(&thread["stage"]).unwrap_or("Open");
-    let (stage, stalled) = stage_of(stage_words, word(&thread["state"]).unwrap_or(""));
+    let (stage, stalled) = thread_step(thread);
     row.stage = Some(stage);
     row.stalled = stalled;
     row.thread = Some(id);
@@ -548,21 +545,27 @@ pub(super) async fn read(state: &AppState, grant: &Grant) -> AppResult<Read> {
         ),
         hydrate_threads(state, grant),
         async {
-            Ok(
-                crate::source::changes_as_member(state, grant, &[], Some(40), None)
-                    .await
-                    .unwrap_or_else(|error| {
-                        tracing::info!(%error, "Slack Home shows no changes");
-                        json!({"changes":[]})
-                    }),
-            )
+            let mut changes = crate::source::changes_as_member(state, grant, &[], Some(40), None)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::info!(%error, "Slack Home shows no changes");
+                    json!({"changes":[]})
+                });
+            crate::source::read_listed_checks(state, grant, &mut changes).await;
+            Ok(changes)
         },
         merges(state, grant),
         mentions(&state.pool, origin, grant),
         messages(&state.pool, origin, grant),
     )?;
-    let threads = hydrated.project;
-    let personal = hydrated.personal;
+    let (mut threads, mut personal) = (hydrated.project, hydrated.personal);
+    crate::team_work::name_listed_checks(
+        state,
+        grant.actor_id,
+        &changes,
+        threads.iter_mut().chain(&mut personal),
+    )
+    .await;
     let all_threads: Vec<Uuid> = threads
         .iter()
         .chain(&personal)
@@ -864,10 +867,7 @@ fn team(threads: &[Value], merged: &[Merge]) -> Vec<Teammate> {
         let Some(person) = owner(thread) else {
             continue;
         };
-        let (stage, _) = stage_of(
-            word(&thread["stage"]).unwrap_or(""),
-            word(&thread["state"]).unwrap_or(""),
-        );
+        let (stage, _) = thread_step(thread);
         let mate = entry(&mut people, person);
         if stage == 2 {
             mate.reviewing += 1;

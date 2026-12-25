@@ -141,7 +141,8 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
   submissions that moved (`events/store.rs` `changed_threads`).
 - **Approve hidden until GitHub checks are readable:** an unreadable check read clears `can_approve` and adds a
   blocker (`source/changes/github.rs`, "GitHub checks could not be verified"), and the card shows the blocker
-  instead of Approve (`../mcp-apps-cards.mjs` `changeStep`, the `pending` case).
+  instead of Approve (`../mcp-apps-cards.mjs` `changeStep`, the `pending` case). A failed or running check does the
+  same: `checksWait` (`source/changes/checks_wait.rs`) names it, and the card's pill shows its label.
 - **A change that moves while unreadable is announced late:** the thread keeps the last change it read, so the
   move is news only once it can be read again (test `observe::tests::an_unreadable_change_keeps_the_last_one`).
 - **dots get no images:** an event is text only, so a thread's media is seen on the thread's card in a Work

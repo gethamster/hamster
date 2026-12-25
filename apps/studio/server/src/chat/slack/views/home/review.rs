@@ -4,7 +4,7 @@
 use super::super::{AppState, Install, Member, cut, grant, id, plain, word};
 use super::blocks::{escape, strip};
 use super::images;
-use super::model::{age, stage_of};
+use super::model::{age, thread_step};
 use crate::{
     chat::worker,
     error::{AppError, AppResult},
@@ -267,22 +267,44 @@ pub(super) async fn events(state: &AppState, thread: Uuid) -> AppResult<Vec<Valu
 async fn thread_review(
     state: &AppState,
     install: &Install,
-    org: Uuid,
-    actor: Uuid,
-    project: Uuid,
+    grant: &crate::agent_access::Grant,
     thread: Uuid,
     change: Option<&str>,
 ) -> AppResult<Value> {
+    let (org, actor, project) = (grant.org_id, grant.actor_id, grant.project_id);
     readable(state, org, actor, project, thread).await?;
     let mut tx = state.pool.begin().await?;
     let mut summaries = crate::workspace::summaries_in_tx(state, &mut tx, actor, &[thread]).await?;
     tx.commit().await?;
     crate::team_work::status::add_to_summaries(state, actor, &mut summaries).await;
-    let summary = summaries.into_iter().next().ok_or(AppError::NotFound)?;
     let origin = state.config.origin();
+    let (detail, listed) = tokio::join!(
+        async {
+            crate::source::change_for_actor(state, actor, org, project, change?)
+                .await
+                .ok()
+        },
+        crate::source::changes_as_member(state, grant, &[], Some(40), None),
+    );
+    // The same words as its row on Home, from the same list. Without it the stored ones stay.
+    if let Ok(mut listed) = listed {
+        if let Some(changes) = listed["changes"].as_array_mut() {
+            changes.retain(|listed| id(&listed["threadId"]) == Some(thread));
+        }
+        crate::source::read_listed_checks(state, grant, &mut listed).await;
+        // The opened change was read in full, also when the list is too long or too slow for it.
+        if let (Some(detail), Some(changes)) = (&detail, listed["changes"].as_array_mut()) {
+            changes.retain(|listed| listed["id"] != detail["id"]);
+            let mut opened = detail.clone();
+            opened["threadId"] = json!(thread);
+            changes.push(opened);
+        }
+        crate::team_work::name_listed_checks(state, actor, &listed, summaries.iter_mut()).await;
+    }
+    let summary = summaries.into_iter().next().ok_or(AppError::NotFound)?;
     let title = word(&summary["title"]).unwrap_or("Thread");
     let stage_words = word(&summary["stage"]).unwrap_or("Open");
-    let (stage, stalled) = stage_of(stage_words, word(&summary["state"]).unwrap_or(""));
+    let (stage, stalled) = thread_step(&summary);
     let mut blocks = vec![
         json!({"type":"header","text":plain(&cut(title, 150))}),
         json!({"type":"context","elements":[mrkdwn(&strip(stage, stalled))]}),
@@ -303,9 +325,6 @@ async fn thread_review(
         .unwrap_or("");
     let mut targets = vec![TargetRef::Thread(thread)];
     let url = if let Some(change) = change {
-        let detail = crate::source::change_for_actor(state, actor, org, project, change)
-            .await
-            .ok();
         if let Some(detail) = &detail {
             blocks.extend(crate::chat::card_render::verdict::review_blocks(
                 origin, detail,
@@ -444,12 +463,12 @@ pub(in crate::chat::slack::views) async fn form(
     match kind {
         "t" | "s" => {
             let thread = rest.parse().map_err(|_| AppError::Forbidden)?;
-            thread_review(state, install, org, actor, project, thread, None).await
+            thread_review(state, install, &grant, thread, None).await
         }
         "c" => {
             let detail = crate::source::change_for_actor(state, actor, org, project, rest).await?;
             let thread = id(&detail["threadId"]).ok_or(AppError::NotFound)?;
-            thread_review(state, install, org, actor, project, thread, Some(rest)).await
+            thread_review(state, install, &grant, thread, Some(rest)).await
         }
         "d" => {
             let (doc, revision) = rest.split_once(':').ok_or(AppError::Forbidden)?;

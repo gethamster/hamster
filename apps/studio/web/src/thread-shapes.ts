@@ -225,7 +225,7 @@ export interface TeamWorkStatus {
   /** Each change's state and branch (`team_work.rs` `show_changes`): a sandbox's own change is on
    * `threads/<threadId>`; a change raised from a person's branch names it, and who raised it. */
   sourceChanges?: {
-    id: string; repository: string; state: string; provider?: string; title?: string; description?: string | null;
+    id: string; repository: string; state: string; checksWait?: import('./change-labels.mjs').ChecksWait; provider?: string; title?: string; description?: string | null;
     branch?: string; sourceBranch?: string | null; headSha?: string; mergeSha?: string | null;
     requestedBy?: string; raisedBy?: string | null;
     approvedBy?: string; approvedAt?: string;

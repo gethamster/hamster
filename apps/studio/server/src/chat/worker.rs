@@ -6202,13 +6202,14 @@ async fn handle_assistant_status_shortcut(
         tracing::debug!(%error, project = %target_project, "assistant status decisions skipped");
         json!({})
     });
-    let changes = crate::source::changes_as_member(state, &grant, &[], Some(15), None)
+    let mut changes = crate::source::changes_as_member(state, &grant, &[], Some(15), None)
         .await
         .unwrap_or_else(|error| {
             tracing::debug!(%error, project = %target_project, "assistant status changes skipped");
             json!({"changes": []})
         });
-    let threads = if include_threads {
+    crate::source::read_listed_checks(state, &grant, &mut changes).await;
+    let mut threads = if include_threads {
         crate::workspace::list_threads(
             state,
             grant.actor_id,
@@ -6395,6 +6396,10 @@ async fn handle_assistant_status_shortcut(
                 (!origin.is_empty()).then(|| links::change(origin, target_project, change_id));
             let row_number = rows.len() + 1;
             let detail = match mode {
+                _ if change["checksWait"].is_object() => change["checksWait"]["label"]
+                    .as_str()
+                    .unwrap_or("Open change")
+                    .to_owned(),
                 StatusTableMode::WaitingOnMe => "Code change".to_owned(),
                 StatusTableMode::ChannelStatus => {
                     if can_approve {
@@ -6421,6 +6426,10 @@ async fn handle_assistant_status_shortcut(
         }
     }
 
+    if let Some(listed) = threads.as_array_mut() {
+        crate::team_work::name_listed_checks(state, grant.actor_id, &changes, listed.iter_mut())
+            .await;
+    }
     if include_threads && let Some(thread_items) = threads.as_array() {
         for thread in thread_items {
             if rows.len() >= STATUS_TABLE_MAX_ROWS {
@@ -6936,7 +6945,10 @@ async fn chief_card_action_click(
                     tell(
                         install,
                         &reply_message,
-                        &format!("Could not update this change. {msg}"),
+                        &format!(
+                            "Could not update this change. {}",
+                            super::media::escape(&msg)
+                        ),
                     )
                     .await?;
                 }

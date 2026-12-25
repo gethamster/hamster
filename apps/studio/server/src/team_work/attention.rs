@@ -639,6 +639,7 @@ mod outside_attention;
 pub(crate) use asked::owner_and_participants;
 /// The timeline entries that show work on a thread.
 pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_work};
+pub(crate) use outside_attention::{asks_for_review, checks_wait, raisers};
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]

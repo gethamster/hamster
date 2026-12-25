@@ -37,7 +37,8 @@ function parts(events) {
   const changeParts = [
     ['merged', count(change('merged'))], ['dropped', count(change('rejected'))],
     ['closed', count(change('closed'))],
-    ['awaiting review', count(event => event.kind === 'change' && !['merged', 'rejected', 'closed'].includes(event.state))],
+    ['awaiting review', count(event => event.kind === 'change' && !event.waitsForChecks && !['merged', 'rejected', 'closed'].includes(event.state))],
+    ['waiting for checks to pass', count(event => event.waitsForChecks)],
   ].filter(([, n]) => n > 0)
     // "2 changes merged, 1 dropped": the first count names what it counts.
     .map(([what, n], index) => index === 0 ? `${plural(n, 'change', 'changes')} ${what}` : `${n} ${what}`);

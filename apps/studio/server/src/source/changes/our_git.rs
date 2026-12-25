@@ -328,6 +328,7 @@ fn project_submission(row: &Value) -> Change {
         merge: None,
         checks: Vec::new(),
         evidence_check: None,
+        checks_wait: None,
         files: None,
         diff: None,
     }
@@ -1132,6 +1133,7 @@ fn project_thread_change(
         merge: None,
         checks: Vec::new(),
         evidence_check: None,
+        checks_wait: None,
         files: None,
         diff: None,
     };

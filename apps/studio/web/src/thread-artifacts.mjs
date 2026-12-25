@@ -3,7 +3,7 @@
 // knowledge, changes and delivery sandboxes. Today a thread has one environment, so the list shows
 // at most one delivery sandbox; a list of a thread's sandboxes waits for its own record.
 import { splitFrontmatter } from './markdown.mjs';
-import { changeLabels, changeTones } from './change-labels.mjs';
+import { changeLabel, changeTone } from './change-labels.mjs';
 import { knowledgeHash, statusLabel } from './knowledge.mjs';
 import { repositoryLabel } from './repository-label.mjs';
 import { previewLine } from './preview-line.mjs';
@@ -95,7 +95,7 @@ function changes(thread) {
     return {
       kind: 'change', key: `change:${change.id}`, title: changeTitle(change, thread.teamWork, thread.title), description: changeDescription(change),
       meta: [changeMeta(change), decidedBy(change)].filter(Boolean).join(' · '), state: change.state,
-      label: changeLabels[change.state] ?? change.state, tone: changeTones[change.state] ?? null, open: !SETTLED.has(change.state), origin,
+      label: changeLabel(change), tone: changeTone(change), open: !SETTLED.has(change.state), origin,
       href: `#releases?${new URLSearchParams({ project: thread.projectId, change: change.id })}`,
     };
   });

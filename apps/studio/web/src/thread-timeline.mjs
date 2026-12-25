@@ -217,10 +217,11 @@ function changes(thread) {
       since: valid(raisedAt) && raisedAt !== at ? raisedAt : null,
       text, status: told, change: changeTitle(changeObj, work, thread.title), description: changeDescription(changeObj),
       href: changeHref(thread.projectId, id), raisedBy: raisedBy ?? null, branch: changeObj.branch ?? null, heads, results: [],
+      ...(changeObj.checksWait && { waitsForChecks: true }),
     };
   };
 
-  const stateDetails = (state, id, { approvedBy, approvedAt, rejectedBy, rejectedAt, closedBy, updatedAt, raisedAt, raisedBy, recorded }) => {
+  const stateDetails = (state, id, { approvedBy, approvedAt, rejectedBy, rejectedAt, closedBy, updatedAt, raisedAt, raisedBy, recorded, checksWait }) => {
     const recordedActor = recorded?.state === state ? recorded.actor : null;
     if (state === 'merged') {
       return [approvedBy ?? recordedActor, 'merged', approvedAt ?? updatedAt ?? recorded?.at, shipped(id)];
@@ -237,7 +238,7 @@ function changes(thread) {
     if (state === 'draft') {
       return [raisedBy, null, updatedAt ?? raisedAt ?? recorded?.at, 'Draft'];
     }
-    return [raisedBy, null, updatedAt ?? raisedAt ?? recorded?.at, 'Awaiting review'];
+    return [raisedBy, null, updatedAt ?? raisedAt ?? recorded?.at, checksWait?.label ?? 'Awaiting review'];
   };
 
   const lines = [];
@@ -256,7 +257,7 @@ function changes(thread) {
       approvedBy: change.approvedBy, approvedAt: change.approvedAt,
       rejectedBy: change.rejectedBy, rejectedAt: change.rejectedAt,
       closedBy: change.closedBy, updatedAt: change.updatedAt,
-      raisedAt, raisedBy, recorded,
+      raisedAt, raisedBy, recorded, checksWait: change.checksWait,
     });
     const heads = [...new Set([change.headSha, change.mergeSha, ...(recorded?.heads ?? [])].filter(Boolean))];
     const line = buildLine({ id: change.id, state, actor, verb, at, status, raisedAt, raisedBy, changeObj, heads });

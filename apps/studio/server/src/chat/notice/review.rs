@@ -850,11 +850,22 @@ fn modal(request: &Interaction, detail: &Value, origin: &str, url: &str) -> AppR
     )
 }
 
+/// The checks that alone stop an approval; a member who may not merge hears that instead.
+fn stopped_by_checks(detail: &Value) -> AppResult<Option<String>> {
+    let wait = &detail["checksWait"];
+    if wait.is_object() && wait["canApprove"] != true {
+        return Err(AppError::Forbidden);
+    }
+    Ok(words(&wait["message"]).map(str::to_owned))
+}
+
 struct Checked {
     grant: Grant,
     thread: Uuid,
     version: Version,
     detail: Value,
+    /// The checks that stop an approval, in the change's own words.
+    checks: Option<String>,
 }
 
 // The signed Slack payload identifies the person and the exact message. Neither a
@@ -894,7 +905,12 @@ async fn check(
     if !version.matches(&detail, thread) {
         return Err(AppError::NotFound);
     }
-    if request.approve {
+    let checks = if request.approve {
+        stopped_by_checks(&detail)?
+    } else {
+        None
+    };
+    if request.approve && checks.is_none() {
         if !ready(&detail) {
             return Err(AppError::Conflict("Review the current change.".into()));
         }
@@ -912,6 +928,7 @@ async fn check(
         thread,
         version,
         detail,
+        checks,
     })
 }
 
@@ -921,14 +938,19 @@ async fn submit(
     request: &Interaction,
     checked: Checked,
     note: Option<&str>,
-) -> AppResult<&'static str> {
+) -> AppResult<std::borrow::Cow<'static, str>> {
     let Checked {
         grant,
         thread,
         version,
+        checks,
         ..
     } = checked;
     if request.approve {
+        if let Some(checks) = checks {
+            let checks = crate::chat::media::escape(&checks);
+            return Ok(format!("The change did not merge. {checks}").into());
+        }
         let receipt = source::approve_as_member(
             state,
             &grant,
@@ -943,10 +965,11 @@ async fn submit(
             Some("merged") => "The change merged.",
             Some("approved") => "The change is approved.",
             _ => "The change did not merge. Check the full change for the latest status.",
-        });
+        }
+        .into());
     }
     let Some(note) = note.filter(|s| !s.trim().is_empty() && s.chars().count() <= 1500) else {
-        return Ok("Enter a short note about what should change.");
+        return Ok("Enter a short note about what should change.".into());
     };
     let event = format!("review-{}", request.operation);
     if !worker::attach_slack_media_to_thread(state, install, &grant, thread, &event, note, &[])
@@ -968,7 +991,8 @@ async fn submit(
         "Your note is on the thread and queued for the running delivery."
     } else {
         "Your note went to the thread only. No delivery was started."
-    })
+    }
+    .into())
 }
 
 fn refusal(error: &AppError) -> &'static str {
@@ -1370,6 +1394,10 @@ pub(in crate::chat) async fn handle(
             return Ok(true);
         };
         let view = match check(state, install, &request, team).await {
+            Ok(Checked {
+                checks: Some(checks),
+                ..
+            }) => notice(&checks),
             Ok(checked) => {
                 let url = links::change(
                     state.config.origin(),
@@ -1400,7 +1428,7 @@ pub(in crate::chat) async fn handle(
         }
         let text = outcome.unwrap_or_else(|error| {
             tracing::warn!(%error,"delivery review was not confirmed");
-            refusal(&error)
+            refusal(&error).into()
         });
         // A failed private receipt must not replay a completed review.
         if let Err(error) = slack::api::post_private(
@@ -1408,7 +1436,7 @@ pub(in crate::chat) async fn handle(
             &request.channel,
             &request.user,
             request.thread_ts.as_deref(),
-            text,
+            &text,
         )
         .await
         {
@@ -1664,5 +1692,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn checks_stop_an_approval_only_for_a_member_who_may_merge() {
+        let detail =
+            |can| json!({"checksWait":{"message":"Checks failed: build.","canApprove":can}});
+        assert_eq!(
+            stopped_by_checks(&detail(true)).unwrap().as_deref(),
+            Some("Checks failed: build.")
+        );
+        assert!(matches!(
+            stopped_by_checks(&detail(false)),
+            Err(AppError::Forbidden)
+        ));
+        assert!(stopped_by_checks(&json!({})).unwrap().is_none());
     }
 }

@@ -5,7 +5,7 @@ import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./kno
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 import { shortDate } from "./reader-dates.mjs";
-import { changeLabels } from "./change-labels.mjs";
+import { changeLabel, changeLabels } from "./change-labels.mjs";
 import { repositoryLabel } from "./repository-label.mjs";
 import { walkthroughImage } from "./walkthrough-line.mjs";
 import surfaceWords from "./surface-words.mjs";
@@ -744,7 +744,7 @@ export function sourceChange(value, studioOrigin) {
     id: text(data.id),
     provider: text(data.provider),
     state,
-    label: changeLabels[state],
+    label: changeLabel({ state, checksWait: object(data.checksWait) }),
     title: text(data.title),
     canReview: data.canReview === true,
     canApprove: data.canApprove === true,

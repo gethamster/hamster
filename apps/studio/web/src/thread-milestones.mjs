@@ -317,6 +317,7 @@ export function threadMilestones(thread) {
       status,
       at: event.at,
       target: { type: 'change', id: event.id, href: event.href ?? null, at: event.at },
+      ...(event.waitsForChecks && { waitsForChecks: true }),
     });
   }
 

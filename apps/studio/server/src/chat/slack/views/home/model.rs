@@ -206,6 +206,17 @@ pub(super) fn stage_of(stage: &str, state: &str) -> (usize, bool) {
     (index.min(STAGES.len() - 1), stalled)
 }
 
+/// The step a listed thread is at, and whether it stalled there. A change its checks stop is
+/// still in review.
+pub(super) fn thread_step(thread: &serde_json::Value) -> (usize, bool) {
+    let (stage, stalled) = stage_of(
+        thread["stage"].as_str().unwrap_or("Open"),
+        thread["state"].as_str().unwrap_or(""),
+    );
+    let checks = thread["teamWork"]["attention"]["waitingFor"]["kind"] == "change_checks";
+    (if checks { 2 } else { stage }, stalled)
+}
+
 /// "4 min", "3 h", "2 d": how long ago `at` was.
 pub(super) fn age(at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
     let minutes = (now - at).num_minutes().max(0);
@@ -253,6 +264,9 @@ mod tests {
         assert_eq!(stage_of("Execution failed", "Needs you"), (1, true));
         assert_eq!(stage_of("Review the change", "Needs you"), (2, false));
         assert_eq!(stage_of("Merging the change", "Working"), (2, false));
+        let stopped = serde_json::json!({"stage":"Checks failed","state":"Needs you",
+            "teamWork":{"attention":{"waitingFor":{"kind":"change_checks"}}}});
+        assert_eq!(thread_step(&stopped), (2, true));
         assert_eq!(stage_of("Merged", "Done"), (3, false));
     }
 

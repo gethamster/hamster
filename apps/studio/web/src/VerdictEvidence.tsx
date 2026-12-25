@@ -35,7 +35,7 @@ function color(label: string) {
 export function VerdictFooter({ change, stale }: { change: ReleaseChange; stale: boolean }) {
   const { footer } = verdictDisplay(change, stale);
   if (footer === 'Passed') return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 align-middle @max-2xl/table:justify-end">
-    <ChangeStatus state={change.state} />
+    <ChangeStatus change={change} />
     <span className="text-xs text-muted-foreground">{change.checks.every(check => result(check) === 'Passed') ? 'Checks passed' : 'Verdict passed'}</span>
   </span>;
   const tone = ['Running', 'In progress', 'Out of date', 'Not run'].includes(footer) ? 'waiting' : 'attention';

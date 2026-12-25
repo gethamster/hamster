@@ -23,6 +23,7 @@ export interface ThreadMilestone {
   key: string;
   kind: MilestoneKind;
   stageLabel: string;
+  waitsForChecks?: boolean;
   title: string;
   meta: string;
   status: MilestoneStatus;

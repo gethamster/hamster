@@ -24,7 +24,10 @@ export function ChangeReviewActions({ change, busy, acceptable, stale = false, o
   const { fixes, blocked, enforce } = verdictDisplay(change, stale);
   const warning = fixes === 1 ? '1 fix still running' : `${fixes} fixes still running`;
   const showVerdict = (change.state === 'available' || change.state === 'pending') && change.checks?.some(check => check.reportOnly);
-  const status = showVerdict ? <VerdictFooter change={change} stale={stale} /> : <ChangeStatus state={change.state} />;
+  const status = showVerdict ? <VerdictFooter change={change} stale={stale} /> : <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+    <ChangeStatus change={change} />
+    {change.checksWait?.detail && <span className="text-xs text-muted-foreground">{change.checksWait.detail}</span>}
+  </span>;
   const merge = !stale && !enforce && change.verdict?.run?.current_commit === change.headSha ? change.verdict.merge : undefined;
   const followUp = change.state === 'merged' && merge?.merged ? merge.follow_up_thread : undefined;
   const target = followUp?.url.match(/^\/threads\/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$/i)?.[1];
@@ -37,7 +40,8 @@ export function ChangeReviewActions({ change, busy, acceptable, stale = false, o
     extra={prompt ? <ConfirmInline label="Merge now?" message={`Merge now? ${consequence}`} confirmLabel="Merge" busy={busy}
       onCancel={() => setConfirm(null)} onConfirm={() => { setConfirm(null); onApprove(); }} />
       : target && count > 0 ? <p className="text-xs text-muted-foreground">Chief opened a <a className="text-foreground underline decoration-border underline-offset-3 hover:decoration-current" href={threadUrl({thread:target})}>follow-up thread</a> for {count} {count === 1 ? 'obligation' : 'obligations'}.</p>
-      : showVerdict && blocked ? <p className="text-xs text-muted-foreground">This release can't merge until the contract passes.</p> : undefined}
+      : showVerdict && blocked ? <p className="text-xs text-muted-foreground">This release can't merge until the contract passes.</p>
+      : change.checksWait && !change.checksWait.canApprove ? <p className="text-xs text-muted-foreground">Someone with Merge Git approves and merges this change after its checks pass.</p> : undefined}
     separateStatus={showVerdict} status={status} label="Change review actions"
     canDecide={false} disabled={busy} pending={busy} reason={null} error=""
     onDecide={action => action === 'accept' ? (acceptable ? onAccept() : onApprove()) : onReject?.()}
@@ -45,6 +49,7 @@ export function ChangeReviewActions({ change, busy, acceptable, stale = false, o
     {showVerdict && !blocked && fixes > 0 && <span className="text-xs text-muted-foreground">{warning}</span>}
     {change.canReject && onReject && <Button size="sm" variant="outline" disabled={busy} onClick={onReject}>Reject</Button>}
     {change.canApprove ? <Button size="sm" disabled={busy || blocked || prompt} onClick={() => fixes ? setConfirm(change.headSha) : onApprove()}>{busy ? 'Approving…' : 'Approve and merge'}</Button>
+      : change.checksWait?.canApprove ? <Button size="sm" disabled>Approve and merge</Button>
       : acceptable && <Button size="sm" disabled={busy} onClick={onAccept}>{busy ? 'Accepting…' : 'Accept'}</Button>}
   </>} />;
 }
