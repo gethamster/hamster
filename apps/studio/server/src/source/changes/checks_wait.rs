@@ -126,45 +126,85 @@ pub(crate) async fn read_listed(state: &AppState, grant: &Grant, listed: &mut Va
     let Some(changes) = listed["changes"].as_array_mut() else {
         return;
     };
-    let ids: Vec<String> = changes
+    let heads: Vec<(String, String)> = changes
         .iter()
         .filter(|change| change["provider"] == "github" && change["state"] == "pending")
-        .filter_map(|change| change["id"].as_str().map(str::to_owned))
+        .filter_map(|change| {
+            Some((
+                change["id"].as_str()?.to_owned(),
+                change["headSha"].as_str()?.to_owned(),
+            ))
+        })
         .take(LISTED)
         .collect();
-    if ids.is_empty() {
+    if heads.is_empty() {
         return;
     }
     let Ok(member) = crate::member_state(state).await else {
         return;
     };
-    let mut reads = stream::iter(ids)
-        .map(|id| {
+    let mut reads = stream::iter(heads)
+        .map(|(id, head)| {
             let member = &member;
             async move {
-                let read =
-                    detail_as(member, grant.actor_id, grant.org_id, grant.project_id, &id).await;
+                let read = match ChangeId::parse(&id) {
+                    Ok(ChangeId::Github(repository, _)) => {
+                        github::listed_checks(
+                            member,
+                            grant.org_id,
+                            grant.project_id,
+                            repository,
+                            &head,
+                        )
+                        .await
+                    }
+                    _ => Err(AppError::NotFound),
+                };
                 (id, read)
             }
         })
-        .buffer_unordered(4);
+        .buffer_unordered(LISTED);
     let deadline = tokio::time::Instant::now() + LIST_READ;
-    while let Ok(Some((id, read))) = tokio::time::timeout_at(deadline, reads.next()).await {
-        let read = match read {
-            Ok(read) => read,
-            Err(error) => {
-                tracing::info!(change = %id, %error, "A listed change's checks could not be read");
-                continue;
+    loop {
+        let (id, read) = match tokio::time::timeout_at(deadline, reads.next()).await {
+            Ok(Some(read)) => read,
+            Ok(None) => break,
+            Err(_) => {
+                tracing::info!("Some listed changes' checks could not be read in time");
+                break;
             }
         };
-        if let Some(change) = changes.iter_mut().find(|change| change["id"] == id) {
-            change["state"] = json!(read.state);
-            change["headSha"] = json!(read.head_sha);
-            change["canApprove"] = json!(read.can_approve);
-            change["blockers"] = json!(read.blockers);
-            change["checksWait"] = json!(read.checks_wait);
+        match read {
+            Ok((wait, blockers)) => {
+                if let Some(change) = changes.iter_mut().find(|change| change["id"] == id) {
+                    stop(change, wait, blockers);
+                }
+            }
+            Err(error) => {
+                tracing::info!(change = %id, %error, "A listed change's checks could not be read");
+            }
         }
     }
+}
+
+/// Puts what a listed change's checks say on it, as `apply_pr_details` does for one change: a
+/// more specific blocker leads, and then the change waits for more than its checks.
+fn stop(change: &mut Value, wait: Option<ChecksWait>, blockers: Vec<String>) {
+    let mut all: Vec<Value> = change["blockers"].as_array().cloned().unwrap_or_default();
+    all.extend(blockers.into_iter().map(Value::from));
+    if let Some(mut wait) = wait {
+        let only = all.is_empty();
+        all.push(json!(wait.message));
+        // The list already says whether this reader may approve.
+        wait.can_approve = change["canApprove"] == true;
+        if only {
+            change["checksWait"] = json!(wait);
+        }
+    }
+    if !all.is_empty() {
+        change["canApprove"] = json!(false);
+    }
+    change["blockers"] = json!(all);
 }
 
 #[cfg(test)]
@@ -173,6 +213,27 @@ mod tests {
 
     fn check(name: &str, state: &str, reason: Option<&str>) -> Value {
         json!({"name": name, "state": state, "reason": reason})
+    }
+
+    #[test]
+    fn a_listed_change_is_stopped_by_its_checks_unless_something_else_stops_it() {
+        let wait = || of(&[check("build", "failed", None)]);
+        let row = |approve: bool, blockers: Value| json!({"canApprove":approve,"blockers":blockers,"checksWait":null});
+        let mut mine = row(true, json!([]));
+        stop(&mut mine, wait(), vec![]);
+        assert_eq!(mine["checksWait"]["label"], "Checks failed");
+        assert_eq!(mine["checksWait"]["canApprove"], true);
+        assert_eq!(mine["canApprove"], false);
+        let mut reader = row(false, json!([]));
+        stop(&mut reader, wait(), vec![]);
+        assert_eq!(reader["checksWait"]["canApprove"], false);
+        let mut conflict = row(false, json!(["Resolve the merge conflict"]));
+        stop(&mut conflict, wait(), vec![]);
+        assert!(conflict["checksWait"].is_null());
+        assert_eq!(conflict["blockers"][0], "Resolve the merge conflict");
+        let mut passed = row(true, json!([]));
+        stop(&mut passed, None, vec![]);
+        assert_eq!(passed, row(true, json!([])));
     }
 
     #[test]

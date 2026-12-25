@@ -1832,6 +1832,40 @@ async fn fetch_pr_details(
     ))
 }
 
+/// The checks of one listed change at the head its list names: one round trip to GitHub, where
+/// `detail` makes several. Returns the checks it waits for and its other blockers.
+pub(super) async fn listed_checks(
+    state: &AppState,
+    org: Uuid,
+    project_id: Uuid,
+    id: i64,
+    head_sha: &str,
+) -> AppResult<(Option<checks_wait::ChecksWait>, Vec<String>)> {
+    if !oid(head_sha) {
+        return Err(stale());
+    }
+    let repository = selected(state, org, project_id, id).await?;
+    let app = GitHubApp::configured().await?;
+    let token = app.review_token(&repository.binder.grant()?, false).await?;
+    let checks_path = format!("/commits/{head_sha}/check-runs?per_page=100");
+    let statuses_path = format!("/commits/{head_sha}/status?per_page=100");
+    let read = |suffix| {
+        request(
+            &state.pool,
+            &app,
+            &repository,
+            Method::GET,
+            suffix,
+            &token,
+            None,
+        )
+    };
+    let (checks, statuses) = tokio::try_join!(read(&checks_path), read(&statuses_path))?;
+    let mut blockers = Vec::new();
+    let checks = evaluate_checks(&[], &checks, &statuses, &mut blockers, &mut false)?;
+    Ok((checks_wait::of(&checks), blockers))
+}
+
 fn apply_pr_details(change: &mut Change, details: super::cache::GithubPrDetails) {
     change.files = Some(details.files);
     change.checks = details.checks;
