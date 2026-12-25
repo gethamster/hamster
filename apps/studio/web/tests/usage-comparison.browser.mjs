@@ -16,14 +16,15 @@ const monthsAgo = count => {
   const now = new Date();
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - count, 1)).toISOString().slice(0, 7);
 };
-const [, nov, oct, sep, aug, jul, jun] = [0, 1, 2, 3, 4, 5, 6].map(monthsAgo);
+const [current, nov, oct, sep, aug, jul] = [0, 1, 2, 3, 4, 5].map(monthsAgo);
 const billed = { [nov]: 30, [oct]: 7, [sep]: 5, [aug]: 3 };
 const listed = [true, true, false].map((running, index) => ({
   id: `thread-${index}`, title: `Thread ${index}`, projectName: 'Example project', memberName: 'Owner', running,
   billedUsd: 1, modelUsd: 1, sandboxUsd: 0, tokens: 1000, sandboxSeconds: 0,
 }));
-// Three threads run in July, one of them left out of the most-expensive list. June's reply is an older server's, with no count.
-const running = { [jul]: { threadCount: 24, runningCount: 3, threads: listed }, [jun]: { threadCount: 3, threads: listed } };
+// Three threads run, one of them left out of the most-expensive list. They also ran in July.
+const counted = { threadCount: 24, runningCount: 3, threads: listed };
+const running = { [current]: counted, [jul]: counted };
 const held = new Map();
 const hold = month => {
   let release;
@@ -88,12 +89,47 @@ await page.locator('dl').getByText(names([jul])[0], { exact: true }).waitFor();
 
 // Every running environment counts, also one whose thread is not listed.
 const runningNow = page.locator('dl > div', { hasText: 'Environments running now' });
-await pick(jul);
+await pick(current);
 await runningNow.getByText('3', { exact: true }).waitFor();
 
-// Without the server's count, the page counts the listed threads that run.
-await pick(jun);
+// A past month says nothing about now, although its threads still run.
+await pick(jul);
+await cards.first().getByText(names([jul])[0], { exact: true }).waitFor();
+await page.getByRole('table', { name: 'Cost by thread' }).getByText('Running', { exact: true }).first().waitFor();
+assert.equal(await runningNow.count(), 0);
+
+// An older server sends no count: the page counts the listed threads that run, and still only for this month.
+const uncounted = { threadCount: 3, threads: listed };
+running[current] = uncounted;
+running[jul] = uncounted;
+await page.reload();
 await runningNow.getByText('2', { exact: true }).waitFor();
+await pick(jul);
+await cards.first().getByText(names([jul])[0], { exact: true }).waitFor();
+assert.equal(await runningNow.count(), 0);
+
+// A page left open when the UTC month ends stops saying "now" for the month that is over.
+const boundary = await browser.newPage({ locale: 'en-US', timezoneId: 'America/New_York' });
+boundary.setDefaultTimeout(10000);
+boundary.on('pageerror', error => errors.push(error.message));
+await boundary.clock.setFixedTime(new Date('2027-01-31T23:59:00Z'));
+await boundary.route('**/auth/session', route => reply(route, session));
+await boundary.route('**/api/**', route => {
+  const url = new URL(route.request().url());
+  if (url.pathname !== '/api/v1/admin/organizations/org-1/usage') return reply(route, {});
+  const total = { billedUsd: 12, modelUsd: 12, sandboxUsd: 0, tokens: 1000, sandboxSeconds: 0 };
+  return reply(route, { billed: true, month: url.searchParams.get('month'), total, projects: [], members: [], ...counted });
+});
+await boundary.goto(`${server.resolvedUrls.local[0]}#settings/usage`);
+await boundary.reload();
+const boundaryNow = boundary.locator('dl > div', { hasText: 'Environments running now' });
+await boundaryNow.getByText('3', { exact: true }).waitFor();
+await boundary.clock.setFixedTime(new Date('2027-02-01T00:01:00Z'));
+await boundary.getByRole('combobox', { name: 'Group by' }).click();
+await boundary.getByRole('option', { name: 'Projects' }).click();
+await boundary.getByRole('table', { name: 'Cost by project' }).waitFor();
+assert.equal(await boundaryNow.count(), 0);
+await boundary.locator('dl').getByText('January 2027', { exact: true }).waitFor();
 
 // Months stay Gregorian for a reader whose own calendar starts its months on other days.
 const persian = await browser.newPage({ locale: 'fa-IR', timezoneId: 'Asia/Tehran' });
