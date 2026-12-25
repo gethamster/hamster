@@ -1004,7 +1004,7 @@ fn refusal(error: &AppError) -> &'static str {
             "This review is no longer available. Check the latest card before continuing."
         }
         AppError::ConflictWithRecovery { .. } => {
-            "This change was not approved. Open the full change to see why."
+            "I couldn't approve this change. Open the full change to see why."
         }
         _ => "I couldn't confirm the result. Check the full change before trying again.",
     }

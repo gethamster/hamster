@@ -145,7 +145,7 @@ fn change_summary(entry: &Value) -> String {
             "The change{title} was updated to a new head, with its branch's history rewritten: awaiting review"
         ),
         Some("updated") if entry["data"]["returned"] == true => format!(
-            "The change{title} returned for approval: its merge waits for the contract to pass"
+            "The change{title} needs approval again: it can't merge until the contract passes"
         ),
         Some("updated") => {
             format!("The change{title} was updated to a new head: awaiting review")
@@ -769,7 +769,7 @@ mod tests {
         assert_eq!(line.len(), 1);
         assert_eq!(
             line[0]["summary"],
-            "The change “s:a” returned for approval: its merge waits for the contract to pass"
+            "The change “s:a” needs approval again: it can't merge until the contract passes"
         );
     }
 

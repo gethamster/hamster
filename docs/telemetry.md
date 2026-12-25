@@ -95,8 +95,8 @@ lowercase commit hash from `service.version`.
 Signals has Traces, Metrics, Errors, Incidents, and Alerts tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
-Errors shows grouped platform diagnostics. For app failures, use Traces with
-Status set to Error, or Incidents for detected problems.
+Errors groups the platform's own error reports. For app failures, set Status to
+Error in Traces, or check Incidents.
 
 An open trace shows the type, message and stack of the errors the application
 recorded in it: exception events on spans, and error logs with the trace ID and an
