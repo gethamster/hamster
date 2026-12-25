@@ -26,7 +26,7 @@ type Decisions = DecisionAmounts & { projects: (DecisionAmounts & { id: string; 
 /** `team_work/usage.rs` `report`, or `{billed: false}` on an instance Hamster does not bill. */
 type Usage = { billed: false; decisions?: Decisions } | {
   billed: true; month: string; threadCount?: number; total: Amounts;
-  /** Threads whose environment still runs, in all of them and not only the listed ones. */
+  /** Threads whose environment still runs, in all of them and not only the listed ones. An older server leaves it out. */
   runningCount?: number;
   /** Whether the account site charges delivery sandbox time yet; until then it is estimated but not on the bill. */
   sandboxCharging?: boolean;
@@ -171,7 +171,7 @@ function Billed({ usage, before, group, setGroup }: {
 }) {
   const total = usage.total.billedUsd;
   const forecast = projected(total, usage.month);
-  const running = usage.runningCount ?? 0;
+  const running = usage.runningCount ?? usage.threads.filter(thread => thread.running).length;
   const capped = (usage.threadCount ?? 0) > usage.threads.length;
   const notCharged = usage.sandboxCharging === false;
   return <>
