@@ -584,7 +584,10 @@ pub(crate) async fn judge(
     let answers = match asked {
         Ok(answers) => Some(answers),
         Err(error) => {
-            if !error.starts_with("not_configured") {
+            // Silent only where nobody chose a model: a chosen one that cannot be asked is a fault.
+            if !error.starts_with("not_configured")
+                || crate::chat::ambient::settings::is_chosen(&state.pool, org, Some(project)).await
+            {
                 tracing::warn!(%org, %project, %error, "overlap check: decision model failed; words decide");
             }
             None

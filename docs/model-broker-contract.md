@@ -411,7 +411,8 @@ Studio's decision calls (TypeSafe's Jev, used by chat engagement) go through the
 no tenant holds the platform key, and each call is billed to the calling instance.
 
 - `POST /sessions/decision`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
-  with the tenant's Studio broker authority. No permit or claim.
+  with the tenant's Studio broker authority. No permit or claim. Studio reads it from
+  `STUDIO_VERTEX_BROKER_AUTHORITY`, else from `STUDIO_MODEL_BROKER_AUTHORITY`.
 - The body is TypeSafe's own request: a JSON object with `model`, a `state` string and a
   `questions` object, at most 64 KiB. `model` must be a pinned version, as TypeSafe
   (`jev-1.14.0`) or OpenRouter (`typesafe/jev-1.14`) names it; anything else, including a

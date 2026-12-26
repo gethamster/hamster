@@ -77,11 +77,17 @@ fn broker_origin(value: Option<&str>) -> Option<(String, bool)> {
     }
 }
 
+/// Studio's broker authority. A Vertex installation names it `STUDIO_VERTEX_BROKER_AUTHORITY`;
+/// any other hosted model provider, such as Bedrock, `STUDIO_MODEL_BROKER_AUTHORITY`.
+fn broker_authority(read: impl Fn(&str) -> Option<String>) -> Option<String> {
+    read("STUDIO_VERTEX_BROKER_AUTHORITY").or_else(|| read("STUDIO_MODEL_BROKER_AUTHORITY"))
+}
+
 /// A request to the model broker with Studio's broker authority, over the platform CA
 /// (`STUDIO_VERTEX_BROKER_CA_FILE`), or plain to a loopback broker.
 pub(crate) fn broker(path: &str) -> AppResult<reqwest::RequestBuilder> {
     let authority =
-        studio_core::env::var("STUDIO_VERTEX_BROKER_AUTHORITY").map_err(|_| AppError::Forbidden)?;
+        broker_authority(|name| studio_core::env::var(name).ok()).ok_or(AppError::Forbidden)?;
     let (origin, plain) = broker_origin(
         studio_core::env::var("STUDIO_VERTEX_BROKER_URL")
             .ok()
@@ -197,10 +203,26 @@ fn usage_report(span: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AppError, ModelRefusal, answer, broker_origin, retry_unavailable_once, usage_report,
+        AppError, ModelRefusal, answer, broker_authority, broker_origin, retry_unavailable_once,
+        usage_report,
     };
     use serde_json::json;
     use std::sync::atomic::{AtomicU32, Ordering};
+
+    /// Hosted AWS sets only the MODEL name; reading only the VERTEX one failed every decision.
+    #[test]
+    fn the_broker_authority_is_read_under_either_name() {
+        let (vertex, model) = (
+            "STUDIO_VERTEX_BROKER_AUTHORITY",
+            "STUDIO_MODEL_BROKER_AUTHORITY",
+        );
+        let read = |set: &[&str]| {
+            broker_authority(|name| set.contains(&name).then(|| format!("value of {name}")))
+        };
+        assert_eq!(read(&[model]), Some(format!("value of {model}")));
+        assert_eq!(read(&[vertex, model]), Some(format!("value of {vertex}")));
+        assert_eq!(read(&[]), None);
+    }
 
     #[tokio::test]
     async fn an_unavailable_broker_is_tried_once_more_and_other_refusals_are_not() {
