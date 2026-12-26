@@ -455,7 +455,9 @@ no tenant holds the platform key, and each call is billed to the calling instanc
   by running calls `429 credit_held`, ended billing `403 billing_ended`, any other refusal of
   the call `403 billing_refused`. No billing authority, one that does not answer, or one that refuses
   for a fault of ours is `503 billing_unavailable`. None is sent upstream or charged; Studio treats each as
-  a failed decision, so the bot stays silent.
+  a failed decision, so the bot stays silent. The exceptions are `402 payment_required` and
+  `503 not_configured` from the broker itself: Studio works as if it had no decision model,
+  so deliveries still start.
 - Upstream: the broker posts to `https://openrouter.ai/api/v1/systemone` with
   `Authorization: Bearer <MODEL_BROKER_OPENROUTER_API_KEY>` and adds
   `provider: {"zdr": true, "allow_fallbacks": false}`, so only zero-data-retention endpoints
