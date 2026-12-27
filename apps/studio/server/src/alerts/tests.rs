@@ -147,13 +147,30 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Alert test','alert-test','tenant','backend')").bind(project).bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)").bind(project).bind(org).bind(actor).execute(&pool).await?;
     let seen = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let refusal = Arc::new(Mutex::new(None::<StatusCode>));
+    let edited_while_sending = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let receiver = Router::new().route(
         "/",
         post({
             let seen = seen.clone();
+            let refusal = refusal.clone();
+            let edited = edited_while_sending.clone();
+            let pool = pool.clone();
             move |headers: axum::http::HeaderMap, body: String| {
                 let seen = seen.clone();
+                let refusal = *refusal.lock().unwrap();
+                let edited = edited.load(std::sync::atomic::Ordering::SeqCst);
+                let pool = pool.clone();
                 async move {
+                    if edited {
+                        sqlx::query("UPDATE telemetry_alerts SET revision=revision+1,last_delivery_error=NULL")
+                            .execute(&pool)
+                            .await
+                            .unwrap();
+                    }
+                    if let Some(status) = refusal {
+                        return status;
+                    }
                     let mut deliveries = seen.lock().unwrap();
                     deliveries.push((
                         headers.get("webhook-id").unwrap().to_str().unwrap().into(),
@@ -189,15 +206,22 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Observed(f64),
     }
     let evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
+    // What the platform's own records answer. `evaluation` answers for an application's key.
+    let platform_evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
     let queries = Arc::new(Mutex::new(Vec::<Value>::new()));
     let evaluator = Router::new().route(
         "/v1/telemetry/alerts/evaluate",
         post({
             let queries = queries.clone();
             let evaluation = evaluation.clone();
+            let platform_evaluation = platform_evaluation.clone();
             move |axum::Json(body): axum::Json<Value>| {
                 let queries = queries.clone();
-                let evaluation = evaluation.clone();
+                let evaluation = if body["scope"] == "system" {
+                    platform_evaluation.clone()
+                } else {
+                    evaluation.clone()
+                };
                 async move {
                     queries.lock().unwrap().push(body.clone());
                     let mode = *evaluation.lock().unwrap();
@@ -228,7 +252,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     unsafe {
         std::env::set_var("SYSTEM_SERVICE_IDENTITY_FILE", identity.path());
         std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:1");
-        std::env::set_var("STUDIO_SIGNALS_URL", evaluation_url);
+        std::env::set_var("STUDIO_SIGNALS_URL", &evaluation_url);
         std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsToken":"test-operator-token"}}).to_string());
     }
     let input = Definition {
@@ -346,6 +370,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(pending, "pending");
+    let delivered_at = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT last_delivery_at FROM telemetry_alerts WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+    };
+    assert_eq!(
+        delivered_at().await?,
+        None,
+        "A failed try is not a delivery"
+    );
     let failed_delivery = delivery_error()
         .await?
         .expect("The failed webhook delivery needs a warning");
@@ -403,6 +440,113 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         "A successful delivery clears its own warning"
     );
+    let delivered = delivered_at().await?;
+    assert!(delivered.is_some());
+    // A receiver that ends the delivery for good leaves its reason on the alert.
+    for (status, reason) in [
+        (
+            StatusCode::GONE,
+            "The webhook answered “gone” on the last delivery attempt.",
+        ),
+        (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "This alert was too large to deliver.",
+        ),
+    ] {
+        *refusal.lock().unwrap() = Some(status);
+        let refused = Uuid::new_v4();
+        sqlx::query("INSERT INTO telemetry_alert_deliveries(id,alert_id,revision,payload) VALUES($1,$2,1,'{}')")
+            .bind(refused)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        worker::deliver(&state, refused, &crate::webhooks::Sender::loopback()).await?;
+        let outcome: String =
+            sqlx::query_scalar("SELECT state FROM telemetry_alert_deliveries WHERE id=$1")
+                .bind(refused)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(outcome, "cancelled");
+        assert_eq!(delivery_error().await?.as_deref(), Some(reason));
+        assert_eq!(
+            delivered_at().await?,
+            delivered,
+            "{status} delivers nothing"
+        );
+    }
+    // A refusal of a notice sent before the alert changed says nothing about the alert now.
+    edited_while_sending.store(true, std::sync::atomic::Ordering::SeqCst);
+    for status in [StatusCode::GONE, StatusCode::SERVICE_UNAVAILABLE] {
+        *refusal.lock().unwrap() = Some(status);
+        let stale = Uuid::new_v4();
+        sqlx::query("INSERT INTO telemetry_alert_deliveries(id,alert_id,revision,payload) SELECT $1,id,revision,'{}' FROM telemetry_alerts WHERE id=$2")
+            .bind(stale)
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        worker::deliver(&state, stale, &crate::webhooks::Sender::loopback()).await?;
+        assert_eq!(delivery_error().await?, None, "{status}");
+        sqlx::query("DELETE FROM telemetry_alert_deliveries WHERE id=$1")
+            .bind(stale)
+            .execute(&pool)
+            .await?;
+    }
+    edited_while_sending.store(false, std::sync::atomic::Ordering::SeqCst);
+    sqlx::query("UPDATE telemetry_alerts SET revision=1 WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    *refusal.lock().unwrap() = None;
+    // In a project with its own Signals connection an ordinary key may send records under a
+    // platform service's name. They neither fire nor clear a rule for that service.
+    unsafe {
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON",json!({"backend":{"organizationId":org,"tenantId":"tenant","signalsConnection":{"studioProjectId":project,"url":evaluation_url,"token":"test-platform-token"}}}).to_string());
+    }
+    queries.lock().unwrap().clear();
+    let (failing, healthy, silent) = (
+        Evaluation::Observed(5.0),
+        Evaluation::Observed(0.0),
+        Evaluation::Empty,
+    );
+    for (minute, application, platform, firing, why) in [
+        (7, healthy, healthy, false, "a healthy platform clears it"),
+        (8, failing, healthy, false, "an application cannot fire it"),
+        (
+            9,
+            failing,
+            silent,
+            false,
+            "nor while the platform is silent",
+        ),
+        (10, healthy, failing, true, "a failing platform fires it"),
+        (11, healthy, silent, true, "an application cannot clear it"),
+        (
+            12,
+            failing,
+            healthy,
+            false,
+            "the platform's recovery clears it",
+        ),
+    ] {
+        *evaluation.lock().unwrap() = application;
+        *platform_evaluation.lock().unwrap() = platform;
+        worker::evaluate(&state, id, latest + TimeDelta::minutes(minute)).await?;
+        let now: bool = sqlx::query_scalar("SELECT firing FROM telemetry_alerts WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(now, firing, "{why}");
+    }
+    {
+        let queries = queries.lock().unwrap();
+        assert_eq!(queries.len(), 6);
+        assert!(queries.iter().all(|query| query["scope"] == "system"));
+        assert!(
+            queries
+                .iter()
+                .all(|query| query["service"] == "tenant-manager")
+        );
+    }
     // A saved edit cancels an old, pending revision before it can send.
     let old = Uuid::new_v4();
     sqlx::query(

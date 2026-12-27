@@ -414,6 +414,10 @@ mod tests {
                 "team_model_calls_full",
                 "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.",
             ),
+            (
+                "installation_credit_held",
+                "I can't run this right now: the questions already running in your team are using the rest of your credit. Try again in a few minutes.",
+            ),
         ] {
             let failure = TurnFailure::from_event(&turn_failed(json!({
                 "code":"MODEL_CALL_FAILED",

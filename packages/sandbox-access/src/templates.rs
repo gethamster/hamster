@@ -199,13 +199,37 @@ fn configured_target(
             .into(),
         );
         let pod = object([("node_selector".into(), selector)].into());
-        let kubernetes = object([("pod".into(), pod)].into());
-        target
-            .spec
-            .as_mut()
-            .expect("operator template")
-            .driver_config = Some(Struct {
-            fields: [("kubernetes".into(), kubernetes)].into(),
+        let mut kubernetes = std::collections::BTreeMap::from([("pod".into(), pod)]);
+        let spec = target.spec.as_mut().expect("operator template");
+        if let Some((cpu, memory)) = profile.reservation() {
+            // Portable resources reserve the whole limit, and the driver keeps them over
+            // its own config. A smaller reservation therefore states both here.
+            let limits = spec
+                .workload
+                .as_mut()
+                .and_then(|workload| workload.resources.take())
+                .expect("operator resources");
+            let quantities = |cpu: String, memory: String| {
+                let text = |value| Value {
+                    kind: Some(Kind::StringValue(value)),
+                };
+                object([("cpu".into(), text(cpu)), ("memory".into(), text(memory))].into())
+            };
+            let resources = object(
+                [
+                    ("requests".into(), quantities(cpu.into(), memory.into())),
+                    ("limits".into(), quantities(limits.cpu, limits.memory)),
+                ]
+                .into(),
+            );
+            let agent = object([("resources".into(), resources)].into());
+            kubernetes.insert(
+                "containers".into(),
+                object([("agent".into(), agent)].into()),
+            );
+        }
+        spec.driver_config = Some(Struct {
+            fields: [("kubernetes".into(), object(kubernetes))].into(),
         });
     }
     target
@@ -550,6 +574,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_smaller_reservation_keeps_the_limit_and_the_worker_selection() {
+        let fixture = crate::test_fixture::fixture().await;
+        let binding = fixture
+            .app
+            .store
+            .prepare("tenant-a")
+            .expect("valid runtime test fixture");
+        let mut config = (*fixture.app.config).clone();
+        config.selected_runtime = crate::runtime::Runtime::Standard;
+        let spec = |profile| {
+            configured_target(&config, &binding, "thread-minion", "image", profile)
+                .spec
+                .expect("valid runtime test fixture")
+        };
+        let whole = spec(SandboxResourceProfile::Owner4Cpu8Gib);
+        let shared = spec(SandboxResourceProfile::Owner4Cpu8GibReserve1Cpu4Gib);
+        assert_eq!(
+            whole.workload.expect("workload").resources,
+            Some(SandboxResourceProfile::Owner4Cpu8Gib.resources())
+        );
+        // Portable resources would reserve the whole limit again.
+        assert_eq!(shared.workload.expect("workload").resources, None);
+        let field = |value: &prost_types::Struct, path: &[&str]| {
+            let mut fields = value.fields.clone();
+            for (index, name) in path.iter().enumerate() {
+                match fields.remove(*name).and_then(|value| value.kind) {
+                    Some(prost_types::value::Kind::StructValue(inner)) => fields = inner.fields,
+                    Some(prost_types::value::Kind::StringValue(text)) => {
+                        assert_eq!(index + 1, path.len());
+                        return Some(text);
+                    }
+                    _ => return None,
+                }
+            }
+            None
+        };
+        let driver = shared.driver_config.expect("driver config");
+        let agent = ["kubernetes", "containers", "agent", "resources"];
+        for (section, name, expected) in [
+            ("requests", "cpu", "1"),
+            ("requests", "memory", "4Gi"),
+            ("limits", "cpu", "4"),
+            ("limits", "memory", "8Gi"),
+        ] {
+            let path = [agent.as_slice(), &[section, name]].concat();
+            assert_eq!(field(&driver, &path).as_deref(), Some(expected));
+        }
+        let pool = ["kubernetes", "pod", "node_selector", "pool"];
+        assert_eq!(field(&driver, &pool).as_deref(), Some("standard-workers"));
+        let whole = whole.driver_config.expect("driver config");
+        assert_eq!(field(&whole, &pool).as_deref(), Some("standard-workers"));
+        assert_eq!(field(&whole, &["kubernetes", "containers"]), None);
+    }
+
+    #[tokio::test]
     async fn read_only_inspection_uses_the_operator_profile_without_changing_templates() {
         let fixture = crate::test_fixture::fixture().await;
         let binding = fixture
@@ -848,7 +927,10 @@ mod tests {
                 | SandboxResourceProfile::Owner8Cpu16Gib
                 | SandboxResourceProfile::Owner8Cpu32Gib
                 | SandboxResourceProfile::Standalone32Cpu128Gib
-                | SandboxResourceProfile::Owner4Cpu8Gib => SandboxResourceProfile::Hosted2Cpu4Gib,
+                | SandboxResourceProfile::Owner4Cpu8Gib
+                | SandboxResourceProfile::Owner4Cpu8GibReserve1Cpu4Gib => {
+                    SandboxResourceProfile::Hosted2Cpu4Gib
+                }
             };
             assert!(verify(&observed, &binding, "registry.example/guest", other).is_err());
             assert!(verify(&observed, &binding, "registry.example/other", profile).is_err());

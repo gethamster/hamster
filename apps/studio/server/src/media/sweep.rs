@@ -1,5 +1,9 @@
 //! The sweeper: deletes items nobody attached, then the stored files of deleted items.
-use crate::{AppState, error::AppResult, knowledge_files::Storage};
+use crate::{
+    AppState,
+    error::AppResult,
+    knowledge_files::{Storage, storage::ObjectRef},
+};
 use serde::Serialize;
 use sqlx::Row;
 use std::time::Duration;
@@ -10,6 +14,9 @@ use uuid::Uuid;
 const INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Items handled per pass and step; a backlog drains over the following passes.
 const BATCH: i64 = 200;
+
+/// Item `m` is past its time, and no living item still shows it as its poster.
+const DUE: &str = "m.expires_at<now() AND m.state<>'deleted' AND NOT EXISTS(SELECT 1 FROM media p WHERE p.poster_id=m.id AND p.state<>'deleted')";
 
 /// What one pass did.
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -69,10 +76,20 @@ pub async fn run(state: AppState) {
 /// deleted and the item marked swept; the record stays as a tombstone. Last, link records a day past their expiry are deleted.
 pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
     let mut tx = state.pool.begin().await?;
-    let expired: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id IN (SELECT m.id FROM media m WHERE m.expires_at<now() AND m.state<>'deleted' AND NOT EXISTS(SELECT 1 FROM media p WHERE p.poster_id=m.id AND p.state<>'deleted') ORDER BY m.expires_at LIMIT $1 FOR UPDATE OF m SKIP LOCKED) RETURNING id",
-    )
+    // The organizations before the items, as every other writer: `changed` below needs them
+    // too, and would wait for them with the items held. What is due is read again once they
+    // are locked, since an item may have been attached meanwhile.
+    let due: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT m.id FROM media m WHERE {DUE} ORDER BY m.expires_at LIMIT $1"
+    ))
     .bind(BATCH)
+    .fetch_all(&mut *tx)
+    .await?;
+    super::access::lock_organization(&mut tx, &due).await?;
+    let expired: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id IN (SELECT m.id FROM media m WHERE m.id=ANY($1) AND {DUE} FOR UPDATE OF m SKIP LOCKED) RETURNING id"
+    ))
+    .bind(&due)
     .fetch_all(&mut *tx)
     .await?;
     if !expired.is_empty() {
@@ -100,11 +117,7 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
                 let Some(value) = row.get::<Option<serde_json::Value>, _>(column) else {
                     continue;
                 };
-                let purge = match serde_json::from_value(value) {
-                    Ok(object) => storage.purge(&object).await,
-                    Err(error) => Err(anyhow::Error::from(error).into()),
-                };
-                if let Err(error) = purge {
+                if let Err(error) = purge(state, &storage, row.get("org_id"), id, value).await {
                     tracing::warn!(media = %id, %error, "A deleted media file is not deleted yet");
                     complete = false;
                 }
@@ -133,4 +146,32 @@ pub(crate) async fn sweep(state: &AppState) -> AppResult<Swept> {
         purged,
         links,
     })
+}
+
+/// Deletes one stored version of deleted item `media`. A version that something else still
+/// names stays, and goes with the last item that names it.
+async fn purge(
+    state: &AppState,
+    storage: &Storage,
+    org: Uuid,
+    media: Uuid,
+    value: serde_json::Value,
+) -> AppResult<()> {
+    let named: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM media WHERE org_id=$1 AND id<>$2 AND state<>'deleted' AND (object=$3 OR preview_object=$3))",
+    )
+    .bind(org)
+    .bind(media)
+    .bind(&value)
+    .fetch_one(&state.pool)
+    .await?;
+    let object: ObjectRef = serde_json::from_value(value.clone()).map_err(anyhow::Error::from)?;
+    // Walkthrough events of a restored workspace can still be the only record of an item.
+    if named
+        || storage.restored(&object)
+            && crate::team_work::screenshot::records(state, org, &value).await?
+    {
+        return Ok(());
+    }
+    storage.purge(&object).await
 }

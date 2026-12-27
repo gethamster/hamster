@@ -13,7 +13,8 @@
   import { PrototypePanel } from '/src/PrototypePanel.tsx';
   import { IntelligenceInbox } from '/src/IntelligenceInbox.tsx';
   import { ReleaseLifecycle } from '/src/ReleaseLifecycle.tsx';
-  import { ContextPanel, ReleaseReview, ThreadArtifacts } from '/src/ThreadJobs.tsx';
+  import { ContextPanel, ReleaseReview } from '/src/ThreadJobs.tsx';
+  import { ThreadMessageAction } from '/src/components/ThreadNavigation.tsx';
   const h = React.createElement;
   // The ids of the toasts still showing, so the test can tell which action a toast belongs to.
   window.activeToastIds = () => toast.getToasts().map(item => item.id);
@@ -31,7 +32,7 @@
   const finding = { id: 'f1', versionId: 'v1', title: 'Checkout is slow', stage: 'preview', status: 'open', scope: 'agreed', evidence: 'p95 is 4 s.' };
   const thread = (id, extra = {}) => ({ id, title: 'Checkout', brief: 'Make checkout fast.', revision: 1, phase: 'prototype', members,
     records: { prototypes: [], artifacts: [], releases: [] }, lifecycle: lifecycle('awaiting-approval'), ...extra });
-  const artifact = { id: 'a1', title: 'Plan', body: '# Plan\n\nShip it.', version: 1, reviews: [{ reviewerId: 'ada', status: 'pending' }], permissions: { approve: true, requestReview: true } };
+  const conversations = [{ id: 'thread-forward', title: 'Checkout', parentId: null }, { id: 'thread-notes', title: 'Launch notes', parentId: null }];
   const threads = {
     questions: thread('thread-questions', { lifecycle: lifecycle('awaiting-approval', { questions: [question] }) }),
     prototype: thread('thread-prototype', {
@@ -46,7 +47,6 @@
       records: { prototypes: [], artifacts: [], releases: [], signals: [{ id: 's1', text: 'Checkout errors doubled.', revision: 1, at: '2026-01-02T10:00:00Z' }] } }),
     links: thread('thread-links'),
     release: thread('thread-release'),
-    artifact: thread('thread-artifact', { records: { prototypes: [], artifacts: [artifact], releases: [] } }),
   };
   const input = { id: 'i1', inputRequestId: 'req-1', prompt: 'Which database should Chief use?', kind: 'question', state: 'pending', canReply: true,
     allowFreeform: true, options: [{ id: 'postgres', label: 'Postgres' }] };
@@ -72,7 +72,7 @@
     section('links', h(ContextPanel, { thread: threads.links, command: commandFor('thread-links'), currentUserId: 'ada' })),
     section('release', h(Toolbar, null, toolbar => h(ReleaseReview, { thread: threads.release, command: commandFor('thread-release'), currentUserId: 'ada', toolbar,
       onOpenArtifact: () => {}, onFollowUp: async () => {} }))),
-    section('artifact', h(Toolbar, null, toolbar => h(ThreadArtifacts, { thread: threads.artifact, command: commandFor('thread-artifact'), currentUserId: 'ada', toolbar,
-      selectedRecordId: 'a1', onOpenRecord: () => {}, onOpenGuidance: () => {}, onAddReviewer: () => {} }))),
+    section('forward', h(ThreadMessageAction, { currentId: 'thread-forward', nodes: conversations, text: 'Checkout ships on Friday.',
+      onSend: (destinationId, text) => commandFor('thread-forward')('forward_message', { destinationId, text }).then(() => {}) })),
     h(Toaster))));
 </script></body></html>

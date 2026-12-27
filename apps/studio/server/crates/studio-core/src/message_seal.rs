@@ -23,7 +23,7 @@ pub const DIGEST_VERSION: i64 = 1;
 
 /// The Studio service secret every deployment already holds (`STUDIO_HARNESS_SERVICE_SECRET`).
 fn secret() -> AppResult<String> {
-    studio_core::env::var("STUDIO_HARNESS_SERVICE_SECRET")
+    crate::env::var("STUDIO_HARNESS_SERVICE_SECRET")
         .ok()
         .filter(|s| s.len() >= 32)
         .ok_or_else(|| {
@@ -110,7 +110,8 @@ fn seal_with(secret: &str, id: Uuid, body: &str) -> AppResult<Vec<u8>> {
     Ok([nonce.as_slice(), &sealed].concat())
 }
 
-fn open_with(secret: &str, version: i64, id: Uuid, sealed: &[u8]) -> AppResult<String> {
+/// [`open`] with an explicit `secret`.
+pub fn open_with(secret: &str, version: i64, id: Uuid, sealed: &[u8]) -> AppResult<String> {
     let broken = || AppError::from(anyhow!("message {id} could not be opened"));
     if sealed.len() < NONCE_LEN {
         return Err(broken());

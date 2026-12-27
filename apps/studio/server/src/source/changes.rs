@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 mod accepted;
 pub(crate) mod cache;
+mod checks_wait;
 pub(crate) mod external;
 mod github;
 mod verdict_list;
@@ -27,6 +28,7 @@ mod verdict_list;
 pub(crate) mod verdict_refresh;
 mod verdict_sources;
 pub(crate) mod verdict_usage;
+pub(crate) use checks_wait::read_listed as read_listed_checks;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
@@ -83,6 +85,35 @@ impl MergeCheck {
                 conflicts,
             },
         }
+    }
+}
+
+/// Every state a change can have, from Our Git and GitHub. Chief's tool offers the same words:
+/// a test in the agent (`list_filter_tests`) reads this list and fails when they differ.
+pub(crate) const CHANGE_STATES: [&str; 8] = [
+    "pending",
+    "held",
+    "draft",
+    "available",
+    "approved",
+    "merged",
+    "rejected",
+    "closed",
+];
+
+/// Refuses a filter on a state no change has. It would match nothing, and an empty list reads
+/// as "nothing is waiting".
+pub(crate) fn known_states(states: &[String]) -> AppResult<()> {
+    match states
+        .iter()
+        .find(|state| !CHANGE_STATES.contains(&state.as_str()))
+    {
+        None => Ok(()),
+        Some(unknown) => Err(AppError::Invalid(format!(
+            "Nothing was listed: no change has the state \"{}\". Use {}. `pending` waits for approval.",
+            unknown.chars().take(40).collect::<String>(),
+            CHANGE_STATES.join(", "),
+        ))),
     }
 }
 
@@ -147,6 +178,9 @@ pub(super) struct Change {
     /// detail, for a change that takes media.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     evidence_check: Option<Value>,
+    /// What an open GitHub change waits for when only its checks stop the merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checks_wait: Option<checks_wait::ChecksWait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     files: Option<Vec<Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,7 +245,10 @@ impl Permissions {
         }
     }
 
-    fn apply(self, change: Change) -> Change {
+    fn apply(self, mut change: Change) -> Change {
+        if let Some(wait) = &mut change.checks_wait {
+            wait.can_approve &= self.merge && !self.archived;
+        }
         if self.archived {
             return Change {
                 can_review: false,
@@ -1534,12 +1571,16 @@ pub(super) async fn refresh_verdict(
             "The change has a newer revision. Refresh and try again.".into(),
         ));
     }
-    if !verdict_refresh::queue_current(&mut tx, submission, true).await? {
-        tx.commit().await?;
-        return Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into()));
-    }
+    let queued = verdict_refresh::queue_current(&mut tx, submission, true).await?;
+    // Also when the check cannot run: the change then shows why.
     tx.commit().await?;
-    Ok(Json(json!({"headSha":head,"queued":true})))
+    match queued {
+        verdict_refresh::Queued::Waits => Ok(Json(json!({"headSha":head,"queued":true}))),
+        verdict_refresh::Queued::NoSandbox => {
+            Err(AppError::Conflict(verdict_refresh::NO_SANDBOX.into()))
+        }
+        verdict_refresh::Queued::Refused => Err(AppError::Conflict("Verdict cannot run: the original trusted contract or an enabled Verdict setting is unavailable.".into())),
+    }
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
@@ -2036,7 +2077,8 @@ async fn our_git_change(
 
 /// A change as a thread's status carries it: its identity, state and what the member may
 /// do, with per-file line counts in place of the diff. A GitHub pull request has no submit
-/// step; approving it takes `manage_org`.
+/// step; approving it takes `git_merge` and write access to the repository on GitHub, or
+/// `manage_org`.
 fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     let files = change.files.unwrap_or_default();
     let total = |key: &str| {
@@ -2075,6 +2117,9 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     }
     if let Some(url) = change.url {
         out["url"] = json!(url);
+    }
+    if let Some(wait) = change.checks_wait {
+        out["checksWait"] = json!(wait);
     }
     // The evidence check is recomputed from what the change holds on every read, so each
     // thread event carries the current head's check. `headSha` only records the head it was read at.
@@ -2626,6 +2671,44 @@ fn receipt(change: &Change) -> Value {
 mod tests {
     use super::*;
 
+    /// The states Our Git records, as the database allows them.
+    #[test]
+    fn the_listed_states_are_the_ones_changes_have() {
+        let schema = include_str!("../../crates/studio-db/schema.sql");
+        let (_, rule) = schema
+            .split_once("ADD CONSTRAINT source_submissions_state_check CHECK")
+            .unwrap();
+        let recorded: Vec<&str> = rule
+            .lines()
+            .next()
+            .unwrap()
+            .split('\'')
+            .skip(1)
+            .step_by(2)
+            .collect();
+        assert!(recorded.len() >= 5, "{recorded:?}");
+        // A thread branch nobody raised yet, and what GitHub adds (`github::project`).
+        let mut emitted = [recorded, vec!["available", "draft", "closed"]].concat();
+        let mut listed = CHANGE_STATES.to_vec();
+        emitted.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(listed, emitted);
+    }
+
+    #[test]
+    fn a_state_no_change_has_is_refused_with_the_ones_there_are() {
+        let states = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert!(known_states(&[]).is_ok());
+        assert!(known_states(&states(&CHANGE_STATES)).is_ok());
+        let refusal = known_states(&states(&["pending", "awaiting_review"]))
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("\"awaiting_review\""), "{refusal}");
+        for state in CHANGE_STATES {
+            assert!(refusal.contains(state), "{state}: {refusal}");
+        }
+    }
+
     #[test]
     fn thread_submission_accepts_verified_relay_metadata() {
         let head = "d1705b233cc16578a39da53e0598871c66c5931b";
@@ -2689,6 +2772,7 @@ mod tests {
             can_reject: false,
             checks: Vec::new(),
             evidence_check: None,
+            checks_wait: None,
             files: None,
             diff: None,
         };
@@ -2728,7 +2812,7 @@ mod tests {
 
     /// A thread's change carries line counts, never the diff, and what the member may do:
     /// on Our Git their own write and merge; on GitHub no submit step, and approval with
-    /// `manage_org`.
+    /// `git_merge` and write access to the repository there, or `manage_org`.
     #[test]
     fn a_thread_change_summary_is_counts_and_access_without_the_diff() {
         let files: Vec<Value> = (0..60)
@@ -2762,6 +2846,7 @@ mod tests {
             can_reject: false,
             checks: Vec::new(),
             evidence_check: None,
+            checks_wait: None,
             files: Some(files.clone()),
             diff: Some("secret patch".into()),
         };
@@ -2796,6 +2881,24 @@ mod tests {
             (&github["canReview"], &github["canApprove"]),
             (&json!(true), &json!(true))
         );
+        // Only a member who can merge is told that they can once the checks pass.
+        for (permissions, able) in [
+            (merge_github, true),
+            (read_only_github, false),
+            (
+                Permissions {
+                    archived: true,
+                    ..merge_github
+                },
+                false,
+            ),
+        ] {
+            let mut waits = change("github");
+            waits.checks_wait = checks_wait::of(&[json!({"name":"ci","state":"failed"})]);
+            let waits = summary(permissions.apply(waits), permissions, "Shop");
+            assert_eq!(waits["checksWait"]["canApprove"], able);
+            assert_eq!(waits["checksWait"]["label"], "Checks failed");
+        }
         assert_eq!(github["files"].as_array().unwrap().len(), LISTED_FILES);
         assert_eq!(
             github["files"][0],

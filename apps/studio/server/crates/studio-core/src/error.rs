@@ -11,6 +11,11 @@ pub type AppResult<T> = Result<T, AppError>;
 const INVITATION_LINK_DEAD: &str = "This invitation link no longer works. Sign in if you \
     already joined, or ask an administrator for a new invitation.";
 
+/// What a person hears whose answer to Chief is recorded and could not be sent yet. It is an
+/// [`AppError::Unavailable`] whose body also carries the code `answer_saved`, so the web app
+/// shows it as a state and not as a failure.
+pub const ANSWER_SAVED: &str = "Your answer is saved. Chief gets it as soon as it can be reached.";
+
 /// Why a GitHub repository waits for its binder, the member who chose it.
 /// Callers that skip a waiting repository match this, never its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,6 +244,10 @@ model_refusals! {
     /// away after the agent waited it out.
     TeamModelCallsFull: "team_model_calls_full", true,
         "I can't run this right now: too many questions are running at once in your team. Try again in a few minutes.";
+    /// The agent's own reason: calls that still run held the rest of the credit until the
+    /// agent's wait was over. It comes back when they end.
+    InstallationCreditHeld: "installation_credit_held", true,
+        "I can't run this right now: the questions already running in your team are using the rest of your credit. Try again in a few minutes.";
     TeamModelOutOfCredit: "team_model_out_of_credit", false,
         "I can't run this right now: the team's model account is out of credit.";
     TeamModelKeyInvalid: "team_model_key_invalid", false,
@@ -457,6 +466,9 @@ impl AppError {
         if matches!(self, Self::AgentSessionStarting) {
             body["code"] = json!("agent_session_starting");
             body["retryable"] = json!(true);
+        }
+        if matches!(self, Self::Unavailable(message) if message == ANSWER_SAVED) {
+            body["code"] = json!("answer_saved");
         }
         if matches!(self, Self::AgentUnreachable) {
             body["code"] = json!("agent_unreachable");

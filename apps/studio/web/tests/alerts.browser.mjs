@@ -12,7 +12,7 @@ page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
-const projects = [{ id: 'project-1', orgId: 'org-1', name: 'First project' }, { id: 'project-2', orgId: 'org-1', name: 'Second project' }];
+const projects = [{ id: 'project-1', orgId: 'org-1', name: 'First project' }, { id: 'project-2', orgId: 'org-1', name: 'Second project', platform: true }];
 let data = { projects, destinations: [], agents: [{ id: 'agent-1', label: 'Operations bot', projectIds: ['project-1'], webhookHost: 'grok.example.com' }], items: [] };
 let rejectSave = false;
 let refuseRead = false;
@@ -67,10 +67,28 @@ try {
   await page.getByRole('button', { name: 'Add alert', exact: true }).click();
   const form = page.getByRole('form', { name: 'New alert' });
   await form.getByLabel('Name', { exact: true }).fill('Stuck locks');
+  for (const field of ['Environment', 'Service']) {
+    const input = form.getByLabel(field, { exact: true });
+    const before = await input.inputValue();
+    for (const [value, works] of [['Checkout API', false], ['checkout-api', true]]) {
+      await input.fill(value);
+      assert.equal(await input.evaluate(element => element.checkValidity()), works, `${field} ${value}`);
+    }
+    await input.fill(before);
+  }
   await form.getByLabel('Service', { exact: true }).fill('tenant-manager');
   await form.getByLabel('Exact message', { exact: true }).fill('mutation lock retained');
   await form.getByLabel('Lookback (minutes)', { exact: true }).fill('60');
   await capture('alert-form');
+  const platformOnly = form.getByText('Alert rules in this project count platform records only. Failures of added applications open incidents.', { exact: true });
+  assert.equal(await platformOnly.count(), 0, 'An ordinary project counts what its applications send');
+  await form.getByRole('combobox', { name: 'Project', exact: true }).click();
+  await page.getByRole('option', { name: 'Second project', exact: true }).click();
+  await platformOnly.waitFor();
+  await capture('alert-form-platform');
+  await form.getByRole('combobox', { name: 'Project', exact: true }).click();
+  await page.getByRole('option', { name: 'First project', exact: true }).click();
+  await platformOnly.waitFor({ state: 'detached' });
   rejectSave = true;
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   await form.getByRole('alert').filter({ hasText: 'Choose another alert name.' }).waitFor();
@@ -83,6 +101,22 @@ try {
   assert.equal(requests.at(-1).windowSeconds, 3600);
   await page.getByText('Send to Operations bot', { exact: true }).waitFor();
   await page.getByText('Delivery pending', { exact: true }).waitFor();
+  data = { ...data, items: [{ ...data.items[0], lastDeliveryError: 'The webhook answered with a client error status.' }] };
+  await page.reload();
+  await page.getByText('Delivery pending · last problem: The webhook answered with a client error status.', { exact: true }).waitFor();
+  await capture('alert-delivery-failing');
+  const waiting = data.items[0];
+  for (const [state, says] of [
+    [{ deliveryPending: false }, 'The webhook answered with a client error status.'],
+    [{ deliveryPending: false, lastDeliveryError: null }, 'No notifications yet'],
+  ]) {
+    data = { ...data, items: [{ ...waiting, ...state }] };
+    await page.reload();
+    await page.getByText(says, { exact: true }).waitFor();
+    assert.equal(await page.getByText('Delivery pending', { exact: false }).count(), 0, says);
+  }
+  data = { ...data, items: [waiting] };
+  await page.reload();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await page.getByRole('button', { name: 'Enable', exact: true }).waitFor();
   assert.equal(data.items[0].enabled, false);

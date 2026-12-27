@@ -485,13 +485,14 @@ async fn readiness_as(
             .ok()
             .map(|app| app.web())
             .unwrap_or(crate::github::app::DEFAULT_WEB);
+        let sharing = state.sharing_revision();
         let mut tx = state.pool.begin().await?;
         let mut repositories = Vec::new();
         for source in
             crate::source::project_sources_in(&mut tx, member.project_id, member.org_id).await?
         {
             match crate::source::require_repository_access_in(
-                state,
+                &sharing,
                 &mut tx,
                 member.actor_id,
                 member.org_id,

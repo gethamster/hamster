@@ -2,7 +2,7 @@ use super::*;
 use crate::agent_access::Grant;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -17,6 +17,27 @@ tokio::task_local! { static MCP_SAMPLE: RefCell<Option<Sample>>; }
 
 pub(crate) async fn scope_mcp<F: std::future::Future>(future: F) -> F::Output {
     MCP_SAMPLE.scope(RefCell::new(None), future).await
+}
+
+tokio::task_local! { static CHAT_ACTED: Cell<bool>; }
+
+/// Handles one event of a chat app (Slack), and says whether a linked member's own
+/// operation ran for it ([`note_chat`]).
+pub(crate) async fn scope_chat<F: std::future::Future>(future: F) -> (F::Output, bool) {
+    CHAT_ACTED
+        .scope(Cell::new(false), async {
+            let output = future.await;
+            (output, CHAT_ACTED.with(Cell::get))
+        })
+        .await
+}
+
+/// Notes an operation run as a member inside [`scope_chat`]. What counts, and which refusals do
+/// not, is the same as for an agent's call and a message in Studio.
+pub(crate) fn note_chat<T>(operation: &str, result: &Result<T, AppError>) {
+    if meaningful(operation) && admitted(result) {
+        let _ = CHAT_ACTED.try_with(|acted| acted.set(true));
+    }
 }
 
 pub(super) fn meaningful(operation: &str) -> bool {
@@ -165,6 +186,20 @@ pub(crate) async fn ui_message(
         .is_err()
     {
         tracing::warn!("Managed tenant UI activity could not be recorded");
+    }
+}
+
+/// A member's message, answer or button press in a chat app, like a message in Studio
+/// ([`ui_message`]). `event` is the chat app's own, so handling it again counts nothing.
+pub(crate) async fn chat_event(pool: &sqlx::PgPool, install: Uuid, event: &str) {
+    let Some(settings) = SETTINGS.get() else {
+        return;
+    };
+    if record(pool, settings, "ui", format!("chat:{install}:{event}"), 1)
+        .await
+        .is_err()
+    {
+        tracing::warn!("Managed tenant chat activity could not be recorded");
     }
 }
 

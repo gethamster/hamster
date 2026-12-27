@@ -101,9 +101,7 @@ pub(crate) async fn expire(conn: &mut PgConnection, id: Uuid) -> AppResult<()> {
 }
 
 pub(crate) async fn run_lock(conn: &mut PgConnection, org: Uuid, thread: Uuid) -> AppResult<()> {
-    sqlx::query("SELECT auth_revision FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_optional(&mut *conn)
+    crate::authz::lock_organization(conn, org)
         .await?
         .ok_or(AppError::NotFound)?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")

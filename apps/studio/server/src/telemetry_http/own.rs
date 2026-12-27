@@ -197,7 +197,7 @@ pub(crate) fn resource(service: &str) -> Value {
 }
 
 /// A resource with the source revision that made its records; none when it is not known.
-pub(super) fn resource_at(service: &str, revision: Option<&str>) -> Value {
+pub(crate) fn resource_at(service: &str, revision: Option<&str>) -> Value {
     let mut attributes = vec![attribute("service.name", service)];
     if let Some(revision) = revision {
         attributes.push(attribute("source.revision", revision));

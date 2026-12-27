@@ -6,7 +6,7 @@
     "given": "Tessera's GitHub repository and Priya's own Claude subscription are connected, Priya can approve scopes, and Lena owns Tessera's organization",
     "when": "Priya asks {bot} to build the Frankfurt label",
     "then": "the Frankfurt pull request is merged on GitHub at the head Lena approved, and Studio's audit names Lena as its approver",
-    "falsifier": "GitHub merges a head other than the one Lena approved, or a member without manage_org can approve it"
+    "falsifier": "GitHub merges a head other than the one Lena approved, or a member can approve it who has neither manage_org, nor git_merge together with write access to the repository on GitHub"
   },
   "steps": [
     {
@@ -47,11 +47,11 @@
           }
         }
       ],
-      "given": "the thread delivered its pull request on tesseralabs/tessera-app, and Priya does not hold manage_org",
+      "given": "the thread delivered its pull request on tesseralabs/tessera-app, and Priya holds neither manage_org nor git_read on the project",
       "when": "Priya opens the thread card",
       "then": "the card shows the thread delivered, and offers Open pull request and Open preview",
       "falsifier": "the card offers Priya Approve and merge, or links a pull request other than the thread's",
-      "friction": "From the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator."
+      "friction": "From the code, Priya, who asked for the change, sees no files or checks in Studio, only the pull request on GitHub, because Studio shows a pull request only to an organization administrator, or to a member who can read Git on the project and the repository on GitHub."
     },
     {
       "id": "lena-approves-and-merges",
@@ -66,8 +66,8 @@
       "given": "Lena owns Tessera's organization, so she holds manage_org, and the Frankfurt pull request is open at head X, not a draft, mergeable, with its checks passed",
       "when": "she opens it in Studio's Releases › Changes and presses Approve and merge",
       "then": "Studio approves head X on GitHub and merges the pull request at X onto the base she reviewed, the change shows Merged, and Studio's audit names Lena",
-      "falsifier": "a head other than X is merged, it merges after the head or base moved, or a member without manage_org can approve it",
-      "friction": "From the code, Marcus, a project Reviewer, can't take this step, because Studio shows and approves a pull request only for Manage organization, so every teammate's change waits for the organization's administrator."
+      "falsifier": "a head other than X is merged, it merges after the head or base moved, or a member can approve it who has neither manage_org, nor git_merge together with write access to the repository on GitHub",
+      "friction": "From the code, Marcus, a project Reviewer, can't take this step, because Studio approves a pull request only for Manage organization, or for Merge Git on the project with write access to the repository on GitHub, and Reviewer grants neither."
     },
     {
       "id": "deployed",

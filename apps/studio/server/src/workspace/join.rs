@@ -49,7 +49,7 @@ pub(crate) fn session(payload: &Value) -> AppResult<Value> {
             .map(str::trim)
             .filter(|text| !text.is_empty() && text.len() <= max)
             .ok_or_else(|| {
-                AppError::Invalid(format!("Give {key} as text of up to {max} characters."))
+                AppError::Invalid(format!("Give {key} as text of up to {max} bytes."))
             })?;
         if key != "note" && text.chars().any(|c| c.is_whitespace() || c.is_control()) {
             return Err(AppError::Invalid(format!(
@@ -320,5 +320,16 @@ mod tests {
         assert!(session(&json!({"branch":"x".repeat(256)})).is_err());
         assert!(session(&json!({"note":"y".repeat(4001)})).is_err());
         assert!(session(&json!("text")).is_err());
+    }
+
+    #[test]
+    fn a_length_limit_counts_bytes_and_says_so() {
+        assert!(session(&json!({"repository":"é".repeat(100)})).is_ok());
+        match session(&json!({"repository":"é".repeat(101)})) {
+            Err(AppError::Invalid(message)) => {
+                assert_eq!(message, "Give repository as text of up to 200 bytes.")
+            }
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 }

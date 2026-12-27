@@ -178,6 +178,7 @@ impl Owner {
         let mut allow_wake = true;
         let mut running = false;
         let mut failed = false;
+        let mut asleep = false;
         if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
             let presence = if record.pending_deletion.is_some() {
                 Presence::Deleting
@@ -189,16 +190,19 @@ impl Owner {
                 presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
             };
             running = matches!(presence, Presence::Ready);
+            // Or it is about to sleep: the provider names no cause for about 30 s.
+            asleep = presence == Presence::Asleep
+                || (matches!(presence, Presence::Starting(_))
+                    && self.start_waits.falls_asleep(project, Instant::now()));
             failed = presence == Presence::Failed(Failure::Other)
                 && !record.agent_update
                 && takeover::due(record);
+            self.note_presence_disk(&key, &presence);
             match presence {
                 Presence::Unschedulable => {
                     return Err(backoff::no_capacity("OpenShell placement returned"));
                 }
-                Presence::DiskLost
-                    if !self.start_keeps_failing(&key, Instant::now(), STARTUP_WINDOW) =>
-                {
+                Presence::DiskLost if !self.disk_stays_lost(&key, Instant::now()) => {
                     return Err(backoff::StartWait::DiskLost.into());
                 }
                 Presence::DiskLost | Presence::Failed(Failure::Gone) => {
@@ -295,6 +299,8 @@ impl Owner {
             // losses alone do not prove its durable sandbox is lost. Replacement
             // also requires a provider-confirmed failure.
             let mode = match self.in_place(&key, running) {
+                // The provider refuses to stop it and repeats its start.
+                _ if asleep => InPlace::Start,
                 InPlace::Replace if !failed => InPlace::Reboot,
                 mode => mode,
             };
@@ -355,9 +361,10 @@ impl Owner {
             .downcast_ref::<tonic::Status>()
             .is_some_and(|status| status.code() == tonic::Code::DeadlineExceeded);
         let now = Instant::now();
+        let project = key.strip_prefix("workspace:").unwrap_or(key);
         match presence {
             Presence::Missing(_) | Presence::Failed(Failure::Gone) => Ok(()),
-            Presence::DiskLost if self.start_keeps_failing(key, now, STARTUP_WINDOW) => Ok(()),
+            Presence::DiskLost if self.disk_stays_lost(key, now) => Ok(()),
             Presence::Failed(Failure::Other)
                 if self.start_keeps_failing(key, now, UNSTARTABLE_AFTER)
                     && !record.agent_update
@@ -366,8 +373,11 @@ impl Owner {
                 Ok(())
             }
             Presence::Unschedulable => Err(backoff::no_capacity("OpenShell placement returned")),
+            Presence::Asleep => Err(self.start_waits.asleep(project)),
+            Presence::Starting(_) if self.start_waits.falls_asleep(project, now) => {
+                Err(backoff::falling_asleep())
+            }
             Presence::Failed(Failure::StartTimedOut) => {
-                let project = key.strip_prefix("workspace:").unwrap_or(key);
                 let wait = if self.start_waits.for_room(project) {
                     backoff::StartWait::Room
                 } else {
@@ -592,7 +602,7 @@ impl Owner {
                 let replaced: Vec<Value> = match &prior {
                     Some(prior) => {
                         self.unforward(&key).await;
-                        self.start_failing.remove(&key);
+                        self.forget_refusals(&key);
                         // A fresh create copies nothing: the predecessor is never
                         // deleted when its successor serves (`delete_replaced`).
                         let retired = serde_json::to_value(Record {
@@ -798,7 +808,7 @@ impl Owner {
         let record = self.store.get(&key)?.clone();
         // Its sandbox runs: whatever kept it from starting is over.
         self.start_waits.over(project);
-        self.start_failing.remove(&key);
+        self.forget_refusals(&key);
         self.forward(&key).await?;
         let grant = boot::Grant::read(&self.config.root);
         let revision = grant

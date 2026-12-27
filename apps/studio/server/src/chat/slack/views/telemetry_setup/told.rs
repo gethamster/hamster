@@ -39,13 +39,19 @@ pub(super) fn line(
             "I send messages only about production incidents. Incidents in {environment} show on [Signals]({signals})."
         ));
     }
-    let does = told?.phrase(direct);
+    let told = told?;
+    let does = told.phrase(direct);
     let opens = format!("When errors repeat in *{name}*, I open an incident");
     let settings = format!("[Settings → Telemetry]({settings})");
+    // Which service the application reports as is not known yet.
+    let own = match told.routes.is_empty() {
+        true => "",
+        false => " A service with its own alerts tells the people chosen for it instead.",
+    };
     Some(match does {
-        Some(does) => format!("{opens} and {does}. Change this in {settings}."),
+        Some(does) => format!("{opens} and {does}. Change this in {settings}.{own}"),
         None => format!(
-            "{opens}, but nobody gets a message about it now. Choose who is told in {settings}."
+            "{opens}, but nobody gets a message about it now. Choose who is told in {settings}.{own}"
         ),
     })
 }

@@ -24,6 +24,29 @@ pub struct Edge {
     pub cardinality: Option<okf::Cardinality>,
 }
 
+/// The words a note about an unused filter names at most.
+const NAMED_WORDS: usize = 20;
+
+fn unused<'a>(
+    item: &str,
+    kind: &str,
+    asked: &[String],
+    used: impl Iterator<Item = &'a str>,
+    same: fn(&str, &str) -> bool,
+) -> Option<String> {
+    let used: BTreeSet<&str> = used.collect();
+    let known = |word: &String| used.iter().any(|name| same(name, word));
+    if asked.is_empty() || asked.iter().any(known) {
+        return None;
+    }
+    let mut note = format!("No {item} here has the {kind} {}.", asked.join(" or "));
+    if !used.is_empty() {
+        let names: Vec<&str> = used.iter().copied().take(NAMED_WORDS).collect();
+        note.push_str(&format!(" In use: {}.", names.join(", ")));
+    }
+    Some(note)
+}
+
 #[derive(Default)]
 pub struct Walk {
     pub neighbors: Vec<Value>,
@@ -456,6 +479,23 @@ impl Graph {
 
     pub fn incoming(&self, id: Uuid) -> impl Iterator<Item = &Edge> {
         self.edges.iter().filter(move |e| e.to == id)
+    }
+
+    /// Says so when no document has any of these `types`: an empty list alone reads as "none
+    /// match", when the word is not one this project uses.
+    pub fn unused_types(&self, types: &[String]) -> Option<String> {
+        let kinds = self.nodes.values().filter_map(|n| n.concept.as_ref());
+        let kinds = kinds.map(|c| c.kind.as_str());
+        // Types are compared ignoring case (`lists`), relations as written (`traverse`).
+        unused("document", "type", types, kinds, |a, b| {
+            a.eq_ignore_ascii_case(b)
+        })
+    }
+
+    /// The same for the relations of links.
+    pub fn unused_relations(&self, rels: &[String]) -> Option<String> {
+        let used = self.edges.iter().map(|e| e.rel.as_str());
+        unused("link", "relation", rels, used, |a, b| a == b)
     }
 
     /// Bounded breadth-first traversal; returns (node, depth, via edge) in visit

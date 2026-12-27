@@ -347,7 +347,19 @@ async fn postgres_external_share_links_enforce_bounds_permissions_kill_switch_re
         assert!(!html_body.contains(&org.to_string()));
 
         // 5. Uniform 404 on invalid signature, tampered expires, unknown id.
-        let tampered_sig = format!("{}A", &share_url[..share_url.len() - 1]);
+        // One character in the middle, for another: the last one also carries unused bits.
+        let (link, signature) = share_url.rsplit_once('/').unwrap();
+        let middle = signature.len() / 2;
+        let other = if signature.as_bytes()[middle] == b'A' { 'B' } else { 'A' };
+        let changed = format!("{}{other}{}", &signature[..middle], &signature[middle + 1..]);
+        let decode = |signature: &str| {
+            base64::Engine::decode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                signature,
+            )
+        };
+        assert_ne!(decode(&changed)?, decode(signature)?);
+        let tampered_sig = format!("{link}/{changed}");
         let (st, headers, body) = fetch_public(&app, &tampered_sig).await;
         assert_eq!(st, StatusCode::NOT_FOUND);
         assert_eq!(headers.get(header::CACHE_CONTROL).unwrap(), "no-store");

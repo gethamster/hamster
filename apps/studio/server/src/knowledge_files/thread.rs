@@ -263,44 +263,52 @@ pub(super) async fn attach(
     readable_thread(state, authority, thread).await?;
     authorize_file(state, authority, file, "read").await?;
     let project = authority.project_id;
-    // Read before the transaction: the history reads the publications' manifests from storage.
+    // Read before the transaction: the history and the document come from storage.
     let first = first_publication(state, project, file).await?;
-    let mut tx = state.pool.begin().await?;
-    let head: Uuid = sqlx::query_scalar::<_, Option<Uuid>>(
-        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR SHARE",
-    )
-    .bind(project)
-    .fetch_optional(&mut *tx)
-    .await?
-    .flatten()
-    .ok_or(AppError::NotFound)?;
-    let snapshot = load_unchecked(state, project, Some(head), &Storage::configured()?).await?;
-    let (_, path, content, object) = snapshot
-        .files
-        .iter()
-        .find(|f| f.0 == file)
-        .ok_or(AppError::NotFound)?;
-    let concept = okf::parse(content).map_err(invalid)?;
-    let standing = concept.status.map_or("reference", |status| status.as_str());
-    let added = put_on_thread(
-        &mut tx,
-        authority,
-        thread,
-        Placed {
-            file,
-            path,
-            head,
-            concept: &concept,
-            sha256: object.sha256(),
-            first: first.as_ref(),
-            announce: true,
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(
-        json!({"threadId":thread,"documentId":file,"path":path,"title":concept.title,"type":concept.kind,"standing":standing,"revision":head,"attached":added}),
-    )
+    let storage = Storage::configured()?;
+    for _ in 0..STAGE_ATTEMPTS {
+        let head = head(state, project).await?.ok_or(AppError::NotFound)?;
+        let snapshot = load_unchecked(state, project, Some(head), &storage).await?;
+        let (_, path, content, object) = snapshot
+            .files
+            .iter()
+            .find(|f| f.0 == file)
+            .ok_or(AppError::NotFound)?;
+        let concept = okf::parse(content).map_err(invalid)?;
+        let standing = concept.status.map_or("reference", |status| status.as_str());
+        let mut tx = state.pool.begin().await?;
+        // Held to the commit, so the document is placed as the revision that is still current.
+        let now: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT revision FROM knowledge_file_heads WHERE project_id=$1 FOR SHARE",
+        )
+        .bind(project)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        if now != Some(head) {
+            continue;
+        }
+        let added = put_on_thread(
+            &mut tx,
+            authority,
+            thread,
+            Placed {
+                file,
+                path,
+                head,
+                concept: &concept,
+                sha256: object.sha256(),
+                first: first.as_ref(),
+                announce: true,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        return Ok(
+            json!({"threadId":thread,"documentId":file,"path":path,"title":concept.title,"type":concept.kind,"standing":standing,"revision":head,"attached":added}),
+        );
+    }
+    Err(head_kept_moving())
 }
 
 /// A published document as `put_on_thread` places it: its file, path and the head it was read

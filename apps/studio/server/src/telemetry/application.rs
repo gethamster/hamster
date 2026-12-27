@@ -1,7 +1,7 @@
 //! Adds an application (a Signals telemetry credential) to a project. Settings → Telemetry and
 //! the Slack Set it up dialog both come here, so both check `manage_access`, open the same
 //! diagnostics thread and record who created the key.
-use super::{Clients, require_local_producer, scope};
+use super::{Clients, add_refusal, scope};
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -27,7 +27,9 @@ pub(crate) async fn create(
     scope(state, actor, org, project, true).await?;
     let (tenant, backend) = crate::integrations::telemetry_scope(&state.pool, org, project).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
-    require_local_producer(&client, &backend, &tenant)?;
+    if let Some(reason) = add_refusal(&client, &backend, &tenant)? {
+        return Err(AppError::Conflict(reason.into()));
+    }
     let thread_id = diagnostics_thread(state, actor, org, project).await?;
     client
         .signals(

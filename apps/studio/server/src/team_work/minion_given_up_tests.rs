@@ -10,7 +10,9 @@ async fn postgres_a_lost_environment_the_owner_gave_up_on_is_recorded() -> anyho
     studio_db::test_util::isolated("team_work_given_up", exercise).await
 }
 
-async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+/// A running thread whose sandbox was lost, and a person already asked for it back. Returns
+/// the member it acts for and the thread.
+pub(super) async fn lost_thread(pool: &sqlx::PgPool) -> anyhow::Result<(AppState, Uuid, Uuid)> {
     let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
     let actor: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
     let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
@@ -23,23 +25,27 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Given up','given-up')")
         .bind(project)
         .bind(org)
-        .execute(&pool)
+        .execute(pool)
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
-        .bind(project).bind(org).bind(actor).execute(&pool).await?;
+        .bind(project).bind(org).bind(actor).execute(pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
-        .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&pool).await?;
+        .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
     sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Trim the index','Trim the index')")
-        .bind(thread).execute(&pool).await?;
+        .bind(thread).execute(pool).await?;
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'fixture','Owner',now()+interval '1 hour')")
-        .bind(grant).bind(actor).bind(org).bind(project).execute(&pool).await?;
+        .bind(grant).bind(actor).bind(org).bind(project).execute(pool).await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
-        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&pool).await?;
+        .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")
-        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&pool).await?;
-    // The sandbox was lost and a person already asked for it back.
+        .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(pool).await?;
     sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name,lost_reason,wake_requested_at) VALUES($1,'openshell','lost',4,'tm-1','tm-index','sandbox deleted',now())")
-        .bind(thread).execute(&pool).await?;
+        .bind(thread).execute(pool).await?;
+    Ok((state, actor, thread))
+}
+
+async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let (state, _, thread) = lost_thread(&pool).await?;
     let check = format!("SELECT {}", given_up_sql("$1"));
     let given_up = || {
         sqlx::query_scalar::<_, bool>(&check)
@@ -91,5 +97,24 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     request_resume(&mut tx, thread).await?;
     tx.commit().await?;
     assert!(!given_up().await?);
+
+    // Bringing it back may take longer than 15 minutes: it is never retired for that.
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=now()-interval '40 minutes' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    // `team.retry` and a message put the work back in the queue.
+    sqlx::query("UPDATE team_work SET state='queued' WHERE thread_id=$1")
+        .bind(thread)
+        .execute(&pool)
+        .await?;
+    let desired = lifecycle_action(&state, &json!({"action":"desired"})).await?;
+    let environment = desired["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|env| env["threadId"] == json!(thread))
+        .unwrap();
+    assert_eq!(environment["want"], "run", "{environment}");
     Ok(())
 }

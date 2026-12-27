@@ -874,20 +874,7 @@ mod tests {
                             "{label}: {operation} returned {result:?}; before={before}; after={after}");
                     } else {
                         match operation {
-                            super::REVOKE => assert!(
-                                matches!(&result, Err(AppError::Conflict(message))
-                                    if message == "This project receives telemetry from a platform source. Choose a local project to add an application."),
-                                "{label}: {operation}: {result:?}"
-                            ),
-                            super::CREDENTIALS => {
-                                let result = result?;
-                                let mut expected = crate::telemetry::endpoints(&state)?;
-                                expected["items"] = json!([]);
-                                assert_eq!(result, expected, "{label}: {operation}");
-                                assert!(result.get("token").is_none(), "{label}: {result}");
-                                assert!(!result.to_string().contains("platform-operator"), "{label}: {result}");
-                            }
-                            super::SOURCES => assert_eq!(result?["state"], "platform_source", "{label}"),
+                            super::SOURCES => assert_eq!(result?["state"], "unreachable", "{label}"),
                             super::SUGGESTIONS => {
                                 let result = result?;
                                 let items = result["items"].as_array().expect("suggestions list");

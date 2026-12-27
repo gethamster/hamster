@@ -215,3 +215,53 @@ fn review_groups_require_a_shared_field_type_and_transition() {
     assert_eq!(result["unresolved"], raw["unresolved"]);
     assert_eq!(project(&result), result);
 }
+
+#[test]
+fn a_check_whose_sandbox_is_deleted_names_a_way_on_only_while_it_blocks() {
+    let reason = "The delivery sandbox was deleted, so this check cannot run again.";
+    let shown = |mode: &str, state: &str, deleted: bool| {
+        status(
+            &json!({"state":state,"threadId":"thread","headSha":"head","retryEligible":true,
+                "verdictSettingsUrl":"/#settings/projects/p/variables",
+                "checks":[{"name":"Task verdict","reportOnly":true,"state":"pending","verdictMode":mode,
+                    "verdictStatus":"unavailable","refreshFailure":reason,"sandboxDeleted":deleted}]}),
+            "release",
+        )
+        .unwrap()
+    };
+    let blocked = shown("enforce", "pending", true);
+    assert_eq!(blocked["summary"], reason);
+    assert_eq!(blocked["merge"]["allowed"], false);
+    let step = blocked["next_step"].as_str().unwrap();
+    let note = blocked["settings_note"].as_str().unwrap();
+    assert_eq!(
+        step,
+        "Ask Chief to start a new thread that brings this change in again."
+    );
+    assert_eq!(
+        note,
+        "An organization admin can change whether this project requires checks to pass."
+    );
+    // A retry cannot work, so none is offered.
+    assert_eq!(blocked["actions"], json!([]));
+    let text = studio_core::verdict::text(&blocked);
+    let named = "Open project variables (VERDICT_MODE): /#settings/projects/p/variables";
+    assert!(
+        text.contains(step) && text.contains(&format!("{note} {named}")),
+        "{text}"
+    );
+
+    for (mode, state, deleted, retry) in [
+        ("report", "pending", true, json!([])),
+        ("enforce", "merged", true, json!([])),
+        ("enforce", "pending", false, json!(["try_again"])),
+    ] {
+        let other = shown(mode, state, deleted);
+        assert!(other.get("next_step").is_none(), "{mode} {state}: {other}");
+        assert!(
+            other.get("settings_note").is_none(),
+            "{mode} {state}: {other}"
+        );
+        assert_eq!(other["actions"], retry, "{mode} {state}");
+    }
+}

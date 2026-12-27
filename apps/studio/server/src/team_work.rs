@@ -37,6 +37,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 mod approval_wait;
 mod delegate_claim;
 pub(crate) mod delivery_gate;
+mod machine_wait;
 pub(crate) mod preview;
 pub(crate) mod project_move;
 // The held-delivery tests sit beside the move they test.
@@ -62,13 +63,18 @@ mod start_image;
 pub(crate) mod usage;
 mod validation;
 mod verdict_refresh;
+pub(crate) use verdict_refresh::check_has_no_sandbox;
+pub use verdict_refresh::settle_checks_without_sandbox;
 
-/// Wake a completed delivery only for its queued checks-only review work.
+/// Wake a completed delivery only for its queued checks-only review work, in the sandbox it
+/// kept: Studio places no new one for completed work (`sandbox_access`), so a check whose
+/// sandbox is gone ends before it gets here (`check_has_no_sandbox`). The wake may wait long
+/// for a place and keeps its first time, so a newer check does not lose its turn.
 pub(crate) async fn wake_verdict_refresh(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE team_delivery_environments SET phase=CASE WHEN phase='retired' THEN 'requested' ELSE phase END, sandbox_id=CASE WHEN phase='retired' THEN NULL ELSE sandbox_id END, sandbox_name=CASE WHEN phase='retired' THEN NULL ELSE sandbox_name END,route_url=CASE WHEN phase='retired' THEN NULL ELSE route_url END,retire_reason=CASE WHEN phase='retired' THEN NULL ELSE retire_reason END,wake_requested_at=CASE WHEN phase IN ('suspended','lost') THEN COALESCE(wake_requested_at,now()) ELSE wake_requested_at END,updated_at=now() WHERE thread_id=$1 AND phase IN ('retired','suspended','lost')")
+    sqlx::query("UPDATE team_delivery_environments SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND phase='suspended'")
         .bind(thread).execute(&mut **tx).await?;
     Ok(())
 }
@@ -80,7 +86,8 @@ pub(crate) async fn wake_verdict_refresh(
 const SESSION_FAILED: &str = "session_failed";
 /// A note-only ask that routing's outage stopped: nothing was going to build, so the member
 /// hears that the note was not saved, not that a build or delivery failed.
-const NOTE_NOT_SAVED: &str = "Hamster could not save this note just now. Try again in a few minutes.";
+const NOTE_NOT_SAVED: &str =
+    "Hamster could not save this note just now. Try again in a few minutes.";
 
 /// What a member hears when a routing outage stops a thread that would open with no work.
 fn outage_copy(hold: Option<delivery_gate::Hold>, error: String) -> String {
@@ -859,6 +866,71 @@ pub(crate) async fn add_source_changes(
             .is_some_and(|changes| changes.iter().any(|change| change["state"] == "merged"))
     {
         refresh_attention(state, actor, org, thread, status).await;
+    }
+    name_checks(state, actor, org, thread, status).await;
+}
+
+/// Says which checks the thread's change waits for, in place of an ask to review it. The stored
+/// attention can't know: only GitHub has the checks, and they were just read with the changes.
+async fn name_checks(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid, status: &mut Value) {
+    if status[CHANGE_UNAVAILABLE] == true || !attention::asks_for_review(&status["attention"]) {
+        return;
+    }
+    let changes = status["sourceChanges"].as_array().cloned();
+    let changes = changes.unwrap_or_default();
+    if changes
+        .iter()
+        .all(|change| !change["checksWait"].is_object())
+    {
+        return;
+    }
+    let raisers = attention::raisers(&state.pool, &[thread]).await;
+    if let Some(mut attention) = attention::checks_wait(&changes, &raisers, actor) {
+        attention["key"] = json!(crate::workspace::state_key(
+            attention["stage"].as_str().unwrap_or_default(),
+            attention["state"].as_str().unwrap_or_default(),
+        ));
+        status::add_one(state, actor, org, thread, &mut attention).await;
+        status["attention"] = attention;
+    }
+}
+
+/// Says which checks a listed thread's changes wait for (`read_listed_checks`), where the stored
+/// attention asks for a review.
+pub(crate) async fn name_listed_checks<'a>(
+    state: &AppState,
+    actor: Uuid,
+    changes: &Value,
+    threads: impl Iterator<Item = &'a mut Value>,
+) {
+    let mut by_thread: std::collections::HashMap<Uuid, Vec<Value>> = Default::default();
+    for change in changes["changes"].as_array().into_iter().flatten() {
+        if let Some(thread) = change["threadId"].as_str().and_then(|id| id.parse().ok()) {
+            by_thread.entry(thread).or_default().push(change.clone());
+        }
+    }
+    by_thread.retain(|_, changes| changes.iter().any(|c| c["checksWait"].is_object()));
+    if by_thread.is_empty() {
+        return;
+    }
+    let ids: Vec<Uuid> = by_thread.keys().copied().collect();
+    let raisers = attention::raisers(&state.pool, &ids).await;
+    for thread in threads {
+        let id = thread["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+        let Some(changes) = id.and_then(|id| by_thread.get(&id)) else {
+            continue;
+        };
+        let stored = &thread["teamWork"]["attention"];
+        if stored["status"]["key"] == "closed" || !attention::asks_for_review(stored) {
+            continue;
+        }
+        if let Some(named) = attention::checks_wait(changes, &raisers, actor) {
+            for field in ["stage", "state"] {
+                thread[field] = named[field].clone();
+                thread["teamWork"]["attention"][field] = named[field].clone();
+            }
+            thread["teamWork"]["attention"]["waitingFor"] = named["waitingFor"].clone();
+        }
     }
 }
 
@@ -2222,7 +2294,8 @@ pub(crate) async fn native(
     if operation == "team.verdict_refresh.claim" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         // Only the current sandbox generation and the member's live execute right can
-        // claim a pending review belonging to this thread.
+        // claim a pending review belonging to this thread. The check is exclusive, so two
+        // claims for one sandbox run one after the other and the second is given the same job.
         let mut tx = state.pool.begin().await?;
         state
             .authz
@@ -3817,7 +3890,7 @@ async fn delegate_thread(
             scope = earlier;
         } else {
             if require_contract && earlier.is_none() {
-                crate::knowledge_files::request_scope::contract_project(message)?;
+                crate::knowledge_files::request_scope::contract_project(message, title)?;
             }
             let published = match earlier {
                 Some(_) => None,
@@ -4279,7 +4352,7 @@ async fn scoped_work(
     // minion reads it there instead of a second, possibly drifting, copy.
     let drafted = scope.is_none();
     if drafted && require_contract {
-        crate::knowledge_files::request_scope::contract_project(message)?;
+        crate::knowledge_files::request_scope::contract_project(message, title)?;
     }
     let (scope, request, lead) = match scope {
         Some(scope) => {
@@ -5280,10 +5353,9 @@ async fn share_existing_delivery(state: &AppState) -> AppResult<bool> {
     let project: Uuid = row.get("project_id");
     let mut tx = state.pool.begin().await?;
     // Match authorization mutation lock order before changing the resource.
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
-        .bind(org)
-        .fetch_one(&mut *tx)
-        .await?;
+    crate::authz::lock_organization(&mut tx, org)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     let changed = sqlx::query("UPDATE resources SET private=false,parent_id=$3,version=version+1,updated_at=now() WHERE id=$1 AND org_id=$2 AND kind='thread' AND (private OR parent_id IS DISTINCT FROM $3)")
         .bind(thread).bind(org).bind(project).execute(&mut *tx).await?;
     if changed.rows_affected() == 0 {
@@ -6324,6 +6396,8 @@ mod tests {
 mod browser_message_tests;
 #[cfg(test)]
 mod continuation_link_tests;
+#[cfg(test)]
+mod contract_start_tests;
 #[cfg(test)]
 mod delegation_tests;
 #[cfg(test)]

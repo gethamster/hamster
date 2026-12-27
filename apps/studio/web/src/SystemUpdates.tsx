@@ -53,6 +53,8 @@ export function SystemUpdates() {
   const [policy, setPolicy] = useState<UpdatePolicy>('automatic');
   const [dirty, setDirty] = useState(false), [sending, setSending] = useState(false);
   const [loadError, setLoadError] = useState(''), [loading, setLoading] = useState(true);
+  // Whether the last read answered: a failed one keeps the report on screen, but its phase may be over.
+  const [fresh, setFresh] = useState(true);
   const [formError, setFormError] = useState<{ form: 'track' | 'policy'; message: string; requestId?: string } | null>(null);
   const [sendingForm, setSendingForm] = useState<'track' | 'policy' | null>(null);
   const [installRequest, setInstallRequest] = useState<string | null>(null);
@@ -84,7 +86,7 @@ export function SystemUpdates() {
         try { effective = await request<Features>('/api/v1/system/features'); }
         catch (cause) { featureFailure = cause; }
         if (alive.current && started === revision.current) {
-          setReport(value);
+          setReport(value); setFresh(true);
           if (featureFailure === null) {
             setFeatures(effective); setLoadError('');
             setDetails(current => current?.manifest_digest === effective?.manifest_digest && effective?.flags['studio.release-details'] === true ? current : null);
@@ -97,6 +99,7 @@ export function SystemUpdates() {
         }
       } catch (e) {
         if (!alive.current) return;
+        setFresh(false);
         const outcome = failedReadOutcome(e, { shown: !!shown.current, started: false });
         if (outcome === 'refused') { setReport(null); setFeatures(null); setDetails(null); setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.')); }
         else if (outcome === 'in-place') setLoadError(userMessage(e, 'Update status is unavailable. Refresh the page.'));
@@ -218,7 +221,7 @@ export function SystemUpdates() {
       {available && <SettingsStatus label={available.no_change ? 'This installation is up to date.' : 'An update is available.'}
         action={supports('install') && !available.no_change && <Button size="sm" disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'install', release_id: available.release_id, catalog_sha256: available.catalog_sha256 })}>Download and install</Button>} />}
       {(operationMessage || statusError && !updateFailed(status!.phase)) && <div role="status" aria-live="polite" className="grid gap-1 text-sm">
-        {operationMessage && <p><Shimmer active={!!runningPhase}>{operationMessage}</Shimmer></p>}
+        {operationMessage && <p><Shimmer active={!!runningPhase && fresh}>{operationMessage}</Shimmer></p>}
         {runningPhase && status?.services.length ? <p>Services: {status.services.join(', ')}</p> : null}
         {statusError && !updateFailed(status!.phase) && <p>{statusError}</p>}
         {runningPhase && status?.phase !== 'checking' && <p>{PRODUCT_NAME} may reconnect while its service updates. You can return to Settings to see the result.</p>}

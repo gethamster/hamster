@@ -1,5 +1,5 @@
 import { apiSession, ApiError, request } from './api';
-import type { ChangeState } from './change-labels.mjs';
+import type { ChangeState, ChecksWait } from './change-labels.mjs';
 import { isTransientError } from './api-errors.mjs';
 import { changeUrl, effectiveHash, hashUrl, navigate } from './navigation.mjs';
 
@@ -87,10 +87,16 @@ export type ReleaseChange = {
   previousHeads?: { headSha: string; at: string; rewritten: boolean }[];
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
   checks: VerdictCheck[];
+  /** Read with the review: a GitHub change that only its checks stop. */
+  checksWait?: ChecksWait;
   /** A repair policy and a completed follow-up each need an explicit workflow record. */
   verdict?: {
     verdict?: string;
     summary?: string;
+    /** What people can do when Verdict blocks this change and its check can never run again. */
+    next_step?: string;
+    /** Who can change the rule that blocks it, on the project's variables page. */
+    settings_note?: string;
     actions?: string[];
     run?: { commit?: string; current_commit?: string; out_of_date?: boolean };
     contract?: { historical?: boolean };

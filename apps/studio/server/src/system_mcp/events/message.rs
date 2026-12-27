@@ -558,8 +558,9 @@ mod tests {
             sqlx::query("INSERT INTO team_message_recipients(message_id,recipient_id) SELECT $1,unnest($2::uuid[])")
                 .bind(id).bind(&recipients).execute(&pool).await?;
         }
+        // Earlier messages become ordinary messages, never access requests.
         let before: Vec<Value> =
-            sqlx::query_scalar("SELECT to_jsonb(t) FROM team_messages t ORDER BY id")
+            sqlx::query_scalar("SELECT to_jsonb(t) || jsonb_build_object('kind','message') FROM team_messages t ORDER BY id")
                 .fetch_all(&pool)
                 .await?;
         let recipient_rows: Vec<Value> = sqlx::query_scalar(

@@ -738,13 +738,14 @@ async fn lapse(pool: PgPool, url: String) -> anyhow::Result<()> {
     let before = lease(pool.clone()).await?.flatten().expect("claimed");
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert!(first.renew_now().await?, "the holder renews its own claim");
-    first.fenced(async {
-        let mut tx = pool.begin().await?;
-        delegate_claim::fence(&mut tx).await?;
-        tx.rollback().await?;
-        anyhow::Ok(())
-    })
-    .await?;
+    first
+        .fenced(async {
+            let mut tx = pool.begin().await?;
+            delegate_claim::fence(&mut tx).await?;
+            tx.rollback().await?;
+            anyhow::Ok(())
+        })
+        .await?;
     let after = lease(pool.clone()).await?.flatten().expect("still claimed");
     assert!(after > before, "renewal moves the lease on");
     // The first call stalls past its lease.
@@ -758,7 +759,10 @@ async fn lapse(pool: PgPool, url: String) -> anyhow::Result<()> {
         delegate_claim::take(&pool, org, conversation),
     )
     .await??;
-    assert!(!first.renew_now().await?, "a lapsed claim does not renew over the new one");
+    assert!(
+        !first.renew_now().await?,
+        "a lapsed claim does not renew over the new one"
+    );
     // The lapsed call's decision write is refused; the new holder's goes through.
     let write = |pool: PgPool| async move {
         let mut tx = pool.begin().await?;
@@ -778,7 +782,10 @@ async fn lapse(pool: PgPool, url: String) -> anyhow::Result<()> {
     );
     assert!(second.renew_now().await?);
     second.release().await?;
-    assert!(lease(pool.clone()).await?.is_none(), "the holder's release frees the chat");
+    assert!(
+        lease(pool.clone()).await?.is_none(),
+        "the holder's release frees the chat"
+    );
     server.abort();
     Ok(())
 }

@@ -13,8 +13,24 @@ use sqlx::{Connection, SqliteConnection, sqlite::SqliteConnectOptions};
 use std::{ops::ControlFlow, path::PathBuf, time::Duration};
 use uuid::Uuid;
 
-const ACCESS_CHANGED: &str =
-    "Access changed. Send your request again in a new message so Chief can check your access.";
+/// Studio read under newer access rules than this turn did. The rules are one number for the
+/// whole organization, so this says nothing about whose access changed, or how.
+#[derive(Debug)]
+struct RulesMoved;
+
+impl std::fmt::Display for RulesMoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Access rules changed again during this lookup. Try it again.")
+    }
+}
+impl std::error::Error for RulesMoved {}
+
+/// A project's files brought up to date for this turn, and the access they were read under.
+pub(crate) struct Current {
+    pub project: Project,
+    pub authority: ExecutionContext,
+    pub revision: Option<String>,
+}
 
 pub(crate) struct Project {
     root: PathBuf,
@@ -99,6 +115,48 @@ impl Project {
             db,
             policy: ctx.policy_revision,
             audience: audience(ctx),
+        })
+    }
+
+    /// Opens this conversation's files and brings `kind` up to date. When the access rules
+    /// moved since the turn read them, reads the turn's access again and tries once more, so
+    /// a change that is not about these people costs them nothing. Studio decides: it refuses
+    /// someone who lost access, and the retry holds only what everyone here may read now.
+    pub async fn current(
+        client: &StudioClient,
+        authority: ExecutionContext,
+        kind: &str,
+    ) -> anyhow::Result<Current> {
+        let mut project = Self::open(&authority).await?;
+        let moved = match project.sync(client, kind).await {
+            Ok(revision) => {
+                return Ok(Current {
+                    project,
+                    authority,
+                    revision,
+                });
+            }
+            Err(error) if error.is::<RulesMoved>() => authority.policy_revision,
+            Err(error) => return Err(error),
+        };
+        let authority = client.context_after(moved).await?;
+        // The people, the project or what Studio offers can differ now: open it anew.
+        ensure!(
+            supported(&authority),
+            "Studio no longer offers this project's files here."
+        );
+        let mut project = Self::open(&authority).await?;
+        let revision = project.sync(client, kind).await?;
+        tracing::info!(
+            kind,
+            from = moved,
+            to = authority.policy_revision,
+            "access rules moved during a turn; read the access again and went on"
+        );
+        Ok(Current {
+            project,
+            authority,
+            revision,
         })
     }
 
@@ -249,6 +307,10 @@ impl Project {
             .execute(&mut self.db)
             .await?;
         let prev = self.cursor(kind).await?;
+        // Another conversation already read these files under newer rules than this turn's.
+        if prev.is_some_and(|(policy, _)| policy > self.policy) {
+            return Err(RulesMoved.into());
+        }
         let known = prev
             .filter(|(policy, _)| *policy == self.policy)
             .map(|(_, v)| v);
@@ -282,12 +344,12 @@ impl Project {
                     )
                     .await?
             };
-            ensure!(
-                page["policyRevision"]
-                    .as_i64()
-                    .is_none_or(|v| v == self.policy),
-                ACCESS_CHANGED
-            );
+            if page["policyRevision"]
+                .as_i64()
+                .is_some_and(|policy| policy != self.policy)
+            {
+                return Err(RulesMoved.into());
+            }
             let version = page[if media { "until" } else { "version" }]
                 .as_i64()
                 .context("Studio did not send a project revision. Update Studio and try again.")?;
@@ -512,10 +574,9 @@ impl Project {
         prev: Option<(i64, i64)>,
         version: i64,
     ) -> anyhow::Result<bool> {
-        ensure!(
-            prev.is_none_or(|(policy, _)| policy <= self.policy),
-            ACCESS_CHANGED
-        );
+        if prev.is_some_and(|(policy, _)| policy > self.policy) {
+            return Err(RulesMoved.into());
+        }
         let built = if prev.is_none_or(|(policy, _)| policy != self.policy) {
             Some(self.build_generation(kind).await?)
         } else {
@@ -1022,7 +1083,7 @@ mod tests {
             .mount(&server)
             .await;
         let changed = second.sync(&client, "media").await.unwrap_err();
-        assert_eq!(changed.to_string(), ACCESS_CHANGED);
+        assert!(changed.is::<RulesMoved>(), "{changed}");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         let mut next_ctx = ctx.clone();
         next_ctx.policy_revision += 1;

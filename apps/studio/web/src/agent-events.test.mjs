@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { stripTypeScriptTypes } from "node:module";
-import { agentMessages, projectAgentConversation, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, CANCELLED_TURN_LABEL, EMPTY_TURN_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation } from "./agent-events.ts";
+import { agentMessages, projectAgentConversation, inlineCardView, movedInlineCards, earlyCardFits, earlyCardQuiet, chiefReplyCount, appendAgentEvent, mergeAgentHistory, pendingMessage, receivedPendingMessage, AGENT_WORKING_LABEL, CANCELLED_TURN_LABEL, EMPTY_TURN_LABEL, toolProgressLabel, observeChiefResponse, chiefResponsePresentation, chiefResponseRunning } from "./agent-events.ts";
 
 const step=(modelId,stepIndex=0)=>({type:"step.started",data:{turnId:"turn_0",stepIndex,modelId}});
 const reply=(text,stepIndex=0)=>({type:"message.completed",data:{turnId:"turn_0",stepIndex,message:text}});
@@ -254,6 +254,28 @@ const chiefView=(events,contact=chiefContact,now=1_000)=>chiefResponsePresentati
 test("Chief work requires an identified runtime turn, not delivery or session allocation",()=>{
   for(const events of [[],[chiefSession],[{type:"message.received",data:{message:"hello"}}],[chiefTurn]]){
     assert.equal(chiefView(events).working,false);
+  }
+});
+
+test("Chief can be stopped from the start of an ask until its turn has ended, also while its text streams",()=>{
+  const running=(events,contact=chiefContact,options)=>chiefResponseRunning(observeChiefResponse(events),contact,options);
+  const events=[chiefSession];
+  assert.equal(running(events),false,"nothing was asked");
+  assert.equal(running(events,chiefContact,{awaitingDelivery:true}),true,"a sent message Chief has not received yet");
+  events.push(chiefTurn);
+  assert.equal(running(events),true);
+  events.push({type:"message.appended",data:{turnId:"turn:opaque",messageDelta:"A long answer"}});
+  assert.equal(chiefView(events).working,false,"the working label hides behind the text");
+  assert.equal(running(events),true,"but the turn still runs");
+  events.push({type:"message.completed",data:{turnId:"turn:opaque",message:"A long answer"}});
+  assert.equal(running(events),true,"text before a tool call does not end the turn");
+  // A lost stream says nothing about the turn; a refused read, or a question that waits, does.
+  assert.equal(running(events,{...chiefContact,down:true,receivedAt:null}),true);
+  assert.equal(running(events,{...chiefContact,accessStatus:403},{awaitingDelivery:true}),false);
+  assert.equal(running([...events,{type:"session.waiting",data:{}}]),false);
+  assert.equal(running(events,chiefContact,{waitingForInput:true}),false);
+  for(const type of ["turn.completed","turn.failed","turn.cancelled","session.completed","session.failed","session.cancelled"]){
+    assert.equal(running([...events,{type,data:{turnId:"turn:opaque"}}]),false,type);
   }
 });
 
@@ -755,6 +777,19 @@ test("card receipts deduplicate same-anchor orphan or replyless turns and preser
   assert.deepEqual(replylessMoved.previousInlineCards,[
     {kind:"github",provider:"our_git",assistantId:undefined,precedingId:"u1:user"},
   ]);
+});
+
+test("a turn stopped while its text streams keeps the text and says it was stopped",()=>{
+  const stopped=[
+    {type:"message.received",meta:{id:"u1"},data:{turnId:"turn_1",message:"Explain it"}},
+    {type:"message.appended",meta:{id:"a1"},data:{turnId:"turn_1",messageDelta:"The first "}},
+    {type:"message.appended",meta:{id:"a2"},data:{turnId:"turn_1",messageDelta:"part"}},
+    {type:"turn.cancelled",meta:{id:"c1"},data:{turnId:"turn_1"}},
+  ];
+  const shown=[["user","Explain it"],["assistant","The first part"],["status",CANCELLED_TURN_LABEL]];
+  assert.deepEqual(projectAgentConversation(stopped).messages.map(message=>[message.role,message.text]),shown);
+  // The stored conversation keeps the same events, so a reload shows the same.
+  assert.deepEqual(projectAgentConversation(mergeAgentHistory([],stopped)).messages.map(message=>[message.role,message.text]),shown);
 });
 
 test("cancelled and empty completed turns surface explicit status lines without counting as replies",()=>{

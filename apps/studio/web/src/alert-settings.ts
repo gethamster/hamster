@@ -1,5 +1,12 @@
 import { request } from './api';
 
+/** The names Signals accepts for a service or an environment. An unescaped hyphen makes browsers ignore the pattern. */
+export const signalName = {
+  maxLength: 128,
+  pattern: '[A-Za-z0-9][A-Za-z0-9._:\\-]*',
+  title: 'Start with a letter or number. After that, use letters, numbers, dots, dashes, colons and underscores, with no spaces.',
+};
+
 export type AlertInput = {
   name: string;
   projectId: string;
@@ -26,7 +33,8 @@ export type AlertRule = AlertInput & {
 export type AlertSettings = {
   items: AlertRule[];
   agents: { id: string; label: string; projectIds: string[]; webhookHost: string }[];
-  projects: { id: string; orgId: string; name: string }[];
+  /** `platform`: rules in this project count the platform's own records only. */
+  projects: { id: string; orgId: string; name: string; platform?: boolean }[];
   destinations: AlertDestination[];
 };
 const base = '/api/v1/alerts';

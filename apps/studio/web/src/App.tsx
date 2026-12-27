@@ -784,11 +784,12 @@ function WorkspaceApp() {
       return;
     }
     const name=action.recipientName||"them";
-    setCompose({heading:`Nudge ${name}`,summary:`${name} also gets the thread's title and a link to it.`,sendLabel:"Send nudge",
+    setCompose({heading:`Nudge ${name}`,summary:"Your message goes on the thread, and to them in Slack if they get updates there.",sendLabel:"Send nudge",
       fields:[{key:"note",label:"Message",value:`Hi ${name.split(" ")[0]}, this thread is waiting on you${row.detail?`: ${row.detail}`:""}. Could you take a look when you can?`,maxLength:500,multiline:true}],
       send:async values=>{
-        await request(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId,note:values.note})});
-        // Sent now, or already sent today: either way this row's Nudge is done.
+        const {alreadySent}=await request<{alreadySent:boolean}>(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId,note:values.note})});
+        // Not sent: the dialog stays open with the message, and the row isn't marked as nudged.
+        if(alreadySent)throw new Error("You nudged them in the last 24 hours, so this wasn’t sent.");
         setNudged(current=>new Set(current).add(row.id));
       }});
   }

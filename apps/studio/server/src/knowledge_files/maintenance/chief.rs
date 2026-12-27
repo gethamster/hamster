@@ -337,20 +337,20 @@ fn completion(calls: i64, submitted: bool, events: &[Value]) -> Result<Option<St
     Err(failure.unwrap_or_else(|| cause.to_owned()))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Read {
     document: Option<Uuid>,
     offset: Option<usize>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Proposal {
     changes: Vec<Change>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Change {
     action: String,
@@ -361,7 +361,74 @@ struct Change {
     reason: String,
 }
 
-/// Derive the run from the signed conversation, never model-provided identifiers.
+/// The running review of `conversation`, locked until the transaction ends: the run comes from
+/// the signed conversation, never from identifiers the model gives.
+pub(super) async fn running(
+    tx: &mut Transaction<'_, Postgres>,
+    conversation: Uuid,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+) -> AppResult<sqlx::postgres::PgRow> {
+    sqlx::query(
+        "SELECT r.*,g.comparisons,g.cursor_id,g.last_review,p.org_id
+         FROM knowledge_maintenance_runs r JOIN knowledge_maintenance_projects g USING(project_id)
+         JOIN projects p ON p.id=r.project_id
+         WHERE r.conversation_id=$1 AND r.project_id=$2 AND g.granted_by=$3 AND p.org_id=$4
+         AND g.enabled AND p.archived_at IS NULL AND r.state='running' FOR UPDATE OF r,g",
+    )
+    .bind(conversation)
+    .bind(project)
+    .bind(actor)
+    .bind(org)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AppError::Forbidden)
+}
+
+/// Refuses a `receipt` that review `run` did not write itself.
+pub(super) async fn require_own(
+    tx: &mut Transaction<'_, Postgres>,
+    run: &sqlx::postgres::PgRow,
+    receipt: Uuid,
+) -> AppResult<()> {
+    let own: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM knowledge_maintenance_reviews WHERE id=$1 AND run_id=$2)",
+    )
+    .bind(receipt)
+    .bind(run.get::<Uuid, _>("id"))
+    .fetch_one(&mut **tx)
+    .await?;
+    if own {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
+/// One review call at a time in this Studio, so a review never takes more than one connection
+/// from everyone else. A call waits here before it takes any.
+static ONE_CALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// What a review call asks for.
+#[derive(Clone)]
+enum Ask {
+    Read(Read),
+    Publish(Proposal, chrono::DateTime<chrono::Utc>),
+}
+
+/// What one short transaction over a loaded graph came to.
+enum Outcome {
+    Done(Value, Option<Uuid>),
+    /// These files are written to storage first; nothing was committed.
+    Stage(Vec<(Uuid, String, String)>),
+    /// The head moved since the graph was loaded; nothing was committed.
+    Moved,
+}
+
+/// A review's read, publication or undo. Knowledge is loaded and written to storage with no
+/// connection held. The transaction after it is short: it locks the run, checks the member's
+/// access and the head again, and commits.
 pub(crate) async fn execute(
     state: &AppState,
     context: &ExecutionContext,
@@ -375,51 +442,122 @@ pub(crate) async fn execute(
     if context.actor_id != actor || !context.capabilities.iter().any(|c| c == capability) {
         return Err(AppError::Forbidden);
     }
+    let _turn = ONE_CALL.lock().await;
+    // The run's row and the knowledge head order this review's own writes.
+    let state = &state.sharing_revision();
+    // Before anything is loaded: a review that is over, or whose member lost access, stops here.
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx)
-        .await?;
-    let run = sqlx::query(
-        "SELECT r.*,g.comparisons,g.cursor_id,g.last_review,p.org_id
-         FROM knowledge_maintenance_runs r JOIN knowledge_maintenance_projects g USING(project_id)
-         JOIN projects p ON p.id=r.project_id
-         WHERE r.conversation_id=$1 AND r.project_id=$2 AND g.granted_by=$3 AND p.org_id=$4
-         AND g.enabled AND p.archived_at IS NULL AND r.state='running' FOR UPDATE OF r,g",
-    )
-    .bind(conversation)
-    .bind(project)
-    .bind(actor)
-    .bind(org)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or(AppError::Forbidden)?;
+    let run = running(&mut tx, conversation, org, project, actor).await?;
     for action in ["approve", "edit", "manage_access"] {
         state
             .authz
             .check_in_tx(&mut tx, actor, org, project, action)
             .await?;
     }
-    let id = run.get::<Uuid, _>("id");
-    if capability == "knowledge.dream_undo" {
-        let receipt: Uuid = serde_json::from_value(args["receipt"].clone())
-            .map_err(|_| invalid("Choose a receipt from this review."))?;
-        let own: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM knowledge_maintenance_reviews WHERE id=$1 AND run_id=$2)",
-        )
-        .bind(receipt)
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !own {
-            return Err(AppError::Forbidden);
+    let ask = match capability {
+        "knowledge.dream_undo" => {
+            let receipt: Uuid = serde_json::from_value(args["receipt"].clone())
+                .map_err(|_| invalid("Choose a receipt from this review."))?;
+            require_own(&mut tx, &run, receipt).await?;
+            tx.commit().await?;
+            return undo_as(state, org, project, actor, receipt, Some(conversation)).await;
         }
-        let value = undo_tx(state, &mut tx, org, project, actor, receipt).await?;
-        tx.commit().await?;
-        return Ok(value);
+        "knowledge.dream_read" => Ask::Read(
+            serde_json::from_value(args)
+                .map_err(|_| invalid("Choose a document from this review."))?,
+        ),
+        "knowledge.dream_publish" => Ask::Publish(
+            serde_json::from_value(args).map_err(|_| {
+                invalid("Supply changes with a document, supporting evidence and a reason.")
+            })?,
+            chrono::Utc::now(),
+        ),
+        _ => return Err(AppError::Forbidden),
+    };
+    let run_id = run.get::<Uuid, _>("id");
+    tx.commit().await?;
+    let storage = Storage::configured()?;
+    let mut staged: Option<Staged> = None;
+    // A publication takes one more round to write its files.
+    for _ in 0..=STAGE_ATTEMPTS {
+        let graph = system_graph(state, project).await?;
+        let attempt = async {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *tx)
+                .await?;
+            let run = running(&mut tx, conversation, org, project, actor).await?;
+            for action in ["approve", "edit", "manage_access"] {
+                state
+                    .authz
+                    .check_in_tx(&mut tx, actor, org, project, action)
+                    .await?;
+            }
+            let outcome = answer(&mut tx, &run, &graph, ask.clone(), staged.as_ref()).await?;
+            match outcome {
+                Outcome::Done(..) => tx.commit().await?,
+                Outcome::Stage(_) | Outcome::Moved => tx.rollback().await?,
+            }
+            Ok(outcome)
+        };
+        let outcome = match attempt.await {
+            Err(error) if lost_a_race(&error) => Outcome::Moved,
+            outcome => outcome?,
+        };
+        match outcome {
+            Outcome::Done(result, published) => {
+                if let Some(revision) = published {
+                    // The publication is durable. A cache failure must not invite a second write.
+                    if let Err(error) =
+                        retrieval::published_graph(state, project, Some(revision), &storage).await
+                    {
+                        tracing::warn!(%project, %revision, %error, "Search index for committed knowledge repair awaits warmup");
+                    }
+                }
+                return Ok(result);
+            }
+            Outcome::Moved => staged = None,
+            Outcome::Stage(updates) => {
+                staged = Some(
+                    stage_system(
+                        state,
+                        project,
+                        ACTOR,
+                        &format!("knowledge-maintenance:{run_id}"),
+                        Some(graph.revision),
+                        updates,
+                        &storage,
+                    )
+                    .await?,
+                );
+            }
+        }
     }
-    let graph = system_graph(state, project).await?;
+    Err(head_kept_moving())
+}
+
+/// Answers `ask` over `graph` inside `tx`, which touches neither storage nor another connection.
+async fn answer(
+    tx: &mut Transaction<'_, Postgres>,
+    run: &sqlx::postgres::PgRow,
+    graph: &graph::Graph,
+    ask: Ask,
+    staged: Option<&Staged>,
+) -> AppResult<Outcome> {
+    let project = run.get::<Uuid, _>("project_id");
+    let head: Option<Uuid> = sqlx::query_scalar::<_, Option<Uuid>>(
+        "SELECT revision FROM knowledge_file_heads WHERE project_id=$1",
+    )
+    .bind(project)
+    .fetch_optional(&mut **tx)
+    .await?
+    .flatten();
+    // Before the first publication there is no head, and the graph is empty.
+    if head.unwrap_or_default() != graph.revision {
+        return Ok(Outcome::Moved);
+    }
     let visible = shared(
-        &mut tx,
+        tx,
         project,
         &graph.nodes.keys().copied().collect::<Vec<_>>(),
     )
@@ -433,35 +571,10 @@ pub(crate) async fn execute(
             "Knowledge changed during the review. Start a fresh review.".into(),
         ));
     }
-    let mut published = None;
-    let result = match capability {
-        "knowledge.dream_read" => {
-            let read: Read = serde_json::from_value(args)
-                .map_err(|_| invalid("Choose a document from this review."))?;
-            snapshot(&mut tx, &run, &graph, read).await?
-        }
-        "knowledge.dream_publish" => {
-            let proposal: Proposal = serde_json::from_value(args).map_err(|_| {
-                invalid("Supply changes with a document, supporting evidence and a reason.")
-            })?;
-            let (response, revision) = publish(state, &mut tx, &run, &graph, proposal).await?;
-            published = revision;
-            response
-        }
-        _ => return Err(AppError::Forbidden),
-    };
-    tx.commit().await?;
-    if let Some(revision) = published {
-        // The publication is durable. A cache failure must not invite a second write.
-        let warm = async {
-            retrieval::published_graph(state, project, Some(revision), &Storage::configured()?)
-                .await
-        };
-        if let Err(error) = warm.await {
-            tracing::warn!(%project, %revision, %error, "Search index for committed knowledge repair awaits warmup");
-        }
+    match ask {
+        Ask::Read(read) => Ok(Outcome::Done(snapshot(tx, run, &graph, read).await?, None)),
+        Ask::Publish(proposal, at) => publish(tx, run, &graph, proposal, at, staged).await,
     }
-    Ok(result)
 }
 
 fn reviewable(graph: &graph::Graph, node: &Node) -> bool {
@@ -898,13 +1011,16 @@ fn document(node: &Node, offset: usize, limit: usize) -> Value {
     json!({"id":node.id,"path":node.path,"content":text,"nextOffset":next})
 }
 
+/// Publishes `proposal`, decided at `at`. Its files must already be in storage as `staged`;
+/// otherwise it returns them to be staged, and commits nothing.
 async fn publish(
-    state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     run: &sqlx::postgres::PgRow,
     graph: &graph::Graph,
     proposal: Proposal,
-) -> AppResult<(Value, Option<Uuid>)> {
+    at: chrono::DateTime<chrono::Utc>,
+    staged: Option<&Staged>,
+) -> AppResult<Outcome> {
     let project = run.get::<Uuid, _>("project_id");
     let run_id = run.get::<Uuid, _>("id");
     let batch = run
@@ -1017,7 +1133,7 @@ async fn publish(
                     Status::Retired,
                     &[
                         ("retired_by", ACTOR.to_string().into()),
-                        ("retired_at", chrono::Utc::now().to_rfc3339().into()),
+                        ("retired_at", at.to_rfc3339().into()),
                         ("retired_revision", graph.revision.to_string().into()),
                         ("decision_note", change.reason.clone().into()),
                     ],
@@ -1030,7 +1146,7 @@ async fn publish(
                     Status::Superseded,
                     &[
                         ("superseded_by", target.id.to_string().into()),
-                        ("superseded_at", chrono::Utc::now().to_rfc3339().into()),
+                        ("superseded_at", at.to_rfc3339().into()),
                         ("decision_note", change.reason.clone().into()),
                     ],
                 )
@@ -1062,6 +1178,12 @@ async fn publish(
                 "Knowledge publication is busy. Retry this proposal.".into(),
             ));
         }
+        if !updates.is_empty() {
+            match staged {
+                Some(staged) if staged.is_for(Some(graph.revision), &updates)? => {}
+                _ => return Ok(Outcome::Stage(updates)),
+            }
+        }
         sqlx::query("INSERT INTO users(id,name,active) VALUES($1,$2,false) ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name WHERE users.name='Knowledge maintenance'")
             .bind(ACTOR).bind(DISPLAY_NAME).execute(&mut **tx).await?;
     }
@@ -1081,21 +1203,11 @@ async fn publish(
         }).await?;
         deferred.push(document);
     }
-    if !updates.is_empty() {
-        result = Some(
-            apply_system_tx(
-                state,
-                tx,
-                project,
-                ACTOR,
-                &format!("knowledge-maintenance:{run_id}"),
-                Some(graph.revision),
-                updates,
-                &Storage::configured()?,
-            )
-            .await?
-            .0,
-        );
+    if let Some(staged) = staged.filter(|_| !updates.is_empty()) {
+        let Some((revision, _)) = commit_staged_tx(tx, staged).await? else {
+            return Ok(Outcome::Moved);
+        };
+        result = Some(revision);
     }
     // Settle the bytes just published as well as the prior pair. This is
     // neither an extra comparison nor another undoable change.
@@ -1135,7 +1247,7 @@ async fn publish(
         .bind(project).bind(run.get::<Option<Uuid>,_>("next_cursor")).execute(&mut **tx).await?;
     sqlx::query("UPDATE knowledge_maintenance_runs SET submitted_at=now(),compared=$2,repaired=$3 WHERE id=$1")
         .bind(run_id).bind(compared as i64).bind(changes.len() as i64).execute(&mut **tx).await?;
-    Ok((
+    Ok(Outcome::Done(
         json!({"before":graph.revision,"after":result,"changes":changes,"notes":deferred}),
         result,
     ))

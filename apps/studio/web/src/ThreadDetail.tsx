@@ -636,6 +636,12 @@ export function Detail({
   const COMMENT_MEDIA = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/webm";
   const [commentSending, setCommentSending] = useState(false);
   const [commentMilestone, setCommentMilestone] = useState<ExplicitCommentMilestone | null>(null);
+  // The field stays open while a comment is posted. This is the text on its way for as long as the field
+  // still starts with it; null once the person changed or cleared it, so what they typed instead is theirs.
+  const postedDraft = useRef<string | null>(null);
+  if (postedDraft.current !== null && !draft.startsWith(postedDraft.current)) postedDraft.current = null;
+  const latestFiles = useRef(files.items);
+  latestFiles.current = files.items;
   function sendComment() {
     const text = draft.trim();
     const uploaded = files.uploaded;
@@ -647,14 +653,31 @@ export function Detail({
     setCommentSending(true);
     const payload: Record<string, unknown> = { text, mediaIds: uploaded.map(file => file.id) };
     if (commentMilestone) payload.milestone = commentMilestone;
+    const postedFiles = files.items;
+    postedDraft.current = draft.trimEnd();
     command("comment", payload)
       .then(() => {
-        flushSync(() => { setDraft(""); files.clear(); setCommentMilestone(null); setComposerError(null); });
+        const posted = postedDraft.current;
+        postedDraft.current = null;
+        // Only what was posted leaves: text typed and files added during the wait are the next comment.
+        flushSync(() => {
+          if (posted !== null) setDraft(current => current.startsWith(posted) ? current.slice(posted.length).trimStart() : current);
+          for (const file of postedFiles) files.remove(file.key);
+          setCommentMilestone(null);
+          setComposerError(null);
+        });
         follow.jumpToLatest("instant");
       })
       .catch(error => {
-        failed(error, text);
-        if (!isSessionExpired(error)) setComposerError({ message: userMessage(error) });
+        const inField = postedDraft.current !== null;
+        postedDraft.current = null;
+        failed(error, inField ? "" : text);
+        if (isSessionExpired(error)) return;
+        // A refused comment comes back before what was typed in its place, and so do its files.
+        if (!inField) setDraft(current => joinDrafts(text, current));
+        const missing = uploaded.filter(file => !latestFiles.current.some(item => item.id === file.id));
+        if (missing.length) files.restore(missing);
+        setComposerError({ message: userMessage(error) });
       })
       .finally(() => setCommentSending(false));
   }

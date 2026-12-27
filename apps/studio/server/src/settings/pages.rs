@@ -90,10 +90,12 @@ struct Extra {
     /// Top-level fields of the route's own answer that the change passes on beside the page as
     /// it reads now, such as the id of a request the route accepted. Never the whole answer.
     receipt: &'static [&'static str],
-    /// The page of the thing the change was made to, from Studio's origin and the route's own
-    /// answer, passed on as `url`.
-    link: Option<fn(&str, &Value) -> Option<String>>,
+    /// The page of the thing the change was made to, passed on as `url`.
+    link: Option<ChangedLink>,
 }
+
+/// Reads a link from Studio's origin, the organization and the route's own answer.
+type ChangedLink = fn(&str, Uuid, &Value) -> Option<String>;
 
 impl Extra {
     const NONE: Self = Self {
@@ -166,8 +168,15 @@ fn github_accounts_shown(read: &Value) -> bool {
 }
 
 /// The Built-in Git picker shows while Built-in Git is available and the project has repositories in it.
+/// Saving it while the project uses GitHub repositories switches the project off them, which the
+/// page warns about, so that stays with the person.
 fn our_git_selectable(read: &Value) -> bool {
+    let uses_github = read["provider"] == "github"
+        && read["repositories"]
+            .as_array()
+            .is_some_and(|repositories| !repositories.is_empty());
     read["ourGitAvailable"] == true
+        && !uses_github
         && read["ourGitRepositories"]
             .as_array()
             .is_some_and(|repositories| !repositories.is_empty())
@@ -184,6 +193,37 @@ fn handoff_turn_off(read: &Value) -> bool {
 fn handoff_start_work_on(read: &Value) -> bool {
     read["handoff"]["canStartWork"] == true && read["handoff"]["startWork"] == true
 }
+
+/// Who hears about an incident: Save shows to a manager while Slack is connected.
+fn incident_destinations_offered(read: &Value) -> bool {
+    let told = &read["incidentDestinations"];
+    told["canManage"] == true && told["slackConnected"] == true
+}
+
+/// The channel is none, one the page lists, or the one already chosen.
+fn incident_channel_fits(read: &Value, fields: &serde_json::Map<String, Value>) -> bool {
+    let told = &read["incidentDestinations"];
+    let channel = fields.get("channel").unwrap_or(&Value::Null);
+    channel.is_null()
+        || told["channel"]["id"] == *channel
+        || ids_in(told, "channels").contains(channel)
+}
+
+/// Whether someone still hears about an incident.
+fn someone_told(fields: &serde_json::Map<String, Value>) -> bool {
+    fields["notifyAdmins"] == true
+        || fields["notifyAdders"] == true
+        || !fields["channel"].is_null()
+        || fields["routes"].as_array().is_some_and(|routes| {
+            // A route that only posts needs the channel, which is counted above.
+            routes
+                .iter()
+                .any(|route| route["people"].as_array().is_some_and(|p| !p.is_empty()))
+        })
+}
+
+/// Text an outsider wrote can reach an agent, so an agent can't silence every incident.
+const NOBODY_TOLD: &str = "This would leave nobody told when a production incident opens, so the person makes that change on the Telemetry page, at the url its read gives.";
 
 /// Repositories whose GitHub intake is on, paused ones included, each with its switch.
 fn github_intake_enabled(read: &Value) -> impl Iterator<Item = &Value> {
@@ -351,8 +391,30 @@ fn unconnected_projects(read: &Value) -> Vec<Value> {
         .collect()
 }
 
-/// Rename beside each project, as the Projects page shows it, and Connect a repository beside
-/// each one without. The version keeps a rename from replacing a name someone else just gave.
+fn projects_where(read: &Value, archived: bool) -> Vec<Value> {
+    read["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|project| (project["archived"] == true) == archived)
+        .map(|project| project["id"].clone())
+        .collect()
+}
+
+/// Projects Archive may act on: every live one, while more than one is live.
+fn archivable_projects(read: &Value) -> Vec<Value> {
+    let live = projects_where(read, false);
+    if live.len() > 1 { live } else { Vec::new() }
+}
+
+fn archived_projects(read: &Value) -> Vec<Value> {
+    projects_where(read, true)
+}
+
+const OWN_PROJECT: &str = "This connection signs in through this project, so archiving it would end the connection. Archive it on the Projects page in Settings.";
+
+/// Rename beside each project, as the Projects page shows it, Connect a repository beside each
+/// one without, Archive beside each live one and Restore beside each archived one. The version keeps a rename from replacing a name someone else just gave.
 const PROJECT_WRITES: &[Write] = &[
     Write {
         name: "rename",
@@ -372,7 +434,13 @@ const PROJECT_WRITES: &[Write] = &[
         offered: |read| !ids_in(read, "projects").is_empty(),
         extra: Extra {
             receipt: &["previousName", "name"],
-            link: Some(|origin, renamed| {
+            link: Some(|origin, organization, renamed| {
+                // Settings opens no page of an archived project; this page lists it.
+                if renamed["archived"] == true {
+                    return Some(
+                        SettingsPage::OrganizationProjects.organization_url(origin, organization),
+                    );
+                }
                 let project = renamed["id"].as_str()?.parse().ok()?;
                 Some(ProjectSettingsPage::Source.url(origin, project))
             }),
@@ -401,6 +469,43 @@ const PROJECT_WRITES: &[Write] = &[
             !unconnected_projects(read).is_empty() && !ids_in(read, "repositories").is_empty()
         },
         extra: Extra::NONE,
+    },
+    Write {
+        name: "archive",
+        router: crate::authz::router,
+        method: Method::PUT,
+        path: "/api/v1/admin/organizations/{org}/projects/{resource}/archived",
+        send: Send::Choice {
+            form: r#"{"resource":"the id of a live project in projects the person confirmed archiving, after you told them it is hidden and its running work stops, its threads, knowledge and links stay, and it can be restored; the only live project can't be archived"}"#,
+            name: "resource",
+            ids: archivable_projects,
+            request: Some(r#"{"archived":true}"#),
+        },
+        offered: |read| !archivable_projects(read).is_empty(),
+        extra: Extra {
+            own: Some(|_, fields, grant| {
+                same_id(fields.get("resource"), grant.project_id).then_some(OWN_PROJECT)
+            }),
+            receipt: &["name", "archived"],
+            ..Extra::NONE
+        },
+    },
+    Write {
+        name: "restore",
+        router: crate::authz::router,
+        method: Method::PUT,
+        path: "/api/v1/admin/organizations/{org}/projects/{resource}/archived",
+        send: Send::Choice {
+            form: r#"{"resource":"the id of a project in projects whose archived is true"}"#,
+            name: "resource",
+            ids: archived_projects,
+            request: Some(r#"{"archived":false}"#),
+        },
+        offered: |read| !archived_projects(read).is_empty(),
+        extra: Extra {
+            receipt: &["name", "archived"],
+            ..Extra::NONE
+        },
     },
 ];
 
@@ -1989,6 +2094,8 @@ pub(super) const PAGES: &[Page] = &[
         label: "Projects",
         search_words: &[
             "archived projects",
+            "archive project",
+            "restore project",
             "projects",
             "project list",
             "project repositories",
@@ -2459,6 +2566,9 @@ pub(super) const PAGES: &[Page] = &[
             "otlp",
             "observability",
             "github issues",
+            "incident",
+            "incidents",
+            "alert routes",
         ],
         who: Who::ProjectAction("read"),
         router: crate::signal_discovery::router,
@@ -2477,6 +2587,13 @@ pub(super) const PAGES: &[Page] = &[
                 service_sign_in: false,
                 router: crate::signal_discovery::router,
                 read: "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+                fields: &[],
+            },
+            Also {
+                name: "incidentDestinations",
+                service_sign_in: false,
+                router: crate::telemetry::router,
+                read: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
                 fields: &[],
             },
         ],
@@ -2517,6 +2634,23 @@ pub(super) const PAGES: &[Page] = &[
                 },
                 offered: github_intake_on,
                 extra: Extra::NONE,
+            },
+            Write {
+                name: "incident-destinations",
+                router: crate::telemetry::router,
+                method: Method::PUT,
+                path: "/api/v1/organizations/{org}/projects/{project}/telemetry/incident-destinations",
+                send: Send::Form {
+                    form: r#"{"notifyAdmins":"true or false: Slack messages to this instance's admins when a production incident opens","notifyAdders":"true or false: a Slack message to whoever added the application","channel":"an id from incidentDestinations.channels, the channel already chosen, or null for none","routes":"the whole list of routes, which replaces the saved one: send the saved ones to keep them, [] for none. Each is {\"service\": the service name, \"people\": [each person's id alone, without the name the read shows], \"channel\": true to also post in the channel}. A route alone decides who hears about its service. Someone must stay told, and each route must reach someone: a post needs a channel, and a person needs Slack connected with direct messages on"}"#,
+                    fixed: None,
+                    fits: incident_channel_fits,
+                    whole: true,
+                },
+                offered: incident_destinations_offered,
+                extra: Extra {
+                    own: Some(|_, fields, _| (!someone_told(fields)).then_some(NOBODY_TOLD)),
+                    ..Extra::NONE
+                },
             },
         ],
         withhold: &[],
@@ -3212,7 +3346,7 @@ fn stays_with_person(origin: &str, page: &Page, value: &Value) -> Option<String>
             "This is the current month; the page shows earlier ones. When billed is false this instance shows no costs, and decisions is only what the chat bot spent deciding whether to answer, not all AI use."
         }
         (Scope::Project, "source") => {
-            "Choose GitHub repositories with update source/repositories. The older source/export paths refuse when the project has more than one repository; the changes here name one. Done on the page: turning on two-way sync, importing the other host's commits, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
+            "Choose GitHub repositories with update source/repositories. The older source/export paths refuse when the project has more than one repository; the changes here name one. Done on the page: switching a project from GitHub to Built-in Git, turning on two-way sync, importing the other host's commits, adding a Built-in Git repository this project doesn't have, finishing an unfinished one, importing a repository, connecting or replacing an export, and force sync."
         }
         (Scope::Project, "telemetry") => {
             "handoff-off stops Chief analyzing new incidents; start-work only stops it starting a sandbox for them. Done on the page: turning on the hand-off, Start work or GitHub intake, changing GitHub issue intake routes, adding an application, and storing a new application's token, which is shown once. Revoke an application with update signals/credentials/<credentialId>/revocation."
@@ -3317,13 +3451,22 @@ async fn send(
     {
         return Err(AppError::Forbidden);
     }
+    // A path can act in another project the connection covers, so `own` compares with the home
+    // project the connection signs in through.
+    let home = Grant {
+        project_id: sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
+            .bind(grant.id)
+            .fetch_one(&state.pool)
+            .await?,
+        ..grant.clone()
+    };
     let mut path = write.path.to_owned();
     let body = match write.send {
         Send::Shown { request, shown } => {
             let confirmed = body.as_deref().unwrap_or_default();
             let (read, request) =
                 still_shown(state, caller, page, write, request, shown, confirmed).await?;
-            not_own(grant, write, &read, &serde_json::Map::new())?;
+            not_own(&home, write, &read, &serde_json::Map::new())?;
             Some(request)
         }
         Send::Choice {
@@ -3336,7 +3479,7 @@ async fn send(
             let read = still_chosen(state, caller, page, write, ids, &chosen).await?;
             let mut sent = rest.clone();
             sent.insert(name.to_owned(), chosen.clone());
-            not_own(grant, write, &read, &sent)?;
+            not_own(&home, write, &read, &sent)?;
             path = path.replace(&format!("{{{name}}}"), &path_segment(&chosen)?);
             request
                 .map(|request| with_fixed(write, rest, request))
@@ -3367,7 +3510,7 @@ async fn send(
                     .into(),
                 ));
             }
-            not_own(grant, write, &read, &fields)?;
+            not_own(&home, write, &read, &fields)?;
             if whole {
                 for name in
                     path_names(write.path).filter(|name| !matches!(*name, "org" | "project"))
@@ -3444,7 +3587,7 @@ async fn send(
     if let Some(url) = write
         .extra
         .link
-        .and_then(|link| link(state.config.origin(), &answered))
+        .and_then(|link| link(state.config.origin(), grant.org_id, &answered))
     {
         changed["url"] = url.into();
     }
@@ -3909,6 +4052,20 @@ fn secret(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_never_leaves_an_incident_untold() {
+        let told = |admins: bool, routes: Value| {
+            let fields = json!({"notifyAdmins": admins, "notifyAdders": false, "channel": null, "routes": routes});
+            someone_told(fields.as_object().unwrap())
+        };
+        let route = |people: Value| json!([{"service": "jobs", "people": people, "channel": true}]);
+        assert!(told(true, json!([])));
+        assert!(told(false, route(json!(["a member"]))));
+        // It only posts, and there is no channel.
+        assert!(!told(false, route(json!([]))));
+        assert!(!told(false, json!([])));
+    }
 
     /// A route that answers every request with 401, as an identity route does when the
     /// person's recent sign-in is missing.

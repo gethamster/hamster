@@ -119,10 +119,47 @@ try {
   await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Rename Platform');
   assert.equal(await page.getByRole('form').count(), 0);
   assert.deepEqual(renames, [['Platform', 3], ['Taken', 4], ['Platform', 4], ['Platform', 5]].map(([name, expectedVersion]) => ['PUT', { name, expectedVersion }]));
+
+  // Archiving asks first and Restore doesn't; the only live project says why it can't be archived.
+  const listed = [{ id: 'project-1', name: 'Foundry', version: 1 }, { id: 'project-2', name: 'Spare', version: 1, archived: false }];
+  const archives = [];
+  overview = route => reply(route, { ...admin, projects: listed.map(item => ({ ...item })) });
+  await page.route('**/api/v1/admin/organizations/org-1/projects/*/archived', route => {
+    const { archived } = route.request().postDataJSON();
+    archives.push([route.request().method(), new URL(route.request().url()).pathname.split('/').at(-2), archived]);
+    listed[1].archived = archived;
+    return reply(route, { id: 'project-2', name: 'Spare', archived });
+  });
+  const archiveShot = async name => {
+    if (!process.env.ARCHIVE_SCREENSHOTS) return;
+    await mkdir(process.env.ARCHIVE_SCREENSHOTS, { recursive: true });
+    await page.screenshot({ path: `${process.env.ARCHIVE_SCREENSHOTS}/archive-${name}.png`, animations: 'disabled' });
+  };
+  const button = name => page.getByRole('button', { name, exact: true });
+  await open('projects');
+  await button('Archive Spare').click();
+  const confirmation = page.getByRole('region', { name: 'Archive Spare', exact: true });
+  await confirmation.getByText('Its threads, knowledge and links stay').waitFor();
+  await archiveShot('confirm');
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Archive Spare');
+  assert.deepEqual(archives, [], 'Opening and leaving the confirmation archives nothing');
+  await button('Archive Spare').click();
+  await confirmation.getByRole('button', { name: 'Archive project', exact: true }).click();
+  await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Restore Spare');
+  await page.getByText('Archived', { exact: false }).first().waitFor();
+  await button('Archive Foundry').click();
+  await page.getByText('Foundry is the only live project, so it can’t be archived.').waitFor();
+  assert.equal(await button('Archive project').count(), 0, 'The only live project offers no confirmation');
+  await archiveShot('last-live');
+  await button('Restore Spare').click();
+  await button('Archive Spare').waitFor();
+  assert.deepEqual(archives, [['PUT', 'project-2', true], ['PUT', 'project-2', false]]);
+
   overview = route => reply(route, forbidden, 403);
   await open('projects');
   await page.getByRole('alert').getByText(forbidden.error).waitFor();
-  assert.equal(await page.getByRole('button', { name: /^Rename/ }).count(), 0, 'Someone who may not rename sees no control');
+  assert.equal(await page.getByRole('button', { name: /^(Rename|Archive|Restore)/ }).count(), 0, 'Someone who may not rename sees no control');
 
   await open('access');
   assert.equal(await page.getByRole('combobox', { name: 'Resource' }).count(), 0, 'Access is managed on the current project only');

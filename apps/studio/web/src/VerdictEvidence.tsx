@@ -10,6 +10,7 @@ import { Button } from './components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { knowledgeUrl } from './navigation.mjs';
+import { dateAndTime } from './reader-dates.mjs';
 import type { ReleaseChange, VerdictCheck as Check } from './release-changes';
 import { ChangeStatus } from './release-parts';
 import { latencyComparison } from './verdict-measurement.mjs';
@@ -19,6 +20,7 @@ import { currentModel } from './verdict-model';
 import { canRequest, VerdictRequest, type VerdictRequestKind } from './VerdictRequest';
 
 const link = 'cursor-pointer text-foreground underline decoration-border underline-offset-3 hover:decoration-current max-sm:min-h-11';
+const variables = (project: string) => `#settings/projects/${encodeURIComponent(project)}/variables`;
 const sources = {
   ask: ['Comes from the request', MessageCircle], decision: ['Comes from a decision', Gavel],
   guidance: ['Comes from guidance', FileText], rule: ['Comes from a rule', Scale], knowledge: ['Comes from knowledge', BookOpen],
@@ -34,7 +36,7 @@ function color(label: string) {
 export function VerdictFooter({ change, stale }: { change: ReleaseChange; stale: boolean }) {
   const { footer } = verdictDisplay(change, stale);
   if (footer === 'Passed') return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 align-middle @max-2xl/table:justify-end">
-    <ChangeStatus state={change.state} />
+    <ChangeStatus change={change} />
     <span className="text-xs text-muted-foreground">{change.checks.every(check => result(check) === 'Passed') ? 'Checks passed' : 'Verdict passed'}</span>
   </span>;
   const tone = ['Running', 'In progress', 'Out of date', 'Not run'].includes(footer) ? 'waiting' : 'attention';
@@ -47,10 +49,18 @@ function ResultIcon({ label }: { label: string }) {
   return <Icon aria-hidden size={14} className={color(label)} />;
 }
 
+/** The way on when this change's check can never run again and the project requires checks. */
+function NextStep({ project, text, note }: { project: string; text: string; note?: string }) {
+  return <div className="grid max-w-prose gap-1">
+    <p className="text-sm text-foreground">{text}</p>
+    {note && <p className="text-xs text-muted-foreground">{note} <a className={`${link} whitespace-nowrap`} href={variables(project)}>Open project variables</a></p>}
+  </div>;
+}
+
 function VerdictMode({ project, enforce }: { project: string; enforce: boolean }) {
   return <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
     {enforce ? 'The contract must pass before this change can merge.' : 'Verdict checks do not block a merge.'}
-    <a className={link} href={`#settings/projects/${encodeURIComponent(project)}/variables`}>Manage in Verdict settings</a>
+    <a className={link} href={variables(project)}>Open project variables</a>
   </p>;
 }
 
@@ -136,7 +146,8 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, b
   const propose = showBehavior && revise && change.verdict?.actions?.includes('revise_contract');
   const guidance = !stale && !history && !prompt && (label !== 'Passed' || (!baseChanged && obligations.every(c=>result(c)==='Passed')))
     ? checkGuidance(change,retry) : '';
-  const mode = <VerdictMode project={project} enforce={enforce || blocked} />;
+  const step = stale ? undefined : change.verdict?.next_step;
+  const mode = step ? <NextStep project={project} text={step} note={change.verdict?.settings_note} /> : <VerdictMode project={project} enforce={enforce || blocked} />;
   if (onOpen) return <section className="grid min-w-0 gap-3 px-2" aria-label="Verdict">
     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs">
       <span className="inline-flex items-center gap-1.5"><ResultIcon label={label} />Verdict: {label}</span>
@@ -202,7 +213,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, b
         {(showTime || (guidance && label === 'Passed')) &&
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t pt-2.5 text-xs text-muted-foreground">
             {showTime &&
-              <p>{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
+              <p>{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} on {dateAndTime(checkedAt, undefined, undefined, { timeZoneName: 'short' })}</p>}
             {guidance && label === 'Passed' && <span className="font-medium text-foreground">{guidance}</span>}
           </div>}
       </div>

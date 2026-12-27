@@ -9,7 +9,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Row, Transaction};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use uuid::Uuid;
 
 /// Outcome of capturing a source snapshot against already-observed conversation versions.
@@ -56,35 +56,97 @@ impl SourceScope {
                 .fetch_optional(&mut *conn)
                 .await?
                 .flatten();
-        let Some(proj) = project else {
+        let Some((routed, scoped)) = self.routed(state, conn, ctx, project, &[id]).await? else {
             return Ok(false);
         };
-        if Some(proj) == ctx.project_id {
-            return Ok(false);
+        knowledge::valid_source(routed, conn, scoped, id).await
+    }
+
+    /// The view that may read `ids`, sources of `project`, when that is another project the
+    /// conversation is allowed; `None` when it may not.
+    async fn routed(
+        &mut self,
+        state: &AppState,
+        conn: &mut PgConnection,
+        ctx: &ExecutionContext,
+        project: Option<Uuid>,
+        ids: &[Uuid],
+    ) -> AppResult<Option<&(AppState, ExecutionContext)>> {
+        let Some(proj) = project else {
+            return Ok(None);
+        };
+        if state.authz.external_grant_id().is_none() || Some(proj) == ctx.project_id {
+            return Ok(None);
         }
         if self.allowed.is_none() {
             self.allowed = Some(AllowedProjects::load_in_conn(conn, state, ctx).await?);
         }
         let allowed = self.allowed.as_ref().expect("allowed projects loaded");
         if !allowed.contains(proj) {
-            return Ok(false);
+            return Ok(None);
         }
         if allowed.fallback() && Some(proj) != allowed.home() {
             let permitted =
-                permitted_by_all_active_members(&mut *conn, ctx.organization_id, &[id], "read")
+                permitted_by_all_active_members(&mut *conn, ctx.organization_id, ids, "read")
                     .await?;
-            if !permitted.contains(&id) {
-                return Ok(false);
+            if !ids.iter().all(|id| permitted.contains(id)) {
+                return Ok(None);
             }
         }
-        let (proj_state, proj_ctx) = match self.states.entry(proj) {
+        Ok(Some(match self.states.entry(proj) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => entry.insert((
                 allowed.state_for(state, proj)?,
                 allowed.context_for(ctx, proj)?,
             )),
-        };
-        knowledge::valid_source(proj_state, conn, proj_ctx, id).await
+        }))
+    }
+
+    /// Whether [`Self::valid_source`] says yes for every one of `ids`.
+    ///
+    /// They are checked together, those of another project with that project's view, so a long
+    /// conversation costs about as much as a short one. One that is not shown together with the
+    /// others is checked alone. A caller that decides on the answer holds the organization's
+    /// row, which every change of access waits for.
+    pub(super) async fn valid_sources(
+        &mut self,
+        state: &AppState,
+        conn: &mut PgConnection,
+        ctx: &ExecutionContext,
+        ids: &[Uuid],
+    ) -> AppResult<bool> {
+        let mut valid = knowledge::valid_among(state, conn, ctx, ids).await?;
+        if valid.len() < ids.len() && state.authz.external_grant_id().is_some() {
+            let elsewhere: Vec<Uuid> = ids
+                .iter()
+                .copied()
+                .filter(|id| !valid.contains(id))
+                .collect();
+            let rows: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+                "SELECT id,project_id FROM resources WHERE id=ANY($1) AND org_id=$2",
+            )
+            .bind(&elsewhere)
+            .bind(ctx.organization_id)
+            .fetch_all(&mut *conn)
+            .await?;
+            let mut projects = BTreeMap::<Option<Uuid>, Vec<Uuid>>::new();
+            for (id, project) in rows {
+                projects.entry(project).or_default().push(id);
+            }
+            for (project, group) in projects {
+                if let Some((routed, scoped)) =
+                    self.routed(state, conn, ctx, project, &group).await?
+                {
+                    valid.extend(knowledge::valid_among(routed, conn, scoped, &group).await?);
+                }
+            }
+        }
+        for &id in ids {
+            if !valid.contains(&id) && !self.valid_source(state, conn, ctx, id).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -94,34 +156,40 @@ pub(crate) async fn snapshot_valid(
     context: &ExecutionContext,
     snapshot: &Value,
 ) -> AppResult<bool> {
-    let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
+    let Some(entries) = snapshot.as_array() else {
         return Ok(false);
     };
-    let mut scope = SourceScope::new();
+    let mut expected = Vec::with_capacity(entries.len());
     for entry in entries {
-        let Some(id) = entry["sourceId"]
-            .as_str()
-            .and_then(|id| id.parse::<Uuid>().ok())
-        else {
+        let (Some(id), Some(version)) = (
+            entry["sourceId"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok()),
+            entry["sourceVersion"].as_i64(),
+        ) else {
             return Ok(false);
         };
-        let Some(version) = entry["sourceVersion"].as_i64() else {
-            return Ok(false);
-        };
-        if !scope.valid_source(state, conn, context, id).await? {
-            return Ok(false);
-        }
-        let current: Option<i64> =
-            sqlx::query_scalar("SELECT version FROM resources WHERE id=$1 AND org_id=$2 FOR SHARE")
-                .bind(id)
-                .bind(context.organization_id)
-                .fetch_optional(&mut *conn)
-                .await?;
-        if current != Some(version) {
-            return Ok(false);
-        }
+        expected.push((id, version));
     }
-    Ok(true)
+    let ids: Vec<Uuid> = expected.iter().map(|&(id, _)| id).collect();
+    if !SourceScope::new()
+        .valid_sources(state, conn, context, &ids)
+        .await?
+    {
+        return Ok(false);
+    }
+    let current: HashMap<Uuid, i64> = sqlx::query_as(
+        "SELECT id,version FROM resources WHERE id=ANY($1) AND org_id=$2 ORDER BY id FOR SHARE",
+    )
+    .bind(&ids)
+    .bind(context.organization_id)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
+    Ok(expected
+        .iter()
+        .all(|(id, version)| current.get(id) == Some(version)))
 }
 
 pub(crate) async fn snapshot_readable(
@@ -130,19 +198,19 @@ pub(crate) async fn snapshot_readable(
     context: &ExecutionContext,
     snapshot: &Value,
 ) -> AppResult<bool> {
-    let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
+    let Some(entries) = snapshot.as_array() else {
         return Ok(false);
     };
-    let mut scope = SourceScope::new();
-    for entry in entries {
-        let Some(id) = entry["sourceId"].as_str().and_then(|id| id.parse().ok()) else {
-            return Ok(false);
-        };
-        if !scope.valid_source(state, tx, context, id).await? {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+    let ids: Option<Vec<Uuid>> = entries
+        .iter()
+        .map(|entry| entry["sourceId"].as_str()?.parse().ok())
+        .collect();
+    let Some(ids) = ids else {
+        return Ok(false);
+    };
+    SourceScope::new()
+        .valid_sources(state, tx, context, &ids)
+        .await
 }
 
 /// Freeze source identities from the invocation and its already-observed conversation ceiling,
@@ -165,26 +233,26 @@ pub(super) async fn capture_source_snapshot_checked(
             expected.insert(id, row.get::<i64, _>("source_version"));
         }
     }
-    if ids.len() > 250 {
-        return Err(AppError::Invalid(
-            "Narrow the continuation source context.".into(),
-        ));
+    // Hold every source before checking it, in one order, so that none changes in between.
+    let held: Vec<(Uuid, i64, Uuid)> = sqlx::query_as(
+        "SELECT id,version,org_id FROM resources WHERE id=ANY($1) ORDER BY id FOR SHARE",
+    )
+    .bind(ids.into_iter().collect::<Vec<Uuid>>())
+    .fetch_all(&mut *conn)
+    .await?;
+    let sources: Vec<Uuid> = held.iter().map(|&(id, _, _)| id).collect();
+    if held
+        .iter()
+        .any(|&(_, _, organization)| organization != context.organization_id)
+        || !SourceScope::new()
+            .valid_sources(state, conn, context, &sources)
+            .await?
+    {
+        return Err(AppError::Forbidden);
     }
-    let mut scope = SourceScope::new();
     let mut drifted = false;
     let mut result = vec![];
-    for id in ids {
-        let source = sqlx::query("SELECT version,org_id FROM resources WHERE id=$1 FOR SHARE")
-            .bind(id)
-            .fetch_optional(&mut *conn)
-            .await?;
-        let Some(source) = source else { continue };
-        if source.get::<Uuid, _>("org_id") != context.organization_id
-            || !scope.valid_source(state, conn, context, id).await?
-        {
-            return Err(AppError::Forbidden);
-        }
-        let current_version: i64 = source.get("version");
+    for (id, current_version, _) in held {
         let recorded_version = match expected.get(&id) {
             Some(&observed) if observed != current_version => {
                 drifted = true;

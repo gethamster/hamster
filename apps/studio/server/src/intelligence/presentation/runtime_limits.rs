@@ -69,11 +69,9 @@ pub(super) async fn current_policy_review(
     if !eligible(conn, context, conversation, request).await? {
         return Ok(false);
     }
-    let current: i64 =
-        sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id=$1 FOR SHARE")
-            .bind(context.organization_id)
-            .fetch_one(&mut *conn)
-            .await?;
+    let current = crate::authz::share_organization(conn, context.organization_id)
+        .await?
+        .ok_or(sqlx::Error::RowNotFound)?;
     Ok(current == context.policy_revision)
 }
 
@@ -139,21 +137,23 @@ pub(in crate::intelligence) async fn capture(
     }
     let rows=sqlx::query("SELECT source_id,source_version FROM intelligence_context_sources WHERE org_id=$1 AND conversation_id=$2")
         .bind(context.organization_id).bind(conversation.id).fetch_all(&mut *conn).await?;
-    if rows.len() > 250 {
-        return Err(AppError::Invalid(
-            "Narrow the continuation source context.".into(),
-        ));
+    let sources: Vec<Uuid> = rows.iter().map(|row| row.get("source_id")).collect();
+    if rows
+        .iter()
+        .any(|row| row.get::<i64, _>("source_version") <= 0)
+        || !snapshots::SourceScope::new()
+            .valid_sources(state, conn, context, &sources)
+            .await?
+    {
+        return Err(AppError::Forbidden);
     }
-    let mut scope = snapshots::SourceScope::new();
-    let mut snapshot = vec![];
-    for row in rows {
-        let source: Uuid = row.get("source_id");
-        let version: i64 = row.get("source_version");
-        if version <= 0 || !scope.valid_source(state, conn, context, source).await? {
-            return Err(AppError::Forbidden);
-        }
-        snapshot.push(json!({"sourceId":source,"sourceVersion":version}));
-    }
+    let snapshot: Vec<Value> = rows
+        .iter()
+        .map(|row| {
+            json!({"sourceId":row.get::<Uuid,_>("source_id"),
+                "sourceVersion":row.get::<i64,_>("source_version")})
+        })
+        .collect();
     Ok(snapshots::CapturedSnapshot::Current(json!(snapshot)))
 }
 
@@ -190,10 +190,10 @@ pub(in crate::intelligence) async fn valid(
         }
         return snapshot_valid(state, conn, context, snapshot).await;
     }
-    let Some(entries) = snapshot.as_array().filter(|entries| entries.len() <= 250) else {
+    let Some(entries) = snapshot.as_array() else {
         return Ok(false);
     };
-    let mut scope = snapshots::SourceScope::new();
+    let mut ids = Vec::with_capacity(entries.len());
     for entry in entries {
         let Some(id) = entry["sourceId"].as_str().and_then(|id| id.parse().ok()) else {
             return Ok(false);
@@ -201,10 +201,12 @@ pub(in crate::intelligence) async fn valid(
         if !entry["sourceVersion"]
             .as_i64()
             .is_some_and(|version| version > 0)
-            || !scope.valid_source(state, conn, context, id).await?
         {
             return Ok(false);
         }
+        ids.push(id);
     }
-    Ok(true)
+    snapshots::SourceScope::new()
+        .valid_sources(state, conn, context, &ids)
+        .await
 }

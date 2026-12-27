@@ -67,7 +67,8 @@ where
          JOIN mcp_event_subscriptions s ON s.grant_id=c.id
          JOIN projects p ON p.id=$3 AND p.org_id=c.org_id AND p.archived_at IS NULL
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now()
-           AND c.token_hash IS NOT NULL AND c.client_id NOT IN ('slack','incident-handoff','studio-web','webhook')
+           AND c.token_hash IS NOT NULL AND EXISTS(SELECT 1 FROM projects home WHERE home.id=c.project_id AND home.archived_at IS NULL)
+           AND c.client_id NOT IN ('slack','incident-handoff','studio-web','webhook')
            AND (c.project_id=p.id OR EXISTS (SELECT 1 FROM agent_connection_projects x WHERE x.connection_id=c.id AND x.project_id=p.id))
            AND s.event='thread.activity' AND s.origin IN ('client','studio')
            AND (s.expires_at IS NULL OR s.expires_at>now()) AND ($5 OR s.last_delivery_error IS NULL)
@@ -118,6 +119,7 @@ pub(crate) async fn accept(
 ) -> AppResult<Value> {
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     let file = input.file_id;
+    let (action, rationale) = (input.action.clone(), input.rationale.clone());
     let thread = build.thread_id;
     if input.action != "accept" {
         return Err(invalid("Only accepting a proposal can start a build."));
@@ -212,6 +214,16 @@ pub(crate) async fn accept(
     }
     tx.commit().await?;
     crate::chat::unfurl::mark_dirty(&state.pool, "knowledge", file).await;
+    crate::chat::alignment::on_proposal_decided(
+        &state.pool,
+        org,
+        project,
+        file,
+        Some(actor),
+        &action,
+        &rationale,
+    )
+    .await;
     if build.destination == Destination::Cloud {
         let scoped = AppState {
             authz: std::sync::Arc::new(state.authz.within_project(org, project, grant.id)),
@@ -245,7 +257,8 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_receiver_handles_some_thread_and_none_thread_filtering() -> anyhow::Result<()> {
+    async fn postgres_receiver_handles_some_thread_and_none_thread_filtering() -> anyhow::Result<()>
+    {
         studio_db::test_util::isolated("build_receiver_opt_thread", |pool| async move {
             let org = Uuid::new_v4();
             let project = Uuid::new_v4();
@@ -346,6 +359,99 @@ mod tests {
                     .as_deref(),
                 Some("sub_00000000000000000000000000000a01")
             );
+            Ok(())
+        })
+        .await
+    }
+
+    /// Accepting a proposal with a build settles its shared Slack card, as a plain accept does:
+    /// the card stops offering Accept and Reject. A card not sent yet is closed unsent. A card
+    /// someone is answering right now, and another proposal's card, are left alone.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+    async fn postgres_accept_and_build_settles_the_shared_slack_card() -> anyhow::Result<()> {
+        use crate::system_mcp::events::tests::{decider_and_editor, knowledge, propose, state_for};
+        studio_db::test_util::isolated("build_settles_card", |pool| async move {
+            let state = state_for(pool.clone()).await?;
+            let (decider, _) = decider_and_editor(&state).await?;
+            sqlx::query(
+                "INSERT INTO mcp_event_subscriptions(id,grant_id,event,origin,arguments,url,secret)
+                 VALUES('sub_00000000000000000000000000000b01',$1,'thread.activity','client',$2,'https://example.com/hook','whsec_1')",
+            )
+            .bind(decider.id)
+            .bind(json!({"project": decider.project_id.to_string()}))
+            .execute(&pool)
+            .await?;
+            let install = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,workspace_name,app_user_id,token_reference) VALUES($1,$2,'slack','T1','Team','UBOT','token')")
+                .bind(install)
+                .bind(decider.org_id)
+                .execute(&pool)
+                .await?;
+            let card = async |document: Uuid, sent: Option<&str>, detail: Value| {
+                sqlx::query("INSERT INTO slack_alignment_cards(id,install_id,project_id,document_id,asked_revision,channel_id,message_ts,detail) VALUES($1,$2,$3,$4,$5,'C1',$6,$7)")
+                    .bind(Uuid::new_v4()).bind(install).bind(decider.project_id).bind(document).bind(Uuid::new_v4()).bind(sent).bind(detail)
+                    .execute(&pool).await
+            };
+            let shown = async |document: Uuid| -> sqlx::Result<(String, Option<String>)> {
+                sqlx::query_as(
+                    "SELECT state,detail->'outcome'->>'answer' FROM slack_alignment_cards WHERE document_id=$1",
+                )
+                .bind(document)
+                .fetch_one(&pool)
+                .await
+            };
+            let other = propose(&state, &decider, "other-card", "other-card").await?;
+            card(other, Some("1700000001.000300"), json!({})).await?;
+            let answering = json!({"pending": {"at": chrono::Utc::now().timestamp()}});
+            let accepted = Some("Accepted: Go");
+            for (slug, sent, detail, settled, answer) in [
+                ("sent-card", Some("1700000001.000100"), json!({}), "settled", accepted),
+                ("unsent-card", None, json!({}), "closed", accepted),
+                ("answering-card", Some("1700000001.000200"), answering, "open", None),
+            ] {
+                let document = propose(&state, &decider, slug, slug).await?;
+                let created = crate::workspace::create_thread_as(
+                    &state,
+                    decider.actor_id,
+                    crate::workspace::CreateThread {
+                        org_id: decider.org_id,
+                        project_id: Some(decider.project_id),
+                        idea: slug.into(),
+                        operation_id: format!("thread-{slug}"),
+                        attachment_ids: vec![],
+                    },
+                )
+                .await?;
+                let thread: Uuid = serde_json::from_value(created["id"].clone())?;
+                super::super::thread::attach(&state, &Authority::from(&decider), thread, document)
+                    .await?;
+                let read = knowledge(&state, &decider, "knowledge.get", json!({"id": document})).await?;
+                let revision: Uuid = serde_json::from_value(read["revision"].clone())?;
+                card(document, sent, detail).await?;
+                accept(
+                    &state,
+                    &decider,
+                    &format!("build-{slug}"),
+                    acceptance::Decide {
+                        file_id: document,
+                        revision,
+                        action: "accept".into(),
+                        rationale: "Go".into(),
+                    },
+                    acceptance::Channel::Studio,
+                    Request {
+                        thread_id: thread,
+                        destination: Destination::Local,
+                    },
+                )
+                .await?;
+                assert_eq!(
+                    shown(document).await?,
+                    (settled.to_owned(), answer.map(str::to_owned))
+                );
+                assert_eq!(shown(other).await?, ("open".to_owned(), None));
+            }
             Ok(())
         })
         .await

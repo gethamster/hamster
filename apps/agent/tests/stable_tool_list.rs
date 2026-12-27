@@ -35,27 +35,54 @@ struct Peer {
     policy: i64,
     executed: Vec<String>,
     knowledge: Vec<Value>,
+    /// Knowledge pages name the access rules they were read under, as Studio's do.
+    names_policy: bool,
+    /// The access rules move again before each of this many further pages is answered.
+    moves: usize,
+    /// Whether this person lost the project: Studio refuses every call.
+    refused: bool,
+    /// Pages that sent the whole index again.
+    full_reads: usize,
 }
 type SharedPeer = Arc<Mutex<Peer>>;
 
-async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> Json<Value> {
+async fn operation(peer: SharedPeer, Json(body): Json<Value>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    if peer.lock().unwrap().refused {
+        let refusal = json!({"error":"You do not have access to this action."});
+        return (axum::http::StatusCode::FORBIDDEN, Json(refusal)).into_response();
+    }
+    answer(peer, &body).into_response()
+}
+
+fn answer(peer: SharedPeer, body: &Value) -> Json<Value> {
     let mut peer = peer.lock().unwrap();
     let capability = body["capability"].as_str().unwrap().to_owned();
     if capability == "knowledge.read" {
         use base64::Engine;
         let args = &body["arguments"];
         if let Some(ids) = args.get("visible") {
-            return Json(json!({"visible":ids}));
+            let ids = ids.as_array().unwrap().iter();
+            let readable = ids.filter(|id| peer.knowledge.iter().any(|file| file["id"] == **id));
+            return Json(json!({"visible":readable.collect::<Vec<_>>()}));
+        }
+        if peer.moves > 0 {
+            peer.moves -= 1;
+            peer.policy += 1;
         }
         let mut files = Vec::new();
         if args["changes"]["version"].is_null() {
+            peer.full_reads += 1;
             for file in &peer.knowledge {
                 files.push(json!({"id":file["id"],"path":file["path"],"offset":0,"complete":true,"data":base64::engine::general_purpose::STANDARD.encode(file["content"].as_str().unwrap())}));
             }
         }
-        return Json(
-            json!({"version":1,"revision":"prefix-proof", "files":files,"gone":[], "next":null}),
-        );
+        let mut page =
+            json!({"version":1,"revision":"prefix-proof", "files":files,"gone":[], "next":null});
+        if peer.names_policy {
+            page["policyRevision"] = json!(peer.policy);
+        }
+        return Json(page);
     }
     if capability != "context" {
         peer.executed.push(capability);
@@ -178,10 +205,8 @@ async fn chief_tools_keep_definitions_enforce_grants_and_filter_knowledge_search
         ]
         .map(str::to_owned)
         .to_vec(),
-        contexts: 0,
         policy: 1,
-        executed: vec![],
-        knowledge: vec![],
+        ..Default::default()
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -280,6 +305,7 @@ async fn chief_tools_keep_definitions_enforce_grants_and_filter_knowledge_search
         "a denied call never reaches Studio's owning operation"
     );
     knowledge_search_filters_prefix_in_execute(&peer, &auth).await;
+    a_lookup_reads_the_access_again_when_the_rules_move_mid_turn(&peer, &auth).await;
     server.abort();
 }
 
@@ -425,6 +451,106 @@ async fn knowledge_search_filters_prefix_in_execute(peer: &SharedPeer, auth: &Se
         .await
         .unwrap();
     assert_eq!(next["files"][0]["path"], "notes/routing.md");
+}
+
+/// Studio's access rules move while a turn runs: a teammate raises a change, or someone's
+/// grants are edited. The turn read its access before that, so each lookup reads it again
+/// and answers under the access that holds now. Only Studio refuses.
+async fn a_lookup_reads_the_access_again_when_the_rules_move_mid_turn(
+    peer: &SharedPeer,
+    auth: &SessionAuthContext,
+) {
+    let file = |path: &str| json!({"id":uuid::Uuid::new_v4(),"path":path,"content":"Harbor plan"});
+    let (kept, lost) = (file("notes/kept.md"), file("notes/lost.md"));
+    {
+        let mut peer = peer.lock().unwrap();
+        peer.names_policy = true;
+        peer.policy += 1;
+        peer.knowledge = vec![kept.clone(), lost.clone()];
+    }
+    let turn = "rules-move";
+    let call = Call {
+        session: SessionInfo {
+            id: SESSION.into(),
+            auth: SessionAuth {
+                current: Some(auth.clone()),
+                initiator: None,
+            },
+            turn: SessionTurn {
+                id: turn.into(),
+                sequence: 4,
+            },
+            parent: None,
+        },
+        abort: Default::default(),
+        sandbox: Some(Arc::new(KnowledgeSandbox::default())),
+    };
+    // The turn's client, which keeps the access it read for the turn as every tool call does.
+    let client = system_agent::client::StudioClient::from_session(auth, SESSION)
+        .unwrap()
+        .with_turn(Some(turn.into()));
+    let search = || async {
+        let input = json!({"action":"search","query":"harbor"});
+        let input = serde_json::from_value(input).unwrap();
+        system_agent::knowledge_files::execute(client.clone(), &call, input)
+            .await
+            .map(|found| {
+                let matches = found["matches"].as_array().unwrap().iter();
+                matches
+                    .map(|file| file["path"].as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>()
+            })
+    };
+    let both = vec!["notes/kept.md".to_owned(), "notes/lost.md".to_owned()];
+    assert_eq!(search().await.unwrap(), both);
+
+    // A teammate raises a change. Nobody's access changed.
+    let contexts = peer.lock().unwrap().contexts;
+    peer.lock().unwrap().policy += 1;
+    assert_eq!(search().await.unwrap(), both, "nothing changed for anyone");
+    assert_eq!(peer.lock().unwrap().contexts, contexts + 1);
+    // The turn keeps what it read, so the next lookup asks and loads nothing again.
+    let full = peer.lock().unwrap().full_reads;
+    assert_eq!(search().await.unwrap(), both);
+    assert_eq!(peer.lock().unwrap().contexts, contexts + 1);
+    assert_eq!(peer.lock().unwrap().full_reads, full);
+
+    // This person loses one document in the same turn: it is gone from the next answer.
+    {
+        let mut peer = peer.lock().unwrap();
+        peer.policy += 1;
+        peer.knowledge.pop();
+    }
+    assert_eq!(search().await.unwrap(), ["notes/kept.md"]);
+    let read = system_agent::knowledge_files::execute(
+        client.clone(),
+        &call,
+        serde_json::from_value(json!({"action":"read","paths":[lost["id"]]})).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read["files"], json!([]), "{read}");
+    assert!(!read.to_string().contains("Harbor plan"), "{read}");
+
+    // And gains it back.
+    {
+        let mut peer = peer.lock().unwrap();
+        peer.policy += 1;
+        peer.knowledge.push(lost);
+    }
+    assert_eq!(search().await.unwrap(), both);
+
+    // The rules move during the second try too: say so, and let the next call answer.
+    peer.lock().unwrap().moves = 2;
+    let moving = search().await.unwrap_err().to_string();
+    assert!(moving.contains("Try it again"), "{moving}");
+    assert_eq!(search().await.unwrap(), both);
+
+    // This person loses the project in the same turn: Studio refuses, and nothing is shown.
+    peer.lock().unwrap().refused = true;
+    let refused = format!("{:#}", search().await.unwrap_err());
+    assert!(refused.contains("You do not have access"), "{refused}");
+    assert!(!refused.contains("notes/"), "{refused}");
 }
 
 #[derive(Default)]

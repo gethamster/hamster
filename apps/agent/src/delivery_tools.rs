@@ -102,6 +102,16 @@ pub(crate) fn arguments(name: &str, input: Value) -> anyhow::Result<Value> {
             })?);
         }
         "system_work_start" => anyhow::bail!("Start delivery from an accepted scope."),
+        // Studio answers a missing investigation as one the member may not see.
+        "signals_investigate"
+            if matches!(input["action"].as_str(), Some("query" | "complete"))
+                && input["investigationId"].is_null() =>
+        {
+            anyhow::bail!(
+                "Nothing was read or changed: query and complete need `investigationId`. \
+                 Send the ID that claim returned, or call claim first."
+            )
+        }
         "system_work_answer_question" => {
             let input: WorkAnswerQuestion = serde_json::from_value(input)?;
             WorkspaceCommand {
@@ -471,6 +481,24 @@ fn checkpoint_evidence(result: &Value) -> anyhow::Result<Value> {
 mod tests {
     use super::*;
     use adam_protocol::AuthAttributeValue;
+
+    #[test]
+    fn an_investigation_step_without_its_id_says_where_to_get_it() {
+        let call = |action: &str, id: Value| {
+            arguments(
+                "signals_investigate",
+                json!({"operationId":"op","action":action,"investigationId":id,"payload":{}}),
+            )
+        };
+        for action in ["query", "complete"] {
+            let refusal = call(action, Value::Null).unwrap_err().to_string();
+            assert!(refusal.contains("the ID that claim returned"), "{refusal}");
+            assert!(call(action, json!("investigation")).is_ok());
+        }
+        for action in ["claim", "errors"] {
+            assert!(call(action, Value::Null).is_ok());
+        }
+    }
 
     #[test]
     fn checkpoint_evidence_compares_content_without_claiming_review_or_version() {

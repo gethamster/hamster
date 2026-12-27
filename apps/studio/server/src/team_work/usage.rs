@@ -143,6 +143,7 @@ fn report(month: &str, uses: &[Use], rates: &super::sandbox_prices::Rates) -> Va
         "sandboxCharging": charging,
         "sandboxPricesCurrent": rates.current,
         "threadCount": uses.len(),
+        "runningCount": uses.iter().filter(|u| u.running).count(),
         "total": total(uses, charging).json(),
         "projects": group(|u| &u.project),
         "members": group(|u| &u.member),
@@ -542,11 +543,32 @@ mod tests {
         assert_eq!(report["threads"][0]["title"], "cheap");
     }
 
+    #[test]
+    fn a_running_thread_outside_the_top_list_is_counted() {
+        let uses: Vec<Use> = (0..=TOP_THREADS)
+            .map(|i| Use {
+                thread: Uuid::new_v4(),
+                title: format!("thread {i}"),
+                project: (Uuid::nil(), "Alpha".into()),
+                member: (Uuid::nil(), "Ada".into()),
+                tokens: 1_000_000 * (TOP_THREADS - i) as i64,
+                seconds: 0.0,
+                sandbox_usd: 0.0,
+                // The most expensive thread, and the one the list leaves out.
+                running: i == 0 || i == TOP_THREADS,
+            })
+            .collect();
+        let report = report_off(&uses);
+        assert_eq!(report["threads"].as_array().unwrap().len(), TOP_THREADS);
+        assert_eq!(report["runningCount"], 2);
+    }
+
     fn report_off(uses: &[Use]) -> Value {
         report("2026-11", uses, &super::super::sandbox_prices::BUILT_IN)
     }
 
     #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_usage_query_matches_legacy_and_runs_inside_listing_snapshot()
     -> anyhow::Result<()> {
         studio_db::test_util::isolated("usage_time_pruned_cte_bench", |pool| async move {

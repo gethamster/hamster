@@ -44,6 +44,7 @@ async fn pending(
         Err(error) => return Err(error),
     }
     let rows=sqlx::query("SELECT * FROM intelligence_outbound_connections WHERE conversation_id=$1 AND (owner_id=$2 OR ownership='organization' AND authz_permission_valid(org_id,$2,org_id,'manage_org',false,ARRAY[]::uuid[])) AND state IN('pending','approved') ORDER BY created_at DESC LIMIT 20").bind(conversation).bind(user.user_id).fetch_all(&state.pool).await?;
+    let state = state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     let mut requests = vec![];
     for row in rows {
@@ -77,6 +78,7 @@ async fn owned(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<PgRow> {
         .await?
         .ok_or(AppError::NotFound)?;
     if organization::is_organization(&row) {
+        let state = &state.sharing_revision();
         let mut tx = state.pool.begin().await?;
         organization::admin(state, &mut tx, actor, &row).await?;
         tx.commit().await?;
@@ -91,6 +93,7 @@ async fn inspect(
     Path(id): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
     let row = owned(&state, user.user_id, id).await?;
+    let state = state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     if organization::is_organization(&row) {
         organization::admin(&state, &mut tx, user.user_id, &row).await?;
@@ -116,6 +119,7 @@ async fn challenge(
     Path(id): Path<Uuid>,
 ) -> AppResult<Response> {
     let row = owned(&state, user.user_id, id).await?;
+    let state = state.sharing_revision();
     let mut tx = state.pool.begin().await?;
     if organization::is_organization(&row) {
         organization::admin(&state, &mut tx, user.user_id, &row).await?;

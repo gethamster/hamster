@@ -1031,6 +1031,7 @@ fn a_model_error_is_retried_only_when_a_later_call_can_succeed() {
     for limiter in [
         crate::model_rate_limit::Limiter::Provider,
         crate::model_rate_limit::Limiter::Broker,
+        crate::model_rate_limit::Limiter::Credit,
     ] {
         let exhausted = crate::model_rate_limit::exhausted(limiter, None);
         assert!(

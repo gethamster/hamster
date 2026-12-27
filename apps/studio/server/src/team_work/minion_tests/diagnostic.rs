@@ -350,7 +350,7 @@ async fn postgres_automatic_operations_project_retires_with_its_history() -> any
         let untouched: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE id=ANY($1) AND archived_at IS NULL")
             .bind(&kept[..]).fetch_one(&pool).await?;
         assert_eq!(untouched, kept.len() as i64);
-        assert_eq!(desired_of(&state, retired).await?, wants("stop", "idle"));
+        assert_eq!(desired_of(&state, retired).await?, wants("stop", "stopping"));
         let retained = snapshot(&pool, retired).await?.unwrap();
         assert_eq!(retained["sandbox_id"], "retained-sandbox");
         assert_eq!(retained["generation"], 1);
@@ -370,7 +370,8 @@ async fn postgres_automatic_operations_project_retires_with_its_history() -> any
         assert!(workspace::route(&state, conversation).await.is_err());
         owner(&state, retired, "workspace_acknowledge", 1).await?;
         owner(&state, retired, "workspace_stopped", 1).await?;
-        assert_eq!(desired_of(&state, retired).await?, None);
+        // The owner must still keep a retained sandbox stopped after suspension.
+        assert_eq!(desired_of(&state, retired).await?, wants("stop", "suspended"));
         Ok(())
     }).await
 }

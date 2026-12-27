@@ -10,12 +10,14 @@ pub mod db_pool;
 pub mod env;
 pub mod error;
 pub mod http;
+pub mod message_seal;
 pub mod model_access_config;
 pub mod model_access_vertex_config;
 pub mod notification_levels;
 pub mod onboarding;
 pub mod operation_ids;
 pub mod project_bindings;
+pub mod restored;
 pub mod turn_failure;
 pub mod verdict;
 

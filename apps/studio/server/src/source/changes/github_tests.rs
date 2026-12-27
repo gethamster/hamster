@@ -209,7 +209,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .iter()
             .any(|text| text.contains("could not be verified"))
     );
+    let rules = studio_db::test_util::access_rules(&pool, org).await?;
     let merged = approve_with(context(), input(operation, &"a".repeat(40))).await?;
+    assert_eq!(studio_db::test_util::access_rules(&pool, org).await?, rules);
     assert_eq!(merged.state, "merged");
     assert_eq!(merged.merge_sha, Some("c".repeat(40)));
     let ended = json!({
@@ -397,8 +399,9 @@ async fn github_thread(
 }
 
 /// A thread's pull request URL names its change only in one of the project's selected
-/// repositories, and only a member with `manage_org` reads it, as on the Releases page. Any
-/// other member who reads the thread gets the address of the pull request on its own branch.
+/// repositories, and only a member with `manage_org`, or with `git_read` and read access to
+/// the repository on GitHub, reads it, as on the Releases page. Any other member who reads
+/// the thread gets the address of the pull request on its own branch.
 async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (state, actor, org, project) = github_project(&pool, OWNER_REPO).await?;
     for (url, change) in [
@@ -995,6 +998,36 @@ fn test_grant(actor: Uuid, org: Uuid, project: Uuid) -> crate::agent_access::Gra
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_an_instance_admin_can_approve_a_selected_github_pull_request()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("github_admin_approve", |pool| async move {
+        let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
+        sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,42,'binder','{\"1\":[9]}')")
+            .bind(admin)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+            .bind(project).bind(org).bind(admin).execute(&pool).await?;
+        let head = "a".repeat(40);
+        let fixture = Arc::new(Mutex::new(AdoptFixture::open(&head, "review/topic")));
+        let (server, _app_guard) = start_adopt_fixture(fixture.clone()).await?;
+        let grant = test_grant(admin, org, project);
+        let change = super::super::change_as_member(&state, &grant, "github:9:7").await?;
+        assert_eq!(change["canApprove"], true);
+        let merged = super::super::approve_as_member(
+            &state, &grant, "github:9:7", head, Some("b".repeat(40)), None, Uuid::new_v4(),
+        )
+        .await?;
+        assert_eq!(merged["state"], "merged");
+        assert_eq!(fixture.lock().unwrap().merges, 1);
+        server.abort();
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
 async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()> {
     studio_db::test_util::isolated("adopt_ext_lifecycle", |pool| async move {
         let (state, admin, org, project) = github_project(&pool, OWNER_REPO).await?;
@@ -1024,6 +1057,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
         let key1 = Uuid::new_v4();
 
         // 1. Idempotent re-raise: adopt twice with one key -> one row, same receipt.
+        let rules = studio_db::test_util::access_rules(&pool, org).await?;
         let r1 = super::super::raise_as_member(
             &state,
             &grant,
@@ -1038,6 +1072,7 @@ async fn postgres_adopt_external_pr_lifecycle_and_guards() -> anyhow::Result<()>
             key1,
         )
         .await?;
+        assert_eq!(studio_db::test_util::access_rules(&pool, org).await?, rules);
         assert_eq!(r1["changeId"], "github:9:7");
         assert_eq!(r1["state"], "pending");
         assert_eq!(r1["prUrl"], "https://github.com/owner/repo/pull/7");
@@ -1579,6 +1614,51 @@ async fn postgres_adopt_external_pr_stale_merge_reconcile_unavailable_and_commen
             matches!(&comment_err, Err(AppError::Invalid(msg)) if msg.contains("https://github.com/owner/repo/pull/7")),
             "{comment_err:?}"
         );
+
+        // A failed check stops the merge, and the thread says which one instead of asking for a
+        // review; the raiser is asked, and approval is refused with the same words.
+        super::super::cache::invalidate_project(project);
+        fixture.lock().unwrap().checks_passed = false;
+        let failed = super::super::change_as_member(&state, &admin_grant, "github:9:7").await?;
+        assert_eq!(failed["canApprove"], false);
+        assert_eq!(failed["checksWait"]["label"], "Checks failed");
+        assert_eq!(failed["blockers"][0], failed["checksWait"]["message"]);
+        let mut status = crate::team_work::status(&state, admin, org, local_thread).await?;
+        crate::team_work::add_source_changes(&state, admin, org, project, local_thread, &mut status)
+            .await;
+        assert_eq!(status["attention"]["stage"], "Checks failed", "{status}");
+        assert_eq!(status["attention"]["waitingFor"]["kind"], "change_checks");
+        assert_eq!(status["attention"]["waitingFor"]["actorIds"], json!([admin]));
+        assert_eq!(status["attention"]["status"]["detail"], failed["blockers"][0]);
+        let mut listed =
+            super::super::changes_as_member(&state, &admin_grant, &[], None, None).await?;
+        super::super::read_listed_checks(&state, &admin_grant, &mut listed).await;
+        assert_eq!(listed["changes"][0]["canApprove"], false, "{listed}");
+        assert_eq!(listed["changes"][0]["checksWait"]["label"], "Checks failed");
+        // A Slack list says the same on the thread's row, and leaves other threads as they are.
+        let asks = json!({"stage":"Review the change","state":"Needs you","waitingFor":{"kind":"change_review"}});
+        let mut rows = [local_thread, Uuid::new_v4()]
+            .map(|id| json!({"id":id,"stage":asks["stage"],"teamWork":{"attention":asks}}));
+        crate::team_work::name_listed_checks(&state, admin, &listed, rows.iter_mut()).await;
+        assert_eq!(rows[0]["stage"], "Checks failed", "{listed}");
+        assert_eq!(rows[1]["stage"], "Review the change");
+        let refused = super::super::approve_as_member(
+            &state,
+            &admin_grant,
+            "github:9:7",
+            head_a.clone(),
+            Some("b".repeat(40)),
+            None,
+            Uuid::new_v4(),
+        )
+        .await;
+        assert!(
+            matches!(&refused, Err(AppError::Conflict(message)) if message.starts_with("Checks failed: test.")),
+            "{refused:?}"
+        );
+        assert_eq!(fixture.lock().unwrap().merges, 0);
+        fixture.lock().unwrap().checks_passed = true;
+        super::super::cache::invalidate_project(project);
 
         // 8. Push-after-review: fixture moves PR to head B -> approve at head A is refused as stale.
         fixture.lock().unwrap().head = head_b.clone();

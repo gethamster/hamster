@@ -91,6 +91,11 @@ try {
   await check('roles', 'Name', () => page.getByRole('button', { name: 'Add custom role', exact: true }).click());
   await open('access');
   await check('access', 'Expires (optional)', () => page.getByRole('button', { name: 'Add access', exact: true }).click());
+  await page.setViewportSize({ width: 390, height: 844 });
+  await (await page.context().newCDPSession(page)).send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await page.waitForFunction(() => matchMedia('(pointer: coarse)').matches);
+  const [panel, close] = await Promise.all([page.getByRole('dialog', { name: 'Settings', exact: true }).boundingBox(), page.getByRole('button', { name: 'Close settings', exact: true }).boundingBox()]);
+  assert.ok(close.y - panel.y < 24 && panel.x + panel.width - close.x - close.width < 24, 'On a touch screen Close settings keeps its place in the top right corner');
   assert.deepEqual(errors, []);
   console.log('Settings form rows, labels, and narrow layouts passed for identity, security, providers, variables, source, roles and access.');
 } finally {

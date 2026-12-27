@@ -335,7 +335,7 @@ async fn notify_in_organization(
     let rows: Vec<SubscriptionRow> = match sqlx::query_as(
         "SELECT s.id, s.grant_id, s.origin='studio', s.url, s.secret, s.secret_sealed, s.auth_header, s.auth_header_sealed \
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
-         WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
+         WHERE c.actor_id=$1 AND c.revoked_at IS NULL AND EXISTS(SELECT 1 FROM projects home WHERE home.id=c.project_id AND home.archived_at IS NULL) \
          AND ($2::uuid IS NULL OR c.org_id=$2) \
          AND (s.origin='studio' OR s.event='setup.updated') AND s.origin<>'chat' \
          AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC, s.id",

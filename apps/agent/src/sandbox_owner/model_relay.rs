@@ -313,9 +313,15 @@ async fn forward(
         return Err(Failure::Refused(anyhow::anyhow!(reason)));
     }
     let id = request.id;
-    let upstream = broker
+    let endpoint = request.path == crate::model_relay::ENDPOINT_RESPONSES;
+    let path = if endpoint {
+        "/openai/v1/responses"
+    } else {
+        &request.path
+    };
+    let mut upstream = broker
         .client
-        .post(format!("{}{}", broker.url, request.path))
+        .post(format!("{}{path}", broker.url))
         .bearer_auth(request.permit)
         .header(
             "x-model-service-authorization",
@@ -323,8 +329,11 @@ async fn forward(
         )
         .header("content-type", "application/json")
         .body(request.body)
-        .timeout(Duration::from_secs(30 * 60))
-        .send();
+        .timeout(Duration::from_secs(30 * 60));
+    if endpoint {
+        upstream = upstream.header(crate::model_relay::ENDPOINT_CAPABLE, "1");
+    }
+    let upstream = upstream.send();
     // Only a connection never made proves the broker did not receive the request.
     let response = tokio::select! {
         response = upstream => response.map_err(|error| if error.is_connect() {
@@ -498,6 +507,46 @@ mod tests {
         );
         assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
     }
+    /// The broker learns that a relayed Responses call is for a compatible endpoint, and no
+    /// other call claims it.
+    #[tokio::test]
+    async fn the_owner_marks_only_a_compatible_endpoints_responses_call() {
+        let upstream = MockServer::start().await;
+        let guest = MockServer::start().await;
+        for server in [&upstream, &guest] {
+            Mock::given(method("POST"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_raw("data: x\n\n", "text/event-stream"),
+                )
+                .mount(server)
+                .await;
+        }
+        let config = Config::plain(upstream.uri(), "a".repeat(64));
+        let client = reqwest::Client::new();
+        for path in [
+            crate::model_relay::ENDPOINT_RESPONSES,
+            "/openai/v1/responses",
+        ] {
+            let request = Request {
+                id: uuid::Uuid::new_v4(),
+                path: path.into(),
+                permit: "p".repeat(64),
+                body: "{}".into(),
+            };
+            forward(&client, &client, &guest.uri(), &config, request)
+                .await
+                .unwrap();
+        }
+        let sent = upstream.received_requests().await.unwrap();
+        let marks = sent.iter().map(|call| {
+            assert_eq!(call.url.path(), "/openai/v1/responses");
+            assert_eq!(call.url.query(), None);
+            call.headers
+                .contains_key(crate::model_relay::ENDPOINT_CAPABLE)
+        });
+        assert_eq!(marks.collect::<Vec<_>>(), [true, false]);
+    }
+
     #[tokio::test]
     async fn disconnect_before_headers_cancels_the_upstream_request() {
         let upstream = MockServer::start().await;

@@ -48,15 +48,16 @@ url = "https://<instance>.tryhamster.dev/mcp"
 ### Codex hooks
 
 Codex loads hooks from the developer's own `~/.codex/hooks.json`; the agent kit's
-install adds its three hooks there. A repository may also ship `.codex/hooks.json`, but
+install adds its four hooks there. A repository may also ship `.codex/hooks.json`, but
 Codex loads project hooks only from a trusted project, and Codex 0.163 did not load
 them at all in testing (its `/hooks` view listed only the user's own hooks). Codex asks
 the developer to trust new hooks once: at the next interactive session it shows "Hooks
 need review"; they choose Review hooks and press `t` to trust each (or Trust all), or
 open `/hooks` later. Until then Codex does not run them. Codex keeps each approval in
-`~/.codex/config.toml` (a `trusted_hash` under `[hooks.state]`) while the hook's command
-stays the same, and the kit's command names its `current` folder, so an update needs no
-new approval. Where the hooks do not run, run the session-start steps of this skill
+`~/.codex/config.toml` (a `trusted_hash` under `[hooks.state]`) while the hook
+stays the same. The kit's command names its `current` folder, so an update needs a new
+approval only when it changes the hooks themselves; until then Codex skips the new or
+changed ones. Where the hooks do not run, run the session-start steps of this skill
 yourself at the start and the close-out check before you end.
 
 ## The agent kit
@@ -98,7 +99,8 @@ token and removes the helper. `hooks.py git-logout --origin <origin>` does the r
 ## Other clients
 
 Any MCP client with Streamable HTTP and OAuth works: add the same address as a remote
-server and sign in. The hooks only recognize Claude Code and Codex configuration.
+server and sign in. The hooks recognize only Claude Code, Codex, Cursor,
+Antigravity, Capy and OMP configuration.
 
 ## After signing in
 
@@ -118,9 +120,10 @@ server and sign in. The hooks only recognize Claude Code and Codex configuration
 
 ## Reconnect
 
-An `unauthorized` or `forbidden` refusal on a call that worked before means the
-connection expired. Before that, the instance root says when it ends; on an instance
-that does not say, a recorded sign-in older than 30 days means the same.
+An `unauthorized` refusal on a call that worked before means the sign-in no longer works.
+Reconnect only if the developer still expects access, never to get around a permission or
+a removal. While connected, the instance root says when the sign-in ends; on an instance
+that does not say, one recorded more than 30 days ago has expired.
 
 - **Claude Code:** `/mcp`, choose the server, then **Re-authenticate** (or
   **Clear authentication** and **Authenticate**).

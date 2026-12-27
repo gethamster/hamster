@@ -95,6 +95,24 @@ fn derives_typed_links_backlinks_and_reports_dangling_targets() {
 }
 
 #[test]
+fn a_filter_on_a_word_the_project_does_not_use_says_so() {
+    let (.., graph) = corpus();
+    let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+    assert_eq!(graph.unused_types(&[]), None);
+    assert_eq!(graph.unused_types(&words(&["decision", "bug"])), None);
+    assert_eq!(
+        graph.unused_types(&words(&["bug", "task"])).unwrap(),
+        "No document here has the type bug or task. In use: Decision, Feature."
+    );
+    assert_eq!(graph.unused_relations(&words(&["supersedes"])), None);
+    // A walk follows a relation only as written, so another case finds nothing either.
+    assert!(graph.unused_relations(&words(&["Supersedes"])).is_some());
+    let note = graph.unused_relations(&words(&["blocks"])).unwrap();
+    assert!(note.starts_with("No link here has the relation blocks. In use: "));
+    assert!(note.contains("constrained_by"), "{note}");
+}
+
+#[test]
 fn a_link_written_as_a_root_path_resolves_to_that_document() {
     let (thread, reference, feature, local) = (
         Uuid::new_v4(),

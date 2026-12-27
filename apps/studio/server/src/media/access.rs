@@ -391,6 +391,7 @@ pub(crate) async fn attach(
     }
     let targets = with_change_thread(state, actor, &item, target).await?;
     let mut tx = state.pool.begin().await?;
+    lock_organization(&mut tx, &[media]).await?;
     let mut made = Vec::with_capacity(targets.len());
     // Take the thread quota lock before the media row, as a direct thread attach does, then restore the requested order.
     for target in targets.iter().rev() {
@@ -411,7 +412,7 @@ pub(crate) async fn attach(
 
 /// `target`, checked for `actor`, and for an Our Git submission its recorded head and,
 /// where `actor` may comment, an attachment to its thread.
-pub(super) async fn with_change_thread(
+pub(crate) async fn with_change_thread(
     state: &AppState,
     actor: Uuid,
     item: &Item,
@@ -652,6 +653,82 @@ pub(crate) struct Detached {
     pub(crate) media_deleted: bool,
 }
 
+/// Locks the organization row of each of `ids` as a foreign key check does (`FOR KEY SHARE`),
+/// before the transaction locks a media row, a thread's media quota or a project's clock.
+///
+/// A second update of a media row in one transaction checks its organization again, which
+/// waits for a guarded change (`check_in_tx`, `FOR UPDATE`). A guarded change may itself attach
+/// or detach media, so every writer takes the organization first and neither waits for the
+/// other's later locks.
+pub(super) async fn lock_organization(conn: &mut PgConnection, ids: &[Uuid]) -> AppResult<()> {
+    sqlx::query("SELECT 1 FROM organizations WHERE id IN (SELECT org_id FROM media WHERE id=ANY($1)) ORDER BY id FOR KEY SHARE")
+        .bind(ids)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Removes `media`'s live attachments, or only `attachment`, and deletes the item when none is
+/// left. Returns what it was detached from.
+async fn remove(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    media: Uuid,
+    attachment: Option<Uuid>,
+) -> AppResult<Vec<TargetRef>> {
+    lock_organization(conn, &[media]).await?;
+    // Lock separately so the next statement sees attachments committed while this one waits.
+    sqlx::query("SELECT state FROM media WHERE id=$1 FOR UPDATE")
+        .bind(media)
+        .execute(&mut *conn)
+        .await?;
+    let removed: Vec<(String, String)> = sqlx::query_as(
+        "UPDATE media_attachments SET removed_at=now(),removed_by=$2 WHERE media_id=$1 AND ($3::uuid IS NULL OR id=$3) AND removed_at IS NULL RETURNING target_kind,target_id",
+    )
+    .bind(media)
+    .bind(actor)
+    .bind(attachment)
+    .fetch_all(&mut *conn)
+    .await?;
+    let deleted = sqlx::query(
+        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id=$1 AND state<>'deleted' AND NOT EXISTS(SELECT 1 FROM media_attachments WHERE media_id=$1 AND removed_at IS NULL)",
+    )
+    .bind(media)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected()
+        > 0;
+    super::layout::changed(conn, &[media]).await?;
+    if deleted {
+        tracing::info!(%media, "A media item loses its last attachment and is deleted");
+    }
+    Ok(removed
+        .iter()
+        .filter_map(|(kind, id)| TargetRef::from_parts(kind, id))
+        .collect())
+}
+
+/// Detaches `media` from everything inside `conn`'s transaction, which deletes it, for a
+/// caller that replaces it and has checked `actor`'s access. A [`detach`] here would run on a
+/// second connection and wait for the locks this transaction holds. Once committed, the caller
+/// passes what this returns to [`after_detach`].
+pub(crate) async fn detach_all_in_tx(
+    conn: &mut PgConnection,
+    actor: Uuid,
+    media: Uuid,
+) -> AppResult<Vec<TargetRef>> {
+    remove(conn, actor, media, None).await
+}
+
+/// Follows a committed detach of `media` from `targets`: a copy of it in Slack goes too.
+pub(crate) fn after_detach(state: &AppState, media: Uuid, targets: &[TargetRef]) {
+    for target in targets {
+        if let TargetRef::Thread(thread) = target {
+            crate::chat::thread_list::spawn_media_cleanup(state, *thread, media);
+        }
+    }
+}
+
 /// Removes one attachment, for the item's uploader or anyone who may comment on the
 /// target. When the last attachment goes, the item is deleted at once. Removing an
 /// attachment already removed answers the same, so a retry is safe.
@@ -687,37 +764,13 @@ pub(crate) async fn detach(state: &AppState, actor: Uuid, attachment: Uuid) -> A
         );
     }
     let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT state FROM media WHERE id=$1 FOR UPDATE")
-        .bind(media)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query(
-        "UPDATE media_attachments SET removed_at=now(),removed_by=$2 WHERE id=$1 AND removed_at IS NULL",
-    )
-    .bind(attachment)
-    .bind(actor)
-    .execute(&mut *tx)
-    .await?;
-    let deleted = sqlx::query(
-        "UPDATE media SET state='deleted',deleted_at=now(),expires_at=NULL WHERE id=$1 AND state<>'deleted' AND NOT EXISTS(SELECT 1 FROM media_attachments WHERE media_id=$1 AND removed_at IS NULL)",
-    )
-    .bind(media)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        > 0;
+    remove(&mut tx, actor, media, Some(attachment)).await?;
     let gone: bool = sqlx::query_scalar("SELECT state='deleted' FROM media WHERE id=$1")
         .bind(media)
         .fetch_one(&mut *tx)
         .await?;
-    super::layout::changed(&mut tx, &[media]).await?;
     tx.commit().await?;
-    if deleted {
-        tracing::info!(%media, "A media item lost its last attachment and was deleted");
-    }
-    if let TargetRef::Thread(thread_id) = target {
-        crate::chat::thread_list::spawn_media_cleanup(state, thread_id, media);
-    }
+    after_detach(state, media, &[target]);
     Ok(Detached {
         attachment_id: attachment,
         media_id: media,

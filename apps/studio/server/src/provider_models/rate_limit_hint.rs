@@ -123,6 +123,7 @@ mod tests {
     fn only_a_provider_rate_limit_links_to_the_model_choice() {
         assert!(links_to_settings(&failed("model_provider_rate_limited")));
         assert!(!links_to_settings(&failed("team_model_calls_full")));
+        assert!(!links_to_settings(&failed("installation_credit_held")));
         assert_eq!(
             link_on("https://studio.example/", false),
             json!({"label":"choose another model in Settings",

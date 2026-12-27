@@ -415,6 +415,32 @@ fn telemetry_clients(origin: &str, private: bool) -> super::Clients {
     }
 }
 
+/// The public address and a project's own connection can name one Signals in different ways.
+/// Any other address is another Signals, whose tokens the public address would refuse.
+#[test]
+fn a_project_takes_public_telemetry_only_when_both_addresses_name_one_signals() {
+    for (own, same) in [
+        ("https://signals.example", true),
+        ("https://signals.example/", true),
+        ("https://Signals.Example:443/", true),
+        ("https://signals.example:8443", false),
+        ("https://signals-platform.example", false),
+        ("http://signals.default.svc.cluster.local", false),
+    ] {
+        let mut clients = telemetry_clients(own, true);
+        clients.signals = Some(url::Url::parse("https://signals.example").unwrap());
+        assert_eq!(
+            clients.takes_public_telemetry("project", "tenant").unwrap(),
+            same,
+            "{own}"
+        );
+        // Without an address of its own, a project uses the public one.
+        let mut shared = telemetry_clients(own, false);
+        shared.signals = clients.signals;
+        assert!(shared.takes_public_telemetry("project", "tenant").unwrap());
+    }
+}
+
 /// Clients of an instance whose only entry is its own Signals connection, for `project`.
 fn instance_clients(origin: &str, project: Uuid) -> super::Clients {
     let mut clients = telemetry_clients(origin, false).within_signals_project(project);

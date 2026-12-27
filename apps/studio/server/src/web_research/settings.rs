@@ -383,19 +383,20 @@ async fn change(state: &AppState, caller: Caller<'_>, change: Change) -> AppResu
         }
     });
     if let Authority::Agent(grant) = caller.authority {
+        // Saving the provider it already has changes nothing, so there is nothing to record.
+        if old.provider == provider {
+            tx.commit().await?;
+            return Ok(old);
+        }
         crate::agent_access::audit_operation_in(
             &mut *tx,
             grant,
             crate::settings::UPDATE,
             &Value::Null,
             crate::settings::audit_subject(caller.target.scope().as_str(), PROVIDER.key),
-            old.provider != provider,
+            true,
         )
         .await?;
-        if old.provider == provider {
-            tx.commit().await?;
-            return Ok(old);
-        }
     }
     let owner = if old.owner.is_nil() {
         Uuid::new_v4()

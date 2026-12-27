@@ -1132,7 +1132,9 @@ mod tests {
             .truncate(false)
             .open(lock_file_path(root.path(), &key))
             .unwrap();
-        external_file.try_lock().unwrap();
+        // Not `try_lock`: a process another test starts at this moment holds a copy of the
+        // released lock until it runs its program.
+        external_file.lock().unwrap();
 
         let err = match lock_in_root(root.path(), remote, Duration::from_millis(80)).await {
             Err(err) => err,

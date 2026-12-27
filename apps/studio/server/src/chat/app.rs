@@ -327,7 +327,11 @@ async fn authorized(
             );
             // A state Studio once issued (expired, or already used by a replayed redirect)
             // changed nothing; only a redirect without one started in the provider.
-            let note = if has_state { STALE_INSTALL } else { UNVERIFIED_INSTALL };
+            let note = if has_state {
+                STALE_INSTALL
+            } else {
+                UNVERIFIED_INSTALL
+            };
             format!("{origin}/?{note}{}", page.hash())
         }
         Err(error) => {

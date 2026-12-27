@@ -1,5 +1,7 @@
 //! Read-only access to connected repositories and operator-approved sources.
 mod connected;
+#[cfg(test)]
+mod connected_smoke;
 mod public;
 mod repository;
 pub(super) use connected::revalidate;
@@ -389,6 +391,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     let sources = configured()?;
     if capability == "research.list" {
+        let args = super::projects::with_project_id(state, ctx, args).await?;
         let requested_project = match args.get("projectId").and_then(Value::as_str) {
             Some(raw) => Some(
                 Uuid::parse_str(raw).map_err(|_| AppError::Invalid("Invalid projectId.".into()))?,
@@ -450,7 +453,11 @@ pub async fn execute(
     let source = sources
         .iter()
         .find(|s| s.organization_id == ctx.organization_id && s.id == id)
-        .ok_or_else(unavailable)?;
+        .ok_or_else(|| {
+            AppError::Invalid(
+                "No research source has this `sourceId`. Call research_list and send the `id` of one of its sources exactly as it is there.".into(),
+            )
+        })?;
     authorized(state, ctx, source).await?;
     let mut result = match (&source.location, capability) {
         (Location::Public { base_url }, "research.fetch") => {

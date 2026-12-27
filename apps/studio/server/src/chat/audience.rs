@@ -1251,7 +1251,8 @@ mod tests {
                         json!({"ok": false, "error": "fetch_members_failed"})
                     }
                     "conversations.members" => {
-                        let mut members = vec!["UAPP".to_owned(), "U_OWNER".into(), "U_READER".into()];
+                        let mut members =
+                            vec!["UAPP".to_owned(), "U_OWNER".into(), "U_READER".into()];
                         for (channel, extra) in [
                             ("C_BOT", "U_BOT"),
                             ("C_GUEST", "U_GUEST"),

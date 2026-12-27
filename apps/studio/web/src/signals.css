@@ -38,7 +38,8 @@
 .signal-close-form { display: grid; gap: var(--space-3); font-size: var(--text-body); }
 @container signals-list (max-width: 40rem) { .signal-extra-column { display: none; } .signal-time-column { white-space: normal; min-width: 5rem; } }
 @container signals-list (max-width: 30rem) { .signal-time-column { display: none; } .signal-row-title > span > .signal-mobile-time { display: block; } }
-.signals-list .signal-service-input { width: 7.5rem; min-width: 0; }
+/* A long service or environment name ends in an ellipsis instead of widening the row. */
+.signals-list .list-panel-filters .pill-picker-value { max-width: 10rem; }
 .signal-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--space-3); padding-block: var(--space-3); }
 .signal-detail .signals-results { gap: var(--space-3); }
 .signal-detail .panel-content-actions { align-self: start; }

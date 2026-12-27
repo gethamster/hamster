@@ -1,6 +1,6 @@
 //! Rebuild from live, member-scoped records on open, on every click and when something the
 //! member follows changes. Home leads with a short pulse band drawn for this person and
-//! project, then one tab of two-block rows at a time (Needs you, Building, Shipped, My
+//! project, then one tab of one-row items at a time (Needs you, Building, Shipped, My
 //! threads), an ask box, the team board and one footer line. Images are uploaded to Slack and named as `slack_file`, because Slack
 //! cannot fetch from a private instance.
 mod art;
@@ -190,6 +190,17 @@ pub(super) async fn publish(
         };
         match build(state, install, user, event).await {
             Ok(view) => (view, status, None),
+            // The member pressed nothing: a Home they may still read stays as it is.
+            Err(error)
+                if is_refresh
+                    && !matches!(
+                        error,
+                        AppError::Unauthorized | AppError::Forbidden | AppError::NotFound
+                    ) =>
+            {
+                tracing::warn!(%error, "Slack Home not redrawn");
+                return Ok(());
+            }
             Err(error) => (error_view(error), status, None),
         }
     };
@@ -725,7 +736,6 @@ async fn render_view(
         pulse,
         art: &pictures,
         now: chrono::Utc::now(),
-        offset: slack.offset,
     })
 }
 
@@ -746,12 +756,31 @@ struct Page<'a> {
     pulse: Option<Value>,
     art: &'a blocks::Art,
     now: chrono::DateTime<chrono::Utc>,
-    offset: i32,
+}
+
+/// Home within the size Slack takes: whole rows go until it fits.
+fn compose(page: &Page<'_>) -> Value {
+    let mut allowed = blocks::VIEW_BYTES;
+    loop {
+        let view = compose_within(page, allowed);
+        let over = view.to_string().len().saturating_sub(blocks::VIEW_BYTES);
+        if over == 0 {
+            return view;
+        }
+        let all = view["blocks"].as_array().into_iter().flatten();
+        let layouts = all.filter(|b| b["label"] == blocks::ITEMS);
+        let rows: usize = layouts.map(|b| b.to_string().len()).sum();
+        if rows == 0 {
+            return refused_view(&view);
+        }
+        // Less than these rows took, so at least one of them goes.
+        allowed = rows.saturating_sub(over);
+    }
 }
 
 /// Home in Block Kit: the pulse band, the tab bar, one scope line, the rows, then the ask box,
 /// the team board and one footer line with the direct-message setting.
-fn compose(page: &Page<'_>) -> Value {
+fn compose_within(page: &Page<'_>, bytes: usize) -> Value {
     let Page {
         project,
         projects,
@@ -785,11 +814,14 @@ fn compose(page: &Page<'_>) -> Value {
         blocks.push(json!({"type":"context","elements":[{"type":"mrkdwn",
             "text":subtitle(tab, snapshot, Some(project.id) == page.default_project, page.now)}]}));
     }
-    let footer = footer(page);
+    let footer = footer(page.profile);
     let ask = blocks::ask(&project.name, page.question);
     let team = blocks::team_board(&snapshot.team, page.art);
-    // Leave room for the fixed blocks after the list (Slack allows 100).
-    let room = 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + 1);
+    // Leave room for the fixed blocks around the list.
+    let room = blocks::Room {
+        blocks: 100usize.saturating_sub(blocks.len() + 1 + ask.len() + team.len() + blocks::LINE),
+        bytes,
+    };
     if tab == Tab::Needs {
         blocks.extend(needs::list(
             tab.rows(snapshot),
@@ -819,17 +851,17 @@ fn compose(page: &Page<'_>) -> Value {
         json!({"project":project.id,"connection":page.connection,"tab":tab.key(),"expanded":page.expanded}).to_string()})
 }
 
-/// One line for the direct-message setting and when Home was drawn.
-fn footer(page: &Page<'_>) -> Value {
+/// One line for the direct-message setting.
+fn footer(profile: &str) -> Value {
     let levels = vec![
         option("All updates", "all"),
         option("Balanced", "balanced"),
         option("Home only", "none"),
     ];
-    let at = (page.now + chrono::Duration::seconds(i64::from(page.offset))).format("%H:%M");
-    json!({"type":"section","text":{"type":"mrkdwn",
-        "text":format!("*Direct messages*\nUpdated {at}  ·  redraws when your work changes")},
-        "accessory":select(PROFILE,levels,Some(page.profile))})
+    blocks::line(
+        json!({"type":"mrkdwn","text":"*Direct messages*"}),
+        select(PROFILE, levels, Some(profile)),
+    )
 }
 
 async fn build(state: &AppState, install: &Install, user: &str, event: &Value) -> AppResult<Value> {
@@ -1314,7 +1346,6 @@ mod tests {
             pulse: Some(json!({"type":"image","slack_file":{"id":"FP"},"alt_text":"pulse"})),
             art,
             now: chrono::Utc::now(),
-            offset: 0,
         }
     }
 
@@ -1334,8 +1365,13 @@ mod tests {
             for expanded in [false, true] {
                 let view = compose(&page(&snapshot, &projects, &art, tab, expanded));
                 let all = view["blocks"].as_array().unwrap();
-                assert!(all.len() < 100, "{tab:?} {expanded}: {}", all.len());
+                // Slack's docs count the blocks inside a layout block too.
+                let layouts = all.iter().filter(|b| b["type"] == "layout").count();
+                let used = blocks::drawn(all).len() + layouts;
+                assert!(used <= 100, "{tab:?} {expanded}: {used}");
                 let text = view.to_string();
+                assert!(text.len() <= blocks::VIEW_BYTES, "{tab:?} {expanded}");
+                assert!(!text.contains("Updated "), "no time in the footer");
                 assert_eq!(crate::chat::slack::markdown::find_quote_indent(&view), None);
                 assert!(!text.contains("Chief"), "{tab:?}");
                 // The pulse leads, then the tab bar with the project picker and menu.
@@ -1346,9 +1382,9 @@ mod tests {
                 assert_eq!(tabs[5]["action_id"], MENU);
                 assert!(text.contains("Make this my DM project"));
                 // The footer is last and keeps the direct-message setting.
-                let last = all.last().unwrap();
-                assert_eq!(last["accessory"]["action_id"], PROFILE);
-                assert_eq!(last["accessory"]["initial_option"]["value"], "balanced");
+                let last = &blocks::drawn(all).pop().unwrap()["elements"][0];
+                assert_eq!(last["action_id"], PROFILE);
+                assert_eq!(last["initial_option"]["value"], "balanced");
                 assert!(text.contains(ASK_BLOCK) && text.contains("Sent to Hamster"));
                 assert!(text.contains("*TEAM*"));
                 if tab == Tab::Needs {
@@ -1356,9 +1392,9 @@ mod tests {
                     assert!(all.iter().any(|b| b["type"] == "header"), "{expanded}");
                     continue;
                 }
-                let rows = all
-                    .iter()
-                    .filter(|b| b["accessory"]["action_id"] == REVIEW)
+                let rows = blocks::drawn(all)
+                    .into_iter()
+                    .filter(|b| b["elements"][0]["action_id"] == REVIEW)
                     .count();
                 let want = if expanded {
                     blocks::MOST
@@ -1386,6 +1422,131 @@ mod tests {
         assert_eq!(metadata["tab"], "shipped");
         assert_eq!(metadata["expanded"], true);
         assert_eq!(metadata["project"], json!(projects[0].id));
+    }
+
+    /// One row of every kind, on every tab.
+    fn every_kind() -> model::Snapshot {
+        use charts::Kind;
+        use model::{Primary, Row};
+        let mut rows = Vec::new();
+        for (key, kind, primary) in [
+            ("d:1:2", Kind::Decision, Primary::Decide),
+            ("q:1", Kind::Question, Primary::Link("Answer")),
+            ("c:submission:1", Kind::Change, Primary::Review),
+            ("t:1", Kind::Thread, Primary::Review),
+            ("i:1", Kind::Message, Primary::Link(data::GIVE_ACCESS)),
+            ("i:2", Kind::Message, Primary::Reply),
+            ("i:3", Kind::Message, Primary::GotIt),
+            ("m:1", Kind::Message, Primary::Reply),
+            ("s:1", Kind::Shipped, Primary::Review),
+        ] {
+            let mut row = Row::new(key.into(), kind, key, "https://h.test/t".into());
+            row.primary = Some(primary);
+            row.closable = Some(false);
+            row.head = Some("abc".into());
+            row.can_reject = true;
+            rows.push(row);
+        }
+        model::Snapshot {
+            needs: rows.clone(),
+            building: rows.clone(),
+            shipped: rows.clone(),
+            mine: rows,
+            complete: true,
+            ..model::Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn every_view_in_a_menu_has_a_form_to_open_on_any_tab() {
+        fn views(value: &Value, found: &mut Vec<String>) {
+            for option in value["options"].as_array().into_iter().flatten() {
+                if option["text"]["text"] == "View" {
+                    found.push(option["value"].as_str().unwrap().to_owned());
+                }
+            }
+            match value {
+                Value::Array(items) => items.iter().for_each(|v| views(v, found)),
+                Value::Object(fields) => fields.values().for_each(|v| views(v, found)),
+                _ => {}
+            }
+        }
+        let snapshot = every_kind();
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        for tab in Tab::ALL {
+            let mut found = Vec::new();
+            let view = compose(&page(&snapshot, &projects, &art, tab, true));
+            views(&view["blocks"], &mut found);
+            assert!(!found.is_empty(), "{tab:?}");
+            for value in found {
+                let key = value.strip_prefix("view:").unwrap();
+                assert!(inbox::has_form(key), "{tab:?}: {value} opens no form");
+            }
+        }
+    }
+
+    /// Slack requires each option in a menu to have its own value.
+    #[test]
+    fn no_menu_for_an_older_slack_app_repeats_a_value_on_any_tab() {
+        let snapshot = every_kind();
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        for tab in Tab::ALL {
+            let view = compose(&page(&snapshot, &projects, &art, tab, true));
+            let mut menus = 0;
+            let all = view["blocks"].as_array().unwrap().iter();
+            for block in all.filter(|b| b["label"] == blocks::ITEMS) {
+                for item in block["fallback"].as_array().into_iter().flatten() {
+                    let options = item["accessory"]["options"].as_array().unwrap();
+                    let values: std::collections::HashSet<_> = options
+                        .iter()
+                        .map(|o| o["value"].as_str().unwrap())
+                        .collect();
+                    assert_eq!(values.len(), options.len(), "{tab:?}: {options:?}");
+                    menus += 1;
+                }
+            }
+            assert_eq!(menus, snapshot.needs.len(), "{tab:?}");
+        }
+    }
+
+    #[test]
+    fn every_line_ends_where_the_rows_end_and_keeps_its_control_in_an_older_app() {
+        let mut snapshot = every_kind();
+        snapshot.needs.last_mut().unwrap().older = true;
+        let projects = [candidate("System"), candidate("Platform")];
+        let art = blocks::Art::default();
+        for tab in Tab::ALL {
+            let view = compose(&page(&snapshot, &projects, &art, tab, false));
+            let all = view["blocks"].as_array().unwrap();
+            let mut controls = Vec::new();
+            for block in all {
+                assert!(block["accessory"].is_null(), "{tab:?}: {block}");
+                if block["type"] != "layout" {
+                    continue;
+                }
+                for row in block["rows"].as_array().unwrap() {
+                    assert_eq!(row["items"][1]["horizontal_alignment"], "end");
+                }
+                if block["label"] == blocks::ITEMS {
+                    continue;
+                }
+                let drawn = blocks::drawn(std::slice::from_ref(block));
+                assert_eq!(drawn.len() + 1, blocks::LINE);
+                let control = &drawn[1]["elements"][0];
+                assert_eq!(
+                    block["fallback"],
+                    json!([{"type":"section","text":drawn[0]["text"],"accessory":control}])
+                );
+                controls.push(control["action_id"].as_str().unwrap());
+            }
+            let want = match tab {
+                Tab::Needs => vec![needs::SEEN, MORE, PROFILE],
+                _ => vec![PROFILE],
+            };
+            assert_eq!(controls, want, "{tab:?}");
+        }
     }
 
     #[test]
@@ -1602,21 +1763,25 @@ mod tests {
             .contains("Personal work")
         );
         assert!(!other.to_string().contains("Use a private dashboard"));
-        let key = home["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|b| {
-                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
-                found.push(b["accessory"].clone());
-                found
-            })
-            .find(|e| e["action_id"] == REVIEW)
-            .and_then(|e| e["value"].as_str().map(str::to_owned))
-            .expect("owner's decision row");
-        // Home's own Review is read-only and ends in Open in Hamster.
-        let raw =
-            json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":REVIEW,"value":key}]});
+        // Needs you now opens the decision form directly, with the project in the value.
+        let decide = super::super::REVIEW;
+        let decision_key = |view: &Value| {
+            blocks::drawn(view["blocks"].as_array().unwrap())
+                .into_iter()
+                .flat_map(|b| b["elements"].as_array().into_iter().flatten())
+                .find(|e| e["action_id"] == decide)
+                .and_then(|e| e["value"].as_str())
+                .unwrap_or_else(|| panic!("owner's decision row: {view}"))
+                .to_owned()
+        };
+        let key = decision_key(&home);
+        let prefix = format!("{}:{doc}:", owner.project_id);
+        let revision = key
+            .strip_prefix(&prefix)
+            .expect("owner's project and proposal");
+        // The separate Home review action remains read-only.
+        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":REVIEW,
+            "value":format!("d:{doc}:{revision}")}]});
         let read_only = load(&state, &install, "U1", REVIEW, &raw).await?;
         assert!(
             read_only.to_string().contains("Use a private dashboard"),
@@ -1626,16 +1791,12 @@ mod tests {
             read_only.to_string().contains("Open in Hamster") && read_only.get("submit").is_none()
         );
         assert!(load(&state, &install, "U2", REVIEW, &raw).await.is_err());
-        // The decision card's form (from a direct message) still decides.
-        let parts: Vec<&str> = key.split(':').collect();
-        let decide = super::super::REVIEW;
-        let raw = json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":decide,
-            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let raw =
+            json!({"team":{"id":"T1"},"view":home,"actions":[{"action_id":decide,"value":key}]});
         let mut view = load(&state, &install, "U1", decide, &raw).await?;
         assert!(view.to_string().contains("Use a private dashboard"));
         assert!(load(&state, &install, "U2", decide, &raw).await.is_err());
         let prompt = Uuid::new_v4();
-        let revision = parts[2];
         sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,conversation_id,message_ts)
                          VALUES($1,$2,'U1','proposal',$3,$4,'D1','1.0')")
             .bind(prompt).bind(install.id).bind(doc).bind(revision).execute(&pool).await?;
@@ -1679,22 +1840,10 @@ mod tests {
             "A stale form cannot reject the revision that replaced it"
         );
         let current = build(&state, &install, "U1", &event).await?;
-        let key = current["blocks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .flat_map(|b| {
-                let mut found = b["elements"].as_array().cloned().unwrap_or_default();
-                found.push(b["accessory"].clone());
-                found
-            })
-            .filter(|e| e["action_id"] == REVIEW)
-            .filter_map(|e| e["value"].as_str().map(str::to_owned))
-            .find(|key| key.starts_with("d:"))
-            .unwrap_or_else(|| panic!("new decision: {current}"));
-        let parts: Vec<&str> = key.split(':').collect();
-        let raw = json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,
-            "value":format!("{}:{}:{}", owner.project_id, parts[1], parts[2])}]});
+        let key = decision_key(&current);
+        assert!(key.starts_with(&prefix));
+        let raw =
+            json!({"team":{"id":"T1"},"view":current,"actions":[{"action_id":decide,"value":key}]});
         let mut revised = load(&state, &install, "U1", decide, &raw).await?;
         assert!(
             revised.to_string().contains("Use a private dashboard"),

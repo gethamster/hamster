@@ -70,7 +70,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     assert!(
         matches!(
             inputs_for(state, actor, id).await,
-            Err(AppError::Unavailable(_))
+            Err(AppError::QuestionResponderUnavailable)
         ),
         "An internal callback with no committed emitting proof has no human delivery authority"
     );
@@ -296,14 +296,20 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     stale.policy_revision -= 1;
     assert_eq!(
         input_reason_in_connection(state, &mut tx, &stale, &conversation, &row).await?,
-        Some("The session or authority changed.")
+        Some(RULES_CHANGED)
     );
     // An ordinary owner question survives unrelated policy changes too, while
     // approval requests and stale contexts retain their review boundary.
     let question = json!({"requestId":"ordinary-question","kind":"question","prompt":"Ask the teammate?","action":{"kind":"tool-call","toolName":"ask_question","callId":"ordinary-question","input":{}},"allowFreeform":true});
     assert!(current_question_review(&mut tx, &context, &conversation, &question).await?);
     assert!(!current_question_review(&mut tx, &stale, &conversation, &question).await?);
-    assert!(!current_question_review(&mut tx, &other, &conversation, &question).await?);
+    // It says only that the session and the policy are current, for the person who started the
+    // conversation. Who may answer is checked elsewhere: `exercise_outsider_answers`.
+    let mut started_by_another = context.clone();
+    started_by_another.initiating_actor_id = outsider;
+    assert!(
+        !current_question_review(&mut tx, &started_by_another, &conversation, &question).await?
+    );
     assert!(!current_question_review(&mut tx, &external, &conversation, &question).await?);
     let mut approval = question.clone();
     approval["kind"] = json!("approval");
@@ -414,7 +420,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
         "Losing access to a source the question read still ends it"
     );
     tx.rollback().await?;
-    Box::pin(exercise_mid_run_drift(state, actor, org, &origin)).await?;
+    Box::pin(exercise_mid_run_drift(state, actor, outsider, org, &origin)).await?;
     unsafe {
         match prior {
             Some(value) => std::env::set_var("STUDIO_HARNESS_URL", value),
@@ -428,6 +434,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
 async fn exercise_mid_run_drift(
     state: &AppState,
     actor: Uuid,
+    outsider: Uuid,
     org: Uuid,
     origin: &str,
 ) -> anyhow::Result<()> {
@@ -481,7 +488,7 @@ async fn exercise_mid_run_drift(
     let drift_session = "wrun_mid_run_drift_smoke";
     sqlx::query(
         "INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,harness_session_id,application_id,runtime_url,application_revision,execution_tenant,execution_project) \
-         VALUES($1,$2,$3,$4,'drift-smoke',$5,'system-agent',$6,'smoke-revision','broker-smoke','chief')",
+         VALUES($1,$2,$3,$4,'mcp-invocation-drift-smoke',$5,'system-agent',$6,'smoke-revision','broker-smoke','chief')",
     )
     .bind(drift_conv)
     .bind(org)
@@ -716,6 +723,157 @@ async fn exercise_mid_run_drift(
         ),
         "tool-approval must still return Forbidden on version drift"
     );
+    Box::pin(exercise_outsider_answers(
+        state,
+        &drift_fenced,
+        actor,
+        outsider,
+        org,
+        home_proj,
+        drift_conv,
+    ))
+    .await
+}
+
+/// An ordinary question that was asked under an older policy stays open to the person who asked,
+/// and closed to a member of the organization who has neither the conversation nor its project,
+/// by every way to answer. `fenced` is the asker's own view of the project.
+async fn exercise_outsider_answers(
+    state: &AppState,
+    fenced: &AppState,
+    actor: Uuid,
+    outsider: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> anyhow::Result<()> {
+    // A member, so that no answer is refused only because the person is unknown here.
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(outsider)
+        .execute(&state.pool)
+        .await?;
+    for resource in [project, id] {
+        assert!(
+            matches!(
+                state.authz.check(outsider, org, resource, "read").await,
+                Err(AppError::Forbidden)
+            ),
+            "the member has no access to the conversation or its project"
+        );
+    }
+    sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
+        .bind(org)
+        .execute(&state.pool)
+        .await?;
+    let question = "drift-q-1";
+    let row = sqlx::query(
+        "SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND input_request_id=$2",
+    )
+    .bind(id)
+    .bind(question)
+    .fetch_one(&state.pool)
+    .await?;
+    let conversation = conversations::authorized(fenced, actor, id, "read").await?;
+    let asker = input_context(fenced, actor, &conversation, false).await?;
+    assert!(
+        row.get::<i64, _>("policy_revision") < asker.policy_revision,
+        "the question was captured under an older policy"
+    );
+    assert_eq!(
+        input_reason(fenced, &asker, &conversation, &row).await?,
+        None,
+        "the person who asked can still answer"
+    );
+
+    // The checks of the answer itself, even if the conversation had let the outsider in as
+    // someone who takes part in its Slack thread. Their context carries the starter, so the
+    // session and policy are current and only their own access can refuse them.
+    let mut entered = conversation.clone();
+    entered.reader = true;
+    entered.steers = true;
+    let context = input_context(state, outsider, &entered, true).await?;
+    assert_eq!(
+        (context.actor_id, context.initiating_actor_id),
+        (outsider, actor)
+    );
+    let mut tx = state.pool.begin().await?;
+    assert!(
+        current_question_review(&mut tx, &context, &entered, &row.get("native_request")).await?
+    );
+    assert_eq!(
+        input_reason_in_connection(state, &mut tx, &context, &entered, &row).await?,
+        Some("You cannot reply to this question."),
+        "someone without the project cannot answer a question asked under an older policy"
+    );
+    assert_eq!(
+        typed_refusal(state, &mut tx, outsider, &entered, &row).await?,
+        Some(ASK_AN_EDITOR),
+        "nor answer it in their own words"
+    );
+    tx.rollback().await?;
+
+    // The web, then what Slack and a connected agent call, with one answer and with several.
+    let web = Box::pin(reply_as(
+        state,
+        outsider,
+        id,
+        Reply {
+            input_request_id: question.into(),
+            operation_id: "outsider-web".into(),
+            value: json!({"text":"Continue."}),
+        },
+    ))
+    .await;
+    assert!(matches!(web, Err(AppError::Forbidden)), "{web:?}");
+    let channel = Box::pin(channel_reply(
+        state,
+        outsider,
+        id,
+        question,
+        "outsider-channel",
+        "Continue.",
+    ))
+    .await;
+    assert!(matches!(channel, Err(AppError::Forbidden)), "{channel:?}");
+    let typed = Box::pin(check_typed(state, outsider, id, &[(question, "Continue.")])).await;
+    assert!(matches!(typed, Err(AppError::Forbidden)), "{typed:?}");
+    for client in ["slack", "claude-code"] {
+        let grant = crate::agent_access::Grant {
+            id: Uuid::new_v4(),
+            actor_id: outsider,
+            org_id: org,
+            project_id: project,
+            client_id: client.into(),
+        };
+        let answered = Box::pin(crate::integrations::external_agents::execute(
+            state,
+            &grant,
+            "chief.update",
+            &json!({"invocationId":id,"responses":[{"requestId":question,"text":"Continue."}]}),
+        ))
+        .await;
+        assert!(
+            matches!(answered, Err(AppError::NotFound)),
+            "{client}: {answered:?}"
+        );
+    }
+    let kept: (String, Option<String>, Option<Uuid>) = sqlx::query_as(
+        "SELECT state,reply_operation_id,replied_by FROM intelligence_native_inputs WHERE id=$1",
+    )
+    .bind(row.get::<Uuid, _>("id"))
+    .fetch_one(&state.pool)
+    .await?;
+    assert_eq!(
+        kept,
+        ("pending".into(), None, None),
+        "no refused answer was recorded"
+    );
+    sqlx::query("DELETE FROM memberships WHERE org_id=$1 AND user_id=$2")
+        .bind(org)
+        .bind(outsider)
+        .execute(&state.pool)
+        .await?;
     Ok(())
 }
 

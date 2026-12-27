@@ -586,7 +586,7 @@ async fn foreign_or_malformed_safety_options_are_fenced(model: &SharedModel, pee
 
 // The SDK injects this option from authenticated principal metadata during a real step.
 // Direct model-boundary calls above intentionally do not synthesize harness behavior.
-async fn authenticated_harness_preserves_owning_safety_identifier(
+async fn authenticated_harness_reaches_a_compatible_server_without_the_safety_identifier(
     origin: &str,
     peer: &SharedPeer,
 ) -> anyhow::Result<()> {
@@ -670,8 +670,9 @@ async fn authenticated_harness_preserves_owning_safety_identifier(
     assert_eq!(calls(peer, "budget.settle").len(), 1);
     let sent = peer.lock().unwrap().sends[0].clone();
     let expected = adam_harness::provider_safety::invocation_owner_key(Some(&identity));
-    assert_eq!(sent["safetyIdentifier"], expected);
     let serialized = serde_json::to_string(&sent)?;
+    // This server only speaks OpenAI's API, so it gets neither the digest nor the person.
+    assert!(!serialized.contains(&expected), "{serialized}");
     assert!(!serialized.contains(&identity.principal_id));
     assert!(!serialized.contains(ACTOR));
     for receipt in calls(peer, "budget.reserve") {
@@ -763,7 +764,8 @@ async fn installed_native_budget_boundary_fences_real_resolver_http_and_receipts
     root_receipts(&model, &peer).await?;
     shared_budget_cap(&model, &peer).await?;
     terminal_reconciliation(&model, &peer).await?;
-    authenticated_harness_preserves_owning_safety_identifier(&origin, &peer).await?;
+    authenticated_harness_reaches_a_compatible_server_without_the_safety_identifier(&origin, &peer)
+        .await?;
     foreign_or_malformed_safety_options_are_fenced(&model, &peer).await;
     serving.abort();
     Ok(())

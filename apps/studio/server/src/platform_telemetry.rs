@@ -252,9 +252,24 @@ pub(crate) fn result<T>(
         code,
         result.is_ok(),
     );
-    let body = serde_json::json!({"resourceSpans":[{"resource":{"attributes":[
-        {"key":"service.name","value":{"stringValue":component}}]},"scopeSpans":[{"scope":{"name":"system.operations"},"spans":[span]}]}]});
-    crate::telemetry_http::export_system(body);
+    crate::telemetry_http::export_system(operation_request(
+        component,
+        source_revision().as_deref(),
+        span,
+    ));
+}
+
+/// The export of one operation span. Studio measures the operations of every component it
+/// names here, so the release is always Studio's own.
+fn operation_request(
+    component: &str,
+    revision: Option<&str>,
+    span: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"resourceSpans":[{
+        "resource": crate::telemetry_http::own::resource_at(component, revision),
+        "scopeSpans":[{"scope":{"name":"system.operations"},"spans":[span]}]
+    }]})
 }
 
 fn operation_span(

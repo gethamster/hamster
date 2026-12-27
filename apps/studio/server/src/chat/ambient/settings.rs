@@ -282,6 +282,16 @@ pub(crate) async fn resolve(
     }
 }
 
+/// Whether someone chose a decision model, for a project, its organization or the instance. A
+/// choice that cannot be read counts: `not_configured` is then a fault, not a missing setup.
+pub(crate) async fn is_chosen(pool: &sqlx::PgPool, org: Uuid, project: Option<Uuid>) -> bool {
+    !matches!(resolve_choice(pool, org, project).await, Ok((_, false)))
+        || !matches!(
+            crate::provider_models::decisions::chosen(pool).await,
+            Ok(None)
+        )
+}
+
 /// The model and key the Decisions job chose, `None` when nothing is chosen. A chosen key
 /// that cannot be read is an error: the decision fails and the channel stays silent, rather
 /// than spending the platform's credits the team chose not to use.

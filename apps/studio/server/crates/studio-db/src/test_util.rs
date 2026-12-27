@@ -119,3 +119,11 @@ where
     let cleanup = schema.drop().await;
     result.and(cleanup)
 }
+
+/// The organization's access-rule revision and how many invalidations were written with it.
+/// An access change moves both by one; anything else leaves them.
+pub async fn access_rules(pool: &PgPool, org: Uuid) -> anyhow::Result<(i64, i64)> {
+    let rules = "SELECT auth_revision,(SELECT count(*) FROM authz_invalidation_outbox \
+        WHERE org_id=o.id) FROM organizations o WHERE id=$1";
+    Ok(sqlx::query_as(rules).bind(org).fetch_one(pool).await?)
+}

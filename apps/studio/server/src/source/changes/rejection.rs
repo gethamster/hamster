@@ -158,7 +158,7 @@ pub(super) async fn reject_as(
         }
     };
     crate::thread_conversation::record_change(&mut tx, record, "rejected", Some(actor)).await?;
-    crate::authz::Authorization::bump_in_tx(
+    crate::authz::Authorization::audit_in_tx(
         &mut tx,
         org,
         actor,
@@ -231,7 +231,7 @@ async fn reject_raised(
                 .bind(id).bind(actor).execute(&mut *tx).await?;
             crate::workspace::scope::clear_changes(&mut tx, &[id]).await?;
             crate::thread_conversation::record_change(&mut tx, id, "rejected", Some(actor)).await?;
-            crate::authz::Authorization::bump_in_tx(
+            crate::authz::Authorization::audit_in_tx(
                 &mut tx,
                 org,
                 actor,

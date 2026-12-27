@@ -74,6 +74,7 @@ export function IncidentErrorMute({ base, incident }: { base: string; incident: 
           {duration === 1 ? "1 day" : `${duration} days`}
         </Button>)}
       </div>
+      <p className="text-sm text-muted-foreground">Failing routes can still open incidents.</p>
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={pending || !reason.trim()}>Mute</Button>
         <Button type="button" variant="ghost" disabled={pending} onClick={() => { setChoosing(false); clearError(); }}>Cancel</Button>

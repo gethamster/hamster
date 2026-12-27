@@ -189,8 +189,7 @@ pub(crate) async fn recheck_refused_token(state: &AppState, install: &super::Ins
         last.insert(install.id, now);
     }
     // A transport failure or another refusal changes nothing.
-    if let Ok(response) =
-        super::slack::api::request(&install.token, "auth.test", json!({})).await
+    if let Ok(response) = super::slack::api::request(&install.token, "auth.test", json!({})).await
         && response["ok"] == json!(true)
     {
         note_token_works(&state.pool, install.id).await;
@@ -743,12 +742,19 @@ mod tests {
 
     #[test]
     fn only_refusals_of_the_token_itself_mark_it_refused() {
-        for code in ["invalid_auth", "account_inactive", "token_revoked", "not_authed"] {
-            let error = AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
+        for code in [
+            "invalid_auth",
+            "account_inactive",
+            "token_revoked",
+            "not_authed",
+        ] {
+            let error =
+                AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
             assert!(token_refused(&error), "{code}");
         }
         for code in ["missing_scope", "channel_not_found", "ratelimited"] {
-            let error = AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
+            let error =
+                AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
             assert!(!token_refused(&error), "{code}");
         }
         let unreachable =

@@ -541,30 +541,25 @@ pub(super) async fn undo(
     actor: Uuid,
     review: Uuid,
 ) -> AppResult<Value> {
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
-        .execute(&mut *tx)
-        .await?;
-    for action in ["approve", "edit", "manage_access"] {
-        state
-            .authz
-            .check_in_tx(&mut tx, actor, org, project, action)
-            .await?;
-    }
-    let result = undo_tx(state, &mut tx, org, project, actor, review).await?;
-    tx.commit().await?;
-    Ok(result)
+    undo_as(state, org, project, actor, review, None).await
 }
 
-async fn undo_tx(
+/// [`undo`], and for the running review in conversation `during`, only of a change it made
+/// itself. The files are read and written before the transaction, which checks everything
+/// again and only commits: a head that moved meanwhile starts over.
+async fn undo_as(
     state: &AppState,
-    tx: &mut Transaction<'_, Postgres>,
     org: Uuid,
     project: Uuid,
     actor: Uuid,
     review: Uuid,
+    during: Option<Uuid>,
 ) -> AppResult<Value> {
-    let storage = Storage::configured()?;
+    // The review's row and the knowledge head order undos and publications.
+    let state = &state.sharing_revision();
+    for action in ["approve", "edit", "manage_access"] {
+        state.authz.check(actor, org, project, action).await?;
+    }
     let authority = Authority {
         actor_id: actor,
         org_id: org,
@@ -572,25 +567,118 @@ async fn undo_tx(
         grant: None,
         native: None,
     };
-    let row=sqlx::query("SELECT survivor,other_id,reviewed_revision,result_revision,undone_revision FROM knowledge_maintenance_reviews WHERE project_id=$1 AND id=$2 FOR UPDATE")
-        .bind(project).bind(review).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
-    let file: Uuid = row.get("other_id");
-    let survivor: Uuid = row.get("survivor");
-    for id in [file, survivor] {
-        authorize_file(state, &authority, id, "approve").await?;
+    for _ in 0..STAGE_ATTEMPTS {
+        let reviewed = Reviewed::read(&state.pool, project, review, "").await?;
+        for id in reviewed.files() {
+            authorize_file(state, &authority, id, "approve").await?;
+        }
+        let staged = match reviewed.undone {
+            Some(_) => None,
+            None => Some(restore(state, project, actor, review, &reviewed).await?),
+        };
+        let attempt = async {
+            let mut tx = state.pool.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                .execute(&mut *tx)
+                .await?;
+            if let Some(conversation) = during {
+                let run = chief::running(&mut tx, conversation, org, project, actor).await?;
+                chief::require_own(&mut tx, &run, review).await?;
+            }
+            for action in ["approve", "edit", "manage_access"] {
+                state
+                    .authz
+                    .check_in_tx(&mut tx, actor, org, project, action)
+                    .await?;
+            }
+            let now = Reviewed::read(&mut *tx, project, review, "FOR UPDATE").await?;
+            for id in now.files() {
+                authorize_file_in(state, &mut tx, &authority, id, "approve").await?;
+            }
+            if let Some(revision) = now.undone {
+                return Ok(Some(json!({"revision":revision,"replayed":true})));
+            }
+            let Some(staged) = staged.filter(|_| now == reviewed) else {
+                return Ok(None);
+            };
+            let Some((revision, _)) = commit_staged_tx(&mut tx, &staged).await? else {
+                return Ok(None);
+            };
+            sqlx::query("UPDATE knowledge_maintenance_reviews SET undone_revision=$2 WHERE id=$1")
+                .bind(review)
+                .bind(revision)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            Ok(Some(json!({"revision":revision})))
+        };
+        match attempt.await {
+            Ok(Some(undone)) => return Ok(undone),
+            Ok(None) => {}
+            Err(error) if lost_a_race(&error) => {}
+            Err(error) => return Err(error),
+        }
     }
-    if let Some(revision) = row.get::<Option<Uuid>, _>("undone_revision") {
-        return Ok(json!({"revision":revision,"replayed":true}));
+    Err(head_kept_moving())
+}
+
+/// Whether Postgres refused a serializable transaction because another one changed what it had
+/// read: nothing was written, and a new try sees the change.
+fn lost_a_race(error: &AppError) -> bool {
+    matches!(error, AppError::Database(sqlx::Error::Database(error)) if error.code().as_deref() == Some("40001"))
+}
+
+/// The files of one reviewed change, the revisions around it, and its undo.
+#[derive(PartialEq, Eq, sqlx::FromRow)]
+struct Reviewed {
+    survivor: Uuid,
+    #[sqlx(rename = "other_id")]
+    other: Uuid,
+    #[sqlx(rename = "reviewed_revision")]
+    before: Uuid,
+    #[sqlx(rename = "result_revision")]
+    result: Option<Uuid>,
+    #[sqlx(rename = "undone_revision")]
+    undone: Option<Uuid>,
+}
+
+impl Reviewed {
+    async fn read(
+        db: impl sqlx::PgExecutor<'_>,
+        project: Uuid,
+        review: Uuid,
+        lock: &str,
+    ) -> AppResult<Self> {
+        sqlx::query_as(&format!("SELECT survivor,other_id,reviewed_revision,result_revision,undone_revision FROM knowledge_maintenance_reviews WHERE project_id=$1 AND id=$2 {lock}"))
+            .bind(project)
+            .bind(review)
+            .fetch_optional(db)
+            .await?
+            .ok_or(AppError::NotFound)
     }
-    let result = row
-        .get::<Option<Uuid>, _>("result_revision")
+
+    fn files(&self) -> [Uuid; 2] {
+        [self.other, self.survivor]
+    }
+}
+
+/// Stages the files of `reviewed` as they were before it, on the current head.
+async fn restore(
+    state: &AppState,
+    project: Uuid,
+    actor: Uuid,
+    review: Uuid,
+    reviewed: &Reviewed,
+) -> AppResult<Staged> {
+    let storage = Storage::configured()?;
+    let result = reviewed
+        .result
         .ok_or_else(|| invalid("This comparison kept both documents."))?;
-    let before: Uuid = row.get("reviewed_revision");
     let now = head(state, project).await?.ok_or(AppError::NotFound)?;
     let mut restore = Vec::new();
-    for id in [file, survivor] {
+    for id in reviewed.files() {
         acceptance::unchanged_since(state, project, id, result, now, &storage).await?;
-        let (path, content, _) = file_unchecked(state, project, before, id, &storage)
+        let (path, content, _) = file_unchecked(state, project, reviewed.before, id, &storage)
             .await?
             .ok_or(AppError::NotFound)?;
         let (_, after, _) = file_unchecked(state, project, result, id, &storage)
@@ -600,9 +688,8 @@ async fn undo_tx(
             restore.push((id, path, content));
         }
     }
-    let (revision, _) = apply_system_tx(
+    stage_system(
         state,
-        tx,
         project,
         actor,
         &format!("undo-knowledge-review:{review}"),
@@ -610,13 +697,7 @@ async fn undo_tx(
         restore,
         &storage,
     )
-    .await?;
-    sqlx::query("UPDATE knowledge_maintenance_reviews SET undone_revision=$2 WHERE id=$1")
-        .bind(review)
-        .bind(revision)
-        .execute(&mut **tx)
-        .await?;
-    Ok(json!({"revision":revision}))
+    .await
 }
 
 #[cfg(test)]

@@ -438,7 +438,23 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
             .bind(vec![stale.id, lonely.id]).execute(&pool).await?;
         let late = finish(&state, stale.id, owner, shot.clone()).await;
         assert!(matches!(&late, Err(AppError::Invalid(message)) if message.contains("expired")), "{late:?}");
-        assert_eq!(sweep(&state).await?, sweep::Swept { expired: 2, purged: 2, links: 0 });
+        // The sweeper waits for the organization before it holds an item, so a guarded change
+        // that already has the organization can still lock those items.
+        let mut change = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM organizations WHERE id=$1 FOR UPDATE").bind(org).execute(&mut *change).await?;
+        let sweeping = tokio::spawn({ let state = state.clone(); async move { sweep(&state).await } });
+        let mut waits = false;
+        for _ in 0..100 {
+            waits = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND cardinality(pg_blocking_pids(pid))>0)").fetch_one(&pool).await?;
+            if waits { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(waits, "the sweeper waits for the organization");
+        let free: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM media WHERE id=ANY($1) FOR UPDATE SKIP LOCKED")
+            .bind(vec![stale.id, lonely.id]).fetch_all(&mut *change).await?;
+        assert_eq!(free.len(), 2, "and holds none of its items meanwhile");
+        change.rollback().await?;
+        assert_eq!(sweeping.await??, sweep::Swept { expired: 2, purged: 2, links: 0 });
         assert!(attachments(&state, stale.id).await?.is_empty(), "an expired upload's attachments go with it");
         assert!(storage.read(lonely.object.as_ref().unwrap()).await.is_err());
         assert_eq!(item_state(&pool, lonely.id).await, "deleted");

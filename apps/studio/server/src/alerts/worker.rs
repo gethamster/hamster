@@ -313,18 +313,31 @@ async fn send(
 ) -> AppResult<Option<Delivery>> {
     if let Some(agent) = definition.agent_id {
         let configured_secret = state.config.harness_service_secret.as_deref();
-        let row = sqlx::query("SELECT id,url,secret,secret_sealed,auth_header,auth_header_sealed FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
+        let row = sqlx::query("SELECT id,url,secret,secret_sealed,auth_header,auth_header_sealed,updated_at FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY id LIMIT 1").bind(agent).fetch_optional(&state.pool).await?;
         let Some(row) = row else { return Ok(None) };
         let sub_id: String = row.get("id");
         let url: String = row.get("url");
-        let secret = studio_core::column_seal::open_required_sealed(
+        let restore =
+            studio_core::restored::Restore::read_from(&state.pool, configured_secret).await?;
+        let secret = match studio_core::column_seal::open_required_sealed(
             configured_secret,
             studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
             &sub_id,
             &agent.to_string(),
             row.get("secret"),
             row.get("secret_sealed"),
-        )?;
+        ) {
+            // Nothing can be sent there until the webhook is set up again.
+            Err(AppError::Internal(_))
+                if restore.lost(
+                    "mcp_event_subscriptions",
+                    row.get::<DateTime<Utc>, _>("updated_at").timestamp_millis(),
+                ) =>
+            {
+                return Ok(None);
+            }
+            opened => opened?,
+        };
         let authorization = studio_core::column_seal::open_optional_sealed(
             configured_secret,
             studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_AUTH_HEADER,
@@ -426,9 +439,9 @@ async fn finish_delivery(
         None => ("cancelled", None),
         Some(Delivery::Gone) => (
             "cancelled",
-            Some("The destination is gone. Update its webhook."),
+            Some("The webhook answered “gone” on the last delivery attempt."),
         ),
-        Some(Delivery::TooLarge) => ("cancelled", Some("The destination refused this alert.")),
+        Some(Delivery::TooLarge) => ("cancelled", Some("This alert was too large to deliver.")),
         Some(Delivery::Failed(failure)) => ("pending", Some(failure.describe())),
     };
     let mut tx = state.pool.begin().await?;
@@ -438,12 +451,14 @@ async fn finish_delivery(
         .await?;
     let changed=sqlx::query("UPDATE telemetry_alert_deliveries SET state=$3,lease_id=NULL,lease_until=NULL,next_attempt_at=now()+interval '1 minute' WHERE id=$1 AND lease_id=$2")
         .bind(id).bind(lease).bind(status).execute(&mut *tx).await?;
-    if changed.rows_affected() == 1 && status != "cancelled" {
+    if changed.rows_affected() == 1 && (status != "cancelled" || error.is_some()) {
         sqlx::query(
-            "UPDATE telemetry_alerts SET last_delivery_at=now(),last_delivery_error=$2 WHERE id=$1",
+            "UPDATE telemetry_alerts SET last_delivery_at=CASE WHEN $3 THEN now() ELSE last_delivery_at END,last_delivery_error=$2 WHERE id=$1 AND ($3 OR revision=(SELECT revision FROM telemetry_alert_deliveries WHERE id=$4))",
         )
         .bind(alert_id)
         .bind(error)
+        .bind(status == "delivered")
+        .bind(id)
         .execute(&mut *tx)
         .await?;
     }

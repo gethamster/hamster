@@ -621,7 +621,10 @@ impl GitHubApp {
     /// An App against a fake GitHub at `api`, holding its own key.
     #[cfg(test)]
     pub(crate) fn fixture(api: &str) -> Self {
-        Self::with_authority(api, Authority::Key(Arc::new(authority::App::fixture(1, api))))
+        Self::with_authority(
+            api,
+            Authority::Key(Arc::new(authority::App::fixture(1, api))),
+        )
     }
 
     #[cfg(test)]

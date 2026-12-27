@@ -57,6 +57,8 @@ export function ThreadMessageAction({
   // An outcome not known closes it, so it cannot cover the line under the header; no read of this thread can show
   // whether the message reached the other one, so that line stays until the next forward, leaving, or Dismiss.
   async function send(target: ThreadNode) {
+    // The closing menu fades out with the keyboard still in its search: it takes no further choice.
+    if (!open || sending) return;
     setSending(target.id);
     const outcome = await runThreadAction(async () => onSend(target.id, message), {
       toastId: "thread:forward", settledBy: "nothing",
@@ -87,7 +89,7 @@ export function ThreadMessageAction({
           <Popover.Positioner side="bottom" align="start" {...overlayPositioning} className="action-menu-positioner">
             <Popover.Popup className="overlay-surface action-menu thread-send-menu" aria-label="Send to thread">
               <SearchInput label="Search threads" value={query}
-                onChange={(value) => { setQuery(value); setActive(0); }}
+                onChange={(value) => { setQuery(value); setActive(0); document.getElementById(listId)?.scrollTo(0, 0); }}
                 inputProps={{
                   role: "combobox",
                   "aria-expanded": true,
@@ -97,7 +99,7 @@ export function ThreadMessageAction({
                   onKeyDown: (event) => handleListboxKey(event, {
                     count: sending ? 0 : matches.length,
                     active: activeIndex,
-                    onActive: setActive,
+                    onActive: (index) => { setActive(index); document.getElementById(`${listId}-${index}`)?.scrollIntoView({ block: "nearest" }); },
                     onChoose: (index) => void send(matches[index]),
                     onDismiss: () => setOpen(false),
                   }),

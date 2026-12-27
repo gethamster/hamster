@@ -16,14 +16,14 @@ const endpoints = { endpoint: 'https://otel.example.test', grpc_endpoint: 'https
 ] };
 
 // What the server lets each person do: any project member reads the credentials; only manage_access adds or revokes one.
-async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = []) {
+async function open(canManageAccess, items, binding = { backendProjectId: 'backend-1', telemetryConfigured: true }, incidents = {}, list = {}, keys = [], others = []) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   page.setDefaultTimeout(10000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/auth/session', route => reply(route, {
     user: { id: 'user-1', name: 'Member' }, csrfToken: 'fixture', organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: false }],
-    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'First project', ...binding, canManageAccess }, ...others],
   }));
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints, ...list }));
@@ -116,6 +116,30 @@ try {
     assert.deepEqual(errors, []);
     await page.close();
   }
+  // Signals skips a service whose name breaks its rule, so the form refuses that name before any request.
+  const naming = await open(true, []);
+  await naming.telemetry.getByRole('button', { name: 'Add application', exact: true }).click();
+  const applicationName = naming.telemetry.getByLabel('Application name', { exact: true });
+  let creates = 0;
+  await naming.page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry', route => {
+    if (route.request().method() === 'POST') creates++;
+    return route.fallback();
+  });
+  for (const [value, works] of [['Checkout API', false], ['-api', false], ['checkout-api', true], ['a.b_c:d-e', true]]) {
+    await applicationName.fill(value);
+    assert.equal(await applicationName.evaluate(element => element.checkValidity()), works, `Application name ${value}`);
+  }
+  const environmentName = naming.telemetry.getByRole('textbox', { name: /^Environment/ });
+  for (const [value, works] of [['pre prod', false], ['pre-prod', true]]) {
+    await environmentName.fill(value);
+    assert.equal(await environmentName.evaluate(element => element.checkValidity()), works, `Environment ${value}`);
+  }
+  await applicationName.fill('Checkout API');
+  await naming.telemetry.getByRole('button', { name: 'Create credential', exact: true }).click();
+  assert.equal(creates, 0, 'A refused name sends nothing');
+  assert.equal(await applicationName.getAttribute('title'), 'Start with a letter or number. After that, use letters, numbers, dots, dashes, colons and underscores, with no spaces.');
+  assert.deepEqual(naming.errors, []);
+  await naming.page.close();
   const onlyRevoked = await open(true, [revokedRow]);
   await onlyRevoked.telemetry.getByText('No active applications', { exact: true }).waitFor();
   assert.equal(await onlyRevoked.telemetry.getByText('Nothing has sent telemetry yet', { exact: true }).count(), 0, 'A revoked application can have sent telemetry');
@@ -124,6 +148,48 @@ try {
   await onlyRevoked.page.close();
   console.log('PASS Telemetry keeps revoked applications in a closed group under the active ones.');
 
+  // The installer's own applications are listed beside the ones people add, and cannot be revoked.
+  const platformItems = [
+    { id: 'platform-1', name: 'model-broker', scope: 'inference', environment: 'production', last_received_at: '2026-12-22T10:00:00Z' },
+    { id: 'added-1', name: 'failure-alerts', scope: 'product', environment: 'production' },
+  ];
+  for (const [who, canManageAccess] of [['A member who manages access', true], ['A member who does not', false]]) {
+    const platform = await open(canManageAccess, platformItems, undefined, {}, { addRefusal: null });
+    const own = platform.telemetry.getByRole('listitem').filter({ hasText: 'model-broker' });
+    await own.getByText('Used by the platform', { exact: true }).waitFor();
+    await own.getByText(/Last received/).waitFor();
+    assert.equal(await own.getByRole('button').count(), 0, `${who}: the platform's application has no Revoke and no Edit alerts`);
+    const added = platform.telemetry.getByRole('listitem').filter({ hasText: 'failure-alerts' });
+    assert.equal(await added.getByRole('button', { name: 'Revoke failure-alerts', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Revoke on an added application`);
+    assert.equal(await added.getByText('Used by the platform', { exact: true }).count(), 0);
+    assert.equal(await platform.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application`);
+    await added.getByText(/^Incident alerts:/).waitFor();
+    assert.equal(await added.getByRole('button', { name: 'Edit alerts for failure-alerts', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Edit alerts`);
+    assert.equal(await own.getByText(/^Incident alerts:/).count(), 0, `${who}: only an added application's incidents notify people`);
+    if (canManageAccess && process.env.PLATFORM_SOURCE_SCREENSHOT) await platform.page.screenshot({ path: process.env.PLATFORM_SOURCE_SCREENSHOT });
+    assert.deepEqual(platform.errors, []);
+    await platform.page.close();
+    const reason = 'This project\'s telemetry is kept in a separate Signals, which your app cannot reach. Add the application in another project.';
+    const otherProject = { orgId: 'org-1', backendProjectId: 'backend-2', telemetryConfigured: true };
+    const refused = await open(canManageAccess, platformItems.slice(0, 1), undefined, {}, { addRefusal: reason }, [], [
+      { ...otherProject, id: 'project-2', name: 'Read only', canManageAccess: false },
+      { ...otherProject, id: 'project-3', name: 'Checkout', canManageAccess },
+    ]);
+    await refused.telemetry.getByText('model-broker', { exact: true }).waitFor();
+    assert.equal(await refused.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), 0, `${who}: no Add application when the server refuses it`);
+    assert.equal(await refused.telemetry.getByText(reason).count(), canManageAccess ? 1 : 0, `${who}: the reason`);
+    const elsewhere = refused.telemetry.getByRole('link', { name: 'Open Telemetry in Checkout', exact: true });
+    assert.equal(await elsewhere.count(), canManageAccess ? 1 : 0, `${who}: a link to a project that takes one`);
+    if (canManageAccess) assert.equal(await elsewhere.getAttribute('href'), '#settings/projects/project-3/telemetry');
+    if (canManageAccess && process.env.PLATFORM_REFUSED_SCREENSHOT) await refused.page.screenshot({ path: process.env.PLATFORM_REFUSED_SCREENSHOT });
+    if (canManageAccess) {
+      await elsewhere.click();
+      await refused.page.waitForURL(/#settings\/projects\/project-3\/telemetry$/);
+    }
+    assert.deepEqual(refused.errors, []);
+    await refused.page.close();
+  }
+  console.log('PASS Telemetry marks applications the platform uses, revokes only the added ones, and says why none can be added.');
   // The app still uses the token that was replaced: the server's own rule says it stopped, so it is not "waiting for the first" batch.
   const shop = { ...credential, id: 'credential-5', name: 'shop', environment: 'production' };
   const replaced = await open(true, [shop, { ...shop, id: 'credential-6', name: 'new-shop' }, { ...shop, id: 'credential-7', revoked_at: '2026-12-23T14:30:00Z', last_received_at: '2026-12-23T14:00:00Z' }], undefined, {}, {
@@ -231,6 +297,46 @@ try {
   assert.equal(await focused(), 'Edit alerts', 'Save returns the focus');
   assert.deepEqual(alerts.errors, []);
   await alerts.page.close();
+  // A service with its own alert route: the row and the panel say who hears about it, and a save leaves it alone.
+  const routes = [{ service: 'platform-lifecycle', people: [{ id: 'user-1', name: 'Ana' }, { id: 'user-2', name: 'Bo' }], channel: true }, { service: 'platform-billing', people: [{ id: 'user-1', name: 'Ana' }], channel: false }];
+  const routed = await open(true, [production], undefined, { ...setting, notifyAdmins: false, notifyAdders: false, routes });
+  await routed.telemetry.getByText('Incident alerts: 2 services have their own', { exact: true }).waitFor();
+  await routed.telemetry.getByRole('button', { name: 'Edit alerts for web', exact: true }).click();
+  const own = routed.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  await own.getByText('platform-lifecycle: Ana and Bo by DM, no channel chosen', { exact: true }).waitFor();
+  assert.equal(await own.getByText('Nobody is told.', { exact: false }).count(), 0, 'A route tells someone');
+  await own.getByLabel('Channel', { exact: true }).selectOption('C1');
+  await own.getByText('platform-lifecycle: Ana and Bo by DM, #ops', { exact: true }).waitFor();
+  await own.getByText('platform-billing: Ana by DM', { exact: true }).waitFor();
+  if (process.env.INCIDENT_ROUTES_SCREENSHOT) await routed.page.screenshot({ path: process.env.INCIDENT_ROUTES_SCREENSHOT });
+  const saved = routed.page.waitForRequest(request => request.method() === 'PUT' && request.url().includes('/telemetry/incident-destinations'));
+  await own.getByRole('button', { name: 'Save', exact: true }).click();
+  assert.deepEqual((await saved).postDataJSON(), { notifyAdmins: false, notifyAdders: false, channel: 'C1' }, 'A save without routes keeps them');
+  assert.deepEqual(routed.errors, []);
+  await routed.page.close();
+  // "No channel" would silence a service whose alerts go only there: the form names it and does not save.
+  const posting = [{ service: 'platform-lifecycle', people: [], channel: true }, routes[1]];
+  const silenced = await open(true, [production], undefined, { ...setting, channel: { id: 'C1', name: 'ops' }, routes: posting });
+  await silenced.telemetry.getByRole('button', { name: 'Edit alerts for web', exact: true }).click();
+  const quiet = silenced.telemetry.getByRole('region', { name: 'When a production incident opens', exact: true });
+  const save = quiet.getByRole('button', { name: 'Save', exact: true });
+  assert.equal(await save.isDisabled(), false);
+  await quiet.getByLabel('Channel', { exact: true }).selectOption('');
+  await quiet.getByRole('alert').getByText('Nobody would hear when platform-lifecycle fails. Choose a channel, because its alerts go there.', { exact: true }).waitFor();
+  assert.equal(await save.isDisabled(), true);
+  assert.equal(await quiet.getByRole('link', { name: 'Settings → Personal → Agents', exact: true }).getAttribute('href'), '#settings/agents');
+  assert.equal(await quiet.getByText('ask Chief', { exact: false }).count(), 0);
+  if (process.env.INCIDENT_SILENCED_SCREENSHOT) await silenced.page.screenshot({ path: process.env.INCIDENT_SILENCED_SCREENSHOT });
+  await quiet.getByLabel('Channel', { exact: true }).selectOption('C1');
+  assert.equal(await quiet.getByRole('alert').count(), 0);
+  assert.equal(await save.isDisabled(), false);
+  // The server also knows who gets no Slack messages: its refusal shows here, and the choices stay.
+  const refusal = 'Nobody would hear when platform-billing fails, because no one chosen for it gets Slack messages from Hamster.';
+  await silenced.page.route('**/telemetry/incident-destinations*', route => route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: refusal }) }));
+  await save.click();
+  await quiet.getByRole('alert').getByText(refusal, { exact: false }).waitFor();
+  assert.deepEqual(silenced.errors.filter(error => !/400/.test(error)), []);
+  await silenced.page.close();
   // Another admin's newer channel survives a Refresh and a Save of one checkbox. The panel stays while that save
   // runs, and a revoke that finishes on one row leaves the form on another row open.
   const shared = await open(true, [production, { ...production, id: 'credential-3', name: 'api' }], undefined, setting);
@@ -272,13 +378,26 @@ try {
   await reader.telemetry.getByText('Hamster is no longer in #ops. Add it back or choose another channel.', { exact: true }).waitFor();
   assert.equal(await reader.telemetry.getByRole('button', { name: /^Edit alerts/ }).count(), 0, 'Only a project admin edits alerts');
   await reader.page.close();
+  const longName = `${'preview-customer-'.repeat(7)}green`;
+  const narrow = await open(true, [{ ...production, environment: longName }]);
+  await narrow.page.setViewportSize({ width: 390, height: 844 });
+  const longFilter = narrow.telemetry.getByRole('combobox', { name: 'Environment', exact: true });
+  await longFilter.click();
+  await narrow.page.getByRole('option', { name: longName, exact: true }).click();
+  await narrow.page.keyboard.press('Escape');
+  assert.deepEqual(await longFilter.evaluate(pill => {
+    const box = pill.getBoundingClientRect(), header = pill.closest('header').getBoundingClientRect(), title = pill.parentElement.querySelector('h2'), words = pill.querySelector('.filter-pill-summary');
+    return { title: pill.title, inside: box.left >= header.left && box.right <= header.right, shortened: words.scrollWidth > words.clientWidth,
+      titleRows: Math.round(title.offsetHeight / parseFloat(getComputedStyle(title).lineHeight)) };
+  }), { title: `Environment: ${longName}`, inside: true, shortened: true, titleRows: 1 }, 'A long environment name ends in an ellipsis beside the Telemetry title');
+  await narrow.page.close();
   const { page, telemetry, errors } = await open(true, [production]);
   await telemetry.getByText('web', { exact: true }).waitFor();
   const filter = telemetry.getByRole('combobox', { name: 'Environment', exact: true });
   await filter.click();
   await page.getByRole('option', { name: 'production', exact: true }).click();
   await page.keyboard.press('Escape');
-  assert.equal(await filter.innerText(), 'production');
+  assert.equal(await filter.innerText(), 'Environment: production');
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const { promise: reloadHold, resolve: releaseReload } = Promise.withResolvers();
   let created;

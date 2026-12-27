@@ -8,6 +8,11 @@ use object_store::{
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
+pub(crate) mod check;
+mod copies;
+#[cfg(test)]
+pub(crate) mod restored;
+
 const LARGE_PUT_THRESHOLD: usize = 4 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -17,6 +22,7 @@ pub struct Storage {
     identity: String,
     configuration: Arc<Configuration>,
     credentials: AwsCredentialProvider,
+    copies: Arc<copies::Copies>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -28,6 +34,8 @@ struct Configuration {
     secret_key: String,
     session_token: Option<String>,
     credential_environment: Vec<(String, String)>,
+    /// The store this workspace was restored from ([`copies`]).
+    restored_from: Option<String>,
 }
 
 // Retain one installation configuration. All values, including credentials, must
@@ -52,6 +60,11 @@ const READ_OBJECT_LIMIT: usize = 2 * 1024 * 1024;
 static TEST_READ_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 #[cfg(test)]
 static TEST_STORE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Milliseconds each read from the store waits first, to stand in for slow object storage.
+#[cfg(test)]
+pub(super) static TEST_READ_DELAY_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(test)]
 pub(super) fn test_reset_read_counts() {
@@ -117,7 +130,9 @@ impl Storage {
                 secret_key: String::new(),
                 session_token: None,
                 credential_environment: Vec::new(),
+                restored_from: None,
             }),
+            copies: Arc::default(),
             credentials: Arc::new(object_store::StaticCredentialProvider::new(AwsCredential {
                 key_id: String::new(),
                 secret_key: String::new(),
@@ -182,6 +197,10 @@ impl Storage {
             .into_iter()
             .filter_map(|key| std::env::var(key).ok().map(|value| (key.into(), value)))
             .collect(),
+            restored_from: std::env::var(copies::SETTING)
+                .ok()
+                .map(|store| store.trim_end_matches('/').to_owned())
+                .filter(|store| !store.is_empty()),
         })
     }
 
@@ -241,7 +260,8 @@ impl Storage {
             sha256,
         })
     }
-    /// Removes an object's current version; exact earlier versions stay readable.
+    /// Removes an object's current version; exact earlier versions stay readable. A file of
+    /// the store this workspace was restored from stays.
     pub async fn delete(&self, reference: &ObjectRef) -> AppResult<()> {
         if reference.store != self.identity {
             return Ok(());
@@ -264,32 +284,34 @@ impl Storage {
     /// already gone counts as deleted. `delete` only hides the current version behind a delete
     /// marker; media retention needs the bytes gone, which object_store cannot ask for, so
     /// this signs the S3 `DeleteObject` request with its `versionId` itself.
+    ///
+    /// For a file of a restored workspace this is its one copy, found by key, old version
+    /// number and SHA-256. The caller makes sure that nothing else names the file.
     pub async fn purge(&self, reference: &ObjectRef) -> AppResult<()> {
-        if reference.store != self.identity {
+        let restored = self.restored(reference);
+        if reference.store != self.identity && !restored {
             return Err(AppError::Unavailable(
                 "Hamster could not delete a stored file: it belongs to another store.".into(),
             ));
         }
-        let credentials = self.credentials.get_credential().await.map_err(|_| {
-            AppError::Unavailable("Knowledge storage credentials are unavailable.".into())
-        })?;
-        let request = self.configuration.signed_version_delete(
-            &reference.key,
-            &reference.version,
-            chrono::Utc::now(),
-            &credentials,
-        )?;
+        if restored && self.find_copy(reference).await? == copies::Found::Missing {
+            return Ok(());
+        }
+        let reference = self.held(reference).await?;
         let failed =
             || AppError::Unavailable("Hamster could not delete a stored file. Try again.".into());
-        let mut outgoing = purge_client()
-            .delete(request.url)
-            .header("x-amz-date", request.amz_date)
-            .header("x-amz-content-sha256", EMPTY_SHA256)
-            .header(reqwest::header::AUTHORIZATION, request.authorization);
-        if let Some(token) = request.session_token {
-            outgoing = outgoing.header("x-amz-security-token", token);
+        let response = self
+            .send(
+                reqwest::Method::DELETE,
+                &reference.key,
+                &[("versionId", reference.version.as_str())],
+                false,
+            )
+            .await?
+            .map_err(|_| failed())?;
+        if restored {
+            self.forget_copies(&reference.key);
         }
-        let response = outgoing.send().await.map_err(|_| failed())?;
         match response.status().as_u16() {
             200 | 204 | 404 => {
                 // A purged version is not readable from the read cache either.
@@ -313,14 +335,37 @@ impl Storage {
             }
         }
     }
+    /// One signed request to the store itself, for what `object_store` cannot ask. The outer
+    /// error is a fault of the configuration, the inner one of the connection.
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        key: &str,
+        query: &[(&str, &str)],
+        checksum: bool,
+    ) -> AppResult<Result<reqwest::Response, reqwest::Error>> {
+        let credentials = self.credentials.get_credential().await.map_err(|_| {
+            AppError::Unavailable("Knowledge storage credentials are unavailable.".into())
+        })?;
+        let signed = self.configuration.signed(
+            method.as_str(),
+            key,
+            query,
+            checksum,
+            chrono::Utc::now(),
+            &credentials,
+        )?;
+        let mut request = signing_client().request(method, signed.url);
+        for (name, value) in signed.headers {
+            request = request.header(name, value);
+        }
+        Ok(request.send().await)
+    }
     pub async fn read(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         #[cfg(test)]
         TEST_READ_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        if reference.store != self.identity {
-            return Err(AppError::Unavailable(
-                "Published storage identity differs from configured store.".into(),
-            ));
-        }
+        let held = self.held(reference).await?;
+        let reference = held.as_ref();
         let key = (
             reference.store.clone(),
             reference.key.clone(),
@@ -357,11 +402,8 @@ impl Storage {
         usize,
         futures::stream::BoxStream<'static, Result<axum::body::Bytes, std::io::Error>>,
     )> {
-        if reference.store != self.identity {
-            return Err(AppError::Unavailable(
-                "Published storage identity differs from configured store.".into(),
-            ));
-        }
+        let held = self.held(reference).await?;
+        let reference = held.as_ref();
         let result = self
             .stream_store
             .get_opts(
@@ -390,6 +432,11 @@ impl Storage {
     async fn read_stored(&self, reference: &ObjectRef) -> AppResult<Vec<u8>> {
         #[cfg(test)]
         TEST_STORE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(test)]
+        tokio::time::sleep(Duration::from_millis(
+            TEST_READ_DELAY_MS.load(std::sync::atomic::Ordering::SeqCst),
+        ))
+        .await;
         let result = self
             .store
             .get_opts(
@@ -437,7 +484,7 @@ fn redact_store_error(error: &object_store::Error) -> String {
     system_secret_redact::redact_secrets(&text).into_owned()
 }
 
-fn purge_client() -> &'static reqwest::Client {
+fn signing_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
@@ -450,12 +497,10 @@ fn purge_client() -> &'static reqwest::Client {
     })
 }
 
-/// A path-style `DELETE /<bucket>/<key>?versionId=<version>` signed with AWS Signature V4.
-struct VersionDelete {
+/// A path-style request without a body, signed with AWS Signature V4.
+struct Signed {
     url: url::Url,
-    amz_date: String,
-    authorization: String,
-    session_token: Option<String>,
+    headers: Vec<(&'static str, String)>,
 }
 
 /// AWS URI encoding: every byte but the unreserved ones, and `/` when `slash` keeps it.
@@ -480,13 +525,17 @@ fn hmac_sha256(key: &[u8], data: &str) -> Vec<u8> {
 }
 
 impl Configuration {
-    fn signed_version_delete(
+    /// `key` is empty for a request about the bucket. With `checksum` the store also answers
+    /// the checksum it keeps.
+    fn signed(
         &self,
+        method: &str,
         key: &str,
-        version: &str,
+        query: &[(&str, &str)],
+        checksum: bool,
         now: chrono::DateTime<chrono::Utc>,
         credentials: &AwsCredential,
-    ) -> AppResult<VersionDelete> {
+    ) -> AppResult<Signed> {
         use sha2::{Digest, Sha256};
         let invalid = || AppError::Invalid("Invalid storage endpoint.".into());
         let mut url = url::Url::parse(&self.endpoint).map_err(|_| invalid())?;
@@ -495,20 +544,33 @@ impl Configuration {
             (Some(host), None) => host.to_owned(),
             (None, _) => return Err(invalid()),
         };
-        let path = format!(
-            "{}/{}/{}",
+        let mut path = format!(
+            "{}/{}",
             url.path().trim_end_matches('/'),
-            aws_encode(&self.bucket, false),
-            aws_encode(key, true)
+            aws_encode(&self.bucket, false)
         );
-        let query = format!("versionId={}", aws_encode(version, false));
+        if !key.is_empty() {
+            path = format!("{path}/{}", aws_encode(key, true));
+        }
+        let mut query: Vec<String> = query
+            .iter()
+            .map(|(name, value)| {
+                format!("{}={}", aws_encode(name, false), aws_encode(value, false))
+            })
+            .collect();
+        query.sort();
+        let query = query.join("&");
         url.set_path(&path);
         url.set_query(Some(&query));
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
         let date = &amz_date[..8];
-        let mut headers =
-            format!("host:{host}\nx-amz-content-sha256:{EMPTY_SHA256}\nx-amz-date:{amz_date}\n");
-        let mut signed_headers = "host;x-amz-content-sha256;x-amz-date".to_owned();
+        // In the order of their names, as the signature needs them.
+        let mut headers = Vec::new();
+        if checksum {
+            headers.push(("x-amz-checksum-mode", "ENABLED".to_owned()));
+        }
+        headers.push(("x-amz-content-sha256", EMPTY_SHA256.to_owned()));
+        headers.push(("x-amz-date", amz_date.clone()));
         if let Some(token) = &credentials.token {
             if token.is_empty()
                 || token
@@ -517,11 +579,17 @@ impl Configuration {
             {
                 return Err(AppError::Invalid("Invalid storage session token.".into()));
             }
-            headers.push_str(&format!("x-amz-security-token:{token}\n"));
-            signed_headers.push_str(";x-amz-security-token");
+            headers.push(("x-amz-security-token", token.clone()));
         }
-        let canonical =
-            format!("DELETE\n{path}\n{query}\n{headers}\n{signed_headers}\n{EMPTY_SHA256}");
+        let mut canonical_headers = format!("host:{host}\n");
+        let mut signed_headers = "host".to_owned();
+        for (name, value) in &headers {
+            canonical_headers.push_str(&format!("{name}:{value}\n"));
+            signed_headers.push_str(&format!(";{name}"));
+        }
+        let canonical = format!(
+            "{method}\n{path}\n{query}\n{canonical_headers}\n{signed_headers}\n{EMPTY_SHA256}"
+        );
         let scope = format!("{date}/{}/s3/aws4_request", self.region);
         let to_sign = format!(
             "AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{}",
@@ -532,15 +600,14 @@ impl Configuration {
             signing = hmac_sha256(&signing, part);
         }
         let signature = hex::encode(hmac_sha256(&signing, &to_sign));
-        Ok(VersionDelete {
-            url,
-            amz_date,
-            authorization: format!(
+        headers.push((
+            "authorization",
+            format!(
                 "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed_headers}, Signature={signature}",
                 credentials.key_id
             ),
-            session_token: credentials.token.clone(),
-        })
+        ));
+        Ok(Signed { url, headers })
     }
 
     fn build_client(
@@ -624,6 +691,7 @@ impl Configuration {
             stream_store,
             identity: format!("{}/{}", self.endpoint.trim_end_matches('/'), self.bucket),
             configuration: Arc::new(self.clone()),
+            copies: Arc::default(),
         })
     }
 }
@@ -641,6 +709,7 @@ mod tests {
             secret_key: "fixture-secret".into(),
             session_token: None,
             credential_environment: Vec::new(),
+            restored_from: None,
         }
     }
 
@@ -656,32 +725,51 @@ mod tests {
             token: Some("session/token+value=".into()),
         };
         let signed = configured
-            .signed_version_delete("media/a b.png", "opaque/+==", now, &credentials)
+            .signed(
+                "DELETE",
+                "media/a b.png",
+                &[("versionId", "opaque/+==")],
+                false,
+                now,
+                &credentials,
+            )
             .unwrap();
         assert_eq!(signed.url.query(), Some("versionId=opaque%2F%2B%3D%3D"));
         assert!(signed.url.path().ends_with("/media/a%20b.png"));
+        let header = |signed: &Signed, wanted: &str| {
+            signed
+                .headers
+                .iter()
+                .find(|(name, _)| *name == wanted)
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default()
+        };
         assert_eq!(
-            signed.session_token.as_deref(),
-            Some("session/token+value=")
+            header(&signed, "x-amz-security-token"),
+            "session/token+value="
         );
+        let authorization = header(&signed, "authorization");
+        assert!(authorization.contains("Credential=temporary-access/"));
         assert!(
-            signed
-                .authorization
-                .contains("Credential=temporary-access/")
-        );
-        assert!(
-            signed
-                .authorization
-                .contains("x-amz-date;x-amz-security-token")
+            authorization.contains(
+                "SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token,"
+            )
         );
         let rotated = AwsCredential {
             token: Some("rotated-session".into()),
             ..credentials
         };
         let rotated = configured
-            .signed_version_delete("media/a b.png", "opaque/+==", now, &rotated)
+            .signed(
+                "DELETE",
+                "media/a b.png",
+                &[("versionId", "opaque/+==")],
+                false,
+                now,
+                &rotated,
+            )
             .unwrap();
-        assert_ne!(signed.authorization, rotated.authorization);
+        assert_ne!(authorization, header(&rotated, "authorization"));
     }
 
     #[test]
@@ -726,6 +814,10 @@ mod tests {
                 session_token: Some("rotated-token".into()),
                 ..original.clone()
             },
+            Configuration {
+                restored_from: Some("https://old.example/bucket".into()),
+                ..original.clone()
+            },
         ];
         for changed in changes {
             let storage = Storage::from_configuration(changed.clone()).unwrap();
@@ -760,6 +852,7 @@ mod tests {
             identity: "http://127.0.0.1:19000/test-bucket".into(),
             credentials: configuration().build().unwrap().credentials,
             configuration: Arc::new(configuration()),
+            copies: Arc::default(),
         };
         let reference = ObjectRef {
             store: storage.identity.clone(),

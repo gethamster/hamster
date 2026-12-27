@@ -1958,7 +1958,7 @@ async fn postgres_a_step_up_says_so_on_the_thread_once() -> anyhow::Result<()> {
         assert_eq!(*actor, Some(f.owner), "written as the member the delivery acts for");
         assert_eq!(
             body,
-            "Moved this sandbox up to Large because the work ran out of memory."
+            "The work ran out of memory. This sandbox is moving up to Large."
         );
         assert_eq!(data["agent"], "delivery-sandbox");
         // The loss is recorded once, so is the comment; the reason reaches the next generation.

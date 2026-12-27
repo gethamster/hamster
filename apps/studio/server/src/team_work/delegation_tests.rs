@@ -72,15 +72,21 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
                             .expect("attribution header"),
                     )
                     .expect("attribution JSON");
-                    // The delivery gate: an ordinary fix ask, built here, nothing risky.
-                    if attribution["tier"] == "delivery_gate" {
+                    // No overlap with other work and no reason to hold this fix at the gate.
+                    if matches!(
+                        attribution["tier"].as_str(),
+                        Some("delivery_gate" | "overlap")
+                    ) {
                         let answers: serde_json::Map<String, Value> = request["questions"]
                             .as_object()
                             .expect("gate questions")
                             .keys()
                             .map(|key| (key.clone(), json!({"noul": 0.0})))
                             .collect();
-                        return Json(json!({"answers": answers}));
+                        return (
+                            axum::http::StatusCode::OK,
+                            Json(json!({"answers": answers})),
+                        );
                     }
                     calls.fetch_add(1, Ordering::SeqCst);
                     assert!(
@@ -97,6 +103,15 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
                     assert_eq!(attribution["organization"], json!(org));
                     assert!([json!(platform), json!(system)].contains(&attribution["project"]));
                     assert_eq!(attribution["tier"], "delivery_project");
+                    if request["state"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("[down]"))
+                    {
+                        return (
+                            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({})),
+                        );
+                    }
                     println!("MODEL_ATTRIBUTION={attribution}");
                     println!("MODEL_REQUEST={request}");
                     let questions = request["questions"]
@@ -127,7 +142,7 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
                             (key.clone(), json!({"noul":score}))
                         })
                         .collect();
-                    Json(json!({"answers":answers}))
+                    (axum::http::StatusCode::OK, Json(json!({"answers":answers})))
                 }
             },
         ),
@@ -238,11 +253,9 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     crate::intelligence::sources::revalidate(&home_state, &chief.context).await?;
 
     let unrelated = invocation(&state, &chief, "unrelated-conversation").await?;
-    assert!(
-        crate::intelligence::sources::capture(&home_state, &unrelated.context, &followed)
-            .await
-            .is_err()
-    );
+    // The grant covers System, so another conversation can cite readable sources
+    // there. Only the originating conversation can steer this delivery.
+    crate::intelligence::sources::capture(&home_state, &unrelated.context, &followed).await?;
     let follow_up = json!({"threadId":thread,"operationId":"follow-up","message":"Keep the original endpoint scope."});
     assert!(matches!(
         message_native(&home_state, &unrelated.context, &follow_up).await,
@@ -256,16 +269,32 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(system)
         .execute(&pool)
         .await?;
+    assert!(matches!(
+        crate::intelligence::sources::capture(&home_state, &unrelated.context, &followed).await,
+        Err(AppError::Forbidden)
+    ));
     assert!(
         project_routing::for_thread(&home_state, &chief.context, thread)
             .await
             .is_err()
     );
-    assert!(
-        crate::intelligence::sources::revalidate(&home_state, &chief.context)
-            .await
-            .is_err()
-    );
+    // The original conversation can still read through its verified Slack link.
+    // Once that link is revoked too, neither conversation may reuse the sources.
+    crate::intelligence::sources::revalidate(&home_state, &chief.context).await?;
+    sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+        .bind(link)
+        .execute(&pool)
+        .await?;
+    for context in [&chief.context, &unrelated.context] {
+        assert!(matches!(
+            crate::intelligence::sources::revalidate(&home_state, context).await,
+            Err(AppError::Forbidden)
+        ));
+    }
+    sqlx::query("UPDATE chat_links SET revoked_at=NULL WHERE id=$1")
+        .bind(link)
+        .execute(&pool)
+        .await?;
     sqlx::query(
         "INSERT INTO agent_connection_projects(connection_id,org_id,project_id) VALUES($1,$2,$3)",
     )
@@ -306,25 +335,32 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     let mut shared = invocation(&state, &chief, "restricted-audience").await?;
     shared.context.audience.push(reader);
     let hidden = delegate_as(&state, &shared, request.clone()).await?;
-    assert_eq!(hidden["started"], false, "{hidden}");
-    assert_eq!(hidden["projects"].as_array().unwrap().len(), 1);
-    assert_eq!(hidden["projects"][0]["name"], "Platform");
-    assert!(
-        started_by(&pool, org, shared.context.conversation_id.unwrap())
-            .await?
-            .is_empty()
-    );
+    // Unsure routing now saves a record in the best guess without starting work.
+    let assert_held = async |member: &Member, receipt: &Value| -> anyhow::Result<()> {
+        assert_eq!(receipt["state"], "record", "{receipt}");
+        assert_eq!(receipt["delivery"]["started"], false, "{receipt}");
+        assert_eq!(receipt["delivery"]["reason"], "project_unsure", "{receipt}");
+        let saved: Uuid = serde_json::from_value(receipt["threadId"].clone())?;
+        assert_eq!(
+            started_by(&pool, org, member.context.conversation_id.unwrap()).await?,
+            [saved]
+        );
+        let work: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work WHERE thread_id=$1")
+            .bind(saved)
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(work, 0, "{receipt}");
+        Ok(())
+    };
+    assert_held(&shared, &hidden).await?;
+    assert_eq!(hidden["project"], json!({"id":platform,"name":"Platform"}));
+    assert_eq!(hidden["delivery"]["alternates"], json!([]));
     println!("AUDIENCE_BOUNDARY={hidden}");
     // An unselected required repository cannot pass admission, even with the same project name.
     sqlx::query("UPDATE our_git_repositories SET selected=false WHERE project_id=$1 AND full_name='gethamster/oss-system'").bind(system).execute(&pool).await?;
     let next = invocation(&state, &chief, "missing-source").await?;
     let missing = delegate_as(&state, &next, request.clone()).await?;
-    assert_eq!(missing["started"], false, "{missing}");
-    assert!(
-        started_by(&pool, org, next.context.conversation_id.unwrap())
-            .await?
-            .is_empty()
-    );
+    assert_held(&next, &missing).await?;
     println!("MISSING_SOURCE={missing}");
     // A single remaining project is still not evidence that it holds the required source.
     sqlx::query("UPDATE projects SET archived_at=now() WHERE id=$1")
@@ -333,16 +369,14 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
         .await?;
     let single = invocation(&state, &chief, "single-project-missing-source").await?;
     let missing = delegate_as(&state, &single, request.clone()).await?;
-    assert_eq!(missing["started"], false, "{missing}");
-    assert!(
-        started_by(&pool, org, single.context.conversation_id.unwrap())
-            .await?
-            .is_empty()
-    );
+    assert_held(&single, &missing).await?;
     println!("SINGLE_PROJECT_MISSING_SOURCE={missing}");
-    server.abort();
+    // Fail the ownership decision alone. A gate outage would also hold the ask as a record.
     let unavailable = invocation(&state, &chief, "decision-unavailable").await?;
-    let failure = delegate_as(&state, &unavailable, request).await;
+    let mut down = request;
+    down["message"] = json!(format!("{} [down]", down["message"].as_str().unwrap()));
+    let failure = delegate_as(&state, &unavailable, down).await;
+    server.abort();
     assert!(
         matches!(failure, Err(AppError::Unavailable(_))),
         "{failure:?}"
@@ -399,7 +433,7 @@ pub(super) struct Member {
 /// A loopback decision model for these tests: routing needs r0, and the delivery gate reads an
 /// ask to "Record" an idea as built elsewhere, "Start the build now" as an explicit go-ahead, and
 /// anything else as a plain build ask.
-async fn gate_and_route(axum::Json(request): axum::Json<Value>) -> axum::Json<Value> {
+pub(super) async fn gate_and_route(axum::Json(request): axum::Json<Value>) -> axum::Json<Value> {
     let said = |words: &str| {
         request["state"]
             .as_str()
@@ -450,7 +484,11 @@ pub(super) async fn member(
 }
 
 /// Another Discovery invocation of the same member: its own Chief conversation.
-async fn invocation(state: &AppState, who: &Member, key: &str) -> anyhow::Result<Member> {
+pub(super) async fn invocation(
+    state: &AppState,
+    who: &Member,
+    key: &str,
+) -> anyhow::Result<Member> {
     let mut context = who.context.clone();
     context.conversation_id = Some(
         conversations::ensure_isolated(
@@ -509,7 +547,7 @@ async fn browser_chief_key(
 }
 
 /// Native dispatch narrows Chief to its member's grant before delegating.
-async fn delegate_as(state: &AppState, who: &Member, args: Value) -> AppResult<Value> {
+pub(super) async fn delegate_as(state: &AppState, who: &Member, args: Value) -> AppResult<Value> {
     let scoped = AppState {
         authz: Arc::new(state.authz.within_project(
             who.grant.org_id,

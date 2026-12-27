@@ -225,7 +225,7 @@ export interface TeamWorkStatus {
   /** Each change's state and branch (`team_work.rs` `show_changes`): a sandbox's own change is on
    * `threads/<threadId>`; a change raised from a person's branch names it, and who raised it. */
   sourceChanges?: {
-    id: string; repository: string; state: string; provider?: string; title?: string; description?: string | null;
+    id: string; repository: string; state: string; checksWait?: import('./change-labels.mjs').ChecksWait; provider?: string; title?: string; description?: string | null;
     branch?: string; sourceBranch?: string | null; headSha?: string; mergeSha?: string | null;
     requestedBy?: string; raisedBy?: string | null;
     approvedBy?: string; approvedAt?: string;
@@ -276,6 +276,10 @@ export interface TeamWorkStatus {
     recoveredAt: string;
     replaces: number[];
     filesLost: boolean;
+    /** The new sandbox holds a copy of the files (a step up in size or a move to Docker). */
+    filesCopied: boolean;
+    /** Nobody knows whether the files came along; the agent looks first. */
+    filesUnknown: boolean;
     checkpointId: string | null;
     checkpointSavedAt: string | null;
     restoreLostAt: string | null;

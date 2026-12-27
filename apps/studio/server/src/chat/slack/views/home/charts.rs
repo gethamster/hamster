@@ -42,7 +42,8 @@ pub(super) struct Pulse {
 
 fn surface(height: f32) -> Canvas {
     let mut canvas = Canvas::new(WIDTH, height, SCALE);
-    canvas.gradient((0.0, 0.0, WIDTH, height), 16.0, SURFACE_FROM, SURFACE_TO);
+    // Square: Slack rounds an image to its own corners.
+    canvas.gradient((0.0, 0.0, WIDTH, height), 0.0, SURFACE_FROM, SURFACE_TO);
     canvas
 }
 
@@ -232,9 +233,7 @@ static RENDERED_CHARTS: LazyLock<Mutex<RenderedCharts>> = LazyLock::new(Mutex::d
 
 fn cached_chart(key: ChartKey, render: impl FnOnce(&ChartKey) -> Vec<u8>) -> Arc<CachedPng> {
     {
-        let mut cache = RENDERED_CHARTS
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+        let mut cache = RENDERED_CHARTS.lock().unwrap_or_else(|p| p.into_inner());
         cache.tick += 1;
         let tick = cache.tick;
         if let Some((png, used)) = cache.entries.get_mut(&key) {
@@ -245,9 +244,7 @@ fn cached_chart(key: ChartKey, render: impl FnOnce(&ChartKey) -> Vec<u8>) -> Arc
     let bytes = render(&key);
     let sha256 = Sha256::digest(&bytes).into();
     let png = Arc::new(CachedPng { bytes, sha256 });
-    let mut cache = RENDERED_CHARTS
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let mut cache = RENDERED_CHARTS.lock().unwrap_or_else(|p| p.into_inner());
     cache.tick += 1;
     let tick = cache.tick;
     if !cache.entries.contains_key(&key) && cache.entries.len() >= MAX_RENDERED_CHARTS {
@@ -331,6 +328,9 @@ mod tests {
         };
         assert_eq!(decodes(&pulse(&quiet)).0, 1120);
         assert_eq!(decodes(&avatar("Edwin Chow")), (96, 96));
+        // Filled to the corner: Slack rounds the image itself.
+        let corner = image::load_from_memory(&pulse(&quiet)).unwrap().to_rgba8();
+        assert_eq!(corner.get_pixel(0, 0).0[3], 255);
         assert_eq!(initials("Edwin Chow"), "EC");
         assert_eq!(initials("max"), "M");
     }

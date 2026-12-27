@@ -1383,6 +1383,8 @@ pub(crate) struct ParentMeta {
     /// Why a person closed it; none on an open thread.
     pub closed_as: Option<crate::team_work::status::CloseReason>,
     pub done: bool,
+    /// The delivery completed and its change is still open.
+    pub in_review: bool,
     pub change: Option<String>,
 }
 
@@ -2193,8 +2195,7 @@ fn format_linked_activity_mrkdwn(data: &Value, url: &str) -> Option<String> {
         .as_str()
         .map(str::trim)
         .filter(|text| !text.is_empty());
-    let linked =
-        format_linked_activity_descriptor(data, url, if body.is_some() { 2 } else { 0 })?;
+    let linked = format_linked_activity_descriptor(data, url, if body.is_some() { 2 } else { 0 })?;
 
     match body {
         Some(body) => {
@@ -2793,6 +2794,7 @@ pub(crate) async fn load_thread_snapshot(
         closed,
         closed_as,
         done,
+        in_review: crate::team_work::attention::completed_with_open_change(pool, thread_id).await?,
         change: None,
     };
     let effective_phase = if closed { "closed".to_owned() } else { phase };
@@ -2857,6 +2859,22 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     project_with_cache(state, body, &mut SweepCache::default()).await
 }
 
+/// Redraws a thread's Slack cards in the background, for a change that no thread event reports.
+pub(crate) fn refresh_soon(state: &AppState, thread: Uuid) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        // A bare `thread.updated` names no change, so cards are redrawn and nothing is posted.
+        let event = json!({"name": "thread.updated", "data": {"threadId": thread}}).to_string();
+        let mut cache = SweepCache {
+            card_lock_wait: Some(CARD_LOCK_WAIT),
+            ..Default::default()
+        };
+        if let Err(error) = project_with_cache(&state, &event, &mut cache).await {
+            tracing::warn!(%error, %thread, "Slack cards not refreshed; the next activity retries");
+        }
+    });
+}
+
 pub(crate) async fn project_with_cache(
     state: &AppState,
     body: &str,
@@ -2882,6 +2900,13 @@ pub(crate) async fn project_with_cache(
     else {
         return transient_error.map_or(Ok(()), Err);
     };
+    // A pull request's merge is thread activity, and its close names no change at all.
+    if ((name == "thread.activity" && data["change"] == "change") || data["change"].is_null())
+        && let Err(error) = super::notice::settle(state, thread_id).await
+    {
+        tracing::warn!(%error, thread = %thread_id, "delivery card not settled; will retry next sweep");
+        transient_error = Some(error);
+    }
     let Some(record) = sqlx::query(&format!(
         "SELECT t.title, t.phase, r.org_id, r.project_id, \
                 r.data->'backend'->'summary'->>'status' AS execution_status, \
@@ -2952,6 +2977,9 @@ pub(crate) async fn project_with_cache(
     } else {
         raw_event_state
     };
+    // A session that joined after the work completed keeps the thread Working.
+    let in_review = (!rejoined || event_state.as_deref() == Some("completed"))
+        && crate::team_work::attention::completed_with_open_change(&state.pool, thread_id).await?;
     let waiting_on = load_waiting_on(
         &state.pool,
         thread_id,
@@ -2968,6 +2996,7 @@ pub(crate) async fn project_with_cache(
         closed: is_closed || phase == "closed",
         closed_as,
         done,
+        in_review,
         change: event_change,
     };
     let public_origin = super::public_origin(state);
@@ -3047,7 +3076,8 @@ pub(crate) async fn project_with_cache(
 fn refused_token_note(origin: &str) -> String {
     format!(
         "Slack no longer accepts this app. Reinstall it in Slack, then choose Replace credentials in Slack Settings: {}",
-        crate::system_mcp::links::SettingsPage::OrganizationAgents.url(origin.trim_end_matches('/'))
+        crate::system_mcp::links::SettingsPage::OrganizationAgents
+            .url(origin.trim_end_matches('/'))
     )
 }
 
@@ -3159,26 +3189,21 @@ fn build_activity_reply_with_videos(
         .map(str::trim)
         .filter(|body| !body.is_empty())
     {
-        let rendered = linked_activity_comment_rendered(
-            &event["data"],
-            public,
-            project_id,
-            &images,
-            other,
-        )
-        .unwrap_or_else(|| {
-            let attribution = event["data"]["line"]
-                .as_str()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(|line| strip_inline_image_caption(line, &images));
-            super::slack::markdown::format_comment_for_slack(
-                attribution.as_deref(),
-                body,
-                &images,
-                other,
-            )
-        });
+        let rendered =
+            linked_activity_comment_rendered(&event["data"], public, project_id, &images, other)
+                .unwrap_or_else(|| {
+                    let attribution = event["data"]["line"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|line| !line.is_empty())
+                        .map(|line| strip_inline_image_caption(line, &images));
+                    super::slack::markdown::format_comment_for_slack(
+                        attribution.as_deref(),
+                        body,
+                        &images,
+                        other,
+                    )
+                });
         let fallback_media_links = fallback_reply_text(public, "", &images, "");
         let mut fallback_text = rendered.fallback_mrkdwn.clone();
         if !fallback_media_links.is_empty() {
@@ -3429,8 +3454,7 @@ async fn show_in_list_with_cache(
             ParentWrite::Edit(ts) => {
                 let edited = update_parent_card(install, list_channel, ts, card).await?;
                 if edited {
-                    upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash)
-                        .await?;
+                    upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash).await?;
                     ts.to_owned()
                 } else {
                     fresh_parent(state, install, list_channel, thread_id, card, &hash).await?
@@ -5900,8 +5924,7 @@ async fn show(
 }
 
 const CHANNEL_NOTICE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
-const CHANNEL_NOTICE_CACHE_STALE_TTL: std::time::Duration =
-    std::time::Duration::from_secs(30 * 60);
+const CHANNEL_NOTICE_CACHE_STALE_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 const CHANNEL_NOTICE_CACHE_MAX_ENTRIES: usize = 1024;
 
 type ChannelNoticeKey = (Uuid, String);
@@ -6885,8 +6908,7 @@ pub(crate) mod tests {
 
     #[test]
     fn channel_load_problems_are_plain_and_name_one_action() {
-        let problem =
-            |text: &str| channel_load_problem(&AppError::Unavailable(text.into()), false);
+        let problem = |text: &str| channel_load_problem(&AppError::Unavailable(text.into()), false);
         let scope = "Slack refused conversations.list (missing_scope).";
         assert_eq!(
             channel_load_problem(&AppError::Unavailable(scope.into()), true).1,
@@ -6900,15 +6922,24 @@ pub(crate) mod tests {
             problem("error sending request"),
         ] {
             assert_eq!(action, "refresh");
-            assert!(message.contains("refresh channels") || message.contains("Refresh channels"), "{message}");
-            assert!(!message.contains("conversations.") && !message.contains('_'), "{message}");
+            assert!(
+                message.contains("refresh channels") || message.contains("Refresh channels"),
+                "{message}"
+            );
+            assert!(
+                !message.contains("conversations.") && !message.contains('_'),
+                "{message}"
+            );
         }
     }
 
     #[test]
     fn a_refused_token_in_either_read_wins_and_other_errors_are_not_slack_problems() {
-        let slack = |code: &str| AppError::Unavailable(format!("Slack refused conversations.list ({code})."));
-        let picked = |list, notices| pick_read_failure(list, notices).map(|e| e.map(|e| e.to_string()));
+        let slack = |code: &str| {
+            AppError::Unavailable(format!("Slack refused conversations.list ({code})."))
+        };
+        let picked =
+            |list, notices| pick_read_failure(list, notices).map(|e| e.map(|e| e.to_string()));
         assert_eq!(
             picked(Some(slack("ratelimited")), Some(slack("invalid_auth"))).unwrap(),
             Some(slack("invalid_auth").to_string())
@@ -7088,7 +7119,9 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn top_level_hint_is_claimed_once_a_day_and_never_in_a_thread() -> anyhow::Result<()> {
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_top_level_hint_is_claimed_once_a_day_and_never_in_a_thread()
+    -> anyhow::Result<()> {
         studio_db::test_util::isolated("slack_thread_list_top_level_hint", |pool| async move {
             let (_, install) = super::super::worker::tests::install(&pool).await?;
             let post = |in_thread: bool| super::super::Message {
@@ -9398,13 +9431,10 @@ pub(crate) mod tests {
                 assert_eq!(posted.len(), 1);
                 assert_eq!(posted[0].0, "chat.postMessage");
                 let blocks = parse_blocks(&posted[0].1);
-                assert!(
-                    blocks[0]["text"]["text"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Check this detail"),
-                    "mixed comment must preserve body text"
-                );
+                assert_eq!(blocks[0]["type"], "context");
+                assert_eq!(blocks[1]["type"], "section");
+                assert_eq!(blocks[1]["text"]["text"], "Check this detail");
+                assert_eq!(blocks[2]["type"], "image");
             }
             assert!(
                 row(&pool, install_id, thread_id).await?.expect("row").last_media_group.is_none(),
@@ -10364,8 +10394,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 "media": []
             }
         });
-        let thread_reply = build_activity_reply(&thread_comment, origin, Some(project), Vec::new(), "")
-            .expect("thread comment reply");
+        let thread_reply =
+            build_activity_reply(&thread_comment, origin, Some(project), Vec::new(), "")
+                .expect("thread comment reply");
         let ReplyKind::Formatted { blocks } = &thread_reply.kind else {
             panic!("expected ReplyKind::Formatted, got {:?}", thread_reply.kind);
         };
@@ -10385,7 +10416,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             None
         );
         assert_eq!(
-            crate::chat::slack::markdown::find_quote_indent(&json!({"text": thread_reply.fallback_text})),
+            crate::chat::slack::markdown::find_quote_indent(
+                &json!({"text": thread_reply.fallback_text})
+            ),
             None
         );
 
@@ -10434,7 +10467,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             None
         );
         assert_eq!(
-            crate::chat::slack::markdown::find_quote_indent(&json!({"text": change_reply.fallback_text})),
+            crate::chat::slack::markdown::find_quote_indent(
+                &json!({"text": change_reply.fallback_text})
+            ),
             None
         );
 
@@ -10508,15 +10543,16 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             build_activity_reply(&decision_with_body, origin, Some(project), Vec::new(), "")
                 .expect("decision with body");
         let ReplyKind::Formatted { blocks } = &decision_reply.kind else {
-            panic!("expected ReplyKind::Formatted, got {:?}", decision_reply.kind);
+            panic!(
+                "expected ReplyKind::Formatted, got {:?}",
+                decision_reply.kind
+            );
         };
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["type"], "context");
         assert_eq!(
             blocks[0]["elements"][0]["text"],
-            format!(
-                "*Max Tuzzolino* · rejected the proposal <{expected_doc_url}|Group DM cards>"
-            )
+            format!("*Max Tuzzolino* · rejected the proposal <{expected_doc_url}|Group DM cards>")
         );
         assert_eq!(blocks[1]["type"], "section");
         assert_eq!(
@@ -10528,7 +10564,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             None
         );
         assert_eq!(
-            crate::chat::slack::markdown::find_quote_indent(&json!({"text": decision_reply.fallback_text})),
+            crate::chat::slack::markdown::find_quote_indent(
+                &json!({"text": decision_reply.fallback_text})
+            ),
             None
         );
 
@@ -12853,7 +12891,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
             std::env::set_var("STUDIO_SLACK_API_URL", format!("http://{addr}"));
             std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
             std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-gcp-project");
-            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "test-multi-secret");
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
         }
 
         let result = studio_db::test_util::isolated("slack_thread_list_multi_project", |pool| {
@@ -13111,6 +13149,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                 );
 
                 // 4. Configure valid per-project overrides: Platform -> CPLAT, Platform Operations -> Off.
+                calls.lock().unwrap().clear();
                 let _ = set(
                     State(state.clone()),
                     admin_user,
@@ -13146,7 +13185,24 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     "Off project must not treat default channel as active"
                 );
 
-                calls.lock().unwrap().clear();
+                // Changing the channel posts an introduction and moves the open Platform
+                // thread in the background. Observe both before measuring the next sweep.
+                tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                    while !row(&pool, install_id, t_plat).await?.is_some_and(|p| p.channel_id == "CPLAT") {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    AppResult::Ok(())
+                }).await??;
+                {
+                    let moved = std::mem::take(&mut *calls.lock().unwrap());
+                    assert_eq!(moved.len(), 2, "{moved:?}");
+                    for (method, fields) in &moved {
+                        assert_eq!(method, "chat.postMessage");
+                        assert_eq!(fields["channel"], "CPLAT");
+                    }
+                    assert!(moved[0].1["markdown_text"].contains("This channel stays in sync both ways"));
+                    assert!(moved[1].1["text"].contains("Platform thread"));
+                }
                 let t_sys_2 =
                     create_thread(&state, &pool, org, owner, sys_project, "System thread 2").await?;
                 let t_plat_2 = create_thread(
@@ -14857,8 +14913,10 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
                         .expect("expected chat.postMessage fallback");
                     let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
-                    assert_eq!(blocks[1]["type"], "image");
-                    assert!(blocks[1]["image_url"].as_str().unwrap().contains("/preview/"));
+                    assert_eq!(blocks[0]["type"], "context");
+                    assert_eq!(blocks[1]["type"], "section");
+                    assert_eq!(blocks[2]["type"], "image");
+                    assert!(blocks[2]["image_url"].as_str().unwrap().contains("/preview/"));
                 }
 
                 // 4. Failure fallback when files.getUploadURLExternal returns missing_scope or upload POST fails.
@@ -14904,7 +14962,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
                         .expect("missing_scope must fall back to chat.postMessage");
                     let blocks: Value = serde_json::from_str(post.1.get("blocks").unwrap())?;
-                    assert_eq!(blocks[1]["type"], "image");
+                    assert_eq!(blocks[0]["type"], "context");
+                    assert_eq!(blocks[1]["type"], "section");
+                    assert_eq!(blocks[2]["type"], "image");
                 }
 
                 calls.lock().unwrap().clear();
@@ -15047,17 +15107,15 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         !log.iter().any(|(m, _)| m.starts_with("files.")),
                         "nothing uploads: {log:?}"
                     );
-                    assert!(
-                        log.iter().any(|(m, f)| m == "chat.postMessage"
-                            && f.get("text").is_some_and(|t| t
-                                .contains(&format!("/threads/{thread_id}|Walkthrough>")))),
-                        "the video links its thread page: {log:?}"
-                    );
                     let image_post = log
                         .iter()
                         .find(|(m, f)| m == "chat.postMessage" && f.contains_key("thread_ts"))
                         .expect("image keeps its image_url block");
                     let blocks: Value = serde_json::from_str(image_post.1.get("blocks").unwrap())?;
+                    assert_eq!(blocks[0]["text"]["type"], "mrkdwn");
+                    assert!(blocks[0]["text"]["text"].as_str().unwrap()
+                        .contains(&format!("/threads/{thread_id}|Walkthrough>")),
+                        "the video links its thread page: {blocks}");
                     assert!(
                         blocks.as_array().unwrap().iter().any(|b| b["type"] == "image"),
                         "image block expected: {blocks}"
@@ -15114,8 +15172,7 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn sandbox_free_merged_thread_stays_done_across_activity_and_unfurl() -> anyhow::Result<()>
-    {
+    async fn postgres_thread_cards_follow_merged_open_and_closed_changes() -> anyhow::Result<()> {
         use axum::{Json, Router, http::Uri};
         use std::sync::{Arc, Mutex};
 
@@ -15508,6 +15565,110 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                     "unfurl of more_coming thread must stay Working"
                 );
 
+                // (d) A completed delivery whose pull request is open reads In review on every
+                //     card, then follows the stored link. Its reader is told of no change.
+                let shown = async |thread: Uuid| -> anyhow::Result<&'static str> {
+                    let snap = load_thread_snapshot(&pool, thread).await?.expect("snapshot");
+                    Ok(crate::chat::thread_card::ThreadCardState::resolve(
+                        &snap.effective_phase,
+                        &snap.meta,
+                    )
+                    .descriptor()
+                    .label)
+                };
+                let last = |channel: &str| -> String {
+                    let log = calls.lock().unwrap();
+                    log.iter()
+                        .rev()
+                        .find(|(m, f)| {
+                            matches!(m.as_str(), "chat.postMessage" | "chat.update")
+                                && f.get("channel").is_some_and(|c| c == channel)
+                                && f.contains_key("blocks")
+                        })
+                        .map(|(_, f)| format!("{} {}", f["blocks"], f["text"]))
+                        .unwrap_or_default()
+                };
+                let complete = async |thread: Uuid| -> anyhow::Result<()> {
+                    let (conversation, grant) = (Uuid::new_v4(), Uuid::new_v4());
+                    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'conversation',$4)")
+                        .bind(conversation).bind(org).bind(project_id).bind(owner).execute(&pool).await?;
+                    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,$6,'system-agent')")
+                        .bind(conversation).bind(org).bind(thread).bind(project_id).bind(owner).bind(conversation.to_string()).execute(&pool).await?;
+                    sqlx::query("INSERT INTO agent_connections(id,org_id,project_id,actor_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'test','test',md5(random()::text),now()+interval '1 day')")
+                        .bind(grant).bind(org).bind(project_id).bind(owner).execute(&pool).await?;
+                    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','completed')")
+                        .bind(thread).bind(org).bind(project_id).bind(conversation).bind(owner).bind(grant).execute(&pool).await?;
+                    Ok(())
+                };
+                let event = |thread: Uuid, name: &str, change: &str| {
+                    // Its title is the thread's on an update and the pull request's on activity.
+                    let title = if name == "thread.updated" { "Open pull request" } else { "Secret PR" };
+                    json!({"eventId": Uuid::new_v4(), "name": name, "data": {
+                        "threadId": thread, "entryId": Uuid::new_v4(), "title": title,
+                        "change": change, "state": "completed", "line": "Secret PR merged",
+                        "about": {"id": "github:9:7", "title": "Secret PR"},
+                        "sourceChange": {"id": "github:9:7", "title": "Secret PR", "state": "open",
+                            "studioUrl": "https://studio.example/secret"}
+                    }})
+                    .to_string()
+                };
+
+                let t_our_git = insert_thread(pool.clone(), "Open Our Git change").await?;
+                complete(t_our_git).await?;
+                assert_eq!(shown(t_our_git).await?, "Done", "no change was raised");
+                sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch) VALUES($1,$2,$3,$4,'aaa','bbb','ccc','pending',$5,'edwin/open')")
+                    .bind(Uuid::new_v4()).bind(project_id).bind(t_our_git).bind(repo_id).bind(owner).execute(&pool).await?;
+                assert_eq!(shown(t_our_git).await?, "In review");
+
+                let t_open = insert_thread(pool.clone(), "Open pull request").await?;
+                complete(t_open).await?;
+                sqlx::query("INSERT INTO thread_external_changes(project_id,thread_id,provider,external_repository_id,external_change_id,raised_by,operation_id) VALUES($1,$2,'github','9','7',$3,$4)")
+                    .bind(project_id).bind(t_open).bind(owner).bind(Uuid::new_v4()).execute(&pool).await?;
+                sqlx::query("INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) VALUES($1,$2,'TDONE','CORIGIN:1.1',$3,$4,ARRAY[$4],'building:0','CORIGIN','1.1')")
+                    .bind(org).bind(install_id).bind(t_open).bind(owner).execute(&pool).await?;
+
+                let completed = event(t_open, "thread.updated", "completed");
+                crate::chat::notice::deliver(&state, &completed).await?;
+                project(&state, &completed).await?;
+                assert_eq!(shown(t_open).await?, "In review");
+                assert!(last("CSYNC").contains("In review"), "{}", last("CSYNC"));
+                assert!(last("CORIGIN").contains("In review"), "{}", last("CORIGIN"));
+
+                let link = async |set: &str| {
+                    sqlx::query(&format!(
+                        "UPDATE thread_external_changes SET {set},updated_at=clock_timestamp() WHERE thread_id=$1"
+                    ))
+                    .bind(t_open)
+                    .execute(&pool)
+                    .await
+                };
+                // A close and a reopen reach the cards as an update that names no change.
+                let bare = json!({"name": "thread.updated", "data": {"threadId": t_open}}).to_string();
+                link("closed_at=now()").await?;
+                project(&state, &bare).await?;
+                assert!(last("CSYNC").contains("Done"), "{}", last("CSYNC"));
+                assert!(last("CORIGIN").contains("*Done*"), "{}", last("CORIGIN"));
+                link("closed_at=NULL").await?;
+                project(&state, &bare).await?;
+                assert!(last("CSYNC").contains("In review"), "{}", last("CSYNC"));
+                assert!(last("CORIGIN").contains("*In review*"), "{}", last("CORIGIN"));
+                link("merged_at=now()").await?;
+                project(&state, &event(t_open, "thread.activity", "change")).await?;
+                assert!(last("CSYNC").contains("Done"), "{}", last("CSYNC"));
+                assert!(last("CORIGIN").contains("*Merged*"), "{}", last("CORIGIN"));
+                let log = calls.lock().unwrap();
+                let card: Vec<_> = log
+                    .iter()
+                    .filter(|(m, f)| m == "chat.update" && f["channel"] == "CORIGIN")
+                    .chain(log.iter().find(|(_, f)| f.get("channel").is_some_and(|c| c == "CORIGIN")))
+                    .collect();
+                assert_eq!(card.len(), 4, "one post, then a close, a reopen and a merge");
+                assert!(
+                    !format!("{card:?}").to_lowercase().contains("secret"),
+                    "the delivery card must not name the pull request: {card:?}"
+                );
+                drop(log);
+
                 Ok(())
             }
         })
@@ -15595,7 +15756,9 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
     }
 
     #[tokio::test]
-    async fn activity_images_and_native_slack_upload_preserve_animated_gif() -> anyhow::Result<()> {
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_activity_images_and_native_slack_upload_preserve_animated_gif()
+    -> anyhow::Result<()> {
         use axum::{
             Json, Router,
             body::Bytes,
@@ -15992,10 +16155,8 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
     }
 
     #[tokio::test]
-    async fn slack_sync_deduplicates_media_and_comment_previews() -> anyhow::Result<()> {
-        if std::env::var("TEST_DATABASE_URL").is_err() {
-            return Ok(());
-        }
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_slack_sync_deduplicates_media_and_comment_previews() -> anyhow::Result<()> {
         let _env_guard = super::super::slack::api::SLACK_API_URL_LOCK.lock().await;
 
         use axum::{
@@ -16967,9 +17128,11 @@ See [`submission:e091ebce`](https://foundry.tryhamster.com/changes/e091ebce) for
                         text.contains("Ship this after the staging check passes."),
                         "missing comment body: {text}"
                     );
+                    // The link is in the formatted blocks; `text` is their plain fallback.
+                    let blocks = dm_posts[0].1.get("blocks").map(String::as_str).unwrap_or_default();
                     assert!(
-                        text.contains(&format!("<http://localhost/threads/{t_record}|Open in Hamster>")),
-                        "missing Open in Hamster link: {text}"
+                        blocks.contains(&format!("<http://localhost/threads/{t_record}|Open in Hamster>")),
+                        "missing Open in Hamster link: {blocks}"
                     );
                 }
 

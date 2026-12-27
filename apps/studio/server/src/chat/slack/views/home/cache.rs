@@ -374,6 +374,7 @@ fn hash_rows(h: &mut Sha256, rows: &[Row]) {
         hash_str(h, row.tag.unwrap_or(""));
         hash_bool(h, row.older);
         hash_str(h, row.head.as_deref().unwrap_or(""));
+        hash_bool(h, row.can_reject);
         hash_opt_uuid(h, row.thread);
         match &row.change {
             Some(change) => {
@@ -717,6 +718,25 @@ mod tests {
                 base.show_update_notice
             )
         );
+
+        // A change to review that gains or loses Request changes changes fingerprint.
+        let mut review = base.read.clone();
+        let row = &mut review.snapshot.needs[0];
+        row.key = "c:submission:1".to_owned();
+        row.kind = Kind::Change;
+        row.primary = Some(Primary::Review);
+        row.head = Some("abc123".to_owned());
+        let [without, with] = [false, true].map(|can_reject| {
+            review.snapshot.needs[0].can_reject = can_reject;
+            fingerprint(
+                &review,
+                &base.projects,
+                base.default_project,
+                &base.profile,
+                base.show_update_notice,
+            )
+        });
+        assert_ne!(without, with);
 
         // Changing `at` timestamp changes fingerprint.
         let mut r_at = base.read.clone();

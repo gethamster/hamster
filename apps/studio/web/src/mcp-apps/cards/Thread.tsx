@@ -190,7 +190,7 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
       <ThreadActivityIndicator {...status} surface="conversation" work={card.read} className="rounded-lg border-b" />
     </div>
     <div className="mcp-apps-footer">
-      {note && <p className="mcp-apps-muted">{note}</p>}
+      {note && note !== card.waiting && <p className="mcp-apps-muted">{note}</p>}
       <ThreadNote card={card} />
       {notice}
       <Actions actions={actions} />
@@ -229,7 +229,7 @@ function Compact({ card }: { card: ThreadCard }) {
     {line && <p className="mcp-apps-muted">{line}</p>}
     <Strip card={card} />
     <SourceChangeLinks card={card} limit={overflow ? changes.limit : undefined} />
-    {note && <p className="mcp-apps-muted">{note}</p>}
+    {note && note !== card.waiting && <p className="mcp-apps-muted">{note}</p>}
     {notice}
     <Actions actions={[...actions, overflow]} />
   </CardFrame>;

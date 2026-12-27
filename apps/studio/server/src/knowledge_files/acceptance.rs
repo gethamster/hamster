@@ -439,7 +439,6 @@ async fn record_tx(
         }
     }
     let (result, _) = apply_system_tx(
-        state,
         tx,
         project,
         actor,
@@ -833,7 +832,6 @@ pub(crate) const SYSTEM_VOCABULARY: Uuid = Uuid::from_u128(0x5b5f0000_0000_4000_
 /// (decisions, methods, lessons) keep human acceptance. `expected` refuses the change
 /// when the head moved since the change was verified.
 pub(crate) async fn system_accept_tx(
-    state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
     project: Uuid,
     operation: &str,
@@ -866,7 +864,6 @@ pub(crate) async fn system_accept_tx(
         .await?;
     let storage = Storage::configured()?;
     let (result, replayed) = apply_system_tx(
-        state,
         tx,
         project,
         SYSTEM_VOCABULARY,

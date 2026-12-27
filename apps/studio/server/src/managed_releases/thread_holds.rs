@@ -1,7 +1,8 @@
 //! Thread holds (decision "Agents help each other's threads", phase 1, items 5-6).
 //!
 //! A member places a hold from the thread it affects: one Releases track, build or rollout that
-//! the thread's project owns. It acts at once, with no approval, and its owner hears at once.
+//! the thread's project owns. It needs no approval and its owner hears at once; a release
+//! controller counts it from its next promotion pass. Only Foundry's controller reads holds today.
 //! It ends when its cause resolves (the thread closes, or its release check passes on that
 //! build), when the holder, the thread's owner or a project admin lifts it, or at its backstop
 //! expiry. Every place, renew, lift and end is a `hold` entry on the thread with the actor.
@@ -405,7 +406,7 @@ async fn place(state: &AppState, grant: &Grant, thread: Uuid, args: &Value) -> A
     tx.commit().await?;
     let mut hold = view(state, &row);
     hold["guidance"] = json!(
-        "The hold is in force now and the thread's owner heard of it. Release controllers that read Hamster holds keep the target where it is until the hold ends: when the thread closes or its release check passes, when it is lifted, or at expires_at, a backstop. Renew it with a reason to keep it longer."
+        "The hold is placed and the thread's owner heard of it. Where this instance's release controller reads holds, it counts from the next promotion pass and keeps the target where it is until the hold ends: when the thread closes or its release check passes, when it is lifted, or at expires_at, a backstop. Most controllers do not read holds yet. If you cannot tell, treat the hold as a notice and do not rely on it to stop a release. A rollout hold does not reach other installs yet. Renew it with a reason to keep it longer."
     );
     Ok(hold)
 }

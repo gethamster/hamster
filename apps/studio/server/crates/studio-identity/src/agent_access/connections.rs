@@ -453,7 +453,8 @@ pub(super) async fn reconnect(
     // The member set this connection's webhook in Studio; a new token keeps it.
     // Re-seal each row's credentials under the new grant_id AAD.
     let moved_webhooks = sqlx::query(
-        "SELECT id,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed \
+        "SELECT id,secret,secret_sealed,previous_secret,previous_secret_sealed,auth_header,auth_header_sealed,\
+         (extract(epoch FROM updated_at)*1000)::bigint AS updated_at \
          FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' FOR UPDATE",
     )
     .bind(id)
@@ -463,18 +464,33 @@ pub(super) async fn reconnect(
         let seal_secret = studio_core::column_seal::resolve_secret(
             state.config.harness_service_secret.as_deref(),
         )?;
+        let restore = studio_core::restored::Restore::read(&mut tx, Some(&seal_secret)).await?;
         let old_grant_str = id.to_string();
         let new_grant_str = grant.id.to_string();
         for row in moved_webhooks {
             let sub_id: String = row.get("id");
-            let plain_secret = studio_core::column_seal::open_required_sealed(
+            let plain_secret = match studio_core::column_seal::open_required_sealed(
                 Some(&seal_secret),
                 studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_SECRET,
                 &sub_id,
                 &old_grant_str,
                 row.get("secret"),
                 row.get("secret_sealed"),
-            )?;
+            ) {
+                // Its secret is lost either way. It moves as it is, so that Settings still
+                // asks the member to set the webhook up again.
+                Err(AppError::Internal(_))
+                    if restore.lost("mcp_event_subscriptions", row.get("updated_at")) =>
+                {
+                    sqlx::query("UPDATE mcp_event_subscriptions SET grant_id=$1 WHERE id=$2")
+                        .bind(grant.id)
+                        .bind(&sub_id)
+                        .execute(&mut *tx)
+                        .await?;
+                    continue;
+                }
+                opened => opened?,
+            };
             let plain_prev = studio_core::column_seal::open_optional_sealed(
                 Some(&seal_secret),
                 studio_core::column_seal::MCP_EVENT_SUBSCRIPTION_PREVIOUS_SECRET,
@@ -524,7 +540,7 @@ pub(super) async fn reconnect(
                 .transpose()?;
             sqlx::query(
                 "UPDATE mcp_event_subscriptions \
-                 SET grant_id=$1,secret=$2,secret_sealed=$3,previous_secret=NULL,previous_secret_sealed=$4,auth_header=NULL,auth_header_sealed=$5 \
+                 SET grant_id=$1,secret=$2,secret_sealed=$3,previous_secret=NULL,previous_secret_sealed=$4,auth_header=NULL,auth_header_sealed=$5,updated_at=now() \
                  WHERE id=$6",
             )
             .bind(grant.id)

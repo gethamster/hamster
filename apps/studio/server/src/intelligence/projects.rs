@@ -77,7 +77,45 @@ fn effective_external_grant(state: &AppState, ctx: &ExecutionContext) -> AppResu
     }
 }
 
+/// The arguments of a call with a project's name in `projectId` replaced by that project's
+/// ID. Chief sees names everywhere and sends one where the ID belongs. Only a project this
+/// conversation may read is matched, and only when exactly one has the name.
+pub(super) async fn with_project_id(
+    state: &AppState,
+    ctx: &ExecutionContext,
+    mut args: Value,
+) -> AppResult<Value> {
+    let Some(given) = args.get("projectId").and_then(Value::as_str) else {
+        return Ok(args);
+    };
+    if Uuid::parse_str(given).is_ok() {
+        return Ok(args);
+    }
+    let allowed = AllowedProjects::load(state, ctx).await?;
+    let id = allowed.named(given)?;
+    args["projectId"] = json!(id);
+    Ok(args)
+}
+
 impl AllowedProjects {
+    /// The one readable project with this name or slug.
+    fn named(&self, name: &str) -> AppResult<Uuid> {
+        let name = name.trim();
+        let mut found = self
+            .allowed
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case(name) || p.slug.eq_ignore_ascii_case(name));
+        match (found.next(), found.next()) {
+            (Some(project), None) => Ok(project.id),
+            (None, _) => Err(AppError::Invalid(
+                "`projectId` is not a project ID, and no project this conversation can read has that name. Take the ID from organization_list, or leave `projectId` out.".into(),
+            )),
+            (Some(_), Some(_)) => Err(AppError::Invalid(
+                "Several projects have that name. Send the project's ID as `projectId`; organization_list gives it.".into(),
+            )),
+        }
+    }
+
     /// Computes the projects allowed for `ctx` under the unified audience rule:
     /// 1. Same organization and `archived_at IS NULL`.
     /// 2. Acting member has `read` on the project.
@@ -642,7 +680,7 @@ struct ReadInput {
 
 /// The one knowledge document a read names.
 #[derive(Clone, Copy)]
-enum DocumentKey<'a> {
+pub(super) enum DocumentKey<'a> {
     Id(Uuid),
     Path(&'a str),
 }
@@ -741,12 +779,30 @@ pub(crate) async fn search_with_storage(
         None => allowed.projects().to_vec(),
     };
     let searched = target_projects.len();
+    // The same words whether a project does not exist or may not be read, so the answer tells
+    // nobody which. Without them an empty list read as "this project has nothing".
+    let not_searched: BTreeSet<Uuid> = input
+        .project_ids
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|id| !allowed.contains(*id))
+        .collect();
+    let with_not_searched = |mut found: Value| {
+        if !not_searched.is_empty() {
+            found["notSearched"] = json!({
+                "projectIds": not_searched,
+                "note": "No project was found with these IDs, or this conversation cannot read it. Take project IDs from the host context, or leave projectIds out to search every project.",
+            });
+        }
+        found
+    };
     if target_projects.is_empty() {
-        return Ok(json!({
+        return Ok(with_not_searched(json!({
             "results": [],
             "searched": 0,
             "truncated": false,
-        }));
+        })));
     }
 
     let project_map: HashMap<Uuid, &AllowedProject> =
@@ -887,11 +943,11 @@ pub(crate) async fn search_with_storage(
 
     // Deliberately omit any top-level `projects` list: `sources::capture` would record every
     // listed project as a cited source even when it had no hits.
-    Ok(json!({
+    Ok(with_not_searched(json!({
         "results": results,
         "searched": searched,
         "truncated": truncated,
-    }))
+    })))
 }
 
 type ProjectHitEntry = (Uuid, String, ProjectKnowledgeHit);
@@ -1031,7 +1087,7 @@ pub(crate) async fn read_with_storage(
                 let proj = allowed.get(project).ok_or(AppError::NotFound)?;
                 read_document(state, ctx, &allowed, proj, key, storage).await
             }
-            None => find_document(state, ctx, &allowed, key, storage).await,
+            None => find_document(state, ctx, &allowed, key, storage, PROJECT_SEARCH_TIMEOUT).await,
         };
     }
     let (Some(project), Some(id)) = (input.project_id, input.id) else {
@@ -1115,34 +1171,80 @@ async fn read_document(
     Ok(doc)
 }
 
-/// The document in the first allowed project that holds it, home first and then by name. A
-/// project that cannot be read right now is an error only when no other project has it.
-async fn find_document(
+/// The document in whichever allowed project holds it. A path can be in several: the home
+/// project's document is then the one meant, else the first project by name answers and
+/// `otherMatches` names the rest, so a reader never takes one for the only one. Each project
+/// has `per_project_timeout`. One that cannot be read right now is an error only when no other
+/// project has the document.
+pub(super) async fn find_document(
     state: &AppState,
     ctx: &ExecutionContext,
     allowed: &AllowedProjects,
     key: DocumentKey<'_>,
     storage: &Storage,
+    per_project_timeout: Duration,
 ) -> AppResult<Value> {
     // Boxed so the stream's type names no borrowed closure, which would not be `Send`.
-    let reads: Vec<futures::future::BoxFuture<'_, AppResult<Value>>> = allowed
+    let reads: Vec<futures::future::BoxFuture<'_, (usize, AppResult<Value>)>> = allowed
         .projects()
         .iter()
-        .map(|proj| {
-            Box::pin(read_document(state, ctx, allowed, proj, key, storage))
-                as futures::future::BoxFuture<'_, AppResult<Value>>
+        .enumerate()
+        .map(|(position, proj)| {
+            Box::pin(async move {
+                let read = read_document(state, ctx, allowed, proj, key, storage);
+                let outcome = tokio::time::timeout(per_project_timeout, read)
+                    .await
+                    .unwrap_or_else(|_| {
+                        tracing::warn!(
+                            project = %proj.id,
+                            timeout_ms = per_project_timeout.as_millis() as u64,
+                            "projects.read project timed out"
+                        );
+                        Err(AppError::Unavailable(format!(
+                            "The knowledge of the project {} did not answer in time. Try again.",
+                            proj.name
+                        )))
+                    });
+                (position, outcome)
+            }) as futures::future::BoxFuture<'_, (usize, AppResult<Value>)>
         })
         .collect();
-    let mut reads = futures::stream::iter(reads).buffered(KNOWLEDGE_SEARCH_CONCURRENCY);
+    let mut reads = futures::stream::iter(reads).buffer_unordered(KNOWLEDGE_SEARCH_CONCURRENCY);
+    let mut found: Vec<(usize, Value)> = Vec::new();
     let mut failed = None;
-    while let Some(outcome) = reads.next().await {
+    while let Some((position, outcome)) = reads.next().await {
         match outcome {
-            Ok(document) => return Ok(document),
+            Ok(document) => {
+                let settled = matches!(key, DocumentKey::Id(_))
+                    || allowed.projects().get(position).map(|proj| proj.id) == allowed.home();
+                if settled {
+                    return Ok(document);
+                }
+                found.push((position, document));
+            }
             Err(AppError::NotFound) => {}
             Err(error) => failed = failed.or(Some(error)),
         }
     }
-    Err(failed.unwrap_or(AppError::NotFound))
+    found.sort_by_key(|(position, _)| *position);
+    let mut found = found.into_iter().map(|(_, document)| document);
+    let Some(mut document) = found.next() else {
+        return Err(failed.unwrap_or(AppError::NotFound));
+    };
+    let others: Vec<Value> = found
+        .map(|other| {
+            json!({
+                "id": other["document"]["id"],
+                "path": other["document"]["path"],
+                "project": other["project"],
+                "studioUrl": other["studioUrl"],
+            })
+        })
+        .collect();
+    if !others.is_empty() {
+        document["otherMatches"] = json!(others);
+    }
+    Ok(document)
 }
 
 /// How far ahead of UTC the earliest time zone runs (UTC+14), so a calendar day starts there first.
@@ -1192,6 +1294,32 @@ mod tests {
             rank,
             revision: Uuid::nil(),
         }
+    }
+
+    #[test]
+    fn a_project_name_stands_for_its_id_only_when_one_readable_project_has_it() {
+        let project = |name: &str, slug: &str| AllowedProject {
+            id: Uuid::new_v4(),
+            name: name.into(),
+            slug: slug.into(),
+        };
+        let allowed = AllowedProjects {
+            org_id: Uuid::new_v4(),
+            home: None,
+            grant_id: None,
+            fallback: false,
+            allowed: vec![
+                project("Platform", "platform"),
+                project("System", "system"),
+                project("Docs", "docs"),
+                project("docs", "docs-2"),
+            ],
+        };
+        assert_eq!(allowed.named(" platform ").unwrap(), allowed.allowed[0].id);
+        assert_eq!(allowed.named("System").unwrap(), allowed.allowed[1].id);
+        assert!(allowed.named("Docs").is_err());
+        let hidden = allowed.named("Finance").unwrap_err().to_string();
+        assert!(hidden.contains("organization_list"), "{hidden}");
     }
 
     #[test]

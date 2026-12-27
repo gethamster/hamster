@@ -258,8 +258,7 @@ pub(crate) async fn notify_pending(state: &AppState) -> AppResult<usize> {
                         target_version: latest,
                         created_at: chrono::Utc::now(),
                     };
-                    if let Err(error) = record_notice(&state.pool, install_id, &message).await
-                    {
+                    if let Err(error) = record_notice(&state.pool, install_id, &message).await {
                         tracing::warn!(
                             %org_id,
                             %install_id,
@@ -355,7 +354,15 @@ pub(crate) async fn settle_for_install(
             return Err(error);
         }
     };
-    let edited = edit_claimed(pool, install_id, &token, claimed, applied_version, admin_name).await;
+    let edited = edit_claimed(
+        pool,
+        install_id,
+        &token,
+        claimed,
+        applied_version,
+        admin_name,
+    )
+    .await;
     tracing::info!(%install_id, applied_version, edited, "settled Slack app update notices");
     Ok(edited)
 }
@@ -406,8 +413,14 @@ async fn edit_claimed(
     for message in claimed {
         let (fallback, blocks) =
             settled_dm_payload(message.from_version, applied_version, admin_name);
-        match api::edit_blocks(token, &message.channel_id, &message.message_ts, &fallback, blocks)
-            .await
+        match api::edit_blocks(
+            token,
+            &message.channel_id,
+            &message.message_ts,
+            &fallback,
+            blocks,
+        )
+        .await
         {
             api::Edit::Done => edited += 1,
             api::Edit::Never(code) => tracing::info!(
@@ -936,10 +949,8 @@ mod tests {
 
             // Applying v16 claims only notices that v16 covers (target <= applied), once,
             // even when two claims race.
-            let (first, second) = tokio::join!(
-                claim_notices(&pool, new, 16),
-                claim_notices(&pool, new, 16)
-            );
+            let (first, second) =
+                tokio::join!(claim_notices(&pool, new, 16), claim_notices(&pool, new, 16));
             let (first, second) = (first?, second?);
             assert_eq!(first.len() + second.len(), 3, "{first:?} {second:?}");
             assert!(first.is_empty() || second.is_empty());

@@ -101,7 +101,8 @@ pub fn value(input: JsonValue) -> JsonValue {
 
 /// Largest tool result the model receives, as serialized JSON bytes (about 16,000 tokens).
 /// A result stays in the conversation and is sent again on every later model call, so one
-/// oversized result costs its size times the calls that follow it.
+/// oversized result costs its size times the calls that follow it. Studio keeps the snapshot of a
+/// learning run below it (`SNAPSHOT_BYTES` in its `evidence_support.rs`).
 pub const MAX_MODEL_RESULT_BYTES: usize = 64 * 1024;
 /// How much of an oversized result the model still receives. JSON escaping can double it.
 const PARTIAL_RESULT_BYTES: usize = MAX_MODEL_RESULT_BYTES / 2;

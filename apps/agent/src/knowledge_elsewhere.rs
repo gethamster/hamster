@@ -15,6 +15,11 @@ const CONCURRENCY: usize = 4;
 /// Shown with documents of other projects: this conversation's drafts hold only its own.
 const NOTE: &str = "These documents belong to another project, named with each one. Cite the \
                     project. Do not edit them from here.";
+const SAME_PATH_NOTE: &str = "Other projects have a document at the same path. If the project is \
+                              not clear, say which ones and ask. Read one by its id.";
+const REFUSED_NOTE: &str = "These were not read. Correct what each reason names.";
+/// What a Studio before level 48 answers to a read without `projectId` or by `path`.
+const OLD_STUDIO: &str = "Provide projectId, kind (knowledge or thread), and id.";
 const MISSING_NOTE: &str = "No document was found for these. Do not read the same ones again. \
                             Use search with a query to find the current path or ID.";
 
@@ -22,6 +27,9 @@ const MISSING_NOTE: &str = "No document was found for these. Do not read the sam
 pub(crate) struct Elsewhere {
     pub(crate) files: Vec<Value>,
     pub(crate) missing: Vec<String>,
+    /// Keys Studio would not take, such as a path it does not allow, with its reason.
+    pub(crate) refused: Vec<Value>,
+    pub(crate) same_path: Vec<Value>,
 }
 
 impl Elsewhere {
@@ -30,6 +38,12 @@ impl Elsewhere {
         if !self.files.is_empty() {
             result["otherProjects"] = json!({"note": NOTE, "files": self.files});
         }
+        if !self.same_path.is_empty() {
+            result["samePath"] = json!({"note": SAME_PATH_NOTE, "files": self.same_path});
+        }
+        if !self.refused.is_empty() {
+            result["refused"] = json!({"note": REFUSED_NOTE, "files": self.refused});
+        }
         if !self.missing.is_empty() {
             result["missing"] = json!({"note": MISSING_NOTE, "paths": self.missing});
         }
@@ -37,8 +51,9 @@ impl Elsewhere {
 }
 
 /// Looks up each key, a path or an ID, with `read`. A document of `home` stays missing: the
-/// caller already looked there, so its draft removed the document. A failure other than "not
-/// found" is returned as the failure it is.
+/// caller already looked there, so its draft removed the document. A key Studio refuses is
+/// reported with the reason and does not take the other documents with it. Any other failure
+/// is returned as the failure it is.
 pub(crate) async fn find<F, Fut>(
     keys: Vec<String>,
     home: &str,
@@ -49,7 +64,7 @@ where
     Fut: Future<Output = anyhow::Result<Value>>,
 {
     let read = &read;
-    let found: Vec<(String, Option<Value>)> = futures::stream::iter(keys)
+    let found: Vec<(String, Looked)> = futures::stream::iter(keys)
         .map(|key| async move {
             let mut args = json!({"kind": "knowledge"});
             let field = if key.parse::<uuid::Uuid>().is_ok() {
@@ -59,10 +74,9 @@ where
             };
             args[field] = json!(key);
             match read(args).await {
-                Ok(found) if found["project"]["id"] == home => Ok((key, None)),
-                Ok(found) => Ok((key, Some(document(&found)))),
-                Err(error) if not_found(&error) => Ok((key, None)),
-                Err(error) => Err(error),
+                Ok(found) if found["project"]["id"] == home => Ok((key, Looked::Missing)),
+                Ok(found) => Ok((key, Looked::Found(found))),
+                Err(error) => refusal(error).map(|looked| (key, looked)),
             }
         })
         .buffered(CONCURRENCY)
@@ -71,22 +85,38 @@ where
     let mut elsewhere = Elsewhere::default();
     for (key, file) in found {
         match file {
-            Some(file) => elsewhere.files.push(file),
-            None => elsewhere.missing.push(key),
+            Looked::Found(found) => {
+                elsewhere.files.push(document(&found));
+                let others = found["otherMatches"].as_array().into_iter().flatten();
+                elsewhere.same_path.extend(others.cloned());
+            }
+            Looked::Missing => elsewhere.missing.push(key),
+            Looked::Refused(reason) => elsewhere
+                .refused
+                .push(json!({"path": key, "reason": reason})),
         }
     }
     Ok(elsewhere)
 }
 
-fn not_found(error: &anyhow::Error) -> bool {
-    error
-        .downcast_ref::<CapabilityError>()
-        .is_some_and(|refused| {
-            matches!(
-                refused.status,
-                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::BAD_REQUEST
-            )
-        })
+enum Looked {
+    Found(Value),
+    Missing,
+    Refused(String),
+}
+
+/// What a failed look says about the key, or the failure when it is not about the key.
+fn refusal(error: anyhow::Error) -> anyhow::Result<Looked> {
+    use reqwest::StatusCode;
+    let Some(refused) = error.downcast_ref::<CapabilityError>() else {
+        return Err(error);
+    };
+    match refused.status {
+        StatusCode::NOT_FOUND => Ok(Looked::Missing),
+        StatusCode::BAD_REQUEST if refused.message.trim() == OLD_STUDIO => Ok(Looked::Missing),
+        StatusCode::BAD_REQUEST => Ok(Looked::Refused(refused.message.clone())),
+        _ => Err(error),
+    }
 }
 
 /// The fields a home document has, with its project and link. Studio's card and history stay out.
@@ -111,11 +141,15 @@ mod tests {
 
     const LESSON: &str = "0b7f3f5e-3f0e-4a39-9a53-0e6b0f3f2d10";
 
-    fn refusal(status: u16) -> anyhow::Error {
+    fn refused(status: u16) -> anyhow::Error {
+        refused_because(status, "refused")
+    }
+
+    fn refused_because(status: u16, message: &str) -> anyhow::Error {
         CapabilityError {
             capability: "projects.read".into(),
             status: reqwest::StatusCode::from_u16(status).unwrap(),
-            message: "refused".into(),
+            message: message.into(),
             code: None,
             retryable: None,
         }
@@ -136,7 +170,7 @@ mod tests {
                 sent.lock().unwrap().push(args.clone());
                 async move {
                     if args["path"] == "lessons/gone.md" {
-                        return Err(refusal(404));
+                        return Err(refused(404));
                     }
                     Ok(json!({
                         "document": {"id": LESSON, "path": "lessons/slack.md", "content": "# Slack",
@@ -176,7 +210,7 @@ mod tests {
     #[tokio::test]
     async fn a_studio_from_before_reports_the_document_as_not_found() {
         let found = find(vec!["lessons/slack.md".into()], "home", |_| async {
-            Err(refusal(400))
+            Err(refused_because(400, OLD_STUDIO))
         })
         .await
         .unwrap();
@@ -184,10 +218,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_path_studio_refuses_is_named_with_its_reason_beside_what_was_read() {
+        let found = find(
+            vec!["../secret.md".into(), "lessons/slack.md".into()],
+            "home",
+            |args| async move {
+                if args["path"] == "../secret.md" {
+                    return Err(refused_because(400, "Use a path inside the project."));
+                }
+                Ok(
+                    json!({"document": {"id": LESSON, "path": "lessons/slack.md"},
+                    "project": {"id": "p", "name": "System"},
+                    "otherMatches": [{"id": "other", "project": {"id": "q", "name": "Website"}}]}),
+                )
+            },
+        )
+        .await
+        .unwrap();
+        let mut result = json!({});
+        found.add_to(&mut result);
+        assert_eq!(
+            result["refused"]["files"],
+            json!([{"path": "../secret.md", "reason": "Use a path inside the project."}])
+        );
+        assert!(result.get("missing").is_none());
+        assert_eq!(result["otherProjects"]["files"][0]["id"], LESSON);
+        assert_eq!(result["samePath"]["files"][0]["project"]["name"], "Website");
+    }
+
+    #[tokio::test]
     async fn a_real_failure_is_returned_and_not_called_missing() {
         for status in [401, 403, 500, 503] {
             let error = find(vec!["lessons/slack.md".into()], "home", |_| async move {
-                Err(refusal(status))
+                Err(refused(status))
             })
             .await
             .unwrap_err();

@@ -426,7 +426,14 @@ async fn loopback_and_private_callbacks_are_refused_up_front() {
             .post(url, "m", &secret, &[], b"{}")
             .await
             .unwrap_err();
-        assert_eq!(sent.failure, Failure::Address, "{url}");
+        // Whether a name under `localhost` resolves at all is up to the machine. One that does
+        // not is refused as unresolvable, and nothing is sent either way.
+        let unresolved = url == "https://app.localhost./hook" && sent.failure == Failure::Refused;
+        assert!(
+            sent.failure == Failure::Address || unresolved,
+            "{url}: {:?}",
+            sent.failure
+        );
     }
     assert!(
         public
@@ -454,10 +461,13 @@ async fn loopback_and_private_callbacks_are_refused_up_front() {
     );
     assert!(local.check_destination("https://10.1.2.3/hook").is_err());
     // A name that resolves to a private address is refused with the same category.
-    let error = public
-        .vet("internal.example", &["10.0.0.7".parse().unwrap()])
-        .unwrap_err();
-    assert_eq!(refused(error).failure, Failure::Address);
+    for (host, ip) in [
+        ("internal.example", "10.0.0.7"),
+        ("app.localhost.", "127.0.0.1"),
+    ] {
+        let error = public.vet(host, &[ip.parse().unwrap()]).unwrap_err();
+        assert_eq!(refused(error).failure, Failure::Address, "{host}");
+    }
 }
 
 #[tokio::test]

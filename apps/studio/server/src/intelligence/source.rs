@@ -237,7 +237,7 @@ async fn member(
         .or(ctx.project_id)
         .ok_or_else(|| AppError::Invalid("Choose a project first.".into()))?;
     let mut tx = state.pool.begin().await?;
-    store::guard(state, &mut tx, ctx, project_id, "read", true).await?;
+    store::guard_read(state, &mut tx, ctx, project_id, true).await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
             .bind(project_id)
@@ -538,11 +538,13 @@ fn bound_change_detail(
 }
 
 async fn list_changes(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
+    let args = super::projects::with_project_id(state, ctx, args).await?;
     let input: ListChangesInput = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid(
             "Provide optional projectId, states (array of state names), and limit (1-50).".into(),
         )
     })?;
+    crate::source::known_states(input.states.as_deref().unwrap_or_default())?;
     let limit = input
         .limit
         .unwrap_or(DEFAULT_CHANGES_LIMIT)
@@ -602,7 +604,17 @@ async fn list_changes(state: &AppState, ctx: &ExecutionContext, args: Value) -> 
     Ok(listed)
 }
 
+/// The change ID as the change routes take it. A search hit names a raised change by its bare
+/// UUID, so that form means the same change.
+fn full_change_id(given: &str) -> std::borrow::Cow<'_, str> {
+    match Uuid::parse_str(given) {
+        Ok(id) => format!("submission:{id}").into(),
+        Err(_) => given.into(),
+    }
+}
+
 async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> AppResult<Value> {
+    let args = super::projects::with_project_id(state, ctx, args).await?;
     let input: GetChangeInput = serde_json::from_value(args).map_err(|_| {
         AppError::Invalid("Provide changeId and optional projectId and includeDiff.".into())
     })?;
@@ -610,6 +622,8 @@ async fn get_change(state: &AppState, ctx: &ExecutionContext, args: Value) -> Ap
     if change_id.is_empty() {
         return Err(AppError::Invalid("Provide changeId.".into()));
     }
+    let change_id = full_change_id(change_id);
+    let change_id = change_id.as_ref();
     let (scoped_state, scoped_ctx) = if let Some(pid) = input.project_id
         && Some(pid) != ctx.project_id
     {
@@ -700,6 +714,15 @@ async fn comment_change(state: &AppState, ctx: &ExecutionContext, args: Value) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_named_by_its_bare_uuid_is_the_raised_change() {
+        let id = "c7cf91a9-f035-876c-85b7-2c443fbefb24";
+        assert_eq!(full_change_id(id), format!("submission:{id}"));
+        for full in [format!("submission:{id}"), "github:acme/api#12".to_owned()] {
+            assert_eq!(full_change_id(&full), full);
+        }
+    }
 
     /// Everything System MCP adds for its own clients stays out of what Chief reads.
     #[test]

@@ -496,7 +496,7 @@ async fn record(
     };
     // Once per head: raising the same head again records nothing new.
     crate::thread_conversation::record_change(&mut tx, id, "raised", Some(actor)).await?;
-    crate::authz::Authorization::bump_in_tx(
+    crate::authz::Authorization::audit_in_tx(
         &mut tx,
         org,
         actor,

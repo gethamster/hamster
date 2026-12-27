@@ -1,4 +1,5 @@
 //! Studio-owned intelligence records and the scoped native harness adapter.
+mod ancestry;
 pub mod broker;
 pub mod budgets;
 pub mod channels;
@@ -432,6 +433,9 @@ const RETRIED_READS: &[&str] = &[
     "memory.search",
     "guidance.list",
     "guidance.get",
+    // Records what a turn works with, in the one statement after its check: a refused try has
+    // recorded nothing.
+    "guidance.package",
     "people.list",
     "vocabulary.glossary",
     "vocabulary.terms",
@@ -1359,6 +1363,12 @@ pub async fn execute(
     if capability.starts_with("workspace.action.") {
         return Err(AppError::Forbidden);
     }
+    // A project named by its name is named: the guard asks for one, and routing takes its ID.
+    let args = if capability == "team.delegate" {
+        projects::with_project_id(state, context, args).await?
+    } else {
+        args
+    };
     guard_fallback_home_write(state, context, capability, &args).await?;
     if capability == "team.delegate" {
         return crate::team_work::delegate(state, context, &args).await;
@@ -1553,7 +1563,7 @@ async fn guard_fallback_home_write(
             .await?
     {
         return Err(AppError::Invalid(
-            "This turn only repeats the member's earlier question for the project they named. Answer it and start no work.".into(),
+            "Studio answers this message with the telemetry setup guide, so start no work. A later message that asks for the code change can start it.".into(),
         ));
     }
     if !host_context::fallback_home_guards_write(true, capability, args) {

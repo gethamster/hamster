@@ -46,6 +46,8 @@
 //!    and also attaches to its thread. A retry returns the live attachment.
 //! 4. [`detach`] one attachment, for the uploader or anyone who may comment on the target.
 //!    [`Detached::media_deleted`] says whether that was the last one.
+//!    Inside a transaction that holds locks, use [`detach_all_in_tx`]: a second connection
+//!    would wait for them.
 //! 5. [`read`] an item's original or preview bytes ([`Rendition`]) for a member who can
 //!    read at least one target (or the uploader of an unattached item); [`readable`] for
 //!    the record alone, [`attachments`] for where it shows.
@@ -112,8 +114,9 @@ mod text_preview;
 mod upload;
 
 pub(crate) use access::{
-    Access, Attachment, Detached, Side, Source, Target, TargetRef, allows, attach, attach_in_tx,
-    attachment_media, attachments, can_read, detach,
+    Access, Attachment, Detached, Side, Source, Target, TargetRef, after_detach, allows, attach,
+    attach_in_tx, attachment_media, attachments, can_read, detach, detach_all_in_tx,
+    with_change_thread,
 };
 pub(crate) use composer::{
     MAX_MESSAGE_MEDIA, agent_parts, attach_to_message, change_evidence, payload_ids, target_media,

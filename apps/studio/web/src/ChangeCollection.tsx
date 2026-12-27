@@ -79,7 +79,7 @@ export function ChangeCollection({ changes, loading, hideLoadingIndicator = fals
     ]} actions={<>{actions}<ListDisplay view={layout === 'grid' ? 'grid' : 'table'} onView={value => setLayout(value === 'grid' ? 'grid' : 'table')}
       viewLabel="Change view" views={[{ value: 'table', label: 'Table', icon: Table2 }, { value: 'grid', label: 'Kanban', icon: Columns3 }]} /></>} />
     {loading ? (hideLoadingIndicator ? null : <LoadingPulse label="Loading changes…" />)
-      : !matches.length ? (!error || changes.length > 0) && <EmptyList message={changes.length ? 'No changes match your filters.' : 'No source changes to review.'} />
+      : !matches.length ? (!error || changes.length > 0) && <EmptyList message={changes.length ? 'No matching changes.' : 'No source changes to review.'} />
       : layout === 'grid' ? <ChangeBoard changes={matches} onOpen={open} onPrefetchEnter={armPrefetch} onPrefetchLeave={cancelPrefetch} />
       : <ChangeTable changes={matches} onOpen={open} selectedId={selectedId} onPrefetchEnter={armPrefetch} onPrefetchLeave={cancelPrefetch} />}
   </div>;
@@ -110,7 +110,7 @@ function ChangeTable({ changes, onOpen, selectedId, onPrefetchEnter, onPrefetchL
             <ChangeIcon change={change} notice={notice} /><TableTitleText>{named.title}</TableTitleText>
           </TableTitle>
         </TableCell>
-        <TableCell><ChangeStatus state={change.state} /></TableCell>
+        <TableCell><ChangeStatus change={change} /></TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;
@@ -140,7 +140,7 @@ function ChangeBoard({ changes, onOpen, onPrefetchEnter, onPrefetchLeave }: {
           <ItemContent className="min-w-0 gap-1">
             <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>
           </ItemContent>
-          <div className="basis-full pl-7.5"><ChangeStatus state={change.state} /></div>
+          <div className="basis-full pl-7.5"><ChangeStatus change={change} /></div>
         </Item>;
       })}
     </section>)}

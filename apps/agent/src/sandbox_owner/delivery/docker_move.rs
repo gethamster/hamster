@@ -16,6 +16,26 @@ pub(in crate::sandbox_owner) const MOVE_REFUSALS: u32 = 3;
 /// replacement instead (`Owner::move_exhausted`); other moves park.
 pub(in crate::sandbox_owner) const MOVE_COPY_FAILURES: usize = 3;
 
+/// How long a thread's move may wait for a target to start before it ends
+/// (`Owner::end_waiting_move`), over all the targets it tried. A new machine takes about a
+/// minute, so a move that waits this long asks for one the cluster cannot add, such as a
+/// size no machine has.
+pub(in crate::sandbox_owner) const MOVE_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// How long the owner does not try a kind of move again after `MOVE_WAIT` ended it. What
+/// asked for it is still there (a Docker request stays in the sandbox), so without this the
+/// next look would start the same move, and the thread cannot work while one waits.
+pub(in crate::sandbox_owner) const MOVE_HOLD: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Whether a kind of move of this thread is not tried now (`MOVE_HOLD`).
+fn move_held(record: &Record, step_up: bool) -> bool {
+    let now = workspace::image::now();
+    record
+        .move_holds
+        .iter()
+        .any(|hold| hold.step_up == step_up && now.saturating_sub(hold.since) < MOVE_HOLD.as_secs())
+}
+
 impl Owner {
     /// The size a thread sandbox steps up to after running out of memory, when its
     /// runtime steps up and it is below its project's largest size, among the sizes this
@@ -56,7 +76,9 @@ impl Owner {
             .authority
             .as_ref()
             .context("placement authority missing")?;
-        let step_up = self.step_up_size(key, authority);
+        let step_up = self
+            .step_up_size(key, authority)
+            .filter(|_| !move_held(&record, true));
         let stepping_up = record
             .promotion
             .as_ref()
@@ -85,8 +107,13 @@ impl Owner {
                 {
                     Ok(requests) => {
                         self.exec_failing_since.remove(key);
-                        // A request left from before Docker was off there moves nothing.
-                        if docker_off { Vec::new() } else { requests }
+                        // A request left from before Docker was off there moves nothing,
+                        // nor does one no machine was free for.
+                        if docker_off || move_held(&record, false) {
+                            Vec::new()
+                        } else {
+                            requests
+                        }
                     }
                     Err(error) => {
                         let generation =
@@ -209,7 +236,7 @@ impl Owner {
             None if intent.step_up => {
                 let to = intent.target(authority).size;
                 json!({"action":"lost","threadId":key,"generation":work["generation"],
-                    "reason":format!("The sandbox ran out of memory and moved up to {}; interrupted commands must not be replayed automatically", to.label()),
+                    "reason":format!("The sandbox ran out of memory and moves up to {} if a machine for it is free; interrupted commands must not be replayed automatically", to.label()),
                     "stepUp":{"from":authority.size,"to":to,"because":"out_of_memory"}})
             }
             // A planned move, not a loss: Studio neither counts nor shows it as one.
@@ -349,6 +376,79 @@ impl Owner {
         self.store
             .record(json!({"event":"docker_move_given_up","subject":key,
             "cause":cause.chars().take(200).collect::<String>()}));
+        Ok(())
+    }
+
+    /// Whether a thread's move has waited `MOVE_WAIT` for a target to start and must end,
+    /// however many targets waited in that time. One whose target runs by now goes on: its
+    /// machine came.
+    pub(in crate::sandbox_owner) async fn move_waited_out(&self, record: &Record) -> Result<bool> {
+        let Some(intent) = &record.promotion else {
+            return Ok(false);
+        };
+        let now = workspace::image::now();
+        let over = intent
+            .capacity_wait
+            .as_ref()
+            .is_some_and(|wait| now.saturating_sub(wait.since) >= MOVE_WAIT.as_secs());
+        if !over {
+            return Ok(false);
+        }
+        let authority = intent.target(
+            record
+                .authority
+                .as_ref()
+                .context("source authority missing")?,
+        );
+        let target = self
+            .placement
+            .sandbox(&authority, &intent.target_name)
+            .await?;
+        Ok(target.is_none_or(|target| target.phase != placement::Phase::Ready))
+    }
+
+    /// Ends a thread's move whose target no machine took: deletes that target and holds
+    /// this kind of move (`MOVE_HOLD`). The source and its files stay, and recovery starts
+    /// it again in place. Unlike `give_up_move`, which replaces a source that cannot copy
+    /// itself, nothing here is said against the source.
+    pub(in crate::sandbox_owner) async fn end_waiting_move(
+        &mut self,
+        key: &str,
+        record: &Record,
+    ) -> Result<()> {
+        let intent = record.promotion.as_ref().context("move intent missing")?;
+        self.discard_move_target(key, record).await?;
+        let step_up = intent.step_up;
+        let since = workspace::image::now();
+        self.store.update(key, |record| Record {
+            promotion: None,
+            move_holds: record
+                .move_holds
+                .into_iter()
+                .filter(|hold| hold.step_up != step_up)
+                .chain([state::MoveHold { step_up, since }])
+                .collect(),
+            ..record
+        })?;
+        self.counted_losses.remove(key);
+        self.start_waits.over(key);
+        let to = intent
+            .size
+            .filter(|_| step_up)
+            .map_or("Docker", Size::label);
+        let (minutes, hours) = (MOVE_WAIT.as_secs() / 60, MOVE_HOLD.as_secs() / 3600);
+        let message = format!(
+            "thread {key}: its move to {to} ended, because no machine took the new sandbox ({}) for {minutes} minutes. The thread goes on in its old sandbox ({}) with its files. The move is not tried again for {hours} hours.",
+            intent.target_name, record.name
+        );
+        tracing::error!(subject = key, "{message}");
+        self.store.record(
+            json!({"event": "move_ended_without_a_machine", "subject": key,
+            "sandboxName": intent.target_name, "sandboxId": intent.target_id,
+            "stepUp": step_up, "to": to}),
+        );
+        self.alerts
+            .send("thread_move_without_a_machine", key, &message);
         Ok(())
     }
 

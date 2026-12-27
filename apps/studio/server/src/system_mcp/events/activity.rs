@@ -382,13 +382,19 @@ mod tests {
         );
         let (field, steps) = act.unwrap();
         assert_eq!(field, "respondWith");
-        assert_eq!(steps["pickUp"]["arguments"]["path"], "threads/t/conversation/e/pickups?key=<key>");
+        assert_eq!(
+            steps["pickUp"]["arguments"]["path"],
+            "threads/t/conversation/e/pickups?key=<key>"
+        );
         assert_eq!(
             steps["join"]["arguments"]["path"],
             "threads/t/participants?key=<key>&repository=<fullName>&branch=<branch>"
         );
         assert_eq!(steps["scope"]["arguments"]["path"], "knowledge/s");
-        assert_eq!(steps["reply"]["arguments"]["path"], "threads/t/comments?key=<key>&replyTo=e");
+        assert_eq!(
+            steps["reply"]["arguments"]["path"],
+            "threads/t/comments?key=<key>&replyTo=e"
+        );
         mark_writer("comment", &mut chief, me);
         assert_eq!(chief["yours"], true);
         assert!(super::super::updates::allows_event(
@@ -404,7 +410,10 @@ mod tests {
         chief["data"]["forAgent"] = json!(true);
         chief["data"]["agent"] = json!("chief");
         mark_writer("comment", &mut chief, me);
-        assert_eq!(chief["yours"], false, "an agent's own comment is never the member's word");
+        assert_eq!(
+            chief["yours"], false,
+            "an agent's own comment is never the member's word"
+        );
 
         let mut slack = by_me(json!({"via": "slack", "chatProven": true}));
         let (summary, _, _, act) = facts("comment", &slack, me);

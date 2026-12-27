@@ -596,7 +596,7 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         assert!(entry["value"]["repositories"].is_array(), "{entry}");
 
         let entry = settings::read(&state, organization, "projects").await?;
-        assert_eq!(entry["changes"], json!(["projects/rename", "projects/connect"]), "{entry}");
+        assert_eq!(entry["changes"], json!(["projects/rename", "projects/connect", "projects/archive", "projects/restore"]), "{entry}");
         let shown = entry["value"]["projects"].as_array().unwrap();
         let marked: Vec<_> = shown.iter().filter(|project| project["archived"] == true).map(|project| &project["id"]).collect();
         assert_eq!(marked, [&json!(archived)], "{entry}");
@@ -614,7 +614,7 @@ async fn postgres_an_agent_connects_a_project_and_changes_one_export() -> anyhow
         let connected: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM projects WHERE backend_project_id='shop'").fetch_all(&pool).await?;
         assert_eq!(connected, [plain]);
         let entry = settings::read(&state, organization, "projects").await?;
-        assert_eq!(entry["changes"], json!(["projects/rename"]), "every live project is connected: {entry}");
+        assert_eq!(entry["changes"], json!(["projects/rename", "projects/archive", "projects/restore"]), "every live project is connected: {entry}");
         let activity = settings::read(&state, organization, "activity").await?;
         let row = activity["value"]["audit"].as_array().unwrap().iter().find(|row| row["action"] == "agent.operation").expect("the agent's change");
         assert_eq!((&row["operation"], &row["setting"], &row["succeeded"]), (&json!("settings.update"), &json!("Projects"), &json!(true)), "{row}");

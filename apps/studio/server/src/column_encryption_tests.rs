@@ -144,7 +144,7 @@ async fn postgres_column_encryption_backfill_strict_reads_and_aad_tamper() -> an
             "unmigrated plaintext alert_destinations row must be rejected"
         );
         assert!(
-            store::live(&pool).await.is_err(),
+            store::live(&pool).await?.1.is_empty(),
             "unmigrated plaintext mcp_event_subscriptions row must be rejected"
         );
         let raw_unmigrated_flow: String = sqlx::query_scalar(
@@ -341,7 +341,9 @@ async fn postgres_column_encryption_backfill_strict_reads_and_aad_tamper() -> an
         .bind(legacy_sub)
         .execute(&pool)
         .await?;
-        assert!(store::live(&pool).await.is_err());
+        // Left out on its own; the row it was copied from still works.
+        let live = store::live(&pool).await?.1;
+        assert!(live.iter().all(|s| s.id != sub_b) && live.iter().any(|s| s.id == legacy_sub));
 
         // Cross-row AAD tamper on identity_login_flows
         let flow_b_hash = "flow_hash_bbbb";

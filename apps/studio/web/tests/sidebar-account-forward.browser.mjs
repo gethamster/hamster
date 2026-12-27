@@ -8,8 +8,9 @@ import { dismissedByAction, liveToastWith, noToast, toastWith } from './toasts.m
 
 const fixture = await createActivityFixture();
 const discussion = { id: 'forward-discussion', ownerId: threadId, parentId: null, title: 'Side discussion', handoff: '', pinned: false, object: null, recordIds: [], messages: [], conversationId: null };
+const earlier = Array.from({ length: 60 }, (_, index) => ({ ...discussion, id: `earlier-${index + 1}`, title: `Earlier work ${index + 1}` }));
 let version = 0;
-const snapshot = () => threadSnapshot({ version: ++version, discussions: [discussion] });
+const snapshot = () => threadSnapshot({ version: ++version, discussions: [discussion, ...earlier] });
 const errors = [];
 let browser;
 
@@ -67,7 +68,20 @@ try {
     await target.waitFor();
   }
   await openForward();
+  await popover.getByRole('combobox', { name: 'Search threads' }).focus();
   const refusal = 'This thread no longer takes forwarded messages.';
+  // Every title has an "e", so typing one keeps the whole list while the choice goes back to the first thread.
+  for (const [key, title] of [['ArrowUp', 'Earlier work 60'], ['ArrowDown', 'Side discussion'], ['ArrowUp', 'Earlier work 60'], ['e', 'Side discussion']]) {
+    await page.keyboard.press(key);
+    const chosen = popover.getByRole('option', { selected: true });
+    assert.match(await chosen.innerText(), new RegExp(title));
+    assert.equal(await chosen.evaluate(row => { const box = row.getBoundingClientRect(), list = row.parentElement.getBoundingClientRect(); return box.top >= list.top - 1 && box.bottom <= list.bottom + 1; }), true, `${key} keeps the chosen thread in sight`);
+  }
+  fixture.command(snapshot(), { status: 400, error: { error: refusal } });
+  await page.keyboard.press('Enter');
+  await failureToast(refusal);
+  assert.match(JSON.stringify(fixture.commands.at(-1)), /forward-discussion/, 'Enter sends to the thread in sight');
+  await dismissToasts();
   fixture.command(snapshot(), { status: 400, error: { error: refusal } });
   await target.click();
   await failureToast(refusal);
@@ -87,6 +101,34 @@ try {
   await page.waitForTimeout(100);
   const live = page.locator('li[data-sonner-toast]:not([data-removed="true"])');
   assert.deepEqual(await live.allInnerTexts(), ['Sent to “Side discussion”.'], 'The success toast stays in the refusal’s place');
+
+  // A good forward closes the popover, which fades out with the keyboard still in its search. A second Enter,
+  // or a click on an entry, in that moment sends nothing. The page gives both as soon as the fade starts.
+  await dismissToasts();
+  await openForward();
+  await popover.getByRole('combobox', { name: 'Search threads' }).focus();
+  const forwards = [];
+  const commands = `**/api/v1/threads/${threadId}/commands`;
+  await page.route(commands, route => {
+    forwards.push(route.request().postDataJSON().action);
+    return route.fulfill({ json: snapshot() });
+  });
+  await page.evaluate(() => {
+    const popup = document.querySelector('.thread-send-menu');
+    new MutationObserver((_, observer) => {
+      if (!popup.hasAttribute('data-closed')) return;
+      observer.disconnect();
+      window.__whileClosing = document.activeElement.getAttribute('aria-label');
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      popup.querySelector('[role="option"]').click();
+    }).observe(popup, { attributes: true });
+  });
+  await page.keyboard.press('Enter');
+  await popover.waitFor({ state: 'detached' });
+  await settle(page);
+  await page.unroute(commands);
+  assert.equal(await page.evaluate(() => window.__whileClosing), 'Search threads', 'The second Enter came while the popover closed');
+  assert.deepEqual(forwards, ['forward_message'], 'A second choice while the popover closes sends nothing');
 
   // A43: a forward that may have gone through closes its popover and says so under the thread's header,
   // never as a toast; no read of the thread clears the line, its Dismiss does.
