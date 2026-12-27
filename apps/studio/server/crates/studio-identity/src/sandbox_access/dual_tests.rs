@@ -8,7 +8,7 @@ use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
 };
-use system_provider_library::{ExecutionScope, OUR_GIT_TOKEN_KEY, wire};
+use system_provider_library::{EndpointReach, ExecutionScope, OUR_GIT_TOKEN_KEY, wire};
 use uuid::Uuid;
 
 const SHARED: &str = "openshell:shared-credential";
@@ -266,6 +266,106 @@ async fn our_git_profile_refresh(change_endpoint: bool) {
             "GetProviderProfile",
         ]
     );
+}
+
+/// The stored rule of a model server on the installation's own computer names OpenShell's
+/// host alias. A new key is saved against it, on one gateway and on two. A stored rule that
+/// differs from the connection's own recipe still refuses the key, and so does an
+/// installation that may not reach its own computer.
+#[tokio::test]
+async fn a_new_key_is_saved_for_a_model_server_on_this_computer() {
+    let identity = system_identity::test_util::IdentityFixture::start().await;
+    let id = "0123456789abcdef0123456789abcdef";
+    let name = system_provider_library::connection_name(id);
+    let profile_id = system_provider_library::profile_name(id);
+    let public = [("endpoint".into(), "http://127.0.0.1:11434/v1".into())].into();
+    let resolve = |scope, reach| {
+        system_provider_library::resolve_for_reach(
+            "openai-compatible",
+            "api-key",
+            id,
+            &public,
+            scope,
+            reach,
+        )
+    };
+    assert!(resolve(ExecutionScope::Process, EndpointReach::Public).is_err());
+    let one = [("primary", ExecutionScope::Process, "new-key")];
+    let two = [
+        ("docker", ExecutionScope::Sandbox, "new-key"),
+        ("standard", ExecutionScope::Process, SHARED),
+    ];
+    for (runtimes, dual) in [(&one[..], false), (&two[..], true)] {
+        for (change, reach, saved) in [
+            (None, EndpointReach::Host, true),
+            (None, EndpointReach::Public, false),
+            (Some(("port", json!(22))), EndpointReach::Host, false),
+            (
+                Some(("host", json!("private.example"))),
+                EndpointReach::Host,
+                false,
+            ),
+        ] {
+            let case = format!("dual: {dual}, change: {change:?}, reach: {reach:?}");
+            let mut fixtures = Gateways::default();
+            for (runtime, scope, _) in runtimes {
+                let mut stored = resolve(*scope, EndpointReach::Host).unwrap().profile;
+                stored["resourceVersion"] = json!("1");
+                if let Some((field, value)) = &change {
+                    stored["endpoints"][0][*field] = value.clone();
+                }
+                fixtures
+                    .profiles
+                    .insert(((*runtime).into(), profile_id.clone()), stored);
+                fixtures.providers.insert(
+                    ((*runtime).into(), name.clone()),
+                    (profile_id.clone(), "old-key".into()),
+                );
+            }
+            let gateways = Arc::new(Mutex::new(fixtures));
+            let access = SandboxAccess {
+                endpoint: serve(gateways.clone()).await,
+                workspace: "tenant".into(),
+                ca_file: None,
+                identity_file: identity.path.clone(),
+                runtime: None,
+                dual,
+            };
+            let mut resolved = resolve(runtimes[0].1, EndpointReach::Host).unwrap();
+            resolved.endpoint_reach = reach;
+            let result = access
+                .connect_provider(
+                    &name,
+                    &resolved,
+                    [("OPENAI_API_KEY".into(), "new-key".into())].into(),
+                    BTreeMap::new(),
+                    None,
+                    2,
+                    Uuid::new_v4(),
+                    Uuid::new_v4(),
+                )
+                .await;
+            assert_eq!(result.is_ok(), saved, "{case}");
+            let gateways = gateways.lock().unwrap();
+            for (runtime, _, key) in runtimes {
+                let expected = if saved { *key } else { "old-key" };
+                assert_eq!(
+                    gateways.providers[&((*runtime).to_owned(), name.clone())].1,
+                    expected,
+                    "{case}, {runtime}"
+                );
+            }
+            // The stored rule itself is only read.
+            assert!(
+                gateways
+                    .calls
+                    .iter()
+                    .filter(|(_, method, _)| method.contains("Profile"))
+                    .all(|(_, method, _)| method == "GetProviderProfile"),
+                "{case}"
+            );
+        }
+    }
 }
 
 async fn serve(gateways: Arc<Mutex<Gateways>>) -> String {
