@@ -19,6 +19,7 @@ pub use revocations::run as finish_revocations;
 mod routes;
 pub(crate) mod runner_sessions;
 mod runners;
+mod shared_hosts;
 #[cfg(test)]
 mod tests;
 use crate::{
