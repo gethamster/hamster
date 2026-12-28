@@ -88,8 +88,17 @@ async fn key(state: &AppState, who: &Grant, thread: Uuid) -> anyhow::Result<Stri
 
 async fn propose(pool: &PgPool, by: &Grant, thread: Uuid, file: Uuid) -> anyhow::Result<()> {
     let revision = Uuid::new_v4();
-    sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,actor_id,operation_id,request_sha256,manifest_ref) VALUES($1,$2,$3,$4,'fixture','{}')")
-        .bind(by.project_id).bind(revision).bind(by.actor_id).bind(revision.to_string())
+    let storage = crate::knowledge_files::storage::Storage::configured()?;
+    let object = storage.seed_in_memory(
+        &format!("{file}.md"),
+        b"---\ntype: decision\ntitle: A proposal\n---\nWe do this.\n".to_vec(),
+    );
+    let manifest = storage.seed_in_memory(
+        &format!("{revision}.json"),
+        serde_json::to_vec(&json!({"schema_version": 1, "project_id": by.project_id, "revision": revision, "parent_revision": null, "files": [{"id": file, "path": format!("decisions/{file}.md"), "object": object}]}))?,
+    );
+    sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,actor_id,operation_id,request_sha256,manifest_ref) VALUES($1,$2,$3,$4,'fixture',$5)")
+        .bind(by.project_id).bind(revision).bind(by.actor_id).bind(revision.to_string()).bind(json!(manifest))
         .execute(pool).await?;
     sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id) VALUES($1,$2,$3,$4)")
         .bind(thread).bind(file).bind(revision).bind(by.project_id)
