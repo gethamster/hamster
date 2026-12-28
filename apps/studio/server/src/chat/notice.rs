@@ -954,8 +954,14 @@ async fn show(
             None => {
                 let mut prompt = question_prompt(provider, data);
                 if origin.muted {
-                    // Only the question: a reply here could be dropped.
-                    prompt.children.truncate(1);
+                    // No request for a reply, which could be dropped.
+                    prompt.children.pop();
+                    if prompt.children.is_empty() {
+                        prompt.children.push(CardChild::Text {
+                            content: asked::notification(provider, data, &[]),
+                            style: TextStyle::Plain,
+                        });
+                    }
                 }
                 address(provider, respondents, &mut prompt);
                 provider

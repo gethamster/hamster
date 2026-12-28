@@ -1317,6 +1317,52 @@ async fn postgres_a_question_whose_mute_cannot_be_read_does_not_ask_for_a_reply(
     .await
 }
 
+/// With no question text to show, a muted thread still says who and what waits, and asks for no
+/// reply. Every app version asks this way, because there is no question to put buttons on.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_muted_question_with_no_text_does_not_ask_for_a_reply() -> anyhow::Result<()> {
+    let (url, calls, _) = stub_slack().await;
+    // SAFETY: the database smokes run serially with their own Slack endpoint.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("question_muted_no_text", |pool| async move {
+        let (mut install, mut origin) = origin_row(&pool).await?;
+        let mut now = 0;
+        for app_version in [install.app_version, 0] {
+            install.app_version = app_version;
+            for questions in [json!([]), json!([{"id": Uuid::new_v4(), "question": " "}])] {
+                for (respondents, named) in [(vec![], ""), (vec!["UANA".to_owned()], "<@UANA> ")] {
+                    origin.respondents = respondents;
+                    for (muted, line) in [
+                        (true, "Add CSV export needs an answer."),
+                        (false, "Reply in this thread to answer."),
+                    ] {
+                        origin.muted = muted;
+                        let data = json!({"title": "Add CSV export", "questions": questions});
+                        now += 1000;
+                        calls.lock().unwrap().clear();
+                        let key = format!("question:{now}");
+                        assert!(
+                            handle(&pool, &install, &origin, "question", &key, &data, now).await?
+                        );
+                        // The question is posted last, after the status message.
+                        let (method, body) = calls.lock().unwrap().last().unwrap().clone();
+                        assert_eq!(method, "chat.postMessage");
+                        let blocks = url::form_urlencoded::parse(body.as_bytes())
+                            .find(|(name, _)| name == "blocks")
+                            .map(|(_, value)| serde_json::from_str::<Value>(&value))
+                            .expect("the question has blocks")?;
+                        assert_eq!(blocks.as_array().unwrap().len(), 1, "{blocks}");
+                        assert_eq!(blocks[0]["text"]["text"], format!("{named}{line}"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[test]
 fn waiting_on_a_person_offers_no_stop() {
     assert!(!review::has_controls("ready") && !review::has_controls("question"));
