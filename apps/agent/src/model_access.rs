@@ -11,7 +11,7 @@ use adam::model::model_auth::chatgpt::credential_store::{
 use adam::model::model_auth::chatgpt::oauth::ChatGptCredentials;
 use adam::model::model_auth::chatgpt::token::{ChatGptToken, system_now};
 use adam::model::model_auth::chatgpt::{CodexTokenBroker, install_default_codex_token_broker};
-use adam::model::model_auth::{ModelAuthError, ModelAuthResult};
+use adam::model::model_auth::{ModelAuthError, ModelAuthResult, host_source};
 use serde::Deserialize;
 use std::{fs::File, io::Read, path::PathBuf, sync::Arc};
 const MAX_AUTH_BYTES: u64 = 64 * 1024;
@@ -34,6 +34,13 @@ pub fn install_from_env() -> ModelAuthResult<()> {
     let config = crate::execution::ExecutionConfig::from_env()
         .map_err(|_| ModelAuthError::message("Invalid System model configuration."))?;
     crate::model_broker::configure().map_err(ModelAuthError::message)?;
+    // Adam builds a model before its first call, from the environment this process started
+    // with. The broker and an attached host resolve their models themselves.
+    if !crate::model_broker::enabled() {
+        host_source::install_host_key_lookup(Some(Arc::new(
+            crate::provider_environment::connected_key,
+        )));
+    }
     let federation = || crate::model_access_federation::install().map_err(ModelAuthError::message);
     match config.provider {
         ModelProvider::Bedrock => {
@@ -292,6 +299,69 @@ mod tests {
         assert_eq!(token.account_id.as_deref(), Some("owner"));
         assert_eq!(token.expires_at, Some(100000));
         assert!(!format!("{token:?}").contains(&token.token));
+    }
+
+    /// 28 December 2026: on an installation that started without a key, the first message
+    /// after a connection was added in Settings failed until the sandbox started again. The
+    /// child stands for the running agent. Its resolver knows an empty start environment, and
+    /// the key is where the agent finds the current one.
+    #[test]
+    fn a_key_connected_after_the_start_serves_a_model_without_a_restart() {
+        const CHILD: &str = "SYSTEM_TEST_CONNECTED_KEY";
+        const REFERENCE: &str = "openshell:resolve:env:v1_OPENAI_API_KEY";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "model_access::tests::a_key_connected_after_the_start_serves_a_model_without_a_restart",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env(CHILD, "1")
+                .env("SYSTEM_AGENT_MODEL_PROVIDER", "openai")
+                .env("OPENAI_API_KEY", REFERENCE)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        use adam::model::resolve::{DefaultModelResolver, EnvCredentials};
+        let resolver = DefaultModelResolver::new(EnvCredentials::default());
+        let instance = |provider: &str, key: &str, url: Option<&str>| adam::ModelInstance {
+            provider: provider.into(),
+            model_id: "test".into(),
+            base_url: url.map(Into::into),
+            api_key_env: Some(key.into()),
+            api: None,
+            provider_options: None,
+        };
+        let selected = [
+            instance("openai", "OPENAI_API_KEY", None),
+            instance(
+                "openai",
+                "OPENAI_API_KEY",
+                Some("https://models.example.com/v1"),
+            ),
+        ];
+        for instance in &selected {
+            assert!(resolver.resolve_instance(instance).is_err(), "{instance:?}");
+        }
+        install_from_env().unwrap();
+        for instance in &selected {
+            assert!(resolver.resolve_instance(instance).is_ok(), "{instance:?}");
+        }
+        // A provider nobody connected is still refused, and the refusal names no key's value.
+        let Err(error) =
+            resolver.resolve_instance(&instance("anthropic", "ANTHROPIC_API_KEY", None))
+        else {
+            panic!("a model without a key must be refused");
+        };
+        assert!(error.to_string().contains("ANTHROPIC_API_KEY"));
+        assert!(!error.to_string().contains("resolve:env"));
     }
 
     #[tokio::test]

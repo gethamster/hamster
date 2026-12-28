@@ -83,7 +83,10 @@ the broker creates no platform inference charge.
 advertises `openaiCompatible.transports` and `publicAddressesOnly`. The same
 authority may `POST /endpoints/models` with `base_url` and `api_key`; the broker
 returns up to 500 model IDs from the endpoint's `/models`, with an eight-second
-deadline and a one-MiB response limit. No key is returned.
+deadline and a one-MiB response limit. A model whose size the server states also
+carries `contextWindowTokens`: llama.cpp's `meta.n_ctx`, which is the context of one
+slot and so of one request, or vLLM's `max_model_len`. A missing, zero or absurd
+value (under 4,096 or over 2,000,000) is left out. No key is returned.
 
 For a selected connection, a new caller marks its Responses request with
 `x-model-endpoint-capable: 1`; Chat Completions uses `/openai/v1/chat/completions`.

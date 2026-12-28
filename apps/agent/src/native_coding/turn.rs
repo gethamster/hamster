@@ -2,7 +2,7 @@
 //! model answers without a tool call.
 use super::events::Events;
 use super::history::{self, REQUEST_BYTES, TARGET_BYTES};
-use super::hosted::{Failure, Hosted, TOO_LARGE};
+use super::hosted::{Failure, Hosted, SMALL_CONTEXT, TOO_LARGE, TOO_LARGE_FOR_SMALL};
 use super::tools::{self, Tools};
 use super::transcript::Transcript;
 use adam::model::{FinishReason, GenerateResult, GeneratedPart, ModelRequest, SystemMessage};
@@ -277,10 +277,57 @@ struct Turn {
     retry: Backoff,
     /// The size history is compacted to.
     target: usize,
+    /// Set for a model that reads little: what its requests are kept under.
+    small: Option<Small>,
+}
+
+/// The size of a session's requests on a model that reads less than [`SMALL_CONTEXT`].
+///
+/// Bytes only estimate tokens, so the estimate shortens the history and never refuses a
+/// call: whether a request fits is the server's to say.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Small {
+    window: u64,
+    /// The largest request before the history is shortened. A quarter of the context stays
+    /// free for the reply, and code has about three bytes to a token.
+    room: usize,
+    /// The last request's size.
+    sent: usize,
+    /// The server refused the last request's size.
+    refused: bool,
+}
+
+impl Small {
+    fn of(window: Option<u64>) -> Option<Self> {
+        let window = window.filter(|window| *window < SMALL_CONTEXT)?;
+        Some(Self {
+            window,
+            room: usize::try_from((window - window / 4) * 3).unwrap_or(usize::MAX),
+            sent: 0,
+            refused: false,
+        })
+    }
+
+    /// The server refused the last request: the next ones are shorter than it.
+    fn after_refusal(self) -> Self {
+        Self {
+            room: self.room.min(self.sent) / 4 * 3,
+            refused: true,
+            ..self
+        }
+    }
+
+    /// The output a request of `bytes` asks for: what is left of the context, up to what
+    /// every session asks for.
+    fn output_tokens(self, bytes: usize) -> u64 {
+        self.window
+            .saturating_sub(bytes as u64 / 3)
+            .clamp(self.window / 4, OUTPUT_TOKENS)
+    }
 }
 
 impl Turn {
-    fn new(transcript: Transcript) -> Self {
+    fn new(transcript: Transcript, window: Option<u64>) -> Self {
         Self {
             transcript,
             calls: 0,
@@ -293,6 +340,7 @@ impl Turn {
             budget_waited: Duration::ZERO,
             retry: Backoff::new(TRANSIENT_WAIT_FIRST, TRANSIENT_WAIT_MAX),
             target: TARGET_BYTES,
+            small: Small::of(window),
         }
     }
 
@@ -363,7 +411,8 @@ impl<H: Hosted> Session<'_, H> {
                 )));
             }
             let Some(request) = self.next_request(&mut turn)? else {
-                return Ok(Outcome::Failed(TOO_LARGE.into()));
+                let why = turn.small.map_or(TOO_LARGE, |_| TOO_LARGE_FOR_SMALL);
+                return Ok(Outcome::Failed(why.into()));
             };
             turn.calls += 1;
             let next = match self.hosted.generate(request).await {
@@ -388,7 +437,7 @@ impl<H: Hosted> Session<'_, H> {
             (Some(_), false) => anyhow::bail!("This session already exists; resume it instead"),
             (None, _) => Transcript::new(id),
         };
-        let mut turn = Turn::new(transcript);
+        let mut turn = Turn::new(transcript, self.hosted.window());
         turn.append(ModelMessage::user_text(prompt), self.state)?;
         self.events.init(id, self.hosted.model());
         if let Some(notice) = set_aside {
@@ -399,6 +448,9 @@ impl<H: Hosted> Session<'_, H> {
 
     /// The next request, its history compacted until it fits; `None` when it never does.
     fn next_request(&self, turn: &mut Turn) -> anyhow::Result<Option<ModelRequest>> {
+        if let Some(small) = turn.small {
+            return self.next_small_request(turn, small);
+        }
         loop {
             let (messages, removed) = history::compact(
                 turn.transcript.messages.clone(),
@@ -414,8 +466,7 @@ impl<H: Hosted> Session<'_, H> {
                 };
                 turn.replace(compacted, self.state)?;
             }
-            let request = self.request(&turn.transcript.messages);
-            let bytes = crate::budgets::request_bytes(&request, None).map_or(0, |b| b.len());
+            let (request, bytes) = self.sized_request(&turn.transcript.messages);
             if bytes <= REQUEST_BYTES {
                 return Ok(Some(request));
             }
@@ -424,6 +475,51 @@ impl<H: Hosted> Session<'_, H> {
             }
             turn.target /= 2;
         }
+    }
+
+    /// The next request for a model that reads little. A history over its room is shortened
+    /// to three quarters of it, so that the next calls keep their beginning; `None` when the
+    /// server refused the size and nothing is left to shorten.
+    fn next_small_request(
+        &self,
+        turn: &mut Turn,
+        small: Small,
+    ) -> anyhow::Result<Option<ModelRequest>> {
+        let (mut request, mut bytes) = self.sized_request(&turn.transcript.messages);
+        if bytes > small.room {
+            let around = bytes.saturating_sub(history::size(&turn.transcript.messages));
+            let (messages, removed_steps) = history::shorten(
+                &turn.transcript.messages,
+                (small.room / 4 * 3).saturating_sub(around),
+                turn.transcript.removed_steps,
+            );
+            if messages != turn.transcript.messages {
+                let current = std::mem::take(&mut turn.transcript);
+                let shortened = Transcript {
+                    messages,
+                    removed_steps,
+                    ..current
+                };
+                turn.replace(shortened, self.state)?;
+                (request, bytes) = self.sized_request(&turn.transcript.messages);
+            }
+        }
+        if small.refused && bytes >= small.sent {
+            return Ok(None);
+        }
+        turn.small = Some(Small {
+            sent: bytes,
+            refused: false,
+            ..small
+        });
+        request.max_output_tokens = Some(small.output_tokens(bytes));
+        Ok(Some(request))
+    }
+
+    fn sized_request(&self, messages: &[ModelMessage]) -> (ModelRequest, usize) {
+        let request = self.request(messages);
+        let bytes = crate::budgets::request_bytes(&request, None).map_or(0, |b| b.len());
+        (request, bytes)
     }
 
     /// What a failed call leads to.
@@ -440,6 +536,10 @@ impl<H: Hosted> Session<'_, H> {
                     return no_answer(&why);
                 }
                 self.retry(turn, &why).await
+            }
+            Failure::TooLarge if turn.small.is_some() => {
+                turn.small = turn.small.map(Small::after_refusal);
+                Next::Call
             }
             // Trimmed harder once; a request that still does not fit ends the turn.
             Failure::TooLarge if turn.target > TARGET_BYTES / 4 => {
