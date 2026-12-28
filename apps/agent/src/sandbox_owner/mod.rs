@@ -1436,7 +1436,7 @@ impl Owner {
                         self.checked_provider_bindings.get(&key) != Some(revision)
                     });
                 // The desired provider state a failing refresh is paced on.
-                let desired = format!("{}:{revision:?}", env["providerRevision"]);
+                let desired = providers::desired_revision(env);
                 let quiet = self.quiet(&key);
                 let checked = self
                     .check(&key, generation, quiet, env["applicationRevision"].as_str())
@@ -1550,7 +1550,7 @@ impl Owner {
                 self.store
                     .record(json!({"event": "restarted", "threadId": thread,
                     "sandboxId": sandbox, "generation": generation, "reboot": false}));
-                return self.start_thread(thread, &sandbox, generation).await;
+                return self.restart_thread(env, &sandbox, generation).await;
             }
             // No node took it a moment ago. Either its start is being put to sleep, for about
             // 30 s in which the provider names no cause, or a node just took it. It is only
@@ -1584,7 +1584,7 @@ impl Owner {
                     self.store
                         .record(json!({"event": "launch_resumed", "threadId": thread,
                         "sandboxId": sandbox, "generation": generation}));
-                    return self.start_thread(thread, &sandbox, generation).await;
+                    return self.restart_thread(env, &sandbox, generation).await;
                 }
             }
             // The paths below take the sandbox over: a window a launch's wait left
@@ -1640,7 +1640,7 @@ impl Owner {
                                     .record(json!({"event": "restarted", "threadId": thread,
                                     "sandboxId": sandbox, "generation": generation,
                                     "reboot": mode == InPlace::Reboot}));
-                                return self.start_thread(thread, &sandbox, generation).await;
+                                return self.restart_thread(env, &sandbox, generation).await;
                             }
                             Err(error) => {
                                 self.replace_unstartable(thread, &authority, &prior, error)
@@ -1690,7 +1690,7 @@ impl Owner {
                                 .record(json!({"event": "restarted", "threadId": thread,
                                 "sandboxId": sandbox, "generation": generation,
                                 "reboot": true}));
-                            return self.start_thread(thread, &sandbox, generation).await;
+                            return self.restart_thread(env, &sandbox, generation).await;
                         }
                         Err(error) => {
                             self.store.record(json!({"event": "restart_failed", "threadId": thread,
@@ -1783,6 +1783,23 @@ impl Owner {
                 "lostSandboxId": lost, "sandboxId": sandbox, "generation": generation}));
         }
         self.start_thread(thread, &sandbox, generation).await
+    }
+
+    /// Boots the thread's next generation in the sandbox it already has.
+    async fn restart_thread(&mut self, env: &Value, sandbox: &str, generation: i64) -> Result<()> {
+        let thread = text(env, "threadId")?;
+        if let Some(connections) = self.changed_while_asleep(env, thread) {
+            let name = &self.store.get(thread)?.name;
+            connections
+                .attach_before_boot(
+                    self.placement.as_ref(),
+                    &self.authority(thread)?,
+                    name,
+                    sandbox,
+                )
+                .await;
+        }
+        self.start_thread(thread, sandbox, generation).await
     }
 
     fn installation_model_provider(&self, work: &Value) -> Option<String> {

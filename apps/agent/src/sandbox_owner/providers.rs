@@ -12,6 +12,16 @@ pub(super) fn bindings_changed(environment: &Value) -> bool {
     }
 }
 
+/// How long a waking sandbox may wait for its changed connections. Attaching and
+/// publishing took about two seconds on 28 December 2026, and a thread's start holds up the
+/// owner's loop.
+const BEFORE_BOOT: Duration = Duration::from_secs(10);
+
+/// The provider state one environment wants, as a failing refresh is paced on it.
+pub(super) fn desired_revision(work: &Value) -> String {
+    format!("{}:{:?}", work["providerRevision"], revision(work))
+}
+
 /// A provider refresh that keeps failing is tried again this often at most.
 const REFRESH_RETRY_CAP: Duration = Duration::from_secs(300);
 
@@ -46,6 +56,13 @@ impl RefreshPacing {
             self.succeeded(key);
         }
         self.backoff.ready(key, now)
+    }
+
+    /// Whether the environment's last refresh of `revision` failed.
+    fn failing(&self, key: &str, revision: &str) -> bool {
+        self.failing
+            .get(key)
+            .is_some_and(|failed| failed == revision)
     }
 
     /// Records a failed refresh of `revision` and returns the delay before the next.
@@ -154,10 +171,12 @@ impl Owner {
         // for that: Studio retries the deletion until the last sandbox let go of it.
         self.release_replaced(key, desired.clone());
         let refresh = Refresh {
-            work: work.clone(),
+            connections: Connections {
+                work: work.clone(),
+                desired,
+                installation: self.config.model_provider.clone(),
+            },
             record: record.clone(),
-            desired,
-            installation: self.config.model_provider.clone(),
             placement: self.placement.clone(),
             http: self.http.clone(),
             identity: self.config.identity.clone(),
@@ -173,6 +192,28 @@ impl Owner {
             },
         );
         Ok(())
+    }
+
+    /// The connections to attach before the agent boots in a sandbox that slept while one
+    /// changed. The refresh of a serving environment comes too late for it: the message that
+    /// woke it is answered first, with the connections from before it slept. Any other start
+    /// gets `None` and waits for nothing, and so does one whose last refresh of the same
+    /// revision failed: a connection that cannot be attached must not slow every wake.
+    pub(super) fn changed_while_asleep(&self, work: &Value, key: &str) -> Option<Connections> {
+        if work["phase"] != "suspended"
+            || !bindings_changed(work)
+            || self
+                .provider_refreshes
+                .failing(key, &desired_revision(work))
+        {
+            return None;
+        }
+        let authority = self.store.records.get(key)?.authority.as_ref()?;
+        Some(Connections {
+            work: work.clone(),
+            desired: self.environment_providers(work, work["kind"] == "workspace", authority),
+            installation: self.config.model_provider.clone(),
+        })
     }
 
     /// Keep mutations of this sandbox serialized while other environments converge.
@@ -281,11 +322,64 @@ pub(super) struct Pending {
     pub task: JoinHandle<Result<()>>,
 }
 
-struct Refresh {
+/// The connections one environment's sandbox should have.
+pub(super) struct Connections {
     work: Value,
-    record: Record,
     desired: Vec<String>,
     installation: Option<String>,
+}
+
+impl Connections {
+    async fn attach(
+        &self,
+        placement: &dyn Placement,
+        authority: &Authority,
+        name: &str,
+        sandbox: &str,
+    ) -> Result<()> {
+        // The same set the environment was created with: a narrower one detaches the
+        // member's subscription and the source providers (a later git push is denied).
+        placement
+            .sync_providers(
+                authority,
+                name,
+                sandbox,
+                &self.desired,
+                self.installation.as_deref(),
+            )
+            .await?;
+        // OpenShell injects updated references into new processes, not the
+        // already-running agent. It reads the ones published here.
+        publish_references(placement, authority, name, sandbox, &self.work).await
+    }
+
+    /// Attaches them to a started sandbox whose agent has not booted yet. The boot goes on
+    /// whatever becomes of this: the refresh of the serving environment does it again, and
+    /// only that one tells Studio.
+    pub(super) async fn attach_before_boot(
+        &self,
+        placement: &dyn Placement,
+        authority: &Authority,
+        name: &str,
+        sandbox: &str,
+    ) {
+        let attached = self.attach(placement, authority, name, sandbox);
+        let error = match tokio::time::timeout(BEFORE_BOOT, attached).await {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => format!("{error:#}"),
+            Err(_) => format!("no answer in {} s", BEFORE_BOOT.as_secs()),
+        };
+        tracing::warn!(
+            error = %error,
+            sandbox,
+            "changed connections were not attached before the boot"
+        );
+    }
+}
+
+struct Refresh {
+    connections: Connections,
+    record: Record,
     placement: Arc<dyn Placement>,
     http: reqwest::Client,
     identity: system_identity::ServiceClient,
@@ -294,8 +388,9 @@ struct Refresh {
 
 impl Refresh {
     async fn run(self) -> Result<()> {
-        let workspace = self.work["kind"] == "workspace";
-        let subject = text(&self.work, if workspace { "projectId" } else { "threadId" })?;
+        let work = &self.connections.work;
+        let workspace = work["kind"] == "workspace";
+        let subject = text(work, if workspace { "projectId" } else { "threadId" })?;
         let record = &self.record;
         let authority = record
             .authority
@@ -305,29 +400,10 @@ impl Refresh {
             .sandbox_id
             .as_deref()
             .context("missing provider placement")?;
-        // The same set the environment was created with: a narrower one detaches the
-        // member's subscription and the source providers (a later git push is denied).
-        let desired = &self.desired;
-        self.placement
-            .sync_providers(
-                authority,
-                &record.name,
-                sandbox,
-                desired,
-                self.installation.as_deref(),
-            )
+        self.connections
+            .attach(self.placement.as_ref(), authority, &record.name, sandbox)
             .await?;
-        // OpenShell injects updated references into new processes, not the
-        // already-running agent. Publish its current references before acking.
-        publish_references(
-            self.placement.as_ref(),
-            authority,
-            &record.name,
-            sandbox,
-            &self.work,
-        )
-        .await?;
-        let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":self.work["generation"],"providerRevision":self.work["providerRevision"]});
+        let mut result = json!({"action":if workspace{"workspace_providers_refreshed"}else{"providers_refreshed"},"generation":work["generation"],"providerRevision":work["providerRevision"]});
         result[if workspace { "projectId" } else { "threadId" }] = json!(subject);
         readiness::api(&self.http, &self.identity, &self.system_url, result).await?;
         Ok(())
