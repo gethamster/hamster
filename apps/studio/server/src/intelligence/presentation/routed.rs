@@ -202,7 +202,7 @@ pub(super) async fn flush_held(
     if !unfinished.is_empty() {
         // The agent may take over a minute, and nobody who opens the conversation waits for it.
         let (state, conversation) = (state.clone(), conversation.clone());
-        tokio::spawn(async move {
+        studio_core::db_pool::spawn("unfinished sends", async move {
             for row in &unfinished {
                 if let Err(error) = finish_send(&state, &conversation, creator, row).await {
                     not_sent(row, &error);

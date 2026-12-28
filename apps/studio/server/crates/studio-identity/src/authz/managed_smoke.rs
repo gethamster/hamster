@@ -2,13 +2,54 @@
 //! for every resource with a live grant at once: the same answer, over many made-up
 //! organizations and on the organization of `listing_smoke`. Fixtures roll back.
 use super::listing_smoke::Fixture;
-use super::people_access::managed_in_parts;
+use super::people_access::{MANAGED, managed_in_parts};
 use super::*;
+use sha2::{Digest, Sha256};
 
 const BEFORE: &str = "SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT resource_id FROM authz_grants WHERE org_id=$1 AND (expires_at IS NULL OR expires_at>now())),'manage_access') id ORDER BY id";
 
 /// Made-up organizations compared.
 const WORLDS: u64 = 30;
+
+/// The people of a [`World`] who manage nothing, whatever they hold: the guest, the member who
+/// left and the one who never was a member.
+const MANAGE_NOTHING: [usize; 3] = [1, 2, 6];
+
+/// The functions that decide `authz_permitted_resources` for a resource, and the SHA-256 of their
+/// text in `schema.sql`.
+const DECIDING: [&str; 4] = [
+    "authz_grant_valid",
+    "authz_permission_valid",
+    "authz_permitted_resources",
+    "authz_scope_grants",
+];
+const DECIDING_SHA256: &str = "c3dd109f4b09f4f15dbd60774f1a9c5a7803dc1bb5d9e894d7d8bfc0cd9d76a0";
+
+/// `managed_resources` asks for one resource of each class that the policy cannot tell apart. The
+/// comparisons below find a new difference only if their made-up organizations happen to hold it,
+/// so any change to the policy's text stops here first.
+#[test]
+fn the_policy_reads_what_the_classes_of_managed_resources_hold() {
+    let schema = include_str!("../../../studio-db/schema.sql");
+    let texts: Vec<&str> = schema
+        .split("\n-- Name: ")
+        .filter(|part| {
+            DECIDING.iter().any(|name| {
+                part.strip_prefix(name)
+                    .is_some_and(|rest| rest.starts_with('('))
+            })
+        })
+        .filter_map(|part| part.find("CREATE FUNCTION").map(|at| part[at..].trim_end()))
+        .collect();
+    assert!(texts.len() >= DECIDING.len(), "a function is missing");
+    let now = hex::encode(Sha256::digest(texts.join("\n")));
+    assert_eq!(
+        now, DECIDING_SHA256,
+        "One of {DECIDING:?} changed. If it now reads anything more of a resource or a grant, add \
+         that to the classes in `people_access::MANAGED` and to `World` here, or members see \
+         wrong access. Then run this file's database tests and set DECIDING_SHA256 to {now}."
+    );
+}
 
 #[tokio::test]
 #[ignore = "requires a migrated PostgreSQL candidate and TEST_DATABASE_URL; fixtures roll back"]
@@ -26,6 +67,10 @@ async fn postgres_managed_resources_answers_as_before() -> anyhow::Result<()> {
             let before = compared(&mut tx, world.org, *person)
                 .await
                 .map_err(|error| anyhow::anyhow!("organization {seed}, person {n}: {error}"))?;
+            assert!(
+                before == 0 || !MANAGE_NOTHING.contains(&n),
+                "organization {seed}, person {n} manages {before} resources"
+            );
             allowed += before;
             refused += usize::try_from(asked)? - before;
         }
@@ -53,6 +98,51 @@ async fn postgres_managed_resources_answers_as_before_at_full_size() -> anyhow::
     }
     tx.rollback().await?;
     Ok(())
+}
+
+/// Someone who manages nothing is answered before any class is built.
+#[tokio::test]
+#[ignore = "requires a migrated PostgreSQL candidate and TEST_DATABASE_URL; fixtures roll back"]
+async fn postgres_who_manages_nothing_waits_for_no_class() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let mut tx = pool.begin().await?;
+    let world = World::made_up(&mut tx, 0).await?;
+    for (n, person) in world.people.iter().enumerate() {
+        let plan: serde_json::Value =
+            sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON) {MANAGED}"))
+                .bind(world.org)
+                .bind(person)
+                .bind(500_i64)
+                .fetch_one(&mut *tx)
+                .await?;
+        let mut built = Vec::new();
+        parts_run(&plan[0]["Plan"], &mut built);
+        if MANAGE_NOTHING.contains(&n) {
+            assert!(built.is_empty(), "person {n} waits for {built:?}");
+        } else {
+            assert!(
+                built.iter().any(|part| part == "CTE classed"),
+                "person {n} is a member, and only {built:?} ran"
+            );
+        }
+    }
+    tx.rollback().await?;
+    Ok(())
+}
+
+/// The names of the `WITH` parts under `node` that Postgres ran.
+fn parts_run(node: &serde_json::Value, built: &mut Vec<String>) {
+    if let Some(name) = node["Subplan Name"].as_str()
+        && name.starts_with("CTE ")
+        && node["Actual Loops"]
+            .as_f64()
+            .is_some_and(|loops| loops > 0.0)
+    {
+        built.push(name.to_owned());
+    }
+    for child in node["Plans"].as_array().into_iter().flatten() {
+        parts_run(child, built);
+    }
 }
 
 /// Three documents beside each other, each with the same denial that the person issued to

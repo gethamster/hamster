@@ -70,12 +70,13 @@ pub(super) async fn project_of(
         conversation: message.conversation.clone(),
         thread: message.thread.clone(),
     };
-    Ok(told(pool, &place).await?.map(|told| told.project))
+    let mut conn = pool.acquire().await?;
+    Ok(told(&mut conn, &place).await?.map(|told| told.project))
 }
 
 /// The incidents of the message that starts this thread: a channel post with the incidents that
 /// joined it, or a direct message. `None` for any other thread, and once the row is pruned.
-async fn told(pool: &PgPool, place: &Place) -> AppResult<Option<Told>> {
+async fn told(conn: &mut sqlx::PgConnection, place: &Place) -> AppResult<Option<Told>> {
     let posted: Vec<(Uuid, Uuid)> = sqlx::query_as(
         "SELECT p.project_id, i.target_id FROM chat_channel_posts p \
          JOIN chat_channel_posts i ON i.install_id=p.install_id AND i.channel_id=p.channel_id \
@@ -87,7 +88,7 @@ async fn told(pool: &PgPool, place: &Place) -> AppResult<Option<Told>> {
     .bind(place.install)
     .bind(&place.conversation)
     .bind(&place.thread)
-    .fetch_all(pool)
+    .fetch_all(&mut *conn)
     .await?;
     if let Some((project, _)) = posted.first() {
         return Ok(Some(Told {
@@ -103,7 +104,7 @@ async fn told(pool: &PgPool, place: &Place) -> AppResult<Option<Told>> {
     .bind(place.install)
     .bind(&place.conversation)
     .bind(&place.thread)
-    .fetch_optional(pool)
+    .fetch_optional(conn)
     .await?;
     Ok(notice.and_then(|(project, ids)| {
         let incidents: Vec<Uuid> = ids
@@ -152,7 +153,10 @@ pub(crate) async fn here(pool: &PgPool, context: &ExecutionContext) -> AppResult
         return Ok(None);
     };
     match place_of(pool, context.organization_id, conversation).await? {
-        Some(place) => told(pool, &place).await,
+        Some(place) => {
+            let mut conn = pool.acquire().await?;
+            told(&mut conn, &place).await
+        }
         None => Ok(None),
     }
 }
@@ -193,12 +197,13 @@ pub(crate) async fn readers(pool: &PgPool, context: &ExecutionContext) -> AppRes
 /// however many incidents join the message, so a retried delivery sends the same input.
 pub(crate) async fn host_entry(
     state: &AppState,
+    conn: &mut sqlx::PgConnection,
     chat: Option<&Value>,
 ) -> AppResult<Option<String>> {
     let Some(place) = chat.and_then(stored) else {
         return Ok(None);
     };
-    let Some(told) = told(&state.pool, &place).await? else {
+    let Some(told) = told(conn, &place).await? else {
         return Ok(None);
     };
     Ok(told.incidents.first().map(|first| {

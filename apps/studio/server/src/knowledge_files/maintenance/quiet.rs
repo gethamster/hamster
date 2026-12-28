@@ -116,8 +116,10 @@ pub(super) async fn write_contention<'a>(
     Ok(waiting.then_some("database_lock_contention"))
 }
 
-/// Run the project knowledge schedule on Studio’s background pool.
-pub async fn run(state: AppState, live_pool: sqlx::PgPool) {
+/// Run the project knowledge schedule on Studio’s background pool. `sender` is Studio's own
+/// state: its pool serves people, and reviews are sent on it.
+pub async fn run(state: AppState, sender: AppState) {
+    let live_pool = sender.pool.clone();
     let interval = sample_interval();
     let mut warmed = HashSet::new();
     let mut last_logged: Option<DecisionKey> = None;
@@ -149,13 +151,13 @@ pub async fn run(state: AppState, live_pool: sqlx::PgPool) {
             }
         }
         let state = state.clone();
-        let live_pool = live_pool.clone();
-        reviews.spawn(async move {
-            let stats = PoolStats::capture(&state.pool, Some(&live_pool));
+        let sender = sender.clone();
+        reviews.spawn(studio_core::db_pool::part("knowledge review", async move {
+            let stats = PoolStats::capture(&state.pool, Some(&sender.pool));
             let started = Instant::now();
-            let outcome = super::tick_with_contention(&state, Some(&live_pool)).await?;
+            let outcome = super::tick_with_contention(&state, Some(&sender)).await?;
             Ok::<_, AppError>((outcome, stats, started.elapsed().as_millis() as u64))
-        });
+        }));
     }
 }
 

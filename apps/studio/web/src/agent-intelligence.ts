@@ -15,7 +15,11 @@ export type NativeInput = {
   nativeRequest?:{action?:{toolName?:string;input?:unknown;kind?:string}};
 };
 export type IntelligenceRecord = {id:string;kind:string;title:string;body?:string;version:number;parentId?:string|null;data?:Record<string,any>;evidence?:{id:string;sourceId:string;sourceVersion:number;body:string;stale?:boolean}[]};
-export type IntelligencePresentation = {inputs:NativeInput[];records:IntelligenceRecord[]};
+/** Whether a thread's page can follow the agent of the conversation `id` now, and, while it cannot,
+ * how far Studio's stored copy goes (`<generation>.<index>`). */
+export type PageAgent = {id:string;live:boolean;storedThrough:string|null};
+/** `agent` is there only for a conversation that a thread shows. */
+export type IntelligencePresentation = {inputs:NativeInput[];records:IntelligenceRecord[];agent?:PageAgent};
 const empty = ():IntelligencePresentation=>({inputs:[],records:[]});
 export function useIntelligence(orgId:string,resourceId?:string,conversationId?:string,{active=true,poll=true}={}) {
   // `loaded`: a read answered for these arguments, so empty states describe a presentation that loaded. A failed read follows

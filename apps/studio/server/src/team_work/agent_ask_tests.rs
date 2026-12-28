@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A stored message of the member in that conversation: from their agent over MCP when `chat` is
 /// null, from Slack when it names a Slack place.
-async fn sent(
+pub(super) async fn sent(
     pool: &PgPool,
     context: &ExecutionContext,
     text: &str,
@@ -35,7 +35,7 @@ async fn sent(
 
 /// What Chief sends: `start` is its `startDelivery`, left out when `None`. The asks of one test
 /// are separate work, so the overlap check does not pause them.
-fn call(start: Option<bool>) -> Value {
+pub(super) fn call(start: Option<bool>) -> Value {
     let mut call = json!({"title": "Footer overlaps the page",
         "message": "The footer overlaps the page in gethamster/oss-system.", "separate": true});
     if let Some(start) = start {
@@ -45,7 +45,7 @@ fn call(start: Option<bool>) -> Value {
 }
 
 /// Delivery work, coding attempts and drafted scopes in the whole database.
-async fn started(pool: &PgPool) -> anyhow::Result<(i64, i64, i64)> {
+pub(super) async fn started(pool: &PgPool) -> anyhow::Result<(i64, i64, i64)> {
     Ok(sqlx::query_as(
         "SELECT (SELECT count(*) FROM team_work),(SELECT count(*) FROM team_coding_attempts),\
          (SELECT count(*) FROM knowledge_file_publications)",
@@ -54,7 +54,7 @@ async fn started(pool: &PgPool) -> anyhow::Result<(i64, i64, i64)> {
     .await?)
 }
 
-fn assert_held(receipt: &Value) {
+pub(super) fn assert_held(receipt: &Value) {
     assert_eq!(receipt["delivery"]["started"], false, "{receipt}");
     assert_eq!(receipt["delivery"]["reason"], "requested", "{receipt}");
     assert_eq!(receipt["delivery"]["offer"], true, "{receipt}");
@@ -211,7 +211,49 @@ async fn ordinary(pool: PgPool, url: String) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn agent_chat(
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_a_message_not_clearly_the_agents_is_the_models_to_decide() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("agent_unclear", move |pool| unclear(pool, url)).await
+}
+
+/// Chief's no stands only for the agent's own ask. A chat app's message that lost its place, and a
+/// message in a conversation not made over MCP, go to the model. A turn relayed after the agent's
+/// ask is nobody's go-ahead and holds without it.
+async fn unclear(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (calls, server) = broker(false).await?;
+    let (state, chief, _platform, _system) = fixture(&pool, url).await?;
+    let text = "Fix the footer.";
+
+    let relayed = agent_chat(&pool, &state, &chief, "relayed", text).await?;
+    let forwarded = "The footer overlaps the page.";
+    sent(&pool, &relayed, forwarded, Value::Null, "complete").await?;
+    sqlx::query("UPDATE backend_operations SET request=request||$3,created_at=now()+interval '1 second' WHERE resource_id=$1 AND request->>'text'=$2")
+        .bind(relayed.conversation_id)
+        .bind(forwarded)
+        .bind(json!({"provenance": {"sourceId": Uuid::new_v4()}}))
+        .execute(&pool)
+        .await?;
+    let held = delegate(&state, &relayed, &call(Some(false))).await?;
+    assert_eq!(held["delivery"]["started"], false, "{held}");
+    assert_eq!(held["delivery"]["reason"], "unconfirmed", "{held}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0, "the model is not asked");
+
+    for (name, facts) in [("bare", json!({})), ("speaker", json!({"speaker": "Max"}))] {
+        let lost = chat(&state, &chief, &format!("mcp-invocation-{name}")).await?;
+        sent(&pool, &lost, text, facts, "complete").await?;
+        starts(&pool, &state, &lost, Some(false), &calls).await?;
+    }
+
+    let elsewhere = chat(&state, &chief, "made-in-hamster").await?;
+    sent(&pool, &elsewhere, text, Value::Null, "complete").await?;
+    starts(&pool, &state, &elsewhere, Some(false), &calls).await?;
+    server.abort();
+    Ok(())
+}
+
+pub(super) async fn agent_chat(
     pool: &PgPool,
     state: &AppState,
     chief: &Member,
@@ -224,7 +266,7 @@ async fn agent_chat(
 }
 
 /// The call asks the model once and starts delivery.
-async fn starts(
+pub(super) async fn starts(
     pool: &PgPool,
     state: &AppState,
     context: &ExecutionContext,
@@ -236,5 +278,121 @@ async fn starts(
     assert_eq!(receipt["delivery"]["started"], true, "{receipt}");
     assert!(has_work(pool, thread_of(&receipt)).await?);
     assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_the_only_repository_starts_a_vague_agent_ask() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("only_repository", move |pool| only(pool, url)).await
+}
+
+/// The model scores the project check 0.5 throughout. With one repository in all the member's
+/// projects the work starts there; a no is still a record, and a second repository, in reach or
+/// not, still holds the ask.
+async fn only(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, _platform, system) = fixture(&pool, url).await?;
+    let vague = |start: Option<bool>| {
+        let mut call = call(start);
+        call["message"] = json!("The footer overlaps the page. [vague]");
+        call
+    };
+    let text = "Fix the footer.";
+
+    // Four repositories: held, as before.
+    let several = agent_chat(&pool, &state, &chief, "several", text).await?;
+    let held = delegate(&state, &several, &vague(None)).await?;
+    assert_eq!(held["delivery"]["reason"], "project_unsure", "{held}");
+
+    sqlx::query("DELETE FROM our_git_repositories WHERE full_name<>'gethamster/oss-system'")
+        .execute(&pool)
+        .await?;
+    let record = agent_chat(&pool, &state, &chief, "record", text).await?;
+    let held = delegate(&state, &record, &vague(Some(false))).await?;
+    assert_held(&held);
+    assert_eq!(held["project"]["id"], json!(system), "{held}");
+    let one = agent_chat(&pool, &state, &chief, "one", text).await?;
+    let started = delegate(&state, &one, &vague(None)).await?;
+    assert_eq!(started["delivery"]["started"], true, "{started}");
+    assert_eq!(started["project"]["id"], json!(system), "{started}");
+
+    // A repository in a project the agent's connection does not cover may be the one meant.
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Mobile','mobile')")
+        .bind(other)
+        .bind(chief.context.organization_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+        .bind(other)
+        .bind(chief.context.organization_id)
+        .bind(chief.context.actor_id)
+        .execute(&pool)
+        .await?;
+    let source = Uuid::new_v4();
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state,public_config) VALUES($1,'routing-test','our-git','token',$2,'organization',$3,'Our Git',$2,'default','active','{\"remote\":\"http://127.0.0.1:1/fixture.git\"}')")
+        .bind(source)
+        .bind(format!("source-{source}"))
+        .bind(chief.context.organization_id)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'gethamster/mobile','main',true)")
+        .bind(source)
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    let hidden = agent_chat(&pool, &state, &chief, "hidden", text).await?;
+    let held = delegate(&state, &hidden, &vague(None)).await?;
+    assert_eq!(held["delivery"]["started"], false, "{held}");
+    assert_eq!(held["delivery"]["reason"], "project_unsure", "{held}");
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_a_repository_only_the_member_named_is_heard() -> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    studio_db::test_util::isolated("member_named", move |pool| named(pool, url)).await
+}
+
+/// Chief's brief leaves out the repository the member named, so the brief alone settles no
+/// project. The member's own words for this request do; words of other people in the message, and
+/// words from before a forwarded turn, do not.
+async fn named(pool: PgPool, url: String) -> anyhow::Result<()> {
+    let (_, server) = broker(false).await?;
+    let (state, chief, _platform, system) = fixture(&pool, url).await?;
+    let mut call = call(None);
+    call["message"] = json!("The footer overlaps the page. [vague]");
+    let text = "In gethamster/oss-system: fix the footer.";
+
+    let quoted = crate::integrations::conversations::host_context::fence_as_data(
+        "Slack channel context",
+        text,
+    );
+    let quoting = format!("Slack channel context:\n{quoted}\n> {text}\nFix the footer.");
+    let others = agent_chat(&pool, &state, &chief, "others", &quoting).await?;
+    let held = delegate(&state, &others, &call).await?;
+    assert_eq!(held["delivery"]["reason"], "project_unsure", "{held}");
+
+    let relayed = agent_chat(&pool, &state, &chief, "relayed", text).await?;
+    let forwarded = "The footer overlaps the page.";
+    sent(&pool, &relayed, forwarded, Value::Null, "complete").await?;
+    sqlx::query("UPDATE backend_operations SET request=request||$3,created_at=now()+interval '1 second' WHERE resource_id=$1 AND request->>'text'=$2")
+        .bind(relayed.conversation_id)
+        .bind(forwarded)
+        .bind(json!({"provenance": {"sourceId": Uuid::new_v4()}}))
+        .execute(&pool)
+        .await?;
+    let held = delegate(&state, &relayed, &call).await?;
+    assert_eq!(held["delivery"]["reason"], "unconfirmed", "{held}");
+
+    let own = agent_chat(&pool, &state, &chief, "own", text).await?;
+    let started = delegate(&state, &own, &call).await?;
+    assert_eq!(started["delivery"]["started"], true, "{started}");
+    assert_eq!(started["project"]["id"], json!(system), "{started}");
+    server.abort();
     Ok(())
 }

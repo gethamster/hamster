@@ -860,6 +860,251 @@ mod postgres {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_entries_follow_the_access_of_the_document_they_name() -> anyhow::Result<()> {
+        with_secret();
+        studio_db::test_util::isolated("entry_readers", entry_readers).await
+    }
+
+    const OPEN: [&str; 3] = ["Opening hours", "House style", "Plain words"];
+    const CLOSED: [&str; 2] = ["Pay bands", "Layoff list"];
+
+    /// `read` has every open entry, and the closed ones exactly when the reader `may` have them.
+    fn shows_only(read: &str, may: bool, on: &str) {
+        for word in OPEN {
+            assert!(read.contains(word), "{on} lost {word}: {read}");
+        }
+        for word in CLOSED {
+            assert_eq!(read.contains(word), may, "{on}, {word}: {read}");
+        }
+    }
+
+    /// Cho writes about four documents on Ana's thread. One is refused to Bob and one no longer
+    /// inherits the thread's access: he gets no entry that names either, on the thread's page,
+    /// over MCP, as an event or from Chief. Ana, who may read them all, gets every entry.
+    async fn entry_readers(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        use crate::{
+            error::AppError,
+            thread_conversation::{Entry, Subject, readers::fixture, record},
+        };
+        use uuid::Uuid;
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let cho = roleplay_eval::teammate(&state, &ana, "Cho").await?;
+        let start = |operation: &'static str, idea: &'static str| {
+            let (state, ana) = (state.clone(), ana.clone());
+            async move {
+                let made = crate::workspace::create_thread_as(
+                    &state,
+                    ana.actor_id,
+                    crate::workspace::CreateThread {
+                        org_id: ana.org_id,
+                        project_id: Some(ana.project_id),
+                        idea: idea.into(),
+                        operation_id: operation.into(),
+                        attachment_ids: Vec::new(),
+                    },
+                )
+                .await?;
+                anyhow::Ok(made["id"].as_str().unwrap().parse::<Uuid>()?)
+            }
+        };
+        let thread = start("start", "Write the handbook").await?;
+        let elsewhere = start("start-elsewhere", "Another thread").await?;
+        let open = fixture::document(&state, &ana, thread).await?;
+        let refused = fixture::document(&state, &ana, thread).await?;
+        fixture::deny(&state, &bob, refused).await?;
+        let kept = fixture::document(&state, &ana, thread).await?;
+        fixture::keep_to(&state, &ana, kept).await?;
+        // A file on no thread has no access rights of its own: it is read as the project is.
+        let loose = Uuid::new_v4();
+        let ana_hears = hook(&state, &ana).await?;
+        let bob_hears = hook(&state, &bob).await?;
+
+        let write = |on: Uuid,
+                     by: Uuid,
+                     kind: &'static str,
+                     subject: Option<Subject<'static>>,
+                     body: Option<String>,
+                     data: Value| {
+            let (pool, ana, bob) = (pool.clone(), ana.clone(), bob.clone());
+            async move {
+                let mut conn = pool.acquire().await?;
+                anyhow::Ok(
+                    record(
+                        &mut conn,
+                        Entry {
+                            org: ana.org_id,
+                            project: Some(ana.project_id),
+                            thread: Some(on),
+                            actor: Some(by),
+                            kind,
+                            subject,
+                            addressed: vec![ana.actor_id, bob.actor_id],
+                            body: body.as_deref(),
+                            data,
+                            operation: Uuid::new_v4().to_string(),
+                        },
+                    )
+                    .await?,
+                )
+            }
+        };
+        let about = |document: Uuid, title: &'static str| {
+            write(
+                thread,
+                cho.actor_id,
+                "comment",
+                Some(Subject::Document(document)),
+                Some(format!("Read {title}.")),
+                json!({"title": title}),
+            )
+        };
+        write(
+            thread,
+            cho.actor_id,
+            "comment",
+            None,
+            Some("Plain words.".into()),
+            json!({}),
+        )
+        .await?;
+        let shown = about(open, "Opening hours").await?;
+        about(loose, "House style").await?;
+        let own = write(
+            thread,
+            bob.actor_id,
+            "comment",
+            Some(Subject::Document(refused)),
+            Some("Bob on Pay bands.".into()),
+            json!({"title": "Pay bands"}),
+        )
+        .await?;
+        let mut hidden = vec![
+            own,
+            write(
+                thread,
+                cho.actor_id,
+                "picked_up",
+                Some(Subject::Entry(own)),
+                None,
+                json!({"agent": "chief", "on": "comment", "excerpt": "Bob on Pay bands."}),
+            )
+            .await?,
+            write(
+                thread,
+                cho.actor_id,
+                "comment",
+                None,
+                Some("Build Pay bands.".into()),
+                json!({"via": "decision", "documentId": refused}),
+            )
+            .await?,
+            write(
+                thread,
+                cho.actor_id,
+                "revision",
+                Some(Subject::Document(open)),
+                None,
+                json!({"title": "Pay bands", "from": 1, "to": 2, "documentId": refused, "previousDocumentId": open}),
+            )
+            .await?,
+        ];
+        hidden.push(about(refused, "Pay bands").await?);
+        hidden.push(about(kept, "Layoff list").await?);
+
+        for (who, may) in [(&ana, true), (&bob, false)] {
+            let page = crate::workspace::project_thread(&state, who.actor_id, thread).await?;
+            shows_only(&page["conversation"].to_string(), may, "the thread page");
+            for operation in ["threads.conversation", "team.get"] {
+                let read = run(&state, who, operation, json!({"threadId": thread})).await;
+                shows_only(&read["conversation"].to_string(), may, operation);
+            }
+            // The newest entry is closed to Bob: his page is short, and paging goes on past it.
+            let newest = json!({"threadId": thread, "limit": 1});
+            let read = run(&state, who, "threads.conversation", newest).await;
+            assert_eq!(
+                read["conversation"].as_array().unwrap().len(),
+                usize::from(may),
+                "{read}"
+            );
+            assert!(read["earlier"].is_string(), "{read}");
+            run(&state, who, "threads.entry", json!({"entryId": shown})).await;
+            for entry in &hidden {
+                let read = external_agents::execute(
+                    &state,
+                    who,
+                    "threads.entry",
+                    &json!({"entryId": entry}),
+                )
+                .await;
+                match read {
+                    Ok(_) => assert!(may, "{entry}"),
+                    Err(error) => assert!(!may && matches!(error, AppError::NotFound), "{error}"),
+                }
+            }
+        }
+
+        // Events, webhooks and wake-ups.
+        tests::sweep_and_settle(&state).await?;
+        let words = |heard: Vec<(String, String)>| {
+            heard
+                .into_iter()
+                .map(|(_, said)| said)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        // Every one of hers, so also whatever else would reach Bob: the full wait.
+        shows_only(
+            &words(wait(&ana_hears, usize::MAX).await),
+            true,
+            "Ana's events",
+        );
+        let bob_heard = wait(&bob_hears, 3).await;
+        assert_eq!(bob_heard.len(), 3, "{bob_heard:?}");
+        shows_only(&words(bob_heard), false, "Bob's events");
+
+        // Chief, asked by someone who may not read them, and answering people who may not.
+        let foreign = fixture::document(&state, &ana, elsewhere).await?;
+        fixture::deny(&state, &bob, foreign).await?;
+        let other = start("start-other", "A third thread").await?;
+        write(
+            other,
+            cho.actor_id,
+            "comment",
+            Some(Subject::Document(foreign)),
+            Some("Read Layoff list.".into()),
+            json!({"title": "Layoff list"}),
+        )
+        .await?;
+        for (asks, on, audience, expected) in [
+            (&bob, thread, vec![bob.actor_id], false),
+            (&ana, thread, vec![ana.actor_id], true),
+            (&ana, other, vec![ana.actor_id, bob.actor_id], false),
+            (&ana, other, vec![ana.actor_id], true),
+        ] {
+            let mut context =
+                crate::intelligence::browser_context(&state, asks.actor_id, asks.org_id, Some(on))
+                    .await?;
+            context.audience = audience;
+            let read = crate::intelligence::workspace::execute(
+                &state,
+                &context,
+                "workspace.context",
+                json!({"kind": "thread", "id": on}),
+            )
+            .await?;
+            assert_eq!(
+                read["conversation"].to_string().contains("Layoff list"),
+                expected,
+                "{read}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn postgres_an_owner_lists_what_is_left_and_another_member_claims_an_item()
     -> anyhow::Result<()> {
         with_secret();

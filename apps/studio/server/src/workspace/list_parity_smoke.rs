@@ -45,8 +45,12 @@ impl Viewers {
 #[ignore = "isolated TEST_DATABASE_URL; real policy; prints the list's cost"]
 async fn postgres_the_thread_list_filter_matches_the_per_row_policy() -> anyhow::Result<()> {
     let scratch = studio_db::test_util::TestSchema::create("thread_list_parity", 8).await?;
-    let pool = scratch.pool();
+    // Studio's own pool settings, so the times are those of its connections.
+    let pool = crate::db_watch::pool_options(8)
+        .connect_with(scratch.options())
+        .await?;
     let result = tokio::time::timeout(Duration::from_secs(600), exercise(pool.clone())).await?;
+    pool.close().await;
     scratch.drop().await?;
     result
 }
@@ -315,8 +319,6 @@ async fn print_costs(
         sqlx::query("SET LOCAL track_functions='all'")
             .execute(&mut *tx)
             .await?;
-        // As on the connections of Studio's own pools.
-        sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
         let plan: Value = sqlx::query_scalar(&format!(
             "EXPLAIN (ANALYZE, FORMAT JSON) {}",
             super::super::list::PAGE_SQL

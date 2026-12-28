@@ -235,16 +235,21 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     });
+    let background_state = AppState {
+        authz: Arc::new(state.authz.on_pool(background.clone())),
+        pool: background.clone(),
+        config: state.config.clone(),
+    };
     let knowledge = tokio::spawn(studio::knowledge_files::run_maintenance(
-        AppState {
-            authz: Arc::new(state.authz.on_pool(background.clone())),
-            pool: background.clone(),
-            config: state.config.clone(),
-        },
-        pool.clone(),
+        background_state.clone(),
+        state.clone(),
     ));
-    // As `studio serve`: private memory dreaming runs on its own loop.
-    let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
+    // As `studio serve`: memory and vocabulary dreaming claim work on the background pool, so a
+    // step that needs more than that pool has shows here too.
+    let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(
+        background_state,
+        state.clone(),
+    ));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
     // As `studio serve`: Studio's own OTLP export, when the OTEL_* variables configure it.

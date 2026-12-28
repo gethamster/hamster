@@ -179,7 +179,7 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
 /// Lane 1: Interactive fast lane (button clicks, Flexpane details, link unfurls) with up to
 /// [`FAST_ACTION_CONCURRENCY`] concurrent tasks and 1s fallback poll.
 fn spawn_action_lane(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("chat actions", async move {
         let sem = Arc::new(Semaphore::new(FAST_ACTION_CONCURRENCY));
         let mut inflight: JoinSet<()> = JoinSet::new();
         loop {
@@ -194,12 +194,12 @@ fn spawn_action_lane(state: AppState) -> tokio::task::JoinHandle<()> {
             match claim_action(&state.pool).await {
                 Ok(Some(row)) => {
                     let step = state.clone();
-                    inflight.spawn(async move {
+                    inflight.spawn(studio_core::db_pool::part("chat actions", async move {
                         let _permit = permit;
                         if let Err(error) = process_event(&step, row).await {
                             tracing::warn!(%error, "chat action processing pending");
                         }
-                    });
+                    }));
                 }
                 Ok(None) => {
                     drop(permit);
@@ -231,7 +231,12 @@ fn spawn_answer_lane(state: AppState) -> tokio::task::JoinHandle<()> {
 }
 
 fn spawn_conversations(state: AppState, answers: bool) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    let part = if answers {
+        "chat answers"
+    } else {
+        "chat messages"
+    };
+    studio_core::db_pool::spawn(part, async move {
         let wake = if answers { &ANSWER_WAKE } else { &MESSAGE_WAKE };
         let mut tasks = JoinSet::new();
         loop {
@@ -244,13 +249,13 @@ fn spawn_conversations(state: AppState, answers: bool) -> tokio::task::JoinHandl
                 match claimed {
                     Ok(Some(row)) => {
                         let step = state.clone();
-                        tasks.spawn(async move {
+                        tasks.spawn(studio_core::db_pool::part(part, async move {
                             if answers {
                                 process_answer(&step, row).await
                             } else {
                                 process_event(&step, row).await
                             }
-                        });
+                        }));
                         continue;
                     }
                     Ok(None) => {}
@@ -278,32 +283,50 @@ fn spawn_prompts_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         loop {
             let mut busy = false;
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::post_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::post_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt post pending"),
                 Err(error) => tracing::error!(%error, "chat prompt post stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::show_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
                 Err(error) => tracing::error!(%error, "chat prompt outcome stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::refresh_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::refresh_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat approval refresh pending"),
                 Err(error) => tracing::error!(%error, "chat approval refresh stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::summary_next(&step).await }).await {
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::summary_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat summary pending"),
                 Err(error) => tracing::error!(%error, "chat summary stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::prompts::settle_messages_next(&step).await })
-                .await
+            match studio_core::db_pool::spawn("chat prompts", async move {
+                super::prompts::settle_messages_next(&step).await
+            })
+            .await
             {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat message check pending"),
@@ -324,15 +347,19 @@ fn spawn_alignment_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         loop {
             let mut busy = false;
             let step = state.clone();
-            match tokio::spawn(async move { super::alignment::post_next(&step).await }).await {
+            match studio_core::db_pool::spawn("alignment cards", async move {
+                super::alignment::post_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "alignment card post pending"),
                 Err(error) => tracing::error!(%error, "alignment card post stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(
-                async move { super::incident_notice::post_channel_next(&step).await },
-            )
+            match studio_core::db_pool::spawn("incident channel posts", async move {
+                super::incident_notice::post_channel_next(&step).await
+            })
             .await
             {
                 Ok(Ok(found)) => busy |= found,
@@ -340,13 +367,21 @@ fn spawn_alignment_lane(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "incident channel post stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::alignment::refresh_next(&step).await }).await {
+            match studio_core::db_pool::spawn("alignment cards", async move {
+                super::alignment::refresh_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "alignment card refresh pending"),
                 Err(error) => tracing::error!(%error, "alignment card refresh stopped"),
             }
             let step = state.clone();
-            match tokio::spawn(async move { super::alignment::settle_next(&step).await }).await {
+            match studio_core::db_pool::spawn("alignment cards", async move {
+                super::alignment::settle_next(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "alignment card settlement pending"),
                 Err(error) => tracing::error!(%error, "alignment card settlement stopped"),
@@ -364,7 +399,11 @@ fn spawn_ambient_lane(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         loop {
             let step = state.clone();
-            let busy = match tokio::spawn(async move { super::ambient::step(&step).await }).await {
+            let busy = match studio_core::db_pool::spawn("ambient decisions", async move {
+                super::ambient::step(&step).await
+            })
+            .await
+            {
                 Ok(Ok(found)) => found,
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "ambient decision pending");
@@ -390,22 +429,25 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
         let mut next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_INITIAL_DELAY;
         loop {
             let step = state.clone();
-            let busy =
-                match tokio::spawn(async move { super::unfurl::refresh_next(&step).await }).await {
-                    Ok(Ok(found)) => found,
-                    Ok(Err(error)) => {
-                        tracing::warn!(%error, "chat unfurl refresh pending");
-                        false
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "chat unfurl refresh stopped");
-                        false
-                    }
-                };
+            let busy = match studio_core::db_pool::spawn("link previews", async move {
+                super::unfurl::refresh_next(&step).await
+            })
+            .await
+            {
+                Ok(Ok(found)) => found,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "chat unfurl refresh pending");
+                    false
+                }
+                Err(error) => {
+                    tracing::error!(%error, "chat unfurl refresh stopped");
+                    false
+                }
+            };
             if tokio::time::Instant::now() >= next_update_notice {
                 next_update_notice = tokio::time::Instant::now() + UPDATE_NOTICE_EVERY;
                 let step = state.clone();
-                match tokio::spawn(async move {
+                match studio_core::db_pool::spawn("Slack app update notices", async move {
                     if let Err(error) =
                         super::slack::update_notice::settle_stale_notices(&step).await
                     {
@@ -427,7 +469,9 @@ fn spawn_unfurl_prune_lane(state: AppState) -> tokio::task::JoinHandle<()> {
             if pruned.elapsed() >= PRUNE_EVERY {
                 pruned = tokio::time::Instant::now();
                 let step = state.clone();
-                match tokio::spawn(async move { prune(&step).await }).await {
+                match studio_core::db_pool::spawn("chat pruning", async move { prune(&step).await })
+                    .await
+                {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => tracing::warn!(%error, "chat rows not pruned"),
                     Err(error) => tracing::error!(%error, "chat prune stopped"),
@@ -4652,7 +4696,7 @@ fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
     let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
     if !next.is_empty() {
         text.push(' ');
-        text.push_str(next);
+        text.push_str(&settings_link(next, &failure["settings"]));
     }
     if let Some(id) = failure["errorId"].as_str() {
         text.push_str(&format!(" Error `{id}`."));
@@ -4754,22 +4798,22 @@ async fn model_fallback_click(
     Ok(true)
 }
 
-/// `reason` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
-/// carries one (`settings`, a rate limit's way to choose another model). A label the reason
-/// does not hold, or a URL that is not a plain web address, leaves the reason as it is.
-fn settings_link(reason: &str, settings: &Value) -> String {
+/// `sentence` with its Settings step drawn as a Slack link (`<url|label>`), when the failure
+/// carries one (`settings`, the way to choose another model). A label the sentence does not
+/// hold, or a URL that is not a plain web address, leaves the sentence as it is.
+fn settings_link(sentence: &str, settings: &Value) -> String {
     let (Some(label), Some(url)) = (settings["label"].as_str(), settings["url"].as_str()) else {
-        return reason.to_owned();
+        return sentence.to_owned();
     };
     let plain = |text: &str| !text.contains(['<', '>', '|', '\n']);
-    if !reason.contains(label)
+    if !sentence.contains(label)
         || !plain(label)
         || !plain(url)
         || !(url.starts_with("https://") || url.starts_with("http://"))
     {
-        return reason.to_owned();
+        return sentence.to_owned();
     }
-    reason.replacen(label, &format!("<{url}|{label}>"), 1)
+    sentence.replacen(label, &format!("<{url}|{label}>"), 1)
 }
 
 /// The ask's original linked account, while its explicit delegation remains live. Never
@@ -7882,6 +7926,51 @@ pub(in crate::chat) mod tests {
             text,
             "Hamster could not finish this ask. Hamster's conversation stopped unexpectedly. Reply in this thread to continue from the saved conversation. Error `9de8bf72-f777-4167-803b-000aaf8cf7ff`."
         );
+    }
+
+    /// A conversation that does not fit stays that way, so Slack does not invite a reply in
+    /// the same thread: it links to the model choice, or names an administrator for a person
+    /// whose own choice does not reach the model.
+    #[test]
+    fn a_conversation_that_does_not_fit_says_what_helps_in_slack() {
+        for (code, linked, asks) in [
+            (
+                "conversation_too_long",
+                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or <https://studio.example/#settings/instance-inference?tab=models|choose a model with a larger context in Settings>. Error `01JDXV`.",
+                "Hamster could not finish this ask. This conversation does not fit in the model's context. Start a new conversation with a short message, or ask an administrator to choose a model with a larger context. Error `01JDXV`.",
+            ),
+            (
+                "model_context_too_small",
+                "Hamster could not finish this ask. This model's context is too small for Hamster. <https://studio.example/#settings/instance-inference?tab=models|Choose a model with a larger context in Settings>. Error `01JDXV`.",
+                "Hamster could not finish this ask. This model's context is too small for Hamster. Ask an administrator to choose a model with a larger context. Error `01JDXV`.",
+            ),
+        ] {
+            let mut failure =
+                studio_core::turn_failure::TurnFailure::from_event(&serde_json::json!({
+                    "type":"turn.failed", "data":{
+                        "code":"MODEL_CALL_FAILED", "message":"private detail",
+                        "details":{"errorId":"01JDXV"},
+                        "failure":{"success":false,"code":code,"reason":"The agent's sentence.",
+                            "effect":"none","retryable":false,"next":"The agent's next step."}
+                    }
+                }))
+                .unwrap();
+            let mut error = serde_json::json!({"failure":failure.to_json()});
+            error["failure"]["settings"] = crate::provider_models::rate_limit_hint::link_on(
+                "https://studio.example",
+                true,
+                crate::provider_models::rate_limit_hint::link_text(&failure).unwrap(),
+            );
+            let text = super::failed_ask(&error, false, false);
+            println!("Slack does not fit: {text}");
+            assert_eq!(text, linked);
+
+            failure.ask_administrator();
+            let error = serde_json::json!({"failure":failure.to_json()});
+            let text = super::failed_ask(&error, false, false);
+            println!("Slack does not fit, member: {text}");
+            assert_eq!(text, asks);
+        }
     }
 
     /// A failed ask names what failed, the step, and the error id; a failure a reply cannot

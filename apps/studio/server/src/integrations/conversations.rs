@@ -16,6 +16,7 @@ use axum::{
     routing::{get, post},
 };
 use futures::StreamExt;
+use send_lock::SendLock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -31,12 +32,16 @@ mod admission_tests;
 mod delivery_lock_smoke;
 #[cfg(test)]
 pub(crate) mod fake_harness;
+mod followed;
 pub(crate) mod host_context;
 pub(crate) mod questions;
 pub(crate) mod reader_tool;
 pub(crate) mod readers;
 #[cfg(test)]
 mod readers_smoke;
+pub(crate) mod send_lock;
+#[cfg(test)]
+mod send_pool_smoke;
 mod speaker;
 pub(crate) mod summary;
 #[cfg(test)]
@@ -216,6 +221,11 @@ impl Conversation {
         }
     }
 
+    /// Whether a thread's page shows it, and not Chief's own page.
+    fn on_thread(&self) -> bool {
+        self.thread.is_some_and(|thread| thread != self.org)
+    }
+
     fn projection(&self) -> Value {
         let scope = match self.thread {
             None => Some("personal"),
@@ -251,6 +261,73 @@ pub(crate) async fn load_without_activity(
     conversation.minion = route(state, id, false, false).await?;
     transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
+}
+/// [`load`] for the read that an open page repeats, with what the page may follow now
+/// ([`thread_agent`]; `None` on Chief's own page). A thread names its conversation also while
+/// the agent sleeps, so on a thread this read neither wakes a workspace nor counts as its use:
+/// an open tab would keep it on. Without an agent to follow the conversation has no route, and
+/// the caller answers from Studio's records. Chief's own page asks for Chief, as [`load`] does.
+pub(crate) async fn load_for_page(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<(Conversation, Option<PageAgent>)> {
+    let mut conversation = authorized(state, actor, id, "read").await?;
+    let agent = if conversation.on_thread() {
+        let (agent, route) = thread_agent(state, id).await?;
+        conversation.minion = route;
+        if !agent.live {
+            return Ok((conversation, Some(agent)));
+        }
+        Some(agent)
+    } else {
+        conversation.minion = route(state, id, false, true).await?;
+        None
+    };
+    transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
+    Ok((conversation, agent))
+}
+
+/// Whether an open thread page can follow the conversation's agent now. While it cannot, only
+/// Studio's copy can change, and `stored_through` says how far that goes: a page that has read
+/// so far has nothing to ask for.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageAgent {
+    /// The page may show several conversations; this one is meant.
+    id: Uuid,
+    pub(crate) live: bool,
+    stored_through: Option<String>,
+}
+
+/// Finds the agent of a thread's conversation without waking it. The caller has authorized
+/// the reader.
+async fn thread_agent(
+    state: &AppState,
+    id: Uuid,
+) -> AppResult<(PageAgent, Option<crate::team_work::minion::Route>)> {
+    let found = match route(state, id, false, false).await {
+        Ok(route) => Some(route),
+        // Asleep, starting, lost, unable to start, or in an archived project.
+        Err(AppError::Unavailable(_) | AppError::WorkspaceStartFailed(_) | AppError::Forbidden) => {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let live = found.is_some();
+    let stored_through = if live {
+        None
+    } else {
+        transcripts::stored_through(&state.pool, id).await?
+    };
+    Ok((
+        PageAgent {
+            id,
+            live,
+            stored_through,
+        },
+        found.flatten(),
+    ))
 }
 /// The sandbox route of a minion-placed conversation: its thread minion, else its
 /// project's team workspace. The binding and key are those of the current generation.
@@ -1248,8 +1325,8 @@ async fn send_scoped(
 enum Upstream {
     Sent(Value),
     /// The runtime session cannot accept another turn; the conversation stays durable. `ended`:
-    /// this attempt ended its generation, still under the send lock, so no other message reached
-    /// it in between. Not when a reader ended it first or confirmed it on another binding.
+    /// this attempt ended its generation. Not when another message or a reader ended it first, or
+    /// confirmed it on another binding.
     SessionUnavailable {
         ended: bool,
     },
@@ -1522,22 +1599,27 @@ async fn send_upstream_once(
     // delivery IDs are durable and remain unchanged after response loss or a Studio process
     // restart.
     //
-    // This transaction stays open while the agent is reached, which can wait for a starting
-    // agent. It must not lock the organization row: revocations and model admissions lock that
-    // row `FOR UPDATE`, so one waiting delivery would hold every one of them back across the
-    // organization. Access is checked before dispatch; the agent's own reads and model calls
-    // are checked again as they happen.
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("agent-send:{}", conversation.id))
-        .execute(&mut *tx)
-        .await?;
+    // The lock's transaction stays open while the agent is reached, which can wait for a
+    // starting agent. It must not lock the organization row: revocations and model admissions
+    // lock that row `FOR UPDATE`, so one waiting delivery would hold every one of them back
+    // across the organization. Access is checked before dispatch; the agent's own reads and
+    // model calls are checked again as they happen.
+    //
+    // Until the lock is released, everything here uses its connection and nothing takes one
+    // from `state.pool`: sends that each hold one and need another wait for each other.
+    let mut lock = SendLock::take(&state.pool, conversation.id).await?;
     // A participant holds no grant to recheck: their one participant check for this turn ran
     // as the conversation was opened for it (`authorized`, `readers`).
     if !conversation.reader {
         state
             .authz
-            .check(actor, conversation.org, conversation.id, "comment")
+            .check_on(
+                lock.connection(),
+                actor,
+                conversation.org,
+                conversation.id,
+                "comment",
+            )
             .await?;
     }
     if let Some(provenance) = provenance {
@@ -1554,14 +1636,14 @@ async fn send_upstream_once(
         }
         state
             .authz
-            .check(actor, conversation.org, source, "read")
+            .check_on(lock.connection(), actor, conversation.org, source, "read")
             .await?;
         state
             .authz
-            .ensure_audience_subset_in_tx(&mut tx, conversation.org, source, destination)
+            .ensure_audience_subset_in_tx(lock.connection(), conversation.org, source, destination)
             .await?;
     }
-    let uncertain:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND NOT(actor_id=$3 AND operation_id=$4) AND (state IN ('unknown','dispatching') OR (state='pending' AND request->>'browserAdmission'='true' AND NOT $5)))").bind(conversation.org).bind(conversation.id).bind(actor).bind(operation).bind(dispatch == operations::Dispatch::Queued).fetch_one(&mut *tx).await?;
+    let uncertain:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND NOT(actor_id=$3 AND operation_id=$4) AND (state IN ('unknown','dispatching') OR (state='pending' AND request->>'browserAdmission'='true' AND NOT $5)))").bind(conversation.org).bind(conversation.id).bind(actor).bind(operation).bind(dispatch == operations::Dispatch::Queued).fetch_one(lock.connection()).await?;
     if uncertain {
         return Err(AppError::Conflict(
             "Reconcile the previous agent message before sending another message.".into(),
@@ -1570,11 +1652,16 @@ async fn send_upstream_once(
     let existing: Option<String> =
         sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
             .bind(conversation.id)
-            .fetch_one(&mut *tx)
+            .fetch_one(lock.connection())
             .await?;
     let mut current = conversation.clone();
-    if existing.is_none() && !legacy_reservation && dispatch == operations::Dispatch::Queued {
-        super::current_owner::refresh_unstarted_workspace(state, &mut current).await?;
+    if existing.is_none()
+        && !legacy_reservation
+        && dispatch == operations::Dispatch::Queued
+        && super::current_owner::refresh_unstarted_workspace(lock.connection(), &mut current)
+            .await?
+    {
+        lock.renew().await?;
     }
     let conversation = &current;
     let mut seed = None;
@@ -1587,15 +1674,23 @@ async fn send_upstream_once(
     }
     let session = match existing {
         Some(session) => {
-            transcripts::bind(&state.pool, conversation.id, &session, route).await?;
+            let bound =
+                transcripts::bind_on(lock.connection(), conversation.id, &session, route).await?;
+            if bound.wrote {
+                lock.renew().await?;
+            }
             // A machine that slept or moved is asked for the session. One that lost it gets
             // the next generation.
-            match transcripts::carry_over(state, conversation, actor, operation).await? {
+            match transcripts::carry_over(state, &mut lock, conversation, actor, operation).await? {
                 CarryOver::Same => Some(session),
                 CarryOver::Lost(bound) => {
-                    let (pool, reason) = (&state.pool, transcripts::SANDBOX_REPLACED);
+                    let (id, reason) = (conversation.id, transcripts::SANDBOX_REPLACED);
                     let ended =
-                        transcripts::end_at(pool, conversation.id, &session, bound, reason).await?;
+                        transcripts::end_in(lock.connection(), id, &session, bound, reason).await?;
+                    lock.release().await?;
+                    if ended {
+                        transcripts::report_ended(&state.pool, id, reason).await;
+                    }
                     return Ok(Upstream::SessionUnavailable { ended });
                 }
                 CarryOver::Unverified => return Ok(Upstream::Unverified),
@@ -1607,7 +1702,8 @@ async fn send_upstream_once(
             // Eve's message-free creation establishes an owned durable session but
             // starts no model turn. A lost receipt replays this exact creation key;
             // each later generation has its own key.
-            let generation = transcripts::next_generation(&state.pool, conversation.id).await?;
+            let generation =
+                transcripts::next_generation(lock.connection(), conversation.id).await?;
             let prewarm = if generation == 1 {
                 format!("studio-prewarm:{}", conversation.id)
             } else {
@@ -1641,15 +1737,18 @@ async fn send_upstream_once(
             // Commit the binding before sending a message so native tool resolvers
             // on another Pg connection can verify it. The conversation's send lock
             // remains held throughout dispatch.
-            let updated=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(&session).execute(&state.pool).await?.rows_affected();
+            let updated=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(&session).execute(lock.connection()).await?.rows_affected();
             if updated != 1 {
                 return Err(AppError::Conflict(
                     "Conversation session binding changed.".into(),
                 ));
             }
-            if transcripts::bind(&state.pool, conversation.id, &session, route).await? > 1 {
-                seed = transcripts::seed(&state.pool, conversation.id).await?;
+            let bound =
+                transcripts::bind_on(lock.connection(), conversation.id, &session, route).await?;
+            if bound.generation > 1 {
+                seed = transcripts::seed(lock.connection(), conversation.id).await?;
             }
+            lock.renew().await?;
             Some(session)
         }
     };
@@ -1663,11 +1762,12 @@ async fn send_upstream_once(
     if let Some(thread) = conversation.thread {
         // Only the original thread creation message is shared here. Documents,
         // current briefs and contextual/forwarded messages have separate scopes.
-        let opening = crate::workspace::opening_message(&mut tx, conversation.org, thread).await?;
+        let opening =
+            crate::workspace::opening_message(lock.connection(), conversation.org, thread).await?;
         if let Some((_, opening)) = opening {
             state
                 .authz
-                .check(actor, conversation.org, thread, "read")
+                .check_on(lock.connection(), actor, conversation.org, thread, "read")
                 .await?;
             thread_opening = Some((thread, opening));
         }
@@ -1675,7 +1775,7 @@ async fn send_upstream_once(
     let (project_directory, conversation_media) =
         if conversation.thread.is_none() && conversation.dream_run.is_none() {
             let projects = crate::intelligence::projects::directory_for_conversation(
-                state,
+                lock.connection(),
                 conversation.org,
                 actor,
                 conversation.project,
@@ -1684,7 +1784,8 @@ async fn send_upstream_once(
             )
             .await?;
             let media =
-                conversation_media_entries(&state.pool, conversation.org, conversation.id).await?;
+                conversation_media_entries(lock.connection(), conversation.org, conversation.id)
+                    .await?;
             (projects, media)
         } else {
             (Vec::new(), Vec::new())
@@ -1702,7 +1803,7 @@ async fn send_upstream_once(
     // of the delivery that first carried it (a retry must resend identical input).
     let delivered = match &session {
         Some(session) => {
-            transcripts::delivered_context(&state.pool, conversation.id, session).await?
+            transcripts::delivered_context(lock.connection(), conversation.id, session).await?
         }
         None => None,
     };
@@ -1717,7 +1818,7 @@ async fn send_upstream_once(
                     "SELECT client_id FROM agent_connections WHERE id=$1",
                 )
                 .bind(grant_id)
-                .fetch_optional(&state.pool)
+                .fetch_optional(lock.connection())
                 .await?
             }
             None => None,
@@ -1731,13 +1832,15 @@ async fn send_upstream_once(
             .bind(actor)
             .bind(operation)
             .bind(conversation.id)
-            .fetch_optional(&state.pool)
+            .fetch_optional(lock.connection())
             .await?
             .flatten()
     } else {
         None
     };
-    context.extend(crate::chat::incident_thread::host_entry(state, chat.as_ref()).await?);
+    context.extend(
+        crate::chat::incident_thread::host_entry(state, lock.connection(), chat.as_ref()).await?,
+    );
     // Its last entry says that the ask follows, so nothing comes after it.
     context.extend(host_context::message(
         source_kind,
@@ -1768,13 +1871,21 @@ async fn send_upstream_once(
         Err(AppError::NotFound) if has_session => {
             let (session, reason) = (session.unwrap_or_default(), transcripts::SESSION_MISSING);
             let ended =
-                transcripts::end_refused(&state.pool, conversation, &session, reason).await?;
+                transcripts::end_refused_in(lock.connection(), conversation, &session, reason)
+                    .await?;
+            lock.release().await?;
+            if ended {
+                transcripts::report_ended(&state.pool, conversation.id, reason).await;
+            }
             return Ok(Upstream::SessionUnavailable { ended });
         }
         Err(AppError::AgentSessionEnded) if has_session => {
             // This rejection guarantees no delivery. Preserve the final transcript
-            // before continuing the durable conversation with a fresh session.
-            transcripts::sync(state, conversation, actor).await?;
+            // before continuing the durable conversation with a fresh session. The copy takes
+            // connections of its own, so the lock goes first. Another message may meet the
+            // same ended session, or already continue in the next one, which stays active.
+            lock.release().await?;
+            transcripts::sync_active(state, conversation, actor).await?;
             let (session, reason) = (session.unwrap_or_default(), transcripts::SESSION_ENDED);
             let ended =
                 transcripts::end_refused(&state.pool, conversation, &session, reason).await?;
@@ -1799,13 +1910,13 @@ async fn send_upstream_once(
         ));
     }
     if session.is_none() {
-        sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(returned).execute(&state.pool).await?;
-        transcripts::bind(&state.pool, conversation.id, returned, route).await?;
+        sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(returned).execute(lock.connection()).await?;
+        transcripts::bind_on(lock.connection(), conversation.id, returned, route).await?;
     }
-    transcripts::touch(&state.pool, conversation.id).await?;
+    transcripts::touch(lock.connection(), conversation.id).await?;
     if resend {
         transcripts::record_context(
-            &state.pool,
+            lock.connection(),
             conversation.id,
             returned,
             &stable_digest,
@@ -1813,14 +1924,14 @@ async fn send_upstream_once(
         )
         .await?;
     }
-    tx.commit().await?;
+    lock.release().await?;
     Ok(Upstream::Sent(
         json!({"conversationId":conversation.id,"agentSessionId":returned,"delivery":receipt,"authorId":actor,"operationId":operation,"provenance":provenance}),
     ))
 }
 
 pub(crate) async fn conversation_media_entries(
-    pool: &sqlx::PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     org: Uuid,
     conversation: Uuid,
 ) -> AppResult<Vec<host_context::ConversationMediaEntry>> {
@@ -1838,7 +1949,7 @@ pub(crate) async fn conversation_media_entries(
     )
     .bind(conversation.to_string())
     .bind(org)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
@@ -1938,16 +2049,26 @@ async fn history(
     Path(id): Path<Uuid>,
     Query(query): Query<HistoryQuery>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(
-        history_with(
-            &state,
-            user.user_id,
-            id,
-            Freshness::BestEffort,
-            query.before.as_deref(),
-        )
-        .await?,
-    ))
+    let before = query.before.as_deref();
+    let conversation = authorized(&state, user.user_id, id, "read").await?;
+    // Before the events, so that words stored meanwhile only cost the page one more read.
+    let agent = if before.is_none() && conversation.on_thread() {
+        Some(thread_agent(&state, id).await?.0)
+    } else {
+        None
+    };
+    let mut page = history_from(
+        &state,
+        user.user_id,
+        &conversation,
+        Freshness::BestEffort,
+        before,
+    )
+    .await?;
+    if let Some(agent) = agent {
+        page["agent"] = json!(agent);
+    }
+    Ok(Json(page))
 }
 
 /// How current a history read must be.
@@ -2089,8 +2210,12 @@ async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResu
     let Some(binding) = binding else {
         return Ok(true);
     };
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced')) OR EXISTS(SELECT 1 FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase='active')")
-        .bind(binding).fetch_one(&state.pool).await?)
+    Ok(
+        sqlx::query_scalar(&format!("SELECT {}", followed::BINDING_SERVES))
+            .bind(binding)
+            .fetch_one(&state.pool)
+            .await?,
+    )
 }
 
 /// How often an open conversation stream re-validates session liveness, route
@@ -2098,6 +2223,34 @@ async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResu
 /// any bytes are sent; mid-stream checks are bounded to this interval so token
 /// bursts do not multiply into per-chunk DB and authz round-trips.
 const STREAM_REAUTHZ_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Ends `chunks` once nothing arrived for `interval` and `reachable` says that nothing more
+/// can. A workspace that stops ends none of its streams, and the checks of
+/// [`throttle_stream_reauthz`] wait for a chunk.
+fn end_when_unreachable<S, F, Fut>(
+    chunks: S,
+    interval: Duration,
+    reachable: F,
+) -> impl futures::Stream<Item = S::Item>
+where
+    S: futures::Stream + Send + 'static,
+    F: Fn() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = bool> + Send,
+{
+    futures::stream::unfold(
+        (Box::pin(chunks), reachable),
+        move |(mut chunks, reachable)| async move {
+            loop {
+                if let Ok(chunk) = tokio::time::timeout(interval, chunks.next()).await {
+                    return Some((chunk?, (chunks, reachable)));
+                }
+                if !reachable().await {
+                    return None;
+                }
+            }
+        },
+    )
+}
 
 fn throttle_stream_reauthz<S, E, F, Fut>(
     chunks: S,
@@ -2197,10 +2350,37 @@ async fn stream(
         ));
     }
     let route_binding = conversation.minion.as_ref().map(|route| route.binding);
+    // An open thread page asks for nothing else while it has a stream, so it must learn that the
+    // workspace stopped, or that the conversation goes on in a newer session. Chief's own page
+    // wakes Chief when its stream ends: there it stays open.
+    let followed = conversation
+        .on_thread()
+        .then(|| followed::Followed::new(route_binding, conversation.id, session));
+    let (quiet, lines) = (state.clone(), followed.clone());
+    let reachable = move || {
+        let (state, followed) = (quiet.clone(), followed.clone());
+        async move {
+            match followed {
+                // A check that could not be made ends nothing; the next one may.
+                Some(followed) => followed.goes_on(&state).await.unwrap_or(true),
+                None => true,
+            }
+        }
+    };
+    let chunks = response
+        .bytes_stream()
+        .ready_chunks(16)
+        .inspect(move |batch| {
+            if let Some(followed) = &lines {
+                for bytes in batch.iter().flatten() {
+                    followed.read(bytes);
+                }
+            }
+        });
     // Reauthorize open streams at most once per STREAM_REAUTHZ_INTERVAL without
     // resolving or touching the workspace route again.
     let stream = throttle_stream_reauthz(
-        response.bytes_stream().ready_chunks(16),
+        end_when_unreachable(chunks, STREAM_REAUTHZ_INTERVAL, reachable),
         STREAM_REAUTHZ_INTERVAL,
         verified_at,
         move || {
@@ -2514,7 +2694,7 @@ mod dream_run_tests {
 
 #[cfg(test)]
 mod stream_reauthz_tests {
-    use super::{STREAM_REAUTHZ_INTERVAL, throttle_stream_reauthz};
+    use super::{STREAM_REAUTHZ_INTERVAL, end_when_unreachable, throttle_stream_reauthz};
     use axum::body::Bytes;
     use futures::StreamExt;
     use std::sync::{
@@ -2616,6 +2796,44 @@ mod stream_reauthz_tests {
 
         // Once revoked, the stream terminates and never yields subsequent chunks.
         assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_stream_ends_when_its_workspace_has_stopped() {
+        // The sender stays: a workspace that stops does not end its stream.
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+        let incoming = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let serving = Arc::new(AtomicBool::new(true));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let (serving_clone, checks_clone) = (serving.clone(), checks.clone());
+        let mut stream = Box::pin(end_when_unreachable(
+            incoming,
+            STREAM_REAUTHZ_INTERVAL,
+            move || {
+                checks_clone.fetch_add(1, Ordering::SeqCst);
+                let serving = serving_clone.load(Ordering::SeqCst);
+                async move { serving }
+            },
+        ));
+
+        tx.send("first").unwrap();
+        assert_eq!(stream.next().await, Some("first"));
+        assert_eq!(checks.load(Ordering::SeqCst), 0, "a chunk needs no check");
+
+        // Quiet, with a workspace that is up: it stays open, checked once per interval.
+        let quiet = STREAM_REAUTHZ_INTERVAL * 3 + Duration::from_secs(1);
+        assert!(tokio::time::timeout(quiet, stream.next()).await.is_err());
+        assert_eq!(checks.load(Ordering::SeqCst), 3);
+        tx.send("second").unwrap();
+        assert_eq!(stream.next().await, Some("second"), "and loses nothing");
+
+        serving.store(false, Ordering::SeqCst);
+        let slept = tokio::time::Instant::now();
+        assert_eq!(stream.next().await, None);
+        assert!(slept.elapsed() < STREAM_REAUTHZ_INTERVAL * 2);
+        drop(tx);
     }
 }
 

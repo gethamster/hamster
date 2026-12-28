@@ -117,7 +117,7 @@ pub(crate) enum Source {
 }
 
 impl Source {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Upload => "upload",
             Self::Walkthrough => "walkthrough",
@@ -348,10 +348,11 @@ pub(crate) async fn attachments(state: &AppState, media: Uuid) -> AppResult<Vec<
 }
 
 /// Whether `actor` may see `item`: anyone who can read at least one target it is attached
-/// to, or, while it has no attachment, only its uploader.
+/// to, or, while it has no attachment, only its uploader. An item a thread has only from a
+/// message in a discussion or on a document also needs `read` there ([`super::withheld`]).
 pub(crate) async fn can_read(state: &AppState, actor: Uuid, item: &Item) -> AppResult<bool> {
-    let targets: Vec<(String, String)> = sqlx::query_as(
-        "SELECT target_kind,target_id FROM media_attachments WHERE media_id=$1 AND removed_at IS NULL ORDER BY (target_kind<>'thread'),attached_at",
+    let targets: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT target_kind,target_id,source FROM media_attachments WHERE media_id=$1 AND removed_at IS NULL ORDER BY (target_kind<>'thread'),attached_at",
     )
     .bind(item.id)
     .fetch_all(&state.pool)
@@ -359,13 +360,27 @@ pub(crate) async fn can_read(state: &AppState, actor: Uuid, item: &Item) -> AppR
     if targets.is_empty() {
         return Ok(actor == item.uploader);
     }
-    for (kind, id) in targets {
+    for (kind, id, source) in targets {
         let Some(target) = TargetRef::from_parts(&kind, &id) else {
             continue;
         };
-        if allows(state, actor, item.org, item.project, &target, Access::Read).await? {
-            return Ok(true);
+        if !allows(state, actor, item.org, item.project, &target, Access::Read).await? {
+            continue;
         }
+        if let TargetRef::Thread(thread) = target
+            && source == Source::Composer.as_str()
+            && super::withheld(
+                state,
+                item.org,
+                &[item.id],
+                super::Readers::Members(&[actor]),
+            )
+            .await?
+            .contains(&(item.id, thread))
+        {
+            continue;
+        }
+        return Ok(true);
     }
     Ok(false)
 }
@@ -616,7 +631,11 @@ pub(crate) async fn attach_in_tx(
     .bind(actor)
     .fetch_optional(&mut *conn)
     .await?;
-    if inserted.is_some() && item.state == State::Ready {
+    let changed = match inserted {
+        Some(_) => true,
+        None => super::sent::again(conn, item.id, target).await?,
+    };
+    if changed && item.state == State::Ready {
         super::layout::changed(conn, &[item.id]).await?;
     }
     let row = match inserted {

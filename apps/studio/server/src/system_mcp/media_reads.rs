@@ -31,7 +31,13 @@ const RESULT_CHARACTERS: usize = 150_000;
 /// An item the member cannot read is left out. When Studio cannot issue links just now,
 /// the items are listed without them and the read still succeeds.
 pub(super) async fn listed(state: &AppState, grant: &Grant, target: &media::TargetRef) -> Value {
-    let items = match media::target_media(state, target).await {
+    let items = match target {
+        media::TargetRef::Thread(thread) => {
+            media::thread_media(state, grant.actor_id, grant.org_id, *thread).await
+        }
+        _ => media::target_media(state, target).await,
+    };
+    let items = match items {
         Ok(items) => items,
         Err(error) => {
             tracing::warn!(%target, ?error, "System MCP could not list the target's media");

@@ -46,18 +46,18 @@ fn current(raw: &str) -> AppResult<Vec<(Uuid, OrganizationExecution)>> {
 }
 
 /// Advances an unstarted Chief to the grant its shared workspace currently accepts.
-/// The caller holds the conversation send lock and organization policy guard. Use a
-/// separate connection because session creation commits its binding outside that guard.
+/// Returns whether it did. The caller holds the conversation's send lock on `conn` and commits
+/// before it reaches the agent.
 pub(crate) async fn refresh_unstarted_workspace(
-    state: &AppState,
+    conn: &mut sqlx::PgConnection,
     conversation: &mut super::conversations::Conversation,
-) -> AppResult<()> {
+) -> AppResult<bool> {
     if conversation.thread.is_some()
         || conversation.project.is_none()
         || conversation.minion.is_none()
         || conversation.application_id != "system-agent"
     {
-        return Ok(());
+        return Ok(false);
     }
     let current = super::clients::organization_execution(conversation.org)?;
     if current.tenant_id != conversation.tenant
@@ -70,10 +70,10 @@ pub(crate) async fn refresh_unstarted_workspace(
     if conversation.runtime_url == current.runtime_url
         && conversation.application_revision.as_deref() == Some(current.revision.as_str())
     {
-        return Ok(());
+        return Ok(false);
     }
     let updated = sqlx::query("UPDATE agent_conversations SET runtime_url=$3,application_revision=$4 WHERE id=$1 AND org_id=$2 AND harness_session_id IS NULL AND application_id='system-agent' AND thread_id IS NULL AND NOT isolated")
-        .bind(conversation.id).bind(conversation.org).bind(&current.runtime_url).bind(&current.revision).execute(&state.pool).await?;
+        .bind(conversation.id).bind(conversation.org).bind(&current.runtime_url).bind(&current.revision).execute(conn).await?;
     if updated.rows_affected() != 1 {
         return Err(AppError::Conflict(
             "The conversation session changed before dispatch.".into(),
@@ -81,7 +81,7 @@ pub(crate) async fn refresh_unstarted_workspace(
     }
     conversation.runtime_url = current.runtime_url;
     conversation.application_revision = Some(current.revision);
-    Ok(())
+    Ok(true)
 }
 
 /// Stamps the conversations of serving team workspaces with the organization's current

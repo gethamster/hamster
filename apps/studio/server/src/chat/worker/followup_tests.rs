@@ -62,6 +62,9 @@ async fn exercise(reject_blocks: bool) -> anyhow::Result<()> {
         } else { "First ask".into() };
         let first = super::run(&state, &grant, "chief.start", json!({"idempotencyKey":"first","message":first_text})).await.context("first ask")?;
         let invocation = Uuid::parse_str(first["invocationId"].as_str().expect("invocation"))?;
+        // Sent without its place: kept as a chat app's message, never as an MCP agent's ask.
+        let kept: Option<Value> = sqlx::query_scalar("SELECT request->'chat' FROM backend_operations WHERE resource_id=$1 AND action='agent_message'").bind(invocation).fetch_one(&pool).await?;
+        assert_eq!(kept, Some(json!({})));
         let session: String = sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1").bind(invocation).fetch_one(&pool).await?;
         harness.emit(&session, json!({"type":"session.waiting","data":{"wait":"next-user-message"}}));
         sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'C_TEST','1700.1',$2,$3,'first')").bind(install_id).bind(link).bind(invocation).execute(&pool).await?;

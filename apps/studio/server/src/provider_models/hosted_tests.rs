@@ -266,6 +266,28 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         instance,
         "a participant's turn never uses the starter's personal provider"
     );
+    // A failed turn sends a person to their own choice only where that choice serves them.
+    let serves = |person| selection::own_choice_serves(&pool, conversation, person);
+    assert!(
+        serves(actor).await?,
+        "the starter's own choice serves Chief"
+    );
+    assert!(
+        !serves(Uuid::new_v4()).await?,
+        "a person outside the organization is not told how the conversation runs"
+    );
+    sqlx::query("UPDATE agent_conversations SET isolated=true WHERE id=$1")
+        .bind(conversation)
+        .execute(&pool)
+        .await?;
+    assert!(
+        !serves(actor).await?,
+        "isolated work runs on the instance's choice, so an administrator changes it"
+    );
+    sqlx::query("UPDATE agent_conversations SET isolated=false WHERE id=$1")
+        .bind(conversation)
+        .execute(&pool)
+        .await?;
     let request = json!({"scope":scope,"hostedBroker":true,"callId":Uuid::new_v4(),
         "requestHash":"a".repeat(64),"provider":"openrouter.chat","modelId":"particle-ai/particle-1",
         "inputBytes":500,"requestedOutputTokens":100});

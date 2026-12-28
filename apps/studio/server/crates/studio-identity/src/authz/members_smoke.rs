@@ -27,6 +27,8 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
     let authz = Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
+    // As on the connections of Studio's own pools.
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let f = Fixture::seed(&authz, &mut tx).await?;
     let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM authz_grants WHERE org_id=$1")
         .bind(f.org)

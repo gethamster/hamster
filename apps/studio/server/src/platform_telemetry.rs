@@ -361,27 +361,36 @@ pub fn start(pool: PgPool) -> Option<tokio::task::JoinHandle<()>> {
         .timeout(Duration::from_secs(4))
         .build()
         .ok()?;
-    Some(tokio::spawn(async move {
-        let mut last_preference = if preference.enabled {
-            Some(preference)
-        } else {
-            None
-        };
-        loop {
-            if run(&pool, &settings, &client, &mut last_preference)
-                .await
-                .is_err()
-            {
-                tracing::warn!("Platform telemetry is waiting to resume");
+    Some(studio_core::db_pool::spawn(
+        "platform telemetry",
+        async move {
+            let mut last_preference = if preference.enabled {
+                Some(preference)
+            } else {
+                None
+            };
+            loop {
+                if run(&pool, &settings, &client, &mut last_preference)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Platform telemetry is waiting to resume");
+                }
+                tokio::time::sleep(RETRY_DELAY).await;
             }
-            tokio::time::sleep(RETRY_DELAY).await;
-        }
-    }))
+        },
+    ))
 }
 
 /// Persist this process's final contribution before graceful service shutdown.
 pub async fn flush(pool: &PgPool) -> Result<()> {
     let mut connection = pool.acquire().await?;
+    persistence::flush(&mut connection).await
+}
+
+/// As [`flush`], over a connection of its own, for a pool that has none to give.
+pub async fn flush_beside(pool: &PgPool) -> Result<()> {
+    let mut connection = crate::db_lock::dedicated(pool, "studio-telemetry").await?;
     persistence::flush(&mut connection).await
 }
 

@@ -527,6 +527,7 @@ try {
       pin: tab.getByRole('button', { name: 'Pin to menu' }),
       unconfirmed: tabPane.getByRole('status').filter({ hasText: 'Hamster has not confirmed this message.' }),
       undelivered: tabPane.getByRole('status').filter({ hasText: 'Chief has not received this message.' }),
+      onItsWay: tabPane.getByRole('status').filter({ hasText: 'Your message goes out by itself.' }),
       rows: text => tabPane.locator('.chat-message').filter({ hasText: text }),
       shown: text => tabPane.getByText(text, { exact: true }).first().waitFor(),
       settle: () => settleFrames(tab),
@@ -645,14 +646,15 @@ try {
     await t.tab.close();
   }
   // O6 with the copy shown while the message is still on its way, then the stored answer and the
-  // pin's stale answer, in both orders.
+  // pin's stale answer, in both orders. Retry is offered only once the send has ended.
   for (const pinBeforeAnswer of [false, true]) {
     const t = await orderedTab(detailAt(at));
     const pin = await pinFirst(t);
     const text = `Copy shown in flight, pin ${pinBeforeAnswer ? 'before' : 'after'} the answer`;
     const { message, stopWatching } = await sendText(t, text);
     await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
-    await t.undelivered.waitFor();
+    await t.onItsWay.waitFor();
+    assert.equal(await t.undelivered.count(), 0, 'O6 in flight: no Retry while the message is on its way');
     if (pinBeforeAnswer) await pinnedAnswer(t, pin.route, detailAt(at));
     await message.route.fulfill({ status: 503, json: stored });
     if (!pinBeforeAnswer) await pinnedAnswer(t, pin.route, detailAt(at));
@@ -660,6 +662,7 @@ try {
     assert.equal(await t.rows(text).count(), 1, 'O6 in flight: the message stays shown');
     await (await t.issueRead()).fulfill({ json: detailAt(at, [undeliveredCopy(message.body)]) });
     await t.undelivered.waitFor();
+    assert.equal(await t.onItsWay.count(), 0, 'O6 in flight: the ended send is not shown as on its way');
     assert.deepEqual(await stopWatching(), once, 'O6 in flight: the message is shown once from the click on');
     await t.tab.close();
   }

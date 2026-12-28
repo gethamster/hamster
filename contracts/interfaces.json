@@ -114,9 +114,9 @@
       }
     },
     "model-broker-api": {
-      "summary": "Agent and thread owner relay provider calls. L2: rate limits with retryAfterMs. L3: native web search. L4: compatible chat/responses endpoints, model reads, address pinning and usage settlement. L5: OpenRouter web search max_uses 1–20; other limits stay fixed. L6: provider error.class; billing 402 stays class billing. L7: 403 class billing_ended. L8: 429 credit_held. Old clients ignore class.",
+      "summary": "Agent and thread owner relay provider calls. L2: rate limits with retryAfterMs. L3: native web search. L4: compatible chat/responses endpoints, model reads, address pins, usage settlement. L5: OpenRouter web search max_uses 1–20. L6: provider error.class; billing 402 is class billing. L7: 403 class billing_ended. L8: 429 credit_held. L9: error.code context_length_exceeded. Old clients ignore both.",
       "provider": "model-broker",
-      "serves": {"min": 1, "max": 8},
+      "serves": {"min": 1, "max": 9},
       "consumers": {
         "agent": {"speaks": 3}
       }

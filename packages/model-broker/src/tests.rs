@@ -1340,6 +1340,43 @@ async fn a_customer_without_credit_is_stopped_before_the_provider_and_a_billing_
     }
 }
 
+/// A request over the model's context keeps the class an old agent knows and adds the code a
+/// new one reads. The server's own words, which may quote the request, stay here.
+#[tokio::test]
+async fn a_request_over_the_models_context_carries_its_code() {
+    for (message, code) in [
+        (
+            "request (33012 tokens) exceeds the available context size (32768 tokens), try increasing it",
+            Some(contract::CODE_OVER_CONTEXT),
+        ),
+        ("Cannot determine type of 'item'", None),
+    ] {
+        let f = Fixture::new().await;
+        f.claim(f.lease()).await;
+        f.completion().await;
+        Mock::given(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "error":{"code":400,"message":message,"type":"exceed_context_size_error"}
+            })))
+            .mount(&f.upstream)
+            .await;
+        let response = f
+            .broker
+            .clone()
+            .router()
+            .oneshot(f.request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        let body: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["type"], "model_broker_error", "{message}");
+        assert_eq!(body["error"]["class"], "other", "{message}");
+        assert_eq!(body["error"]["code"].as_str(), code, "{message}");
+        assert!(!body.to_string().contains(message), "{message}");
+    }
+}
+
 /// A provider 402 for used-up credit stays a 502 with class `credit`, separate from the
 /// broker's own billing 402.
 #[tokio::test]

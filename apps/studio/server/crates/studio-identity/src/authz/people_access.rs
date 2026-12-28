@@ -63,7 +63,14 @@ const ASKED_AT_ONCE: i64 = 500;
 /// The ID of a grant matters where a proof comes back to it: a grant does not vouch for itself.
 /// Proofs only visit the organization, the resources that some lineage names as authority, and
 /// their ancestors. Each of those (`visited`) is a class of its own.
-const MANAGED: &str = "WITH held AS MATERIALIZED (\
+///
+/// This holds only while the policy looks at nothing else. A change to what
+/// `authz_permitted_resources`, or a function that proves a grant for it, reads of a resource or
+/// a grant belongs in the classes here too; `managed_smoke` fails until someone has looked.
+///
+/// Guests and people who are no members manage nothing. The last condition is the function's own
+/// rule for them. It names no row, so Postgres checks it first and builds no class for them.
+pub(super) const MANAGED: &str = "WITH held AS MATERIALIZED (\
    SELECT h.resource_id,array_agg(h.what ORDER BY h.what) AS grants FROM (\
      SELECT g.resource_id,ROW(g.subject_type,g.subject_id,g.role_id,g.effect,g.source,l.org_id,l.issuer_id,l.authority_resource_id,l.required_actions,l.require_delegable,l.require_manage_access)::text COLLATE \"C\" AS what \
      FROM authz_grants g \
@@ -84,7 +91,8 @@ const MANAGED: &str = "WITH held AS MATERIALIZED (\
    SELECT array_agg(n.id) AS ids FROM (SELECT id,(row_number() OVER (ORDER BY id)-1)/$3 AS part FROM classed WHERE id=lead) n GROUP BY n.part\
  ), allowed AS MATERIALIZED (\
    SELECT p.id FROM asked CROSS JOIN LATERAL authz_permitted_resources($1,$2,asked.ids,'manage_access') p(id)\
- ) SELECT c.id FROM classed c JOIN allowed a ON a.id=c.lead";
+ ) SELECT c.id FROM classed c JOIN allowed a ON a.id=c.lead \
+ WHERE authz_member_valid($1,$2) AND NOT EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.user_id=$2 AND m.kind='guest')";
 
 /// The resources of organization `org` that carry a live grant and whose access `reader`
 /// manages, checked as sets (`authz_permitted_resources`) rather than once per grant.

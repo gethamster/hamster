@@ -562,8 +562,9 @@ A reader that has the turn's events names the model in the rate-limit sentence: 
 model, without the provider's part ("Claude Sonnet 4.6" for
 `bedrock/us.anthropic.claude-sonnet-4-6`), and the model id without its outer router only when
 no catalog names it; one that has only the failed event says "the selected model". The web app
-asks `GET /api/v1/models/rate-limit-hint?model=<reference>` for the name and the link. Every
-surface links "choose another model in Settings" to the model choice the person can change:
+asks `GET /api/v1/models/rate-limit-hint?model=<reference>&conversation=<id>` for the name and
+the link. Every surface links "choose another model in Settings" to the model choice the person
+can change:
 the instance's Inference page for an installation administrator, their own for anyone else.
 The web app draws it as a link, a Discovery ask's error carries it absolute as
 `failure.settings` (`{"label","url"}`) for an agent to pass on, and a Slack ask's reply draws
@@ -571,6 +572,14 @@ it as a Slack link. This failure comes only from the hosted model broker, where 
 model choice serves their Chief conversations, their asks (Slack asks included) and their
 thread deliveries, so the personal link always reaches the model that failed. A full team
 share names no Settings step, because another model shares the same limit.
+
+A conversation that does not fit in the model's context (`conversation_too_long`,
+`model_context_too_small`) links "choose a model with a larger context in Settings" in the same
+three places. It can come from any connection. Where a member's own choice does not serve the
+conversation (an installation without the hosted broker, or isolated work), only an
+administrator can change the model: the sentence then says "ask an administrator" and has no
+link (`askAdministrator` in the hint). `apps/studio/web/src/turn-failures.json` holds both
+wordings. The agent's own sentence names no page, because it does not know Studio's address.
 
 | Code | State that produces it | Who can act |
 |---|---|---|

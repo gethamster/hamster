@@ -281,6 +281,9 @@ pub(crate) async fn project(state: &AppState, event: &Value) -> AppResult<()> {
             }
             continue;
         }
+        if !super::audience::may_copy_entry(state, &install, &origin.channel, thread, data).await {
+            continue;
+        }
         let already_mirrored = if item == Item::Media && !event_media.is_empty() {
             let mirrored = already_mirrored_origin_media(
                 &state.pool,

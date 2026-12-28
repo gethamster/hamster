@@ -52,7 +52,11 @@ pub async fn project_thread_with_preloaded(
         }
     };
     if let Some(conversation) = conversation_id {
-        let conversation = conversations::load(state, actor, conversation, "read").await?;
+        // Access decides this, not the agent: the page reads the conversation from Studio's
+        // stored records. `load` would also look for a running workspace, so one that sleeps,
+        // starts or cannot start would take a stored answer off the thread, and each page read
+        // would wake the workspace or keep it awake.
+        let conversation = conversations::authorized(state, actor, conversation, "read").await?;
         result["conversationId"] = json!(conversation.id)
     }
     if let Some(inputs) = backend_run_evidence {

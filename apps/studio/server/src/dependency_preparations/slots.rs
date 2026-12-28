@@ -174,7 +174,7 @@ pub(super) async fn keep_standing(state: AppState) {
     };
     // The first pass reads a standing that is already recorded.
     seen().await;
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("dependency preparation standing", async move {
         loop {
             seen().await;
         }

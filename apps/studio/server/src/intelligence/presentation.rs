@@ -63,8 +63,11 @@ async fn presentation(
 ) -> AppResult<Json<Value>> {
     let mut context =
         browser_context(&state, user.user_id, query.org_id, query.resource_id).await?;
+    let mut agent = None;
     let input_refs = if let Some(id) = query.conversation_id {
-        let conversation = conversations::load(&state, user.user_id, id, "read").await?;
+        // An open page repeats this read every few seconds, so on a thread it wakes nothing.
+        let (conversation, followed) =
+            conversations::load_for_page(&state, user.user_id, id).await?;
         if conversation.org != query.org_id
             || query
                 .resource_id
@@ -79,14 +82,25 @@ async fn presentation(
             vec![]
         } else {
             context.conversation_id = Some(id);
-            inputs::native_inputs(&state, user.user_id, &conversation).await?
+            // With no agent to ask, the questions Studio already copied still wait for an answer.
+            let asleep = followed.as_ref().is_some_and(|agent| !agent.live);
+            agent = followed;
+            if asleep {
+                inputs::copied_inputs(&state, user.user_id, &conversation).await?
+            } else {
+                inputs::native_inputs(&state, user.user_id, &conversation).await?
+            }
         }
     } else {
         vec![]
     };
     sources::revalidate(&state, &context).await?;
     let records = list_records(&state, &context).await?;
-    Ok(Json(json!({"records":records,"inputs":input_refs})))
+    let mut view = json!({"records":records,"inputs":input_refs});
+    if let Some(agent) = agent {
+        view["agent"] = json!(agent);
+    }
+    Ok(Json(view))
 }
 
 async fn visible(

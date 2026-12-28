@@ -178,6 +178,13 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         refused["stored"], true,
         "the answer says the message is in the thread"
     );
+    // The sender's page sends the same message again until the workspace is there.
+    assert_eq!(refused["code"], "workspace_starting", "{refused}");
+    for _ in 0..2 {
+        let (status, again) = call(&app, "POST", &commands, &token, Some(&send)).await?;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{again}");
+        assert_eq!(again, refused, "a repeat gets the same answer");
+    }
     assert!(received.lock().unwrap().is_empty());
 
     // The message stays in the thread, and the thread says that Chief did not receive it.

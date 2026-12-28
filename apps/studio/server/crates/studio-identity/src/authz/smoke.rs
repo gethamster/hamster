@@ -182,6 +182,8 @@ async fn postgres_policy_scale() -> anyhow::Result<()> {
     let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
     let authz = Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
+    // As on the connections of Studio's own pools.
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let org = Uuid::new_v4();
     let owner = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Scale fixture owner')")
@@ -247,6 +249,8 @@ async fn postgres_policy_owner_scale() -> anyhow::Result<()> {
     let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
     let authz = Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
+    // As on the connections of Studio's own pools.
+    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let owner = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner scale smoke')")
         .bind(owner)

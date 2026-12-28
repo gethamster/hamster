@@ -39,6 +39,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ApiError, request, requestConditional, command as apiCommand, resendCommand } from "./api";
 import { observeThreadRead, retryThreadMessage, sendThreadMessage } from "./thread-message-send";
 import { trackThreadRequest } from "./thread-requests.mjs";
+import { wakeForThread } from "./chief-wake";
+import { deliveryAgentTakes } from "./work-summary-text.mjs";
 import { ThreadScopeContext, UncertainLinesContext, useUncertainLines, type UncertainScope } from "./thread-action";
 import { useAuth } from "./auth/AuthBoundary";
 import { releasesRoute } from "./managed-releases";
@@ -985,8 +987,9 @@ function WorkspaceApp() {
                 firstRun={connectData ? firstRun.data : undefined} connectGuideUrl={connectData?.connectGuideUrl} browserOnly={connectData?.browserOnlyOrgIds?.includes(thread.orgId)}
                 activity={threadActivity.status}
                 key={conversation.id}
-                inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
+                inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh} onWriting={deliveryAgentTakes(thread.teamWork)?undefined:()=>wakeForThread(thread.id)}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
+                agent={workIntelligence.agent}
                 selectedRecordId={
                   recordTarget && (conversation.recordIds.includes(recordTarget.id)
                     || (recordTarget.section === "Artifacts" && recordTarget.threadId === thread.id && conversation.id === thread.id))

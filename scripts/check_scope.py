@@ -102,6 +102,14 @@ STUDIO_PINNED_AGENT_PATHS = frozenset({
     'apps/agent/delivery/session.md',
 })
 
+# Agent files a test in packages/system reads: the local stack's fallback model is the
+# agent's own default (`the_fallback_agent_model_is_the_standalone_one` in
+# packages/system/src/dev/model_broker.rs, which names this set). A change to them runs that
+# package's tests as well as the agent's.
+SYSTEM_PINNED_AGENT_PATHS = frozenset({
+    'apps/agent/src/execution.rs',
+})
+
 # Agent kit files the agent compiles in: the thread-writing rules the coding session's guide
 # includes (apps/agent/build.rs). A change to them runs the agent's tests as well as Studio's.
 AGENT_COMPILED_KIT_PATHS = frozenset({
@@ -206,6 +214,8 @@ def affected(path):
         jobs.add('agent_runtime')
         if path in STUDIO_PINNED_AGENT_PATHS:
             jobs.add('studio_runtime')
+        if path in SYSTEM_PINNED_AGENT_PATHS:
+            jobs.add('system_runtime')
     if under(path, 'packages/dependency-preparation'):
         jobs.update(('agent_runtime', 'studio_runtime', 'system_runtime'))
     if (under(path, 'packages/sandbox-access') or under(path, 'packages/sandbox-credential-relay')

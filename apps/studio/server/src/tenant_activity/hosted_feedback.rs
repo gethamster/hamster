@@ -122,28 +122,31 @@ pub(crate) fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
         .origin
         .join(&format!("/api/tenant-tool-feedback/{}", settings.tenant))?;
     let client = client()?;
-    Ok(Some(tokio::spawn(async move {
-        let mut outbox_unavailable = false;
-        loop {
-            match tick(&state.pool, settings, &endpoint, &client).await {
-                Ok(worked) => {
-                    outbox_unavailable = false;
-                    if worked {
-                        continue;
+    Ok(Some(studio_core::db_pool::spawn(
+        "hosted feedback",
+        async move {
+            let mut outbox_unavailable = false;
+            loop {
+                match tick(&state.pool, settings, &endpoint, &client).await {
+                    Ok(worked) => {
+                        outbox_unavailable = false;
+                        if worked {
+                            continue;
+                        }
                     }
+                    Err(_) if !outbox_unavailable => {
+                        tracing::warn!(
+                            category = "database",
+                            "Hosted tool feedback outbox could not be processed"
+                        );
+                        outbox_unavailable = true;
+                    }
+                    Err(_) => (),
                 }
-                Err(_) if !outbox_unavailable => {
-                    tracing::warn!(
-                        category = "database",
-                        "Hosted tool feedback outbox could not be processed"
-                    );
-                    outbox_unavailable = true;
-                }
-                Err(_) => (),
+                tokio::time::sleep(POLL_INTERVAL).await;
             }
-            tokio::time::sleep(POLL_INTERVAL).await;
-        }
-    })))
+        },
+    )))
 }
 
 fn client() -> reqwest::Result<Client> {

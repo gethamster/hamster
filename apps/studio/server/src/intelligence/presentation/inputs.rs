@@ -358,9 +358,29 @@ pub(super) async fn native_inputs(
     actor: Uuid,
     conversation: &conversations::Conversation,
 ) -> AppResult<Vec<Value>> {
-    let id = conversation.id;
     let context = input_context(state, actor, conversation, conversation.steers).await?;
     capture_native_inputs(state, &context, conversation).await?;
+    stored_inputs(state, actor, conversation, &context).await
+}
+
+/// The cards of the questions Studio copied before, for a conversation whose agent does not run
+/// now: they still wait for an answer, and nothing is asked of the agent.
+pub(super) async fn copied_inputs(
+    state: &AppState,
+    actor: Uuid,
+    conversation: &conversations::Conversation,
+) -> AppResult<Vec<Value>> {
+    let context = input_context(state, actor, conversation, conversation.steers).await?;
+    stored_inputs(state, actor, conversation, &context).await
+}
+
+async fn stored_inputs(
+    state: &AppState,
+    actor: Uuid,
+    conversation: &conversations::Conversation,
+    context: &ExecutionContext,
+) -> AppResult<Vec<Value>> {
+    let id = conversation.id;
     if let Err(error) = questions::end_moot(&state.pool, conversation.org, actor).await {
         tracing::warn!(conversation=%id, %error, "moot questions not ended yet");
     }
@@ -375,14 +395,14 @@ pub(super) async fn native_inputs(
             {
                 continue;
             }
-        } else if !visible(state, &context, row.get("target_id"), "read").await? {
+        } else if !visible(state, context, row.get("target_id"), "read").await? {
             continue;
         }
         let sensitive = contains_private_fields(&request["action"]["input"]);
         let reason = if sensitive {
             Some("This action contains private fields and cannot be reviewed here.")
         } else {
-            input_reason(state, &context, conversation, &row).await?
+            input_reason(state, context, conversation, &row).await?
         };
         if conversation.reader && reason.is_some() {
             continue;
