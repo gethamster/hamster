@@ -64,6 +64,9 @@ pub fn conflicting_host<'a>(left: &'a Value, right: &Value) -> Option<&'a str> {
 
 pub struct Resolved {
     pub execution_scope: ExecutionScope,
+    /// What the recipe's endpoint was allowed to reach. A check of the stored profile uses
+    /// the same rule, never a wider one.
+    pub endpoint_reach: EndpointReach,
     pub profile: Value,
     pub config: Configuration,
     pub credentials: Vec<String>,
@@ -398,6 +401,7 @@ pub fn resolve_for_reach(
     );
     Ok(Resolved {
         execution_scope,
+        endpoint_reach: reach,
         profile,
         config,
         credentials: keys,
