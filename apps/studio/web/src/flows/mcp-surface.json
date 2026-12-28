@@ -788,7 +788,7 @@
     {
       "server": "instance",
       "name": "read members",
-      "description": "Lists this instance's members, groups and roles with grants only for resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/organization/people for this; this path still works, with its own request and answer.",
+      "description": "Lists this instance's members, groups and roles. For each member and group, `omittedOwnerGrantCount` counts the grants left out of `grants` because they come automatically with ownership. Grants given explicitly stay listed, including on conversations and threads. Both the list and the count cover only resources whose access you manage. Results include at most 500 members. The instance bearer token must be valid, unexpired and unrevoked. Agents are guided to settings/organization/people for this; this path still works, with its own request and answer.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Only admins of this instance; grants are included only for resources whose access you may manage.",
       "journeySteps": [

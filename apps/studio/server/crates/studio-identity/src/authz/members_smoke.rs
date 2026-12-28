@@ -1,9 +1,5 @@
-//! `member_listing` (Settings > People's members and `read members`) against the listing it
-//! replaced, on the organization of `listing_smoke` (the size of Foundry's: about 700 threads
-//! and 30,000 grants): the same answer, in a fraction of the time. The old listing checked
-//! `authz_permission_valid` once per grant of every member; the new one checks the managed
-//! resources once, as a set. Timings are printed, not asserted: the old listing's plan swings
-//! between about half a second and 40 seconds with the planner's statistics. Fixtures roll back.
+//! Compare `read members` with the previous per-grant policy check on a large organization.
+//! Only the representation of owner grants should differ. Timings vary with planner statistics.
 use super::listing_smoke::{BEFORE, Fixture};
 use super::*;
 use std::time::{Duration, Instant};
@@ -44,7 +40,10 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     let before_sql = MEMBERS_BEFORE.replace("{MEMBER_ACCESS}", MEMBER_ACCESS);
     let (now, now_took) = new_listing(&mut tx, &f).await?;
     let (old, old_took) = old_listing(&mut tx, &f, &before_sql).await?;
-    assert_eq!(now, old, "the listing answers as before");
+    // Only the fixture's automatic owner grants use the reserved Owner roles. Compare
+    // against the full old result independently of how the listing identifies those grants.
+    let expected: Vec<_> = old.into_iter().map(summarize_owner_grants).collect();
+    assert_eq!(now, expected, "only owner grants become counts");
     let shown: usize = now
         .iter()
         .map(|m| m["grants"].as_array().map_or(0, Vec::len))
@@ -72,6 +71,15 @@ async fn postgres_member_listing_matches_and_is_fast() -> anyhow::Result<()> {
     );
     tx.rollback().await?;
     Ok(())
+}
+
+fn summarize_owner_grants(mut member: Value) -> Value {
+    let grants = member["grants"].as_array_mut().expect("member grants");
+    let before = grants.len();
+    grants.retain(|g| !g["role"].as_str().unwrap().starts_with("Owner: "));
+    let omitted = before - grants.len();
+    member["omittedOwnerGrantCount"] = json!(omitted);
+    member
 }
 
 type Listed = (Vec<serde_json::Value>, Duration);

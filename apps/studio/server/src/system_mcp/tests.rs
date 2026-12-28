@@ -3115,6 +3115,8 @@ fn with_id(list: &Value, key: &str, id: uuid::Uuid) -> Value {
     found.unwrap_or(Value::Null)
 }
 
+mod members;
+
 /// `read members` lists what each group grants, before anyone is in it, under the same
 /// filter as the grants it lists on a member.
 #[tokio::test]

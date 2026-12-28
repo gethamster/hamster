@@ -119,13 +119,15 @@ pub(super) async fn managed_in_parts(
         .await?)
 }
 
-/// Live grants of organization `$1` on the resources in `$2`, each as `read members` lists it.
+/// Live grants of organization `$1` on the managed resources in `$2`. Skip building JSON for
+/// automatic owner grants, but keep each row for the count, including through groups.
 const VISIBLE: &str = concat!(
-    "WITH visible AS MATERIALIZED (SELECT g.id,g.subject_type,g.subject_id,r.name AS role,",
+    "WITH visible AS (SELECT g.id,g.subject_type,g.subject_id,r.name AS role,",
+    "CASE WHEN g.source IN ('owner_delegate','owner_cap','owner_authored') THEN NULL ELSE ",
     "jsonb_build_object('grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,",
     "'expiresAt',g.expires_at,'via',grp.name,'resource',jsonb_build_object(",
     "'id',res.id,'kind',res.kind,",
-    "'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) AS item ",
+    "'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' '))))) END AS item ",
     "FROM authz_grants g ",
     "JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id ",
     "JOIN resources res ON res.org_id=g.org_id AND res.id=g.resource_id ",
@@ -137,7 +139,13 @@ const VISIBLE: &str = concat!(
     "WHERE g.org_id=$1 AND g.resource_id=ANY($2) AND (g.expires_at IS NULL OR g.expires_at>now())) "
 );
 
-/// Members and groups as `read members` lists them.
+const GRANT_SUMMARY: &str = concat!(
+    "jsonb_agg(item ORDER BY role,id) FILTER (WHERE item IS NOT NULL) AS grants,",
+    "count(*) FILTER (WHERE item IS NULL) AS omitted"
+);
+
+/// Members and groups as `read members` lists them. Each has `omittedOwnerGrantCount` for
+/// the automatic owner grants left out of `grants`. Both cover only resources the reader manages.
 pub struct MemberListing {
     /// Each member with `memberId`, `name`, `email`, `kind`, `active`, `access`
     /// (`MEMBER_ACCESS`), `groups`, and `grants`: those reaching them directly or through a
@@ -159,10 +167,10 @@ pub async fn member_listing(
     // Each member's grants: their own, and their groups', each grant once.
     let members_sql = format!(
         "{VISIBLE}, held AS (SELECT v.subject_id AS user_id,v.* FROM visible v WHERE v.subject_type='user' UNION ALL SELECT gm.user_id,v.* FROM visible v JOIN authz_group_members gm ON gm.org_id=$1 AND gm.group_id=v.subject_id WHERE v.subject_type='group'), \
-         member_grants AS (SELECT user_id,jsonb_agg(item ORDER BY role,id) AS grants FROM held GROUP BY user_id) \
+         member_grants AS (SELECT user_id,{GRANT_SUMMARY} FROM held GROUP BY user_id) \
          SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',{MEMBER_ACCESS},\
          'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),\
-         'grants',COALESCE(mg.grants,'[]'::jsonb)) \
+         'grants',COALESCE(mg.grants,'[]'::jsonb),'omittedOwnerGrantCount',COALESCE(mg.omitted,0)) \
          FROM users u JOIN memberships m ON m.user_id=u.id LEFT JOIN member_grants mg ON mg.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name,u.id LIMIT $3"
     );
     let members = sqlx::query_scalar(&members_sql)
@@ -172,8 +180,8 @@ pub async fn member_listing(
         .fetch_all(&mut *conn)
         .await?;
     let groups_sql = format!(
-        "{VISIBLE}, group_grants AS (SELECT subject_id,jsonb_agg(item ORDER BY role,id) AS grants FROM visible WHERE subject_type='group' GROUP BY subject_id) \
-         SELECT jsonb_build_object('groupId',ag.id,'name',ag.name,'grants',COALESCE(gg.grants,'[]'::jsonb)) FROM authz_groups ag LEFT JOIN group_grants gg ON gg.subject_id=ag.id WHERE ag.org_id=$1 ORDER BY ag.name,ag.id"
+        "{VISIBLE}, group_grants AS (SELECT subject_id,{GRANT_SUMMARY} FROM visible WHERE subject_type='group' GROUP BY subject_id) \
+         SELECT jsonb_build_object('groupId',ag.id,'name',ag.name,'grants',COALESCE(gg.grants,'[]'::jsonb),'omittedOwnerGrantCount',COALESCE(gg.omitted,0)) FROM authz_groups ag LEFT JOIN group_grants gg ON gg.subject_id=ag.id WHERE ag.org_id=$1 ORDER BY ag.name,ag.id"
     );
     let groups = sqlx::query_scalar(&groups_sql)
         .bind(org)
