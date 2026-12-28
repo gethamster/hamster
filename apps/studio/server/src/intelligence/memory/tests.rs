@@ -1183,3 +1183,63 @@ async fn postgres_s3_memory_answer_without_its_snapshot_settles_no_text() -> any
     })
     .await
 }
+
+/// A sentence worded too freely for the text it cites costs only itself: the others are stored,
+/// its text waits for the next run, and the fact it was to replace stays until then.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_memory_one_loose_sentence_costs_only_itself() -> anyhow::Result<()> {
+    isolated("memory_loose", |w| async move {
+        let greeting = "I am learning Portuguese this year, so greet me in Portuguese when we start.";
+        let office = "I work from the harbour office every Tuesday and Thursday.";
+        let spanish = "Greet me in Spanish when we start.";
+        let conversation = w.conversation(w.alice).await?;
+        w.say(w.alice, conversation, spanish).await?;
+        let round = || async {
+            let run = w.claim(w.alice).await?;
+            let snapshot = w.dream("memory.dream_snapshot", json!({"runId":run})).await?;
+            anyhow::Ok((run, snapshot["evidence"].clone()))
+        };
+        let cite = |texts: &Value, text: &str| -> Value {
+            texts.as_array().into_iter().flatten().find(|e| e["text"] == text).map_or(Value::Null, |e| e["evidenceId"].clone())
+        };
+        let (run, texts) = round().await?;
+        let old = w.dream("memory.dream_propose", json!({"runId":run,"changes":[
+            {"action":"create","title":"Greeting","body":spanish,"evidence":[cite(&texts, spanish)]}]})).await?;
+        assert_eq!(old["outcome"], "applied", "{old}");
+        let old = old["changes"][0]["factId"].clone();
+
+        w.say(w.alice, conversation, office).await?;
+        w.say(w.alice, conversation, greeting).await?;
+        let (run, texts) = round().await?;
+        let retire = |texts: &Value| json!({"action":"retire","factId":old,"expectedVersion":1,"reason":"another language","evidence":[cite(texts, greeting)]});
+        let outcome = w.dream("memory.dream_propose", json!({"runId":run,"changes":[
+            retire(&texts),
+            {"action":"create","title":"Office days","body":"Works from the harbour office every Tuesday and Thursday.","evidence":[cite(&texts, office)]},
+            {"action":"create","title":"Greeting","body":"Is learning Portuguese during 2026 and asked to be greeted in Portuguese at the start of a conversation.","evidence":[cite(&texts, greeting)],"supersedes":[old]}]})).await?;
+        assert_eq!(outcome["outcome"], "applied", "{outcome}");
+        assert_eq!(outcome["changes"].as_array().map(Vec::len), Some(1), "{outcome}");
+        assert_eq!(outcome["leftOut"], json!([{"at":"changes[2]","reason":"the cited evidence does not support this"}]));
+        assert_eq!(outcome["summary"]["leftOut"], 1, "{outcome}");
+        let mut known = bodies(&w.recall(w.alice, "").await?);
+        known.sort();
+        assert_eq!(known, [spanish, "Works from the harbour office every Tuesday and Thursday."]);
+        let waiting: Vec<(String, i64)> = sqlx::query_as("SELECT excerpt,attempts FROM memory_evidence WHERE owner_id=$1 AND state='pending'")
+            .bind(w.alice).fetch_all(&w.state.pool).await?;
+        assert_eq!(waiting, [(greeting.to_owned(), 1)]);
+
+        // The next run words it closer to the text, and now the old fact goes.
+        let (run, texts) = round().await?;
+        let outcome = w.dream("memory.dream_propose", json!({"runId":run,"changes":[
+            retire(&texts),
+            {"action":"create","title":"Greeting","body":"Greet me in Portuguese when we start.","evidence":[cite(&texts, greeting)],"supersedes":[old]}]})).await?;
+        assert_eq!(outcome["outcome"], "applied", "{outcome}");
+        assert_eq!(outcome["leftOut"], json!([]));
+        let mut known = bodies(&w.recall(w.alice, "").await?);
+        known.sort();
+        assert_eq!(known, ["Greet me in Portuguese when we start.", "Works from the harbour office every Tuesday and Thursday."]);
+        assert!(w.pending(w.alice).await?.is_empty());
+        Ok(())
+    })
+    .await
+}

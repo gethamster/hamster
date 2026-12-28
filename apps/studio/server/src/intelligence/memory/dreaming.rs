@@ -759,7 +759,11 @@ pub(crate) async fn propose(
             )
             .await
         }
-        Ok(Verified::Apply(changes, lessons)) => {
+        Ok(Verified::Apply(changes, lessons, left_out)) => {
+            if !left_out.at.is_empty() {
+                // Which sentences and why, never their text.
+                tracing::info!(run = %proposal.run_id, left_out = left_out.at.len(), stored = changes.len() + lessons.len(), items = ?left_out.at, reason = UNSUPPORTED, "Memory learning stored the rest of a round and left these out");
+            }
             let summary: Vec<Value> = changes
                 .iter()
                 .map(|c| match c {
@@ -786,9 +790,15 @@ pub(crate) async fn propose(
             };
             let offers =
                 super::lessons::offer(&mut tx, run.scope, proposal.run_id, &lessons).await?;
+            let skipped: Vec<Value> = left_out
+                .at
+                .iter()
+                .map(|at| json!({"at":at,"reason":UNSUPPORTED}))
+                .collect();
             let outcome = json!({"runId":proposal.run_id,"outcome":"applied","revision":revision,
-                "changes":summary,"lessonOffers":offers,
-                "summary":{"outcome":"applied","changes":summary.len(),"lessonOffers":offers.len()}});
+                "changes":summary,"lessonOffers":offers,"leftOut":skipped,
+                "summary":{"outcome":"applied","changes":summary.len(),"lessonOffers":offers.len(),"leftOut":skipped.len()}});
+            wait_again(&mut tx, proposal.run_id, &left_out.waiting).await?;
             settle(tx, proposal.run_id, &fingerprint, "applied", outcome, true).await
         }
     }
@@ -815,12 +825,54 @@ async fn settle(
     Ok(outcome)
 }
 
-enum Verified {
-    NoChange(String),
-    Apply(Vec<Change>, Vec<Lesson>),
+/// Why a sentence is left out: it is worded too freely for the text it cites.
+const UNSUPPORTED: &str = "the cited evidence does not support this";
+
+/// Items worded too freely for the text they cite. Each costs only itself.
+#[derive(Default)]
+struct LeftOut {
+    /// Where they stood in the proposal.
+    at: Vec<String>,
+    /// The texts they cite. Once checked: those no stored item cites, which wait for a later run.
+    waiting: BTreeSet<Uuid>,
+    /// Facts they were to replace, which stay.
+    replaced: BTreeSet<Uuid>,
 }
 
-/// Deterministic verification of the whole batch. Any invalid item rejects all of it.
+impl LeftOut {
+    fn add(&mut self, at: String, evidence: &[Uuid], replaced: &[Uuid]) {
+        self.at.push(at);
+        self.waiting.extend(evidence);
+        self.replaced.extend(replaced);
+    }
+
+    fn reasons(&self) -> impl Iterator<Item = String> + '_ {
+        self.at.iter().map(|at| format!("{at}: {UNSUPPORTED}."))
+    }
+}
+
+/// The texts of left-out items wait for a later run, and this one counts as an attempt.
+async fn wait_again(
+    tx: &mut Transaction<'_, Postgres>,
+    run: Uuid,
+    texts: &BTreeSet<Uuid>,
+) -> AppResult<()> {
+    if texts.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = texts.iter().copied().collect();
+    sqlx::query("UPDATE memory_evidence SET attempts=attempts+1,run_id=NULL,state=CASE WHEN attempts+1>=$3 THEN 'failed' ELSE 'pending' END,excerpt=CASE WHEN attempts+1>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' AND id=ANY($2)")
+        .bind(run).bind(&ids).bind(MAX_ATTEMPTS).execute(&mut **tx).await?;
+    Ok(())
+}
+
+enum Verified {
+    NoChange(String),
+    Apply(Vec<Change>, Vec<Lesson>, LeftOut),
+}
+
+/// Deterministic verification of the whole batch. An item worded too freely for the text it cites
+/// is left out alone; any other invalid item rejects all of it.
 async fn verify(
     tx: &mut Transaction<'_, Postgres>,
     storage: &Storage,
@@ -874,6 +926,10 @@ async fn verify(
         |ids: &[Uuid]| -> Vec<String> { ids.iter().map(|id| format!("evidence:{id}")).collect() };
     let mut targets = BTreeSet::new();
     let mut changes = Vec::new();
+    let mut lessons = Vec::new();
+    let mut left_out = LeftOut::default();
+    // The texts that stored items cite.
+    let mut used: BTreeSet<Uuid> = BTreeSet::new();
     let mut digests: BTreeSet<String> = store::all(tx, run.scope)
         .await?
         .into_iter()
@@ -924,7 +980,7 @@ async fn verify(
                 let Some(text) = cited(evidence, &mut reasons, &at) else {
                     continue;
                 };
-                if !check_wording(
+                match check_wording(
                     tx,
                     run.scope,
                     &title,
@@ -937,7 +993,12 @@ async fn verify(
                 )
                 .await?
                 {
-                    continue;
+                    Wording::Sound => used.extend(evidence),
+                    Wording::Refused => continue,
+                    Wording::Unsupported => {
+                        left_out.add(at, evidence, supersedes);
+                        continue;
+                    }
                 }
                 for old in supersedes {
                     if !proposal
@@ -1006,7 +1067,7 @@ async fn verify(
                     continue;
                 };
                 digests.remove(&current.digest);
-                if !check_wording(
+                match check_wording(
                     tx,
                     run.scope,
                     &title,
@@ -1019,7 +1080,13 @@ async fn verify(
                 )
                 .await?
                 {
-                    continue;
+                    Wording::Sound => used.extend(evidence),
+                    Wording::Refused => continue,
+                    Wording::Unsupported => {
+                        digests.insert(current.digest.clone());
+                        left_out.add(at, evidence, &[]);
+                        continue;
+                    }
                 }
                 let mut fact = store::read(storage, &current.object).await?;
                 fact.meta.version += 1;
@@ -1055,16 +1122,28 @@ async fn verify(
         if document::instruction_like(&lesson.body) || document::instruction_like(&lesson.title) {
             reasons.push(format!("{at}: instruction-like content is refused."));
         } else if document::support(&lesson.body, &text) < document::SUPPORTED {
-            reasons.push(format!(
-                "{at}: the cited evidence does not support this lesson."
-            ));
+            left_out.add(at, &lesson.evidence, &[]);
+        } else {
+            used.extend(&lesson.evidence);
+            lessons.push(lesson.clone());
         }
     }
-    if reasons.is_empty() {
-        Ok(Ok(Verified::Apply(changes, proposal.lessons.clone())))
-    } else {
-        Ok(Err(reasons))
+    // A fact stays when what was to replace it is left out.
+    changes.retain_mut(|change| match change {
+        Change::Remove(id) => !left_out.replaced.contains(&*id),
+        Change::Put(fact) => {
+            fact.meta
+                .supersedes
+                .retain(|id| !left_out.replaced.contains(id));
+            true
+        }
+    });
+    if !reasons.is_empty() || (changes.is_empty() && lessons.is_empty()) {
+        reasons.extend(left_out.reasons());
+        return Ok(Err(reasons));
     }
+    left_out.waiting.retain(|id| !used.contains(id));
+    Ok(Ok(Verified::Apply(changes, lessons, left_out)))
 }
 
 fn wording(
@@ -1096,6 +1175,14 @@ fn wording(
     }
 }
 
+enum Wording {
+    Sound,
+    /// Its reason rejects the whole batch.
+    Refused,
+    /// Worded too freely for the text it cites: only this item is left out.
+    Unsupported,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn check_wording(
     tx: &mut Transaction<'_, Postgres>,
@@ -1107,14 +1194,10 @@ async fn check_wording(
     digests: &mut BTreeSet<String>,
     at: &str,
     reasons: &mut Vec<String>,
-) -> AppResult<bool> {
+) -> AppResult<Wording> {
     let before = reasons.len();
     if document::instruction_like(body) || document::instruction_like(title) {
         reasons.push(format!("{at}: instruction-like content is refused."));
-    } else if document::support(body, evidence_text) < document::SUPPORTED {
-        reasons.push(format!(
-            "{at}: the cited evidence does not support this fact."
-        ));
     }
     if store::suppressed(tx, scope, body, evidence_refs)
         .await?
@@ -1124,8 +1207,15 @@ async fn check_wording(
             "{at}: the person forgot this; it cannot be re-learned automatically."
         ));
     }
+    if reasons.len() == before && document::support(body, evidence_text) < document::SUPPORTED {
+        return Ok(Wording::Unsupported);
+    }
     if !digests.insert(document::digest(body)) {
         reasons.push(format!("{at}: this fact is already remembered."));
     }
-    Ok(reasons.len() == before)
+    Ok(if reasons.len() == before {
+        Wording::Sound
+    } else {
+        Wording::Refused
+    })
 }
