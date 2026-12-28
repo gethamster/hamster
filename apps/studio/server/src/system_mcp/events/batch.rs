@@ -96,7 +96,7 @@ pub(super) fn hold(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
         }
     };
     if started {
-        tokio::spawn(flush_when_due(pool, sender, receiver));
+        studio_core::db_pool::spawn("event delivery", flush_when_due(pool, sender, receiver));
     }
 }
 
@@ -114,13 +114,10 @@ async fn flush_when_due(pool: sqlx::PgPool, sender: Sender, receiver: Receiver) 
                 return;
             };
             for (subscriptions, id, body) in deliveries(waiting.events) {
-                tokio::spawn(super::sweep::send(
-                    pool.clone(),
-                    sender.clone(),
-                    subscriptions,
-                    id,
-                    body,
-                ));
+                studio_core::db_pool::spawn(
+                    "event delivery",
+                    super::sweep::send(pool.clone(), sender.clone(), subscriptions, id, body),
+                );
             }
             return;
         }

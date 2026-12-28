@@ -77,6 +77,67 @@ fn a_small_vocabulary_is_given_whole() {
     assert!(answer.get("moreTerms").is_none() && answer.get("leftOut").is_none());
 }
 
+/// The names of the steps an answer offers.
+fn steps(answer: &Value) -> Vec<&str> {
+    answer["proposalShape"]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["op"].as_str().unwrap())
+        .collect()
+}
+
+#[test]
+fn only_a_term_in_review_says_what_may_be_taken_from_it() {
+    let terms = vocabulary(2);
+    let (reviewed, other) = (terms[0].id, terms[1].id);
+    let mut ctx = context(vec![told("A crew ships a slice.")], terms);
+    ctx.review = [reviewed].into();
+    ctx.quiet = [reviewed, other].into();
+    ctx.dangling_twice = [reviewed, other]
+        .map(|id| (id, BTreeSet::from(["table:gone".to_owned()])))
+        .into();
+    let asked = [reviewed.to_string(), other.to_string()];
+    for answer in [snapshot(&ctx), details(&ctx, Uuid::new_v4(), &asked)] {
+        let given = |id: Uuid| {
+            let terms = answer["terms"].as_array().unwrap();
+            terms.iter().find(|t| t["id"] == json!(id)).unwrap().clone()
+        };
+        assert_eq!(given(reviewed)["danglingTwice"], json!(["table:gone"]));
+        assert_eq!(given(reviewed)["quiet"], json!(true));
+        for field in ["danglingTwice", "quiet", "withdrawnOnly"] {
+            assert!(given(other).get(field).is_none(), "{field}");
+        }
+    }
+}
+
+#[test]
+fn a_run_without_a_review_is_offered_no_step_that_needs_one() {
+    let mut ctx = context(vec![told("A crew ships a slice.")], vocabulary(2));
+    let learns = snapshot(&ctx);
+    for step in ["dropAnchor", "retireTerm", "reviewed"] {
+        assert!(!steps(&learns).contains(&step), "{step}");
+    }
+    for step in ["createTerm", "reviseTerm", "mergeTerms", "relateTerms"] {
+        assert!(steps(&learns).contains(&step), "{step}");
+    }
+    ctx.review = ctx.terms.keys().copied().collect();
+    let reviews = snapshot(&ctx);
+    assert_eq!(steps(&reviews).len(), 8);
+}
+
+#[test]
+fn an_answer_says_where_places_come_from() {
+    let ctx = context(vec![told("A crew ships a slice.")], Vec::new());
+    let shape = &snapshot(&ctx)["proposalShape"]["operations"];
+    for places in [
+        &shape[0]["term"]["represents"],
+        &shape[1]["patch"]["addRepresents"],
+    ] {
+        assert!(places.to_string().contains("candidateAnchors"), "{places}");
+    }
+}
+
 #[test]
 fn a_large_vocabulary_keeps_every_text_and_names_the_terms_it_leaves_out() {
     let texts: Vec<Evidence> = (0..20)
@@ -206,6 +267,33 @@ fn the_largest_material_fits_and_keeps_every_text() {
 fn texts_that_do_not_fit_give_no_snapshot() {
     let ctx = context(vec![told("x".repeat(SNAPSHOT_BYTES))], vocabulary(3));
     assert!(render(&ctx, Uuid::new_v4(), None, None).is_none());
+}
+
+#[test]
+fn a_term_people_made_is_never_shown_as_unused() {
+    let mut made = known("Crew", "The group that ships a slice.");
+    made.spec.origin = Origin::Human;
+    let learned = known("Slice", "One part of the work.");
+    let ids = [made.id, learned.id];
+    let mut ctx = context(vec![told("A crew ships a slice.")], vec![made, learned]);
+    ctx.review = ids.into();
+    ctx.quiet = ids.into();
+    ctx.withdrawn = ids.into();
+
+    let whole = snapshot(&ctx);
+    let asked = details(
+        &ctx,
+        Uuid::new_v4(),
+        &["Crew".to_owned(), "Slice".to_owned()],
+    );
+    for answer in [whole, asked] {
+        for (name, unused) in [("Crew", false), ("Slice", true)] {
+            let terms = answer["terms"].as_array().unwrap();
+            let term = terms.iter().find(|t| t["preferred"] == name).unwrap();
+            assert_eq!(term["quiet"], unused, "{term}");
+            assert_eq!(term["withdrawnOnly"], unused, "{term}");
+        }
+    }
 }
 
 #[test]

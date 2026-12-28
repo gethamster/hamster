@@ -16,6 +16,7 @@ use axum::{
     routing::{get, post},
 };
 use futures::StreamExt;
+use send_lock::SendLock;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
@@ -38,6 +39,9 @@ pub(crate) mod reader_tool;
 pub(crate) mod readers;
 #[cfg(test)]
 mod readers_smoke;
+pub(crate) mod send_lock;
+#[cfg(test)]
+mod send_pool_smoke;
 mod speaker;
 pub(crate) mod summary;
 #[cfg(test)]
@@ -1321,8 +1325,8 @@ async fn send_scoped(
 enum Upstream {
     Sent(Value),
     /// The runtime session cannot accept another turn; the conversation stays durable. `ended`:
-    /// this attempt ended its generation, still under the send lock, so no other message reached
-    /// it in between. Not when a reader ended it first or confirmed it on another binding.
+    /// this attempt ended its generation. Not when another message or a reader ended it first, or
+    /// confirmed it on another binding.
     SessionUnavailable {
         ended: bool,
     },
@@ -1595,22 +1599,27 @@ async fn send_upstream_once(
     // delivery IDs are durable and remain unchanged after response loss or a Studio process
     // restart.
     //
-    // This transaction stays open while the agent is reached, which can wait for a starting
-    // agent. It must not lock the organization row: revocations and model admissions lock that
-    // row `FOR UPDATE`, so one waiting delivery would hold every one of them back across the
-    // organization. Access is checked before dispatch; the agent's own reads and model calls
-    // are checked again as they happen.
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("agent-send:{}", conversation.id))
-        .execute(&mut *tx)
-        .await?;
+    // The lock's transaction stays open while the agent is reached, which can wait for a
+    // starting agent. It must not lock the organization row: revocations and model admissions
+    // lock that row `FOR UPDATE`, so one waiting delivery would hold every one of them back
+    // across the organization. Access is checked before dispatch; the agent's own reads and
+    // model calls are checked again as they happen.
+    //
+    // Until the lock is released, everything here uses its connection and nothing takes one
+    // from `state.pool`: sends that each hold one and need another wait for each other.
+    let mut lock = SendLock::take(&state.pool, conversation.id).await?;
     // A participant holds no grant to recheck: their one participant check for this turn ran
     // as the conversation was opened for it (`authorized`, `readers`).
     if !conversation.reader {
         state
             .authz
-            .check(actor, conversation.org, conversation.id, "comment")
+            .check_on(
+                lock.connection(),
+                actor,
+                conversation.org,
+                conversation.id,
+                "comment",
+            )
             .await?;
     }
     if let Some(provenance) = provenance {
@@ -1627,14 +1636,14 @@ async fn send_upstream_once(
         }
         state
             .authz
-            .check(actor, conversation.org, source, "read")
+            .check_on(lock.connection(), actor, conversation.org, source, "read")
             .await?;
         state
             .authz
-            .ensure_audience_subset_in_tx(&mut tx, conversation.org, source, destination)
+            .ensure_audience_subset_in_tx(lock.connection(), conversation.org, source, destination)
             .await?;
     }
-    let uncertain:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND NOT(actor_id=$3 AND operation_id=$4) AND (state IN ('unknown','dispatching') OR (state='pending' AND request->>'browserAdmission'='true' AND NOT $5)))").bind(conversation.org).bind(conversation.id).bind(actor).bind(operation).bind(dispatch == operations::Dispatch::Queued).fetch_one(&mut *tx).await?;
+    let uncertain:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_operations WHERE org_id=$1 AND resource_id=$2 AND action='agent_message' AND NOT(actor_id=$3 AND operation_id=$4) AND (state IN ('unknown','dispatching') OR (state='pending' AND request->>'browserAdmission'='true' AND NOT $5)))").bind(conversation.org).bind(conversation.id).bind(actor).bind(operation).bind(dispatch == operations::Dispatch::Queued).fetch_one(lock.connection()).await?;
     if uncertain {
         return Err(AppError::Conflict(
             "Reconcile the previous agent message before sending another message.".into(),
@@ -1643,11 +1652,16 @@ async fn send_upstream_once(
     let existing: Option<String> =
         sqlx::query_scalar("SELECT harness_session_id FROM agent_conversations WHERE id=$1")
             .bind(conversation.id)
-            .fetch_one(&mut *tx)
+            .fetch_one(lock.connection())
             .await?;
     let mut current = conversation.clone();
-    if existing.is_none() && !legacy_reservation && dispatch == operations::Dispatch::Queued {
-        super::current_owner::refresh_unstarted_workspace(state, &mut current).await?;
+    if existing.is_none()
+        && !legacy_reservation
+        && dispatch == operations::Dispatch::Queued
+        && super::current_owner::refresh_unstarted_workspace(lock.connection(), &mut current)
+            .await?
+    {
+        lock.renew().await?;
     }
     let conversation = &current;
     let mut seed = None;
@@ -1660,15 +1674,23 @@ async fn send_upstream_once(
     }
     let session = match existing {
         Some(session) => {
-            transcripts::bind(&state.pool, conversation.id, &session, route).await?;
+            let bound =
+                transcripts::bind_on(lock.connection(), conversation.id, &session, route).await?;
+            if bound.wrote {
+                lock.renew().await?;
+            }
             // A machine that slept or moved is asked for the session. One that lost it gets
             // the next generation.
-            match transcripts::carry_over(state, conversation, actor, operation).await? {
+            match transcripts::carry_over(state, &mut lock, conversation, actor, operation).await? {
                 CarryOver::Same => Some(session),
                 CarryOver::Lost(bound) => {
-                    let (pool, reason) = (&state.pool, transcripts::SANDBOX_REPLACED);
+                    let (id, reason) = (conversation.id, transcripts::SANDBOX_REPLACED);
                     let ended =
-                        transcripts::end_at(pool, conversation.id, &session, bound, reason).await?;
+                        transcripts::end_in(lock.connection(), id, &session, bound, reason).await?;
+                    lock.release().await?;
+                    if ended {
+                        transcripts::report_ended(&state.pool, id, reason).await;
+                    }
                     return Ok(Upstream::SessionUnavailable { ended });
                 }
                 CarryOver::Unverified => return Ok(Upstream::Unverified),
@@ -1680,7 +1702,8 @@ async fn send_upstream_once(
             // Eve's message-free creation establishes an owned durable session but
             // starts no model turn. A lost receipt replays this exact creation key;
             // each later generation has its own key.
-            let generation = transcripts::next_generation(&state.pool, conversation.id).await?;
+            let generation =
+                transcripts::next_generation(lock.connection(), conversation.id).await?;
             let prewarm = if generation == 1 {
                 format!("studio-prewarm:{}", conversation.id)
             } else {
@@ -1714,15 +1737,18 @@ async fn send_upstream_once(
             // Commit the binding before sending a message so native tool resolvers
             // on another Pg connection can verify it. The conversation's send lock
             // remains held throughout dispatch.
-            let updated=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(&session).execute(&state.pool).await?.rows_affected();
+            let updated=sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(&session).execute(lock.connection()).await?.rows_affected();
             if updated != 1 {
                 return Err(AppError::Conflict(
                     "Conversation session binding changed.".into(),
                 ));
             }
-            if transcripts::bind(&state.pool, conversation.id, &session, route).await? > 1 {
-                seed = transcripts::seed(&state.pool, conversation.id).await?;
+            let bound =
+                transcripts::bind_on(lock.connection(), conversation.id, &session, route).await?;
+            if bound.generation > 1 {
+                seed = transcripts::seed(lock.connection(), conversation.id).await?;
             }
+            lock.renew().await?;
             Some(session)
         }
     };
@@ -1736,11 +1762,12 @@ async fn send_upstream_once(
     if let Some(thread) = conversation.thread {
         // Only the original thread creation message is shared here. Documents,
         // current briefs and contextual/forwarded messages have separate scopes.
-        let opening = crate::workspace::opening_message(&mut tx, conversation.org, thread).await?;
+        let opening =
+            crate::workspace::opening_message(lock.connection(), conversation.org, thread).await?;
         if let Some((_, opening)) = opening {
             state
                 .authz
-                .check(actor, conversation.org, thread, "read")
+                .check_on(lock.connection(), actor, conversation.org, thread, "read")
                 .await?;
             thread_opening = Some((thread, opening));
         }
@@ -1748,7 +1775,7 @@ async fn send_upstream_once(
     let (project_directory, conversation_media) =
         if conversation.thread.is_none() && conversation.dream_run.is_none() {
             let projects = crate::intelligence::projects::directory_for_conversation(
-                state,
+                lock.connection(),
                 conversation.org,
                 actor,
                 conversation.project,
@@ -1757,7 +1784,8 @@ async fn send_upstream_once(
             )
             .await?;
             let media =
-                conversation_media_entries(&state.pool, conversation.org, conversation.id).await?;
+                conversation_media_entries(lock.connection(), conversation.org, conversation.id)
+                    .await?;
             (projects, media)
         } else {
             (Vec::new(), Vec::new())
@@ -1775,7 +1803,7 @@ async fn send_upstream_once(
     // of the delivery that first carried it (a retry must resend identical input).
     let delivered = match &session {
         Some(session) => {
-            transcripts::delivered_context(&state.pool, conversation.id, session).await?
+            transcripts::delivered_context(lock.connection(), conversation.id, session).await?
         }
         None => None,
     };
@@ -1790,7 +1818,7 @@ async fn send_upstream_once(
                     "SELECT client_id FROM agent_connections WHERE id=$1",
                 )
                 .bind(grant_id)
-                .fetch_optional(&state.pool)
+                .fetch_optional(lock.connection())
                 .await?
             }
             None => None,
@@ -1804,13 +1832,15 @@ async fn send_upstream_once(
             .bind(actor)
             .bind(operation)
             .bind(conversation.id)
-            .fetch_optional(&state.pool)
+            .fetch_optional(lock.connection())
             .await?
             .flatten()
     } else {
         None
     };
-    context.extend(crate::chat::incident_thread::host_entry(state, chat.as_ref()).await?);
+    context.extend(
+        crate::chat::incident_thread::host_entry(state, lock.connection(), chat.as_ref()).await?,
+    );
     // Its last entry says that the ask follows, so nothing comes after it.
     context.extend(host_context::message(
         source_kind,
@@ -1841,13 +1871,21 @@ async fn send_upstream_once(
         Err(AppError::NotFound) if has_session => {
             let (session, reason) = (session.unwrap_or_default(), transcripts::SESSION_MISSING);
             let ended =
-                transcripts::end_refused(&state.pool, conversation, &session, reason).await?;
+                transcripts::end_refused_in(lock.connection(), conversation, &session, reason)
+                    .await?;
+            lock.release().await?;
+            if ended {
+                transcripts::report_ended(&state.pool, conversation.id, reason).await;
+            }
             return Ok(Upstream::SessionUnavailable { ended });
         }
         Err(AppError::AgentSessionEnded) if has_session => {
             // This rejection guarantees no delivery. Preserve the final transcript
-            // before continuing the durable conversation with a fresh session.
-            transcripts::sync(state, conversation, actor).await?;
+            // before continuing the durable conversation with a fresh session. The copy takes
+            // connections of its own, so the lock goes first. Another message may meet the
+            // same ended session, or already continue in the next one, which stays active.
+            lock.release().await?;
+            transcripts::sync_active(state, conversation, actor).await?;
             let (session, reason) = (session.unwrap_or_default(), transcripts::SESSION_ENDED);
             let ended =
                 transcripts::end_refused(&state.pool, conversation, &session, reason).await?;
@@ -1872,13 +1910,13 @@ async fn send_upstream_once(
         ));
     }
     if session.is_none() {
-        sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(returned).execute(&state.pool).await?;
-        transcripts::bind(&state.pool, conversation.id, returned, route).await?;
+        sqlx::query("UPDATE agent_conversations SET harness_session_id=$2 WHERE id=$1 AND harness_session_id IS NULL").bind(conversation.id).bind(returned).execute(lock.connection()).await?;
+        transcripts::bind_on(lock.connection(), conversation.id, returned, route).await?;
     }
-    transcripts::touch(&state.pool, conversation.id).await?;
+    transcripts::touch(lock.connection(), conversation.id).await?;
     if resend {
         transcripts::record_context(
-            &state.pool,
+            lock.connection(),
             conversation.id,
             returned,
             &stable_digest,
@@ -1886,14 +1924,14 @@ async fn send_upstream_once(
         )
         .await?;
     }
-    tx.commit().await?;
+    lock.release().await?;
     Ok(Upstream::Sent(
         json!({"conversationId":conversation.id,"agentSessionId":returned,"delivery":receipt,"authorId":actor,"operationId":operation,"provenance":provenance}),
     ))
 }
 
 pub(crate) async fn conversation_media_entries(
-    pool: &sqlx::PgPool,
+    db: impl sqlx::PgExecutor<'_>,
     org: Uuid,
     conversation: Uuid,
 ) -> AppResult<Vec<host_context::ConversationMediaEntry>> {
@@ -1911,7 +1949,7 @@ pub(crate) async fn conversation_media_entries(
     )
     .bind(conversation.to_string())
     .bind(org)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()

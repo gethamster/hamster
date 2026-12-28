@@ -18,8 +18,12 @@ For mixed guidance, change only a simple comma-delimited clause with the same su
 If newer guidance directly contradicts the old rule but a safe edit is impossible, DO leave a note for a person on the older document. In the same changes list use action repair, before the old @number and after the NEW @number prefixed by a question mark, for example after \"?@3\". This posts only a note quoting both rules. Use the actual conflicting sentences, even ! passages. Include every clear policy replacement that needs a broader amendment. Skip mere references, uncertain conflicts and guidance already reconciled.
 In sweep previews retire reference material only if clearly replaced. Consolidate duplicate lessons with complementary details, keeping the most complete as document. Only read truncated previews in full for a likely retirement or consolidation. Use each document at most once. Preserve scope and exceptions. Never invent policy. Read each nextBatchOffset with just that offset. Submit once after the last page using knowledge_dream_publish with all justified changes and short reasons, or changes: [] if none. Correct validation errors. Undo only your own mistake in this run. Finish with a short summary. No per-pair report.";
 
+/// Runs one review. `state` works on the background pool. The review is sent as `sender`, on the
+/// pool every other agent message uses: a send holds one connection while it reaches the agent
+/// and uses others meanwhile, which a background pool of one connection cannot give it.
 pub(super) async fn execute_review(
     state: &AppState,
+    sender: &AppState,
     run_id: Uuid,
     project: Uuid,
     window: chrono::DateTime<chrono::Utc>,
@@ -48,16 +52,20 @@ pub(super) async fn execute_review(
     loop {
         if !sent {
             let send: futures::future::BoxFuture<'_, AppResult<Value>> = Box::pin(
-                conversations::send_system(state, actor, conversation, &operation, INSTRUCTIONS),
+                conversations::send_system(sender, actor, conversation, &operation, INSTRUCTIONS),
             );
             match send.await {
-                Ok(_) => sent = true,
+                Ok(_) => {
+                    sent = true;
+                    tracing::info!(%project, %run_id, %conversation, "Chief knowledge review sent");
+                }
                 Err(
                     AppError::AgentSessionStarting
                     | AppError::AgentUnreachable
                     | AppError::Unavailable(_),
                 ) => {
                     // The same operation reconciles an uncertain send during workspace startup.
+                    tracing::debug!(%project, %run_id, "Chief knowledge review waits for the agent");
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
                 Err(AppError::Forbidden) => return Err(AppError::ForbiddenBecause(
@@ -86,6 +94,7 @@ pub(super) async fn execute_review(
                 repaired,
                 model_calls,
             } => {
+                tracing::info!(%project, %run_id, compared, repaired, model_calls, "Chief knowledge review finished");
                 return Ok(TickOutcome::Ran {
                     project,
                     run_id,
@@ -284,7 +293,7 @@ async fn request_stop(state: &AppState, run: Uuid, conversation: Uuid) -> AppRes
 // workspace. Bound the whole job as well as each network attempt.
 fn stop_review(state: &AppState, run: Uuid, conversation: Uuid) {
     let state = state.clone();
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("review stop", async move {
         let mut attempt = 0u32;
         let retry = async {
             loop {

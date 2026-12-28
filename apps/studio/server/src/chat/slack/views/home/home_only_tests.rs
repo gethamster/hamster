@@ -298,6 +298,80 @@ async fn postgres_needs_you_holds_mentions_and_pending_messages_the_member_can_r
     .await
 }
 
+/// Home and its dialogs show the words of a document, a discussion or a forwarded conversation
+/// only to a member who may read that place.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_home_shows_only_what_the_member_may_read() -> anyhow::Result<()> {
+    use crate::thread_conversation::readers::fixture;
+    environment();
+    studio_db::test_util::isolated("home_readers", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = teammate(&state, &ana, "Bob").await?;
+        let cara = teammate(&state, &ana, "Cara").await?;
+        let checkout = thread(&state, &ana, "Checkout").await?;
+        let elsewhere = thread(&state, &ana, "Elsewhere").await?;
+        let open = fixture::document(&state, &ana, checkout).await?;
+        let refused = fixture::document(&state, &ana, checkout).await?;
+        fixture::deny(&state, &bob, refused).await?;
+        let kept = fixture::document(&state, &ana, checkout).await?;
+        fixture::keep_to(&state, &ana, kept).await?;
+        fixture::deny(&state, &bob, elsewhere).await?;
+        let discussion = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+            .bind(discussion).bind(ana.org_id).bind(ana.project_id).bind(checkout).bind(ana.actor_id)
+            .execute(&pool).await?;
+        fixture::deny(&state, &bob, discussion).await?;
+
+        // Comments that name both of them, each on a document.
+        for (document, body) in [(open, "On the open page"), (refused, "On the refused page"), (kept, "On the kept page")] {
+            let mut conn = pool.acquire().await?;
+            record(&mut conn, Entry {
+                org: ana.org_id, project: Some(ana.project_id), thread: Some(checkout),
+                actor: Some(cara.actor_id), kind: "comment", subject: Some(Subject::Document(document)),
+                addressed: vec![ana.actor_id, bob.actor_id], body: Some(body), data: json!({"title": "A page"}),
+                operation: Uuid::new_v4().to_string(),
+            }).await?;
+        }
+        let titles = |rows: Vec<(String, String, String)>| rows.into_iter().map(|(_, title, _)| title).collect::<Vec<_>>();
+        assert_eq!(titles(waiting(&state, &bob).await?), ["On the open page"]);
+        assert_eq!(waiting(&state, &ana).await?.len(), 3);
+
+        // The dialog's last messages, the visible ones older than the hidden ones.
+        for (context, source, text) in [
+            (None, None, "Said on the thread"),
+            (Some(open), None, "Said on the open page"),
+            (None, Some(checkout), "Forwarded from here"),
+            (Some(discussion), None, "Said in the discussion"),
+            (Some(refused), None, "Said on the refused page"),
+            (Some(kept), None, "Said on the kept page"),
+            (None, Some(elsewhere), "Forwarded from elsewhere"),
+        ] {
+            let provenance = source.map_or(json!({}), |id| json!({"sourceId": id}));
+            sqlx::query("INSERT INTO workspace_messages(id,thread_id,context_id,author_id,text,operation_id,provenance) VALUES($1,$2,$3,$4,$5,$5,$6)")
+                .bind(Uuid::new_v4()).bind(checkout).bind(context).bind(cara.actor_id).bind(text).bind(provenance)
+                .execute(&pool).await?;
+        }
+        let shown = Value::Array(review::events(&state, bob.org_id, bob.actor_id, checkout).await?).to_string();
+        for text in ["Said on the thread", "Said on the open page", "Forwarded from here"] {
+            assert!(shown.contains(text), "{text}: {shown}");
+        }
+        for text in ["Said in the discussion", "refused page", "kept page", "Forwarded from elsewhere"] {
+            assert!(!shown.contains(text), "{text}: {shown}");
+        }
+        // Ana may read them all: she gets the last five, as before.
+        let shown = review::events(&state, ana.org_id, ana.actor_id, checkout).await?;
+        assert_eq!(shown.len(), 5);
+        let shown = Value::Array(shown).to_string();
+        for text in ["Said in the discussion", "refused page", "kept page", "Forwarded from elsewhere"] {
+            assert!(shown.contains(text), "{text}: {shown}");
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// A form that did what the member asked sends no confirmation on Home only, and one on Balanced
 /// and All. A failure is always sent, and a retry of the queued form sends nothing new.
 #[tokio::test]

@@ -56,7 +56,7 @@ fn access_reason(access: Access) -> &'static str {
 
 /// `text` without the parts the person did not write themselves: untrusted-data fences
 /// (Slack channel context, quoted documents), code fences and quoted lines.
-fn own_words(text: &str) -> String {
+pub(crate) fn own_words(text: &str) -> String {
     crate::evidence_support::trusted_text(&super::host_context::without_data(text))
 }
 

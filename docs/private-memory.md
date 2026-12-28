@@ -103,8 +103,9 @@ the dispatch error and its evidence is retried later.
 
 Only a run the model answered counts as an attempt. After three runs in all, evidence that
 runs without an answer used up is set aside: its text is kept, no run starts for it, and the
-status counts it as `setAside`. At most 200 items per owner are set aside; beyond that the
-oldest are dropped, counted as `droppedOverflow` and logged. Retention runs on meanwhile.
+status counts it as `setAside`. The next answered run gives it back to the queue. At most 200
+items per owner are set aside; beyond that the oldest are dropped, counted as
+`droppedOverflow` and logged.
 
 ## Demo sequence
 

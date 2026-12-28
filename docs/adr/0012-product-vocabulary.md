@@ -59,7 +59,7 @@ evidence and at most one author's private evidence, runs in that author's isolat
 confined `vocabulary-dream:<project>` conversation (only `vocabulary.dream_snapshot`
 and `vocabulary.dream_propose`), and proposes once. Rust verifies the whole batch:
 evidence cited and leased; new names verbatim in cited evidence or the code's
-identifiers; definitions supported; anchors offered and resolving; no duplicate of an
+identifiers; definitions supported; anchors offered and resolving (others are left out); no duplicate of an
 existing term; no undeclared collision; no suppressed wording; no links (terms never
 carry rules); no instruction-shaped text; current content hashes; human-made terms may
 only gain names and anchors; review operations proven (dangling twice, unused 90 days,
@@ -71,8 +71,9 @@ approves before; people Undo, mark Not a term, or Correct in the Vocabulary chan
 and each writes a suppression so the wording is not learned again from the same
 evidence.
 
-**Private text stays private.** A term published from private evidence holds names and a
-short definition only, citing evidence by opaque reference. A brand-new name only
+**Private text stays private.** A term published from private evidence holds names only,
+citing evidence by opaque reference; its definition must be supported by shared evidence.
+A brand-new name only
 private messages use is held until shared material (code, docs, a project thread) uses
 it too. This narrows ADR 0011's "private evidence never leaves except by the owner
 sharing" to: private *text* never leaves; names learned from it may become team

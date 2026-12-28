@@ -2,7 +2,8 @@
 //! proposal is checked against the run's leased evidence, the current terms, the code
 //! inventory and the project's suppressions. A refused operation is dropped on its own and
 //! the rest applies; only a batch with nothing sound left (or a wrong shape) is refused
-//! whole. It is the only gate before a learned change applies, so it is strict.
+//! whole. It is the only gate before a learned change applies, so it is strict. Only a place in
+//! the code that was not offered is less than that: it is left out and its term is still judged.
 //!
 //! One case is held rather than refused: a brand-new name that only private or
 //! agent-written evidence uses waits until a person's own shared words, an accepted
@@ -299,6 +300,11 @@ pub enum Refusal {
     UnsupportedDefinition {
         at: String,
     },
+    /// A definition or another text field uses a word that the run knows only from a person's
+    /// private message. It never says which: people read why an operation was refused.
+    PrivateWording {
+        at: String,
+    },
     AnchorUnresolved {
         at: String,
         anchor: String,
@@ -325,8 +331,19 @@ pub enum Refusal {
     InstructionShaped {
         at: String,
     },
+    /// The term changed since the run read it, or an earlier step of the proposal retired it.
     StaleTarget {
         at: String,
+    },
+    /// A term this run was not given to review, so nothing may be taken from it.
+    NotInReview {
+        at: String,
+        term: Uuid,
+    },
+    /// An ID that is no term the run was shown, or none it may relate to.
+    UnknownTarget {
+        at: String,
+        term: Uuid,
     },
     HumanMade {
         at: String,
@@ -350,6 +367,7 @@ impl Refusal {
             Self::UncitedOrForeignEvidence { .. } => "uncited_or_foreign_evidence",
             Self::NameNotInEvidence { .. } => "name_not_in_evidence",
             Self::UnsupportedDefinition { .. } => "unsupported_definition",
+            Self::PrivateWording { .. } => "private_wording",
             Self::AnchorUnresolved { .. } => "anchor_unresolved",
             Self::AnchorNotCandidate { .. } => "anchor_not_candidate",
             Self::ReviseExisting { .. } => "revise_existing",
@@ -358,6 +376,8 @@ impl Refusal {
             Self::AuthorityClaim { .. } => "authority_claim",
             Self::InstructionShaped { .. } => "instruction_shaped",
             Self::StaleTarget { .. } => "stale_target",
+            Self::NotInReview { .. } => "not_in_review",
+            Self::UnknownTarget { .. } => "unknown_target",
             Self::HumanMade { .. } => "human_made",
             Self::NotProven { .. } => "not_proven",
             Self::FolderName { .. } => "folder_name",
@@ -377,8 +397,13 @@ impl Refusal {
             Self::ReviseExisting { at, term } => {
                 json!({"at":at,"term":term,"detail":format!("A term with that name exists; revise {term} instead.")})
             }
+            Self::NotInReview { at, term } | Self::UnknownTarget { at, term } => {
+                json!({"at":at,"term":term})
+            }
             Self::UndeclaredCollision { at, phrase } => json!({"at":at,"phrase":phrase}),
             Self::NotProven { at, detail } => json!({"at":at,"detail":detail}),
+            Self::PrivateWording { at } => json!({"at":at,
+                "detail":"A definition, identity, state or reason uses a word that only a private message uses. Say it in the words of shared evidence."}),
             Self::UncitedOrForeignEvidence { at }
             | Self::UnsupportedDefinition { at }
             | Self::AuthorityClaim { at }
@@ -452,6 +477,8 @@ pub struct Verified {
     pub no_change: Option<String>,
     /// Operations refused and dropped from an otherwise sound batch, by reason.
     pub dropped: Vec<Refusal>,
+    /// Places in the code left out of operations that were kept, by reason.
+    pub left_out_anchors: Vec<Refusal>,
 }
 
 /// Whether `name` occurs as a whole phrase in `text` (stemmed, case and punctuation free).
@@ -479,9 +506,15 @@ fn same_name(a: &str, b: &str) -> bool {
 pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Refusal>> {
     let mut refusals = Vec::new();
     let mut verified = Verified::default();
+    let private = private_words(ctx);
     match (&proposal.no_change, proposal.operations.is_empty()) {
         (Some(reason), true) => {
-            verified.no_change = Some(reason.reason.chars().take(500).collect());
+            // People read the reason in the project's status.
+            verified.no_change = Some(if support::words(&reason.reason).is_disjoint(&private) {
+                reason.reason.chars().take(500).collect()
+            } else {
+                "The reason uses words from a private message and is not shown.".into()
+            });
             return Ok(verified);
         }
         (None, false) => {}
@@ -522,6 +555,7 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
             ids.iter().map(|id| leased[id]).collect()
         };
         let before = refusals.len();
+        let mut left_out = Vec::new();
         let saved = (working.clone(), touched.clone(), folded.clone());
         'op: {
             match op {
@@ -542,7 +576,7 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                         });
                     }
                     let cited = cite(evidence, true, &mut refusals);
-                    let spec = term.spec(Origin::Learned);
+                    let mut spec = term.spec(Origin::Learned);
                     if let Some(existing) = ctx
                         .terms
                         .values()
@@ -578,8 +612,8 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                         });
                         break 'op;
                     }
-                    check_text(&at, &spec, &cited, true, &mut refusals);
-                    check_anchors(ctx, &at, &spec.represents, &mut refusals);
+                    check_text(&at, &spec, &cited, true, &private, &mut refusals);
+                    spec.represents = offered(ctx, &at, &spec.represents, &mut left_out);
                     if let Err(error) = check_bounds(&spec) {
                         refusals.push(Refusal::Bounds(format!("{at}: {error}")));
                     }
@@ -678,17 +712,22 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                     if let Some(states) = &patch.states {
                         spec.states = states.clone();
                     }
-                    check_anchors(ctx, &at, &patch.add_represents, &mut refusals);
-                    for anchor in &patch.add_represents {
-                        if !spec.represents.contains(anchor) {
-                            spec.represents.push(anchor.clone());
+                    for anchor in offered(ctx, &at, &patch.add_represents, &mut left_out) {
+                        if !spec.represents.contains(&anchor) {
+                            spec.represents.push(anchor);
                         }
+                    }
+                    // Without its places it changes nothing: there is no good part to keep.
+                    if !left_out.is_empty() && spec == *current {
+                        refusals.append(&mut left_out);
+                        break 'op;
                     }
                     check_text(
                         &at,
                         &spec,
                         &cited,
                         patch.definition.is_some(),
+                        &private,
                         &mut refusals,
                     );
                     if spec.origin == Origin::Seed {
@@ -719,7 +758,7 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                     let cited = cite(evidence, true, &mut refusals);
                     let (Some(kept), Some(gone)) = (ctx.terms.get(keep), ctx.terms.get(retire))
                     else {
-                        refusals.push(Refusal::StaleTarget { at: at.clone() });
+                        refusals.extend(unknown(ctx, &at, [*keep, *retire]));
                         break 'op;
                     };
                     if keep == retire || gone.spec.origin == Origin::Human {
@@ -910,7 +949,7 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                     let cited = cite(evidence, true, &mut refusals);
                     let (Some(kept), Some(changed)) = (ctx.terms.get(keep), ctx.terms.get(other))
                     else {
-                        refusals.push(Refusal::StaleTarget { at: at.clone() });
+                        refusals.extend(unknown(ctx, &at, [*keep, *other]));
                         break 'op;
                     };
                     if !kept.spec.names().any(|n| same_name(n, phrase))
@@ -966,7 +1005,14 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                         project: *project,
                     };
                     let Some(other) = related(ctx, &working, *term, &relation) else {
-                        refusals.push(Refusal::StaleTarget { at: at.clone() });
+                        refusals.push(if working.get(target).is_some_and(|w| w.1) {
+                            Refusal::StaleTarget { at: at.clone() }
+                        } else {
+                            Refusal::UnknownTarget {
+                                at: at.clone(),
+                                term: *target,
+                            }
+                        });
                         break 'op;
                     };
                     let statement = format!("{} {} {}", current.preferred, rel.phrase(), other[0]);
@@ -1070,8 +1116,15 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                     );
                 }
                 Operation::Reviewed { term } => {
+                    if !ctx.terms.contains_key(term) {
+                        refusals.extend(unknown(ctx, &at, [*term]));
+                        break 'op;
+                    }
                     if !ctx.review.contains(term) {
-                        refusals.push(Refusal::StaleTarget { at: at.clone() });
+                        refusals.push(Refusal::NotInReview {
+                            at: at.clone(),
+                            term: *term,
+                        });
                         break 'op;
                     }
                     verified.reviewed.push(*term);
@@ -1087,13 +1140,20 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
             _ => None,
         };
         if let Some(target) = target
+            && ctx.terms.contains_key(&target)
             && !ctx.review.contains(&target)
         {
-            refusals.push(Refusal::StaleTarget { at: at.clone() });
+            refusals.push(Refusal::NotInReview {
+                at: at.clone(),
+                term: target,
+            });
         }
         // A refused operation is dropped on its own; the rest of the batch still applies.
         if refusals.len() > before {
             (working, touched, folded) = saved;
+            refusals.append(&mut left_out);
+        } else {
+            verified.left_out_anchors.append(&mut left_out);
         }
     }
     // Nothing sound is left: the batch is refused as a whole, as before.
@@ -1131,12 +1191,27 @@ fn current_target<'a>(
     at: &str,
     refusals: &mut Vec<Refusal>,
 ) -> Option<&'a TermSpec> {
-    let current = ctx.terms.get(&target)?;
+    let Some(current) = ctx.terms.get(&target) else {
+        refusals.extend(unknown(ctx, at, [target]));
+        return None;
+    };
     if current.sha != expected_sha || working.get(&target).is_some_and(|w| w.1) {
         refusals.push(Refusal::StaleTarget { at: at.to_owned() });
         return None;
     }
     Some(working.get(&target).map(|w| &w.0).unwrap_or(&current.spec))
+}
+
+/// The refusals for those of `targets` that are no current term.
+fn unknown<const N: usize>(ctx: &RunContext, at: &str, targets: [Uuid; N]) -> Vec<Refusal> {
+    targets
+        .into_iter()
+        .filter(|term| !ctx.terms.contains_key(term))
+        .map(|term| Refusal::UnknownTarget {
+            at: at.to_owned(),
+            term,
+        })
+        .collect()
 }
 
 /// Why an anchor cannot be dropped from a term that does not have it, with the terms that do.
@@ -1338,13 +1413,79 @@ fn folder_name(
     (placed || !prose).then(|| names[0].trim().to_owned())
 }
 
+/// The words the run knows only from a person's private messages: no shared evidence it leased,
+/// no code identifier and no current term uses them.
+fn private_words(ctx: &RunContext) -> BTreeSet<String> {
+    let mut private: BTreeSet<String> = ctx
+        .evidence
+        .iter()
+        .filter(|e| e.private)
+        .flat_map(|e| support::words(&e.text))
+        .collect();
+    if private.is_empty() {
+        return private;
+    }
+    let shared = ctx
+        .evidence
+        .iter()
+        .filter(|e| !e.private)
+        .flat_map(|e| support::words(&e.text));
+    let identifiers = ctx
+        .inventories
+        .iter()
+        .flat_map(|i| i.identifiers.keys())
+        .flat_map(|phrase| support::words(phrase));
+    let terms = ctx.terms.values().flat_map(|t| {
+        let names = name_text(&t.spec);
+        let instruction = t.spec.instruction.as_deref().unwrap_or_default();
+        support::words(&format!("{names}\n{}\n{instruction}", free_text(&t.spec)))
+    });
+    for word in shared.chain(identifiers).chain(terms) {
+        private.remove(&word);
+    }
+    private
+}
+
+/// Every name a term gives, those to avoid included.
+fn name_text(spec: &TermSpec) -> String {
+    spec.names()
+        .chain(spec.avoid.iter().map(|a| a.name.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// What a term says besides its names: definition, identity, states and reasons to avoid a name.
+fn free_text(spec: &TermSpec) -> String {
+    std::iter::once(spec.definition.as_str())
+        .chain(spec.identity.as_deref())
+        .chain(spec.states.iter().map(String::as_str))
+        .chain(spec.avoid.iter().map(|a| a.reason.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether a term says a private word anywhere but in a name, which has its own rule
+/// ([`check_names`]).
+fn says_private(spec: &TermSpec, private: &BTreeSet<String>) -> bool {
+    if private.is_empty() {
+        return false;
+    }
+    let names = support::words(&name_text(spec));
+    support::words(&free_text(spec))
+        .iter()
+        .any(|word| private.contains(word) && !names.contains(word))
+}
+
 /// A new or changed definition must be supported by the cited evidence (or the code's
-/// identifiers), and no text may read as an instruction.
+/// identifiers), and no text may read as an instruction. Everyone who reads the project reads
+/// the definition, so a person's private message supports none of it, whoever else uses the name,
+/// and no text of the term may use a word of `private`, except in its names.
 fn check_text(
     at: &str,
     spec: &TermSpec,
     cited: &[&Evidence],
     definition_changed: bool,
+    private: &BTreeSet<String>,
     refusals: &mut Vec<Refusal>,
 ) {
     if support::instruction_like(&spec.definition)
@@ -1356,11 +1497,16 @@ fn check_text(
         refusals.push(Refusal::InstructionShaped { at: at.to_owned() });
         return;
     }
+    if says_private(spec, private) {
+        refusals.push(Refusal::PrivateWording { at: at.to_owned() });
+        return;
+    }
     if !definition_changed {
         return;
     }
     let evidence = cited
         .iter()
+        .filter(|e| !e.private)
         .map(|e| e.text.as_str())
         .collect::<Vec<_>>()
         .join("\n");
@@ -1370,32 +1516,33 @@ fn check_text(
     }
 }
 
-/// Added anchors must be ones the snapshot offered and must resolve in the inventory.
-fn check_anchors(ctx: &RunContext, at: &str, anchors: &[String], refusals: &mut Vec<Refusal>) {
+/// The added anchors a term may have: ones the snapshot offered that resolve in the inventory.
+/// The others go to `left_out`, each with why.
+fn offered(
+    ctx: &RunContext,
+    at: &str,
+    anchors: &[String],
+    left_out: &mut Vec<Refusal>,
+) -> Vec<String> {
+    let mut kept = Vec::new();
     for written in anchors {
-        let Ok(anchor) = written.parse::<Anchor>() else {
-            refusals.push(Refusal::AnchorUnresolved {
-                at: at.to_owned(),
-                anchor: written.clone(),
-            });
-            continue;
-        };
-        if !ctx.candidates.contains(&anchor.to_string()) {
-            refusals.push(Refusal::AnchorNotCandidate {
-                at: at.to_owned(),
-                anchor: written.clone(),
-            });
-        } else if !ctx
-            .inventories
-            .iter()
-            .any(|i| i.resolve(&anchor) == Resolution::Resolved)
-        {
-            refusals.push(Refusal::AnchorUnresolved {
-                at: at.to_owned(),
-                anchor: written.clone(),
-            });
+        let (at, anchor) = (at.to_owned(), written.clone());
+        match written.parse::<Anchor>() {
+            Ok(a) if !ctx.candidates.contains(&a.to_string()) => {
+                left_out.push(Refusal::AnchorNotCandidate { at, anchor });
+            }
+            Ok(a)
+                if ctx
+                    .inventories
+                    .iter()
+                    .any(|i| i.resolve(&a) == Resolution::Resolved) =>
+            {
+                kept.push(anchor);
+            }
+            _ => left_out.push(Refusal::AnchorUnresolved { at, anchor }),
         }
     }
+    kept
 }
 
 #[cfg(test)]
@@ -1599,6 +1746,188 @@ mod tests {
         assert!(done.held.is_empty());
     }
 
+    #[test]
+    fn a_private_message_supports_no_definition_even_when_the_code_uses_the_name() {
+        let private = evidence("A brief is our quiet plan for buying Acme.", true);
+        let shared = evidence("A brief is the plan for one piece of work.", false);
+        let mut task = current("Task", &[], Origin::Learned);
+        task.spec.represents = vec!["table:tasks".into()];
+        let id = task.id;
+        // Shared text uses each of the words too, but none that is cited says it of the name.
+        let words = evidence("Quiet, please: buying Acme.", false);
+        let ctx = ctx(vec![private.clone(), shared.clone(), words], vec![task]);
+        let quiet = "Our quiet plan for buying Acme.";
+        for cited in [vec![&private], vec![&private, &shared]] {
+            assert_eq!(
+                codes(verify(
+                    &ctx,
+                    &proposal(vec![create("Brief", &[], quiet, &cited)])
+                )),
+                vec!["unsupported_definition"]
+            );
+        }
+        let revised = Operation::ReviseTerm {
+            target: id,
+            expected_sha: "sha".into(),
+            patch: Patch {
+                definition: Some(quiet.into()),
+                ..Patch::default()
+            },
+            evidence: vec![private.id],
+            links: Vec::new(),
+        };
+        assert_eq!(
+            codes(verify(&ctx, &proposal(vec![revised]))),
+            vec!["unsupported_definition"]
+        );
+        // The same name is learned with what shared text says about it.
+        let done = verify(
+            &ctx,
+            &proposal(vec![create(
+                "Brief",
+                &[],
+                "The plan for one piece of work.",
+                &[&private, &shared],
+            )]),
+        )
+        .unwrap();
+        assert_eq!(done.outcomes.len(), 1);
+    }
+
+    #[test]
+    fn a_word_only_a_private_message_uses_stays_out_of_every_text_but_a_name() {
+        let private = evidence(
+            "At Acme a brief is the plan for one piece of work, split into tasks. Lighthouse too.",
+            true,
+        );
+        let shared = evidence(
+            "A brief, not a memo, is the plan for one piece of work.",
+            false,
+        );
+        let draft = || Draft {
+            preferred: "Brief".into(),
+            definition: "The plan for one piece of work.".into(),
+            ..Draft::default()
+        };
+        let avoid = |reason: &str| {
+            vec![AvoidName {
+                name: "memo".into(),
+                reason: reason.into(),
+            }]
+        };
+        let create = |term: Draft| {
+            proposal(vec![Operation::CreateTerm {
+                term,
+                evidence: vec![private.id, shared.id],
+                links: Vec::new(),
+            }])
+        };
+        let ctx = ctx_with(vec![private.clone(), shared.clone()]);
+        // Most of each text is shared, so support alone would let the word through.
+        for told in [
+            Draft {
+                definition: "The plan for one piece of work at Acme.".into(),
+                ..draft()
+            },
+            Draft {
+                identity: Some("One for each piece of Acme work.".into()),
+                ..draft()
+            },
+            Draft {
+                states: vec!["Acme".into()],
+                ..draft()
+            },
+            Draft {
+                avoid: avoid("Acme says it."),
+                ..draft()
+            },
+        ] {
+            assert_eq!(codes(verify(&ctx, &create(told))), vec!["private_wording"]);
+        }
+        let refused = Refusal::PrivateWording { at: "at".into() }.json();
+        assert!(!refused.to_string().to_lowercase().contains("acme"));
+
+        // What shared evidence or the code says too is fine, although the message says it as well.
+        let said = Draft {
+            definition: "The plan for one piece of work, with its tasks.".into(),
+            avoid: avoid("A brief is a plan."),
+            ..draft()
+        };
+        assert_eq!(verify(&ctx, &create(said)).unwrap().outcomes.len(), 1);
+
+        // So is a word of a current term, and the new term's own name once it is confirmed.
+        let mut confirmed = ctx_with(vec![private.clone(), shared.clone()]);
+        confirmed.corroborating = vec!["The Lighthouse is open.".into()];
+        let named = Draft {
+            preferred: "Lighthouse".into(),
+            definition: "The Lighthouse is the plan for one piece of work.".into(),
+            ..Draft::default()
+        };
+        assert_eq!(
+            verify(&confirmed, &create(named)).unwrap().outcomes.len(),
+            1
+        );
+        let mut customer = current("Customer", &[], Origin::Human);
+        customer.spec.definition = "A company such as Acme.".into();
+        let known = self::ctx(vec![private.clone(), shared.clone()], vec![customer]);
+        let told = Draft {
+            definition: "The plan for one piece of work at Acme.".into(),
+            ..draft()
+        };
+        assert_eq!(verify(&known, &create(told)).unwrap().outcomes.len(), 1);
+
+        // The reason for changing nothing is shown to people too.
+        let reason = |text: &str| Proposal {
+            run_id: Uuid::new_v4(),
+            operations: Vec::new(),
+            no_change: Some(NoChange {
+                reason: text.into(),
+            }),
+        };
+        let shown = |text: &str| verify(&ctx, &reason(text)).unwrap().no_change.unwrap();
+        assert_eq!(shown("Only the plan is named."), "Only the plan is named.");
+        assert!(!shown("Only Acme is named.").contains("Acme"));
+    }
+
+    #[test]
+    fn a_revision_adds_no_word_that_only_a_private_message_uses() {
+        let private = evidence("A task is one piece of work for Acme.", true);
+        let shared = evidence("A task is one piece of work.", false);
+        let task = current("Task", &[], Origin::Learned);
+        let id = task.id;
+        let ctx = ctx(vec![private.clone(), shared.clone()], vec![task]);
+        let revise = |patch: Patch| {
+            proposal(vec![Operation::ReviseTerm {
+                target: id,
+                expected_sha: "sha".into(),
+                patch,
+                evidence: vec![shared.id],
+                links: Vec::new(),
+            }])
+        };
+        for patch in [
+            Patch {
+                definition: Some("One piece of work for Acme.".into()),
+                ..Patch::default()
+            },
+            Patch {
+                identity: Some("One for Acme.".into()),
+                ..Patch::default()
+            },
+        ] {
+            assert_eq!(
+                codes(verify(&ctx, &revise(patch))),
+                vec!["private_wording"],
+                "also when the operation does not cite the private message"
+            );
+        }
+        let fine = Patch {
+            definition: Some("One piece of work.".into()),
+            ..Patch::default()
+        };
+        assert_eq!(verify(&ctx, &revise(fine)).unwrap().outcomes.len(), 1);
+    }
+
     fn ctx_with(evidence: Vec<Evidence>) -> RunContext {
         ctx(evidence, Vec::new())
     }
@@ -1626,7 +1955,7 @@ mod tests {
         // Evidence that never names the kept term proves nothing.
         assert_eq!(
             codes(verify(&ctx, &proposal(vec![merge(&other)]))),
-            vec!["not_proven", "stale_target"]
+            vec!["not_proven", "not_in_review"]
         );
         // Once a person undoes the fold, it is not made again.
         let mut ctx = ctx;
@@ -1793,7 +2122,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicates_collisions_anchors_definitions_and_stale_targets_are_refused() {
+    fn duplicates_collisions_definitions_and_stale_targets_are_refused() {
         let e = evidence(
             "A brief, or pitch, is the agreed thing, split into tasks, stored in briefs.",
             false,
@@ -1811,14 +2140,6 @@ mod tests {
         let clash = create("Task", &["pitch"], "Split into tasks.", &[&e]);
         let found = codes(verify(&ctx, &proposal(vec![clash])));
         assert!(found.contains(&"undeclared_collision"), "{found:?}");
-        let mut anchored = create("Task", &[], "Split into tasks.", &[&e]);
-        if let Operation::CreateTerm { term, .. } = &mut anchored {
-            term.represents = vec!["table:pitches".into()];
-        }
-        assert_eq!(
-            codes(verify(&ctx, &proposal(vec![anchored]))),
-            vec!["anchor_not_candidate"]
-        );
         let invented = create("Task", &[], "Quarterly revenue forecasting widgets.", &[&e]);
         assert_eq!(
             codes(verify(&ctx, &proposal(vec![invented]))),
@@ -1854,6 +2175,198 @@ mod tests {
             &[&e],
         );
         assert!(codes(verify(&ctx, &proposal(vec![injected]))).contains(&"instruction_shaped"));
+    }
+
+    /// `operation` with these places in the code.
+    fn at_places(mut operation: Operation, places: &[&str]) -> Operation {
+        let written = places.iter().map(|p| (*p).to_owned()).collect();
+        match &mut operation {
+            Operation::CreateTerm { term, .. } => term.represents = written,
+            Operation::ReviseTerm { patch, .. } => patch.add_represents = written,
+            _ => unreachable!("only these add places"),
+        }
+        operation
+    }
+
+    fn revise(term: &Current, patch: Patch, evidence: &Evidence) -> Operation {
+        Operation::ReviseTerm {
+            target: term.id,
+            expected_sha: term.sha.clone(),
+            patch,
+            evidence: vec![evidence.id],
+            links: Vec::new(),
+        }
+    }
+
+    fn redefined(definition: &str) -> Patch {
+        Patch {
+            definition: Some(definition.into()),
+            ..Patch::default()
+        }
+    }
+
+    #[test]
+    fn a_place_that_was_not_offered_is_left_out_and_the_term_is_kept() {
+        let e = evidence("A brief is the agreed thing, split into tasks.", false);
+        let brief = current("Brief", &[], Origin::Learned);
+        let ctx = ctx(vec![e.clone()], vec![brief.clone()]);
+        let places = ["table:pitches", "table:tasks", "no place at all"];
+        let done = verify(
+            &ctx,
+            &proposal(vec![
+                at_places(create("Task", &[], "Split into tasks.", &[&e]), &places),
+                at_places(
+                    revise(&brief, redefined("The agreed thing."), &e),
+                    &["table:pitches"],
+                ),
+            ]),
+        )
+        .expect("both terms are sound");
+        assert!(done.dropped.is_empty(), "{:?}", done.dropped);
+        let task = done.outcomes.iter().find(|o| o.created).unwrap();
+        assert_eq!(task.spec.represents, ["table:tasks"]);
+        let revised = done.outcomes.iter().find(|o| o.id == brief.id).unwrap();
+        assert_eq!(revised.spec.definition, "The agreed thing.");
+        assert!(revised.spec.represents.is_empty());
+    }
+
+    #[test]
+    fn a_place_left_out_lets_nothing_else_through() {
+        let e = evidence("A brief is the agreed thing, split into tasks.", false);
+        let brief = current("Brief", &[], Origin::Seed);
+        let ctx = ctx(vec![e.clone()], vec![brief.clone()]);
+        let refused = |operation: Operation| {
+            codes(verify(
+                &ctx,
+                &proposal(vec![at_places(operation, &["table:pitches"])]),
+            ))
+        };
+        let invented = "Quarterly revenue forecasting widgets.";
+        for operation in [
+            create("Task", &[], invented, &[&e]),
+            revise(&brief, redefined(invented), &e),
+        ] {
+            assert!(refused(operation).contains(&"unsupported_definition"));
+        }
+        assert!(
+            refused(create("Task", &["Chore"], "Split into tasks.", &[&e]))
+                .contains(&"name_not_in_evidence")
+        );
+        // Without its place this revision changes nothing, so there is nothing to keep.
+        assert_eq!(
+            refused(revise(&brief, Patch::default(), &e)),
+            vec!["anchor_not_candidate"]
+        );
+    }
+
+    #[test]
+    fn a_bad_step_refuses_only_itself() {
+        let e = evidence("A pitch is the agreed thing, split into tasks.", false);
+        let mut ledger = current("Ledger", &[], Origin::Learned);
+        ledger.spec.represents = vec!["table:gone".into()];
+        let mut ctx = ctx(vec![e.clone()], vec![ledger.clone()]);
+        ctx.dangling_twice = [(ledger.id, BTreeSet::from(["table:gone".to_owned()]))].into();
+        let nobody = current("Nobody", &[], Origin::Learned);
+        let done = verify(
+            &ctx,
+            &proposal(vec![
+                Operation::DropAnchor {
+                    target: ledger.id,
+                    expected_sha: ledger.sha.clone(),
+                    anchor: "table:gone".into(),
+                },
+                at_places(
+                    create("Task", &[], "Split into tasks.", &[&e]),
+                    &["table:pitches"],
+                ),
+                revise(&nobody, redefined("The agreed thing."), &e),
+                create(
+                    "Pitch",
+                    &[],
+                    "Quarterly revenue forecasting widgets.",
+                    &[&e],
+                ),
+            ]),
+        )
+        .expect("one step is sound");
+        assert_eq!(done.outcomes.len(), 1);
+        assert_eq!(done.outcomes[0].spec.preferred, "Task");
+        assert_eq!(
+            done.dropped.iter().map(Refusal::code).collect::<Vec<_>>(),
+            vec!["not_in_review", "unknown_target", "unsupported_definition"]
+        );
+    }
+
+    #[test]
+    fn a_stale_target_is_a_term_that_changed_and_nothing_else() {
+        let e = evidence("A brief is the agreed thing, split into tasks.", false);
+        let brief = current("Brief", &[], Origin::Learned);
+        let other = current("Ledger", &[], Origin::Learned);
+        let mut ctx = ctx(vec![e.clone()], vec![brief.clone(), other.clone()]);
+        ctx.quiet = [brief.id].into();
+        ctx.dangling_twice = [(brief.id, BTreeSet::from(["table:gone".to_owned()]))].into();
+        let refused = |operation: Operation| codes(verify(&ctx, &proposal(vec![operation])));
+        let taking = |term: &Current| {
+            let (target, expected_sha) = (term.id, term.sha.clone());
+            [
+                Operation::DropAnchor {
+                    target,
+                    expected_sha: expected_sha.clone(),
+                    anchor: "table:gone".into(),
+                },
+                Operation::RetireTerm {
+                    target,
+                    expected_sha,
+                    reason: "unused".into(),
+                },
+                Operation::Reviewed { term: target },
+            ]
+        };
+        let changed = Current {
+            sha: "old".into(),
+            ..brief.clone()
+        };
+        assert_eq!(
+            refused(revise(&changed, redefined("The agreed thing."), &e)),
+            vec!["stale_target"]
+        );
+        for operation in taking(&brief) {
+            assert_eq!(refused(operation), vec!["not_in_review"]);
+        }
+        let nobody = current("Nobody", &[], Origin::Learned);
+        let merge = |keep: Uuid, retire: Uuid| Operation::MergeTerms {
+            keep,
+            retire,
+            evidence: vec![e.id],
+        };
+        let clash = Operation::ResolveClash {
+            keep: brief.id,
+            other: nobody.id,
+            phrase: "brief".into(),
+            evidence: vec![e.id],
+        };
+        let relate = |term: &Current, target: &Current| Operation::RelateTerms {
+            term: term.id,
+            expected_sha: term.sha.clone(),
+            rel: RelationKind::KindOf,
+            target: target.id,
+            project: None,
+            evidence: vec![e.id],
+        };
+        let unknown = taking(&nobody).into_iter().chain([
+            revise(&nobody, redefined("The agreed thing."), &e),
+            merge(brief.id, nobody.id),
+            merge(nobody.id, other.id),
+            clash,
+            relate(&nobody, &brief),
+            relate(&brief, &nobody),
+        ]);
+        for operation in unknown {
+            let what = format!("{operation:?}");
+            let found = refused(operation);
+            assert!(found.contains(&"unknown_target"), "{what}: {found:?}");
+            assert!(!found.contains(&"stale_target"), "{what}: {found:?}");
+        }
     }
 
     #[test]
@@ -2242,14 +2755,14 @@ mod tests {
             verified.outcomes[0].spec.relations[0].project,
             Some(other_project)
         );
-        // A same_as_in to a project the run was not shown is stale.
+        // A same_as_in to a project the run was not shown names no term it knows.
         let unknown = Neighbour {
             project: Uuid::new_v4(),
             ..pitch
         };
         assert_eq!(
             codes(verify(&ctx_said, &proposal(vec![same(&unknown, &said)]))),
-            vec!["stale_target"]
+            vec!["unknown_target"]
         );
     }
 

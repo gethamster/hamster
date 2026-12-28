@@ -127,3 +127,40 @@ pub async fn access_rules(pool: &PgPool, org: Uuid) -> anyhow::Result<(i64, i64)
         WHERE org_id=o.id) FROM organizations o WHERE id=$1";
     Ok(sqlx::query_as(rules).bind(org).fetch_one(pool).await?)
 }
+
+/// Runs two futures that both take the transaction lock named `lock`, and lets them go only
+/// once both wait for it, so neither finishes before the other has begun.
+pub async fn released_together<A, B>(
+    pool: &PgPool,
+    lock: &str,
+    first: impl Future<Output = A>,
+    second: impl Future<Output = B>,
+) -> anyhow::Result<(A, B)> {
+    let mut gate = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(lock)
+        .execute(&mut *gate)
+        .await?;
+    let release = async move {
+        for _ in 0..400 {
+            // A transaction keeps the first list of sessions it read, so ask for a new one.
+            sqlx::query("SELECT pg_stat_clear_snapshot()")
+                .execute(&mut *gate)
+                .await?;
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity WHERE pg_backend_pid()=ANY(pg_blocking_pids(pid))",
+            )
+            .fetch_one(&mut *gate)
+            .await?;
+            if waiting >= 2 {
+                gate.commit().await?;
+                return anyhow::Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        anyhow::bail!("two callers never waited for {lock} together")
+    };
+    let (first, second, released) = tokio::join!(first, second, release);
+    released?;
+    Ok((first, second))
+}

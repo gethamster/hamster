@@ -29,7 +29,8 @@ pub struct TermDraft {
     pub identity: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
-    /// Code anchors, such as table:briefs or code:src/brief.ts#Brief.
+    /// Code anchors such as table:briefs, copied whole from the snapshot's `candidateAnchors`.
+    /// Leave it out when none fits: any other anchor is left out of the term.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub represents: Vec<String>,
 }
@@ -114,6 +115,7 @@ pub struct Patch {
     pub identity: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub states: Option<Vec<String>>,
+    /// Copied whole from the snapshot's `candidateAnchors`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub add_represents: Vec<String>,
 }
@@ -147,14 +149,14 @@ pub enum Operation {
     },
     #[serde(rename_all = "camelCase")]
     DropAnchor {
-        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
+        /// The `id` of a term listed in the snapshot's `review`; any other term is refused.
         target: String,
         expected_sha: String,
         anchor: String,
     },
     #[serde(rename_all = "camelCase")]
     RetireTerm {
-        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
+        /// The `id` of a term listed in the snapshot's `review`; any other term is refused.
         target: String,
         expected_sha: String,
         reason: String,
@@ -186,7 +188,7 @@ pub enum Operation {
     },
     #[serde(rename_all = "camelCase")]
     Reviewed {
-        /// The term's `id` from the snapshot's `terms` (a UUID), never its path or name.
+        /// The `id` of a term listed in the snapshot's `review`; any other term is refused.
         term: String,
     },
 }

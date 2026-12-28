@@ -469,7 +469,7 @@ pub(in crate::source::changes) async fn bring_up_to_date_now(
     (checkout, merge_base): (Checkout, Option<String>),
 ) -> (Option<Checkout>, AppResult<Update>) {
     let (state, binding) = (state.clone(), binding.clone());
-    let task = tokio::spawn(async move {
+    let task = studio_core::db_pool::spawn("source changes", async move {
         let outcome = async {
             let merge_base = merge_base.as_deref();
             let working: bool = sqlx::query_scalar(&format!("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1 AND state IN ('queued','running','waiting')) AND NOT {}", crate::team_work::minion::given_up_sql("$1")))

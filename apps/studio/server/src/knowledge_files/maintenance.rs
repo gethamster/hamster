@@ -395,11 +395,27 @@ async fn fail_run(state: &AppState, run_id: Uuid, reason: &str) {
     }
 }
 
+/// One step on `state`'s pool. A review is sent as `sender`, whose pool serves people and is
+/// watched for contention; without one, `state` sends it.
 pub(super) async fn tick_with_contention(
     state: &AppState,
-    live_pool: Option<&sqlx::PgPool>,
+    sender: Option<&AppState>,
 ) -> AppResult<TickOutcome> {
-    run_due(state, live_pool, execute_review).await
+    run_due(
+        state,
+        sender.map(|sender| &sender.pool),
+        |state, run, project, window, trigger| {
+            execute_review(
+                state,
+                sender.unwrap_or(state),
+                run,
+                project,
+                window,
+                trigger,
+            )
+        },
+    )
+    .await
 }
 
 pub(super) async fn run_due<'a, F, Fut>(
