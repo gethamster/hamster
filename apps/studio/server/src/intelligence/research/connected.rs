@@ -1874,37 +1874,75 @@ mod tests {
 
     /// Serves `root/repo` over the git protocol with partial fetches allowed, as GitHub and
     /// Our Git do over HTTPS. Returns its address and the daemon, which stops when dropped.
+    /// The port is free when it is chosen, but another test can take it before the daemon does.
+    /// The daemon then ends, and the next one gets another port.
     async fn serve(root: &Path) -> anyhow::Result<(String, tokio::process::Child)> {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")?
-            .local_addr()?
-            .port();
         // The daemon itself, not the `git daemon` wrapper, so dropping it stops serving.
         let exec_path = std::process::Command::new("git")
             .arg("--exec-path")
             .output()?
             .stdout;
-        let exec_path = String::from_utf8(exec_path)?;
-        let daemon = tokio::process::Command::new(Path::new(exec_path.trim()).join("git-daemon"))
+        let program = Path::new(String::from_utf8(exec_path)?.trim()).join("git-daemon");
+        let mut said = String::new();
+        let started = tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..10 {
+                let port = std::net::TcpListener::bind("127.0.0.1:0")?
+                    .local_addr()?
+                    .port();
+                if let Some(daemon) = start_daemon(&program, root, port, &mut said).await? {
+                    return anyhow::Ok(Some((format!("git://127.0.0.1:{port}/repo"), daemon)));
+                }
+            }
+            Ok(None)
+        })
+        .await;
+        match started {
+            Ok(served) => {
+                served?.ok_or_else(|| anyhow::anyhow!("git daemon ended on every port:\n{said}"))
+            }
+            Err(_) => anyhow::bail!("git daemon was not ready within 5 seconds:\n{said}"),
+        }
+    }
+
+    /// A git daemon that listens on `port`, or none when it ended. `said` keeps its output.
+    async fn start_daemon(
+        program: &Path,
+        root: &Path,
+        port: u16,
+        said: &mut String,
+    ) -> anyhow::Result<Option<tokio::process::Child>> {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        said.push_str(&format!("port {port}\n"));
+        let mut daemon = tokio::process::Command::new(program)
             .env("GIT_CONFIG_COUNT", "2")
             .env("GIT_CONFIG_KEY_0", "uploadpack.allowFilter")
             .env("GIT_CONFIG_VALUE_0", "true")
             .env("GIT_CONFIG_KEY_1", "uploadpack.allowAnySHA1InWant")
             .env("GIT_CONFIG_VALUE_1", "true")
-            .args(["--reuseaddr", "--export-all", "--listen=127.0.0.1"])
+            .args(["--verbose", "--reuseaddr", "--export-all"])
+            .arg("--listen=127.0.0.1")
             .arg(format!("--port={port}"))
             .arg(format!("--base-path={}", root.display()))
+            .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
-        for _ in 0..100 {
-            if tokio::net::TcpStream::connect(("127.0.0.1", port))
-                .await
-                .is_ok()
-            {
-                return Ok((format!("git://127.0.0.1:{port}/repo"), daemon));
+        let output = daemon.stderr.take().ok_or_else(unavailable)?;
+        let mut lines = BufReader::new(output).lines();
+        while let Some(line) = lines.next_line().await? {
+            // Said once it listens. Asking the port instead could reach another test's server.
+            if line.ends_with("Ready to rumble") {
+                // Keep reading, so the daemon never blocks on a full pipe.
+                tokio::spawn(async move {
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        eprintln!("git daemon: {line}");
+                    }
+                });
+                return Ok(Some(daemon));
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            said.push_str(&format!("{line}\n"));
         }
-        anyhow::bail!("git daemon did not start")
+        said.push_str(&format!("{}\n", daemon.wait().await?));
+        Ok(None)
     }
 
     /// A repository with `files` small files in nested folders and one 2 MiB file.
