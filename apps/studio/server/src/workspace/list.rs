@@ -404,7 +404,13 @@ pub(crate) async fn summaries_in_tx(
     let review_rows = sqlx::query("SELECT id,document_id,checkpoint_id,document_version,reviewer_id,requested_by,status,comment,created_at,decided_at FROM workspace_reviews WHERE document_id=ANY($1) ORDER BY created_at,id")
         .bind(&documents).fetch_all(&mut *conn).await?;
     let (mut attention, mut activities) =
-        crate::team_work::attention::projections_in_tx(conn, &listed, actor).await?;
+        crate::team_work::attention::projections_for_reader_in_tx(
+            conn,
+            &state.authz,
+            &listed,
+            actor,
+        )
+        .await?;
     let asked = open_questions_in_tx(&mut *conn, actor, &listed).await?;
     let mut latest: HashMap<(Uuid, Option<Uuid>), Value> = latest
         .iter()
