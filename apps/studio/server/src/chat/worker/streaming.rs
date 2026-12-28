@@ -1207,20 +1207,23 @@ impl Draft {
     }
 
     fn plan_title(&self) -> String {
+        // A failed step is shown as complete in Slack's grouped plan, but did not succeed.
         let done = self
             .steps
             .iter()
-            .filter(|step| step.status != "in_progress")
+            .filter(|step| step.status == "complete")
             .count();
-        let count = |n: usize| format!("{n} {}", if n == 1 { "step" } else { "steps" });
-        let mark = Status::InProgress.icon();
-        if self.answering {
-            format!("{mark} Writing the answer · {}", count(self.steps.len()))
-        } else if done == 0 {
-            format!("{mark} Chief is working")
+        let (title, suffix) = if self.answering {
+            ("Writing the answer", "")
         } else {
-            format!("{mark} Chief is working · {} done", count(done))
+            ("Chief is working", " done")
+        };
+        if done == 0 {
+            return Status::InProgress.label(title);
         }
+        let unit = if done == 1 { "step" } else { "steps" };
+        let mark = Status::InProgress.icon();
+        format!("{mark} {title} · {done} {unit}{suffix}")
     }
 
     fn closing(&self) -> Option<Closing> {
@@ -2093,10 +2096,11 @@ mod tests {
             "title":"Searched your team's records: recent","output":"Found 1 result"});
         let (failed, retried, writing) = run(Mode::Plan);
         assert_eq!(failed[0]["type"], "plan_update");
+        assert_eq!(failed[0]["title"], "● Chief is working");
         assert_eq!(failed[1..], [step("complete")]);
-        assert_eq!(retried[0]["title"], "● Chief is working · 2 steps done");
+        assert_eq!(retried[0]["title"], "● Chief is working · 1 step done");
         assert_eq!(&retried[1..], std::slice::from_ref(&retry));
-        assert_eq!(writing[0]["title"], "● Writing the answer · 2 steps");
+        assert_eq!(writing[0]["title"], "● Writing the answer · 1 step");
         assert!(writing.iter().all(|c| c["type"] != "task_update"));
         let (failed, retried, _) = run(Mode::Timeline);
         assert_eq!(failed, [step("error")]);
