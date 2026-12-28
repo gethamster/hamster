@@ -202,7 +202,17 @@ async fn postgres_an_audience_is_compared_as_each_member_is_checked() -> anyhow:
             let subset = authz
                 .audience_is_subset_in_tx(&mut tx, f.org, *source_id, *destination_id)
                 .await?;
-            if subset != expected.is_empty() {
+            // The same members, not only the same answer.
+            let without: Vec<Uuid> = sqlx::query_scalar(&format!(
+                "SELECT user_id FROM ({}) w ORDER BY user_id",
+                audience::WITHOUT_SOURCE
+            ))
+            .bind(f.org)
+            .bind(*source_id)
+            .bind(*destination_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            if without != expected || subset != expected.is_empty() {
                 differing.push(format!("{source} for the readers of {destination}"));
             }
             held.insert((*source, *destination), subset);
