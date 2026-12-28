@@ -29,7 +29,7 @@ const EVALUATION_WARNINGS: [&str; 5] = [
 ];
 
 pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("alerts", async move {
         let mut tick = tokio::time::interval(Duration::from_secs(10));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {

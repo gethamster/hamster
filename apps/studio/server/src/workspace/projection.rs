@@ -32,26 +32,33 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     studio_identity::authz::ensure_request_cache(project_thread_inner(state, actor, id)).await
 }
 
-/// Computes a lightweight per-viewer stamp ETag (`W/"s2:<sha256>"`) for `GET /api/v1/threads/:id`
+pub(super) struct ThreadStamp {
+    pub org: Uuid,
+    pub key: [u8; 32],
+    pub own_writes: i64,
+}
+
+/// Computes a private per-viewer invalidation key for `GET /api/v1/threads/:id`
 /// in one read-only SQL query before running the full 15+-query + S3/RPC projection.
-///
-/// The digest covers the thread's rows, not the form of the answer. Raise the number when the
-/// same rows give a different answer, or a browser keeps the old one: `s1` pages could lack the
-/// conversation of a sleeping workspace.
 ///
 /// Returns `Ok(None)` (forcing the full projection + body-hash ETag) whenever a thread has
 /// live remote state or delegated work (`backend_runs`, provisioned Signals backend,
 /// `team_work`, `team_deliveries`, or an org GitHub installation) whose response can change
 /// without mutating local rows or whose `teamWork.activity.observedAt` is intentionally part
-/// of the ETag.
+/// of the ETag. The stamp includes hidden activity and must never be sent to the client.
 pub(super) async fn thread_fast_stamp(
     state: &AppState,
     actor: Uuid,
     id: Uuid,
-) -> AppResult<Option<(Uuid, String)>> {
+) -> AppResult<Option<ThreadStamp>> {
     let row = sqlx::query(
         r#"SELECT
             r.org_id,
+            -- Keep read-after-write invalidation for the viewer's own changes
+            -- and decisions, even before Source or guidance can project them.
+            (SELECT count(*) FROM source_submissions WHERE thread_id = r.id AND requested_by = $2)
+            + (SELECT count(*) FROM knowledge_file_acceptances WHERE thread_id = r.id AND actor_id = $2)
+            AS own_writes,
             CASE
                 WHEN EXISTS(SELECT 1 FROM backend_runs WHERE thread_id = r.id)
                   OR (p.backend_tenant_id IS NOT NULL AND p.backend_project_id IS NOT NULL)
@@ -76,7 +83,7 @@ pub(super) async fn thread_fast_stamp(
                 COALESCE(extract(epoch FROM p.archived_at)::text, ''),
                 o.auth_revision::text,
                 COALESCE((
-                    SELECT count(*)::text || ':' || COALESCE(sum(hashtext(id::text || ':' || effect || ':' || role_id::text)::bigint)::text, '0')
+                    SELECT count(*)::text || ':' || COALESCE(bit_xor(hash_record_extended(ROW(id, resource_id, subject_type, subject_id, effect, role_id), 0))::text, '0')
                     FROM authz_grants
                     WHERE org_id = r.org_id AND (expires_at IS NULL OR expires_at > now())
                 ), ''),
@@ -120,13 +127,13 @@ pub(super) async fn thread_fast_stamp(
                       AND request->>'threadId' = r.id::text
                 ), ''),
                 COALESCE((
-                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(rd.updated_at))::text, '') || ':' || COALESCE(sum(rd.version)::text, '0')
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(rd.updated_at))::text, '') || ':' || COALESCE(bit_xor(hash_record_extended(ROW(rd.id, rd.parent_id, rd.version), 0))::text, '')
                     FROM workspace_discussions d
                     JOIN resources rd ON rd.id = d.id
                     WHERE d.thread_id = r.id
                 ), ''),
                 COALESCE((
-                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(a.created_at))::text, '') || ':' || COALESCE(extract(epoch FROM max(ra.updated_at))::text, '') || ':' || COALESCE(sum(ra.version)::text, '0')
+                    SELECT count(*)::text || ':' || COALESCE(extract(epoch FROM max(a.created_at))::text, '') || ':' || COALESCE(extract(epoch FROM max(ra.updated_at))::text, '') || ':' || COALESCE(bit_xor(hash_record_extended(ROW(ra.id, ra.parent_id, ra.version), 0))::text, '')
                     FROM workspace_artifacts a
                     JOIN resources ra ON ra.id = a.document_id
                     WHERE a.thread_id = r.id
@@ -237,13 +244,19 @@ pub(super) async fn thread_fast_stamp(
     };
     let org: Uuid = row.get("org_id");
     let mut hasher = Sha256::new();
+    hasher.update(org.as_bytes());
     hasher.update(actor.as_bytes());
     hasher.update(b":");
     hasher.update(id.as_bytes());
     hasher.update(b":");
     hasher.update(stamp.as_bytes());
-    let digest = hasher.finalize();
-    Ok(Some((org, format!("W/\"s2:{digest:x}\""))))
+    let own_writes: i64 = row.get("own_writes");
+    hasher.update(own_writes.to_be_bytes());
+    Ok(Some(ThreadStamp {
+        org,
+        key: hasher.finalize().into(),
+        own_writes,
+    }))
 }
 
 async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {
@@ -353,6 +366,11 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
             }));
             named.extend(discussion_rows.iter().map(|r| r.get::<Uuid, _>("id")));
             named.extend(sources.iter().flatten().flatten());
+            // So are the documents its conversation entries name (`thread_conversation::readers`).
+            let about = crate::thread_conversation::readers::documents(&conversation_entries);
+            if !about.is_empty() {
+                named.extend(about.iter().copied().chain(project_id));
+            }
             let readable = if named.is_empty() {
                 std::collections::HashSet::new()
             } else {
@@ -364,6 +382,12 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
                 )
                 .await?
             };
+            let allowed = crate::thread_conversation::readers::settled(
+                &mut conn, &about, project_id, &readable,
+            )
+            .await;
+            let conversation_entries =
+                crate::thread_conversation::readers::keep(conversation_entries, &allowed);
             Ok::<_, AppError>((
                 pins,
                 members,
@@ -782,7 +806,7 @@ async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppRes
     let origin_fut = Box::pin(readable_origin(state, actor, org, origin_row));
     let local_sessions_fut = Box::pin(super::join::local_sessions(&state.pool, org, id));
     let media_fut = Box::pin(async {
-        let items = crate::media::thread_media(state, id).await?;
+        let items = crate::media::thread_media(state, actor, org, id).await?;
         if items.is_empty() {
             return Ok::<_, AppError>((items, Vec::new()));
         }
@@ -1271,8 +1295,28 @@ pub(super) async fn project_delivery(
 }
 
 /// Only server-side integrations call this after verifying downstream receipts.
-pub async fn record_backend_state(pool: &sqlx::PgPool, id: Uuid, patch: &Value) -> AppResult<()> {
-    let mut tx = pool.begin().await?;
+///
+/// The receipt of a message in a discussion, or on a document, comes alone as
+/// `backend.contextAgent`. When some readers of the thread can't read that place, it leaves
+/// nothing on the thread, whose version, time and stored state they all share. The message and
+/// its command still hold it.
+pub async fn record_backend_state(
+    state: &AppState,
+    org: Uuid,
+    id: Uuid,
+    patch: &Value,
+) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    if let Some(context) = patch["backend"]["contextAgent"]["resourceId"]
+        .as_str()
+        .and_then(|context| Uuid::parse_str(context).ok())
+        && !state
+            .authz
+            .audience_is_subset_in_tx(&mut tx, org, context, id)
+            .await?
+    {
+        return Ok(());
+    }
     sqlx::query("SELECT id FROM workspace_threads WHERE id=$1 FOR UPDATE")
         .bind(id)
         .fetch_optional(&mut *tx)
@@ -1307,7 +1351,7 @@ pub async fn record_backend_state(pool: &sqlx::PgPool, id: Uuid, patch: &Value) 
     let backend = patch.get("backend").cloned().unwrap_or_else(|| json!({}));
     sqlx::query("UPDATE resources SET version=version+1,updated_at=now(),data=jsonb_set(data,'{backend}',COALESCE(data->'backend','{}'::jsonb) || $2) WHERE id=$1").bind(id).bind(backend).execute(&mut *tx).await?;
     tx.commit().await?;
-    crate::chat::unfurl::mark_dirty(pool, "thread", id).await;
+    crate::chat::unfurl::mark_dirty(&state.pool, "thread", id).await;
     Ok(())
 }
 

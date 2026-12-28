@@ -446,7 +446,7 @@ pub(crate) fn start_rotation(pool: PgPool) {
     if keys.ids().count() < 2 {
         return;
     }
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("app secret rotation", async move {
         match reencrypt_older(&pool, keys).await {
             Ok((moved, failed)) => tracing::info!(
                 moved,

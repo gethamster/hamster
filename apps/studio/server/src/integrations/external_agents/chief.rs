@@ -548,7 +548,7 @@ impl Continuing {
         let renewal = {
             let pool = pool.clone();
             let token = token.clone();
-            tokio::spawn(async move {
+            studio_core::db_pool::spawn("follow-up hold", async move {
                 let until = Instant::now() + continuing_renewal_limit();
                 loop {
                     tokio::time::sleep(Duration::from_secs_f64(continuing_lease() / 3.0)).await;
@@ -1909,10 +1909,13 @@ pub(super) async fn execute(
             // Delivery goes through the team workspace route, as any Chief message does. An ask
             // queued while the workspace started (`queue`) is Studio's dispatcher's to send: a
             // repeat with its key only reads it.
-            // A chat app says where its message came from (`chat`), kept out of the words.
+            // A chat app says where its message came from (`chat`), kept out of the words. One that
+            // does not say is still marked as a chat app's, so it never passes for an MCP agent's.
+            let placeless = json!({});
             let chat = args
                 .get("chat")
                 .filter(|c| c.is_object())
+                .or(Some(&placeless))
                 .filter(|_| crate::chat::Provider::parse(&grant.client_id).is_some());
             // A follow-up from outside the chat app (another agent, over MCP) in a conversation
             // from a Slack channel thread stays that thread's, as one typed in Hamster does:

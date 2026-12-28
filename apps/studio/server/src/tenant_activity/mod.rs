@@ -126,17 +126,20 @@ pub(crate) fn start(state: AppState) -> anyhow::Result<Option<tokio::task::JoinH
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(15))
         .build()?;
-    Ok(Some(tokio::spawn(async move {
-        loop {
-            if reporter::tick(&state.pool, &settings, &client)
-                .await
-                .is_err()
-            {
-                tracing::warn!("Managed tenant activity report awaits retry");
+    Ok(Some(studio_core::db_pool::spawn(
+        "tenant activity",
+        async move {
+            loop {
+                if reporter::tick(&state.pool, &settings, &client)
+                    .await
+                    .is_err()
+                {
+                    tracing::warn!("Managed tenant activity report awaits retry");
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        }
-    })))
+        },
+    )))
 }
 
 /// Whether this install reports its use.

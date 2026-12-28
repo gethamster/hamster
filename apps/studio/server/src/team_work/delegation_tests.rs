@@ -189,7 +189,7 @@ async fn routing(pool: PgPool, url: String) -> anyhow::Result<()> {
     let home_request =
         json!({"title":"in Platform: fix delivery routing", "message":"Fix gethamster/oss-system"});
     match project_routing::resolve(&state, &system_chief.context, &home_request).await? {
-        project_routing::Resolution::Ready(_, context) => {
+        project_routing::Resolution::Ready { context, .. } => {
             assert_eq!(context.project_id, Some(system));
             println!(
                 "HOME_PROJECT_RESULT={}",

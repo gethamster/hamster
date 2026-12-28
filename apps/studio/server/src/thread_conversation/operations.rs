@@ -98,11 +98,9 @@ async fn conversation(state: &AppState, grant: &Grant, input: Conversation) -> A
     .await?;
     let limit = input.limit.unwrap_or(super::PAGE).clamp(1, super::PAGE);
     let mut conn = state.pool.acquire().await?;
-    let mut entries = super::thread_entries(&mut conn, thread, input.before, limit).await?;
+    let (mut entries, earlier) =
+        super::readers::page(state, &mut conn, grant, thread, input.before, limit).await?;
     with_reader_media(state, grant, &mut entries).await?;
-    let earlier = (entries.len() as i64 == limit)
-        .then(|| entries.first().map(|e| e["at"].clone()))
-        .flatten();
     // Told as the thread's timeline tells it (`quiet`): one entry per change, joins merged into
     // the person's first action, long runs of system entries folded with every entry kept.
     let entries = super::quiet::quieter(entries, &std::collections::HashMap::new());
@@ -744,7 +742,8 @@ struct EntryRead {
 }
 
 /// One entry, read under the member's access to the thread it is on (or, for an entry about a
-/// document on no thread, the project the document is in).
+/// document on no thread, the project the document is in) and to every document it names. Each
+/// live event, webhook and direct message about an entry is read here first.
 async fn entry(state: &AppState, grant: &Grant, input: EntryRead) -> AppResult<Value> {
     let mut conn = state.pool.acquire().await?;
     let (entry, thread, project) = super::entry(&mut conn, grant.org_id, input.entry_id)
@@ -765,6 +764,9 @@ async fn entry(state: &AppState, grant: &Grant, input: EntryRead) -> AppResult<V
             .await
             .map_err(|_| AppError::NotFound)?,
         None => return Err(AppError::NotFound),
+    }
+    if !super::readers::shows(state, &mut conn, grant, &entry).await? {
+        return Err(AppError::NotFound);
     }
     let mut entry = entry;
     // Images and videos it shows, with links issued to this reader.

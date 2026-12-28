@@ -33,7 +33,7 @@ impl<T> Drop for Owned<T> {
 /// not passed on. The read stops when the receiver is dropped or the session ends.
 pub(super) fn read(mut live: Live) -> mpsc::Receiver<AppResult<Read>> {
     let (tx, rx) = mpsc::channel(1_024);
-    tokio::spawn(async move {
+    studio_core::db_pool::spawn("chat answer reader", async move {
         loop {
             let deadline = Instant::now() + READ_WAIT;
             let read = tokio::select! {
@@ -137,7 +137,7 @@ pub(super) struct Watched {
 pub(super) fn guard(state: &AppState, ask: Watched) -> (Owned<()>, oneshot::Receiver<Halt>) {
     let (tx, rx) = oneshot::channel();
     let state = state.clone();
-    let task = tokio::spawn(async move {
+    let task = studio_core::db_pool::spawn("chat answer guard", async move {
         let mut renew = Instant::now() + RENEW_EVERY;
         let halt = loop {
             tokio::time::sleep(GUARD_EVERY).await;

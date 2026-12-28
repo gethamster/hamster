@@ -45,6 +45,17 @@ pub fn part<F: Future>(name: impl Into<Arc<str>>, work: F) -> impl Future<Output
     PART.scope(name.into(), work)
 }
 
+/// Starts `work` as a task of its own that runs as `name`, as [`part`] does. Long-running tasks
+/// that use the database start with this, so a report names who holds each connection.
+pub fn spawn<F>(name: impl Into<Arc<str>>, work: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future<Output: Send + 'static> + Send + 'static,
+{
+    // Converted first, so that the task does not keep the type of `name`.
+    let name: Arc<str> = name.into();
+    tokio::spawn(part(name, work))
+}
+
 /// The part of Studio running now: the one [`part`] names, else the current span's.
 pub fn current_part() -> Arc<str> {
     PART.try_with(Arc::clone).unwrap_or_else(|_| {
@@ -99,5 +110,7 @@ mod tests {
         .await;
         assert_eq!(&*own, "knowledge review");
         assert_eq!(&*spawned, "unnamed task");
+        let named = spawn("chat messages", async { current_part() }).await;
+        assert_eq!(&*named.expect("task"), "chat messages");
     }
 }

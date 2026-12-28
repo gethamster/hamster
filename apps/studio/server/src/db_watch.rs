@@ -290,14 +290,19 @@ async fn opened(conn: &mut sqlx::PgConnection) -> Result<(), sqlx::Error> {
 }
 
 /// Keeps recently-released idle connections at zero round trips on acquire, and sends a
-/// wire-level `ping()` only after [`IDLE_PING_AFTER`] to catch sockets closed while idle.
+/// wire-level `ping()` only after [`IDLE_PING_AFTER`] to catch sockets closed while idle. One that
+/// fails it is refused with `Ok(false)`, for the reason [`outside_transaction`] gives; the caller
+/// gets a new connection either way.
 pub async fn check_before_acquire(
     conn: &mut sqlx::PgConnection,
     meta: sqlx::pool::PoolConnectionMetadata,
 ) -> Result<bool, sqlx::Error> {
     holders::LEDGER.acquired(meta.age);
-    if meta.idle_for >= IDLE_PING_AFTER {
-        conn.ping().await?;
+    if meta.idle_for >= IDLE_PING_AFTER
+        && let Err(error) = conn.ping().await
+    {
+        tracing::info!(target: "studio", %error, "Discarded a pooled connection that did not answer after it sat idle");
+        return Ok(false);
     }
     Ok(true)
 }
@@ -1461,6 +1466,50 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    /// A connection whose backend went away while it sat idle is refused without an error, so
+    /// sqlx says goodbye instead of waiting for a server that no longer answers.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL"]
+    async fn postgres_a_connection_that_died_while_idle_is_refused_without_an_error()
+    -> anyhow::Result<()> {
+        use sqlx::Connection;
+        use std::sync::{Arc, Mutex};
+        let answers = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&answers);
+        let connect = super::connect_options(&std::env::var("TEST_DATABASE_URL")?)?;
+        let pool = super::pool_options(1)
+            .before_acquire(move |conn, mut meta| {
+                let seen = Arc::clone(&seen);
+                Box::pin(async move {
+                    // As if it had sat idle long enough to be asked.
+                    meta.idle_for = super::IDLE_PING_AFTER;
+                    let answer = super::check_before_acquire(conn, meta).await;
+                    seen.lock()
+                        .expect("answers")
+                        .push(answer.as_ref().ok().copied());
+                    answer
+                })
+            })
+            .connect_with(connect.clone())
+            .await?;
+        let pid = "SELECT pg_backend_pid()";
+        let first: i32 = sqlx::query_scalar(pid).fetch_one(&pool).await?;
+        while pool.num_idle() == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let mut other = sqlx::PgConnection::connect_with(&connect).await?;
+        let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 5000)")
+            .bind(first)
+            .fetch_one(&mut other)
+            .await?;
+        assert!(ended);
+        let second: i32 = sqlx::query_scalar(pid).fetch_one(&pool).await?;
+        assert_ne!(first, second, "a new connection takes its place");
+        assert_eq!(pool.size(), 1);
+        assert_eq!(answers.lock().expect("answers").last(), Some(&Some(false)));
+        Ok(())
     }
 
     /// The watcher as Studio runs it, with shorter times. It looks every five seconds.

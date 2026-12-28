@@ -85,7 +85,6 @@ pub async fn read(state: &AppState, project: Uuid, graph: Option<&Graph>) -> App
     });
     status["evidenceBySource"] = evidence_by_source(state, project).await?;
     status["evidenceByWriter"] = evidence_by_writer(state, project).await?;
-    status["held"] = held(&status["held"]);
     status["convergence"] = convergence(state, project, coverage).await?;
     status["convergence"]["retired"] = super::feed::retired_30d(state, project).await?;
     status["relations"] = relations(graph);
@@ -197,10 +196,10 @@ async fn lineage(state: &AppState, project: Uuid) -> AppResult<BTreeMap<Uuid, Ve
 
 /// Held names by reason. A name only a private conversation uses stays with its author:
 /// it is counted, never named.
-fn held(listed: &Value) -> Value {
+pub(super) fn held(listed: &[Value]) -> Value {
     let mut by_reason: BTreeMap<String, i64> = BTreeMap::new();
     let mut names = Vec::new();
-    for item in listed.as_array().into_iter().flatten() {
+    for item in listed {
         let why = item["why"].as_str().unwrap_or("private_only");
         *by_reason.entry(why.to_owned()).or_default() += 1;
         if why != "private_only" {
@@ -208,6 +207,30 @@ fn held(listed: &Value) -> Value {
         }
     }
     json!({"byReason": by_reason, "names": names})
+}
+
+/// A run's summary as every reader of the project may see it: when the run held private text, its
+/// refusals say which rule refused which operation and quote nothing.
+pub(super) fn run_summary(summary: Value, private: bool) -> Value {
+    match summary.get("reasons") {
+        Some(reasons) if private => {
+            let reasons = unnamed(reasons);
+            let mut summary = summary;
+            summary["reasons"] = reasons;
+            summary
+        }
+        _ => summary,
+    }
+}
+
+/// Refusals without the names, phrases and anchors they quote from the proposal.
+pub(super) fn unnamed(reasons: &Value) -> Value {
+    reasons
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|reason| json!({"at": reason["at"], "code": reason["code"]}))
+        .collect()
 }
 
 async fn evidence_by_writer(state: &AppState, project: Uuid) -> AppResult<Value> {
@@ -336,10 +359,10 @@ mod tests {
             describe(&format!("comment:{conversation}"), false),
             json!({"kind":"thread comment","detail":conversation.to_string()})
         );
-        let held = held(&json!([
-            {"name":"sandbox recycle","why":"private_only","reason":"r"},
-            {"name":"Lane","why":"agent_only","reason":"r"},
-        ]));
+        let held = held(&[
+            json!({"name":"sandbox recycle","why":"private_only","reason":"r"}),
+            json!({"name":"Lane","why":"agent_only","reason":"r"}),
+        ]);
         assert_eq!(held["byReason"], json!({"agent_only":1,"private_only":1}));
         assert_eq!(
             held["names"],

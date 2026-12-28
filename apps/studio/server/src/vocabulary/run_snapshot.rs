@@ -49,14 +49,43 @@ fn evidence(context: &RunContext) -> Vec<Value> {
         .collect()
 }
 
+/// A term as the run reads it. Only one it was given to review says what may be taken from it:
+/// a missing place shown on any other term made runs try to take it away, which is refused.
 fn term(context: &RunContext, t: &Current) -> Value {
-    json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
+    // A run never retires a term people made, so it is not told that one looks unused.
+    let learned = t.spec.origin != Origin::Human;
+    let mut value = json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
         "preferred":t.spec.preferred,"aliases":t.spec.aliases,
         "avoid":t.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
         "definition":shown(&t.spec.definition, DEFINITION_SHOWN),
-        "represents":t.spec.represents,"relations":t.spec.relations,
-        "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),
-        "withdrawnOnly":context.withdrawn.contains(&t.id)})
+        "represents":t.spec.represents,"relations":t.spec.relations});
+    if context.review.contains(&t.id) {
+        value["danglingTwice"] = json!(context.dangling_twice.get(&t.id));
+        value["quiet"] = json!(learned && context.quiet.contains(&t.id));
+        value["withdrawnOnly"] = json!(learned && context.withdrawn.contains(&t.id));
+    }
+    value
+}
+
+/// The steps a run may propose. Those that take something from a term are for terms in review, so
+/// a run without any is not offered them.
+fn step_shapes(context: &RunContext) -> Vec<Value> {
+    let places = json!(["copied from candidateAnchors; leave out when none fits"]);
+    let mut steps = vec![
+        json!({"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":places},"evidence":["evidenceId"]}),
+        json!({"op":"reviseTerm","target":"id of a term in terms, never its path or name","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":places},"evidence":["evidenceId"]}),
+        json!({"op":"mergeTerms","keep":"termId","retire":"termId in review, or of a seed term","evidence":["evidenceId"]}),
+        json!({"op":"resolveClash","keep":"termId","other":"termId","phrase":"shared alias","evidence":["evidenceId"]}),
+        json!({"op":"relateTerms","term":"termId","expectedSha":"…","rel":"kind_of | part_of | same_as_in","target":"termId","project":"otherProjects project, for same_as_in only","evidence":["evidenceId"]}),
+    ];
+    if !context.review.is_empty() {
+        steps.extend([
+            json!({"op":"dropAnchor","target":"termId in review","expectedSha":"…","anchor":"from its danglingTwice"}),
+            json!({"op":"retireTerm","target":"termId in review","expectedSha":"…","reason":"…"}),
+            json!({"op":"reviewed","term":"termId in review"}),
+        ]);
+    }
+    steps
 }
 
 /// The code's identifiers the evidence uses, whole or by one longer word.
@@ -100,15 +129,7 @@ fn assemble(context: &RunContext, run: Uuid, revision: Option<Uuid>, lists: &Lis
         "lastRefusal": lists.refused,
         "limits": {"maxOperations":verify::MAX_OPERATIONS,"maxAliases":okf::MAX_ALIASES,"maxName":okf::MAX_NAME,"maxDefinition":okf::MAX_DEFINITION},
         "proposalShape": {
-            "operations":[
-                {"op":"createTerm","term":{"preferred":"name","aliases":["other name"],"avoid":[{"name":"wrong name","reason":"why"}],"definition":"business identity and population","represents":["candidate anchor"]},"evidence":["evidenceId"]},
-                {"op":"reviseTerm","target":"id of a term in terms, never its path or name","expectedSha":"…","patch":{"preferred":"…","addAliases":[],"removeAliases":[],"addAvoid":[],"definition":"…","addRepresents":[]},"evidence":["evidenceId"]},
-                {"op":"mergeTerms","keep":"termId","retire":"termId","evidence":["evidenceId"]},
-                {"op":"dropAnchor","target":"termId","expectedSha":"…","anchor":"anchor dangling twice"},
-                {"op":"retireTerm","target":"termId","expectedSha":"…","reason":"…"},
-                {"op":"resolveClash","keep":"termId","other":"termId","phrase":"shared alias","evidence":["evidenceId"]},
-                {"op":"relateTerms","term":"termId","expectedSha":"…","rel":"kind_of | part_of | same_as_in","target":"termId","project":"otherProjects project, for same_as_in only","evidence":["evidenceId"]},
-                {"op":"reviewed","term":"termId"}],
+            "operations": step_shapes(context),
             "noChange":{"reason":"why nothing changes"}
         },
         "suppressions": context.suppressions.len(),

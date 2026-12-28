@@ -93,23 +93,25 @@ pub(super) async fn grants(state: &AppState) -> AppResult<BTreeMap<Uuid, Uuid>> 
 pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
     configured()?;
     let worker_started_at = Utc::now();
-    Ok(Some(tokio::spawn(async move {
-        use futures::StreamExt;
-        let mut interval = tokio::time::interval(TICK);
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            if let Err(error) = super::handoff::renew(&state).await {
-                tracing::warn!(%error, "Signals Discovery could not read the hand-offs to renew");
-            }
-            let grants = match grants(&state).await {
-                Ok(grants) => grants,
-                Err(error) => {
-                    tracing::warn!(%error, "Signals Discovery could not read its hand-offs");
-                    continue;
+    Ok(Some(studio_core::db_pool::spawn(
+        "Signals Discovery",
+        async move {
+            use futures::StreamExt;
+            let mut interval = tokio::time::interval(TICK);
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                interval.tick().await;
+                if let Err(error) = super::handoff::renew(&state).await {
+                    tracing::warn!(%error, "Signals Discovery could not read the hand-offs to renew");
                 }
-            };
-            futures::stream::iter(&grants)
+                let grants = match grants(&state).await {
+                    Ok(grants) => grants,
+                    Err(error) => {
+                        tracing::warn!(%error, "Signals Discovery could not read its hand-offs");
+                        continue;
+                    }
+                };
+                futures::stream::iter(&grants)
                 .for_each_concurrent(4, |(&project, &grant)| {
                     let state = &state;
                     async move {
@@ -130,8 +132,9 @@ pub fn start(state: AppState) -> anyhow::Result<Option<JoinHandle<()>>> {
                     }
                 })
                 .await;
-        }
-    })))
+            }
+        },
+    )))
 }
 
 /// What an operator or member does about a failure that repeats every pass.

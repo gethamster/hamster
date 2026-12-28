@@ -425,13 +425,16 @@ async fn deliver_event(
         super::batch::hold(state.pool.clone(), sender.clone(), event);
         return true;
     }
-    tokio::spawn(send(
-        state.pool.clone(),
-        sender.clone(),
-        vec![event.subscription],
-        event.id,
-        event.body,
-    ));
+    studio_core::db_pool::spawn(
+        "event delivery",
+        send(
+            state.pool.clone(),
+            sender.clone(),
+            vec![event.subscription],
+            event.id,
+            event.body,
+        ),
+    );
     true
 }
 

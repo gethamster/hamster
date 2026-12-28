@@ -311,11 +311,29 @@ impl AllowedProjects {
         resource_ids: &[Uuid],
         permission: &str,
     ) -> AppResult<HashSet<Uuid>> {
-        let mut permitted: HashSet<Uuid> =
-            permitted_by_all_actors(pool, self.org_id, resource_ids, recipients, permission)
-                .await?
-                .into_iter()
-                .collect();
+        let mut conn = pool.acquire().await?;
+        self.filter_permitted_on(&mut conn, recipients, resource_ids, permission)
+            .await
+    }
+
+    /// [`filter_permitted`](Self::filter_permitted) over a connection the caller holds.
+    async fn filter_permitted_on(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        recipients: &[Uuid],
+        resource_ids: &[Uuid],
+        permission: &str,
+    ) -> AppResult<HashSet<Uuid>> {
+        let mut permitted: HashSet<Uuid> = permitted_by_all_actors(
+            &mut *conn,
+            self.org_id,
+            resource_ids,
+            recipients,
+            permission,
+        )
+        .await?
+        .into_iter()
+        .collect();
         if self.fallback {
             let non_home: Vec<Uuid> = permitted
                 .iter()
@@ -324,7 +342,7 @@ impl AllowedProjects {
                 .collect();
             if !non_home.is_empty() {
                 let org_wide: HashSet<Uuid> =
-                    permitted_by_all_active_members(pool, self.org_id, &non_home, permission)
+                    permitted_by_all_active_members(conn, self.org_id, &non_home, permission)
                         .await?
                         .into_iter()
                         .collect();
@@ -520,7 +538,7 @@ pub(crate) async fn permitted_by_all_active_members<'e>(
 /// repositories, and checks `git_read` across `allowed_projects × recipients` in a single
 /// set-based SQL query.
 pub(crate) async fn directory_for_conversation(
-    state: &AppState,
+    conn: &mut sqlx::PgConnection,
     org_id: Uuid,
     actor_id: Uuid,
     home_project_id: Option<Uuid>,
@@ -537,7 +555,7 @@ pub(crate) async fn directory_for_conversation(
          WHERE c.id = $1",
     )
     .bind(conversation_id)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&mut *conn)
     .await?;
 
     let (audience, flags) = match chat_row {
@@ -545,20 +563,17 @@ pub(crate) async fn directory_for_conversation(
         None => (Vec::new(), ChatAudienceFlags::default()),
     };
 
-    let allowed = {
-        let mut conn = state.pool.acquire().await?;
-        AllowedProjects::load_inner(
-            &mut conn,
-            org_id,
-            actor_id,
-            home_project_id,
-            Some(conversation_id),
-            external_grant_id,
-            &audience,
-            flags,
-        )
-        .await?
-    };
+    let allowed = AllowedProjects::load_inner(
+        &mut *conn,
+        org_id,
+        actor_id,
+        home_project_id,
+        Some(conversation_id),
+        external_grant_id,
+        &audience,
+        flags,
+    )
+    .await?;
     if allowed.projects().is_empty() {
         return Ok(Vec::new());
     }
@@ -604,7 +619,7 @@ pub(crate) async fn directory_for_conversation(
     .bind(&project_ids)
     .bind(org_id)
     .bind(&tenant)
-    .fetch_all(&state.pool)
+    .fetch_all(&mut *conn)
     .await?;
 
     let recipients: Vec<Uuid> = std::iter::once(actor_id)
@@ -621,7 +636,7 @@ pub(crate) async fn directory_for_conversation(
         .collect();
 
     let git_readable = allowed
-        .filter_permitted(&state.pool, &recipients, &access_project_ids, "git_read")
+        .filter_permitted_on(conn, &recipients, &access_project_ids, "git_read")
         .await?;
 
     let mut repos_by_project: HashMap<Uuid, Vec<String>> = HashMap::new();

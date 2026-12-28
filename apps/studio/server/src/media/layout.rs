@@ -31,7 +31,7 @@ mod render;
 
 pub(crate) use render::{Entry, ItemFile, Layout, Part, Shown, TextFile, feed_record, plan};
 
-use super::{Attachment, Rendition, State, TargetRef, access, read};
+use super::{Attachment, Readers, Rendition, Source, State, TargetRef, access, read};
 use crate::{
     AppState, agent_access,
     error::{AppError, AppResult},
@@ -248,6 +248,19 @@ pub(crate) async fn entries_for(
         }
     }
     let allowed = visible_targets(state, viewers, org, project, &parsed_targets, chief).await?;
+    // What a delivery sandbox holds can show in its work, which every reader of the thread
+    // sees; Chief answers its viewers alone.
+    let sent: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| row.get::<&str, _>("source") == Source::Composer.as_str())
+        .map(|row| row.get("media_id"))
+        .collect();
+    let readers = if chief {
+        Readers::Members(viewers)
+    } else {
+        Readers::Thread
+    };
+    let withheld = super::withheld(state, org, &sent, readers).await?;
     let mut by_item: BTreeMap<Uuid, Vec<Attachment>> = BTreeMap::new();
     let mut in_scope: BTreeSet<Uuid> = BTreeSet::new();
     for row in &rows {
@@ -261,6 +274,11 @@ pub(crate) async fn entries_for(
             continue;
         };
         let media: Uuid = row.get("media_id");
+        if let TargetRef::Thread(thread) = parsed
+            && withheld.contains(&(media, *thread))
+        {
+            continue;
+        }
         if match scope {
             Scope::Project => true,
             Scope::Targets(targets) => targets.contains(parsed),

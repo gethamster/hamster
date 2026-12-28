@@ -189,3 +189,105 @@ async fn postgres_s3_vocabulary_round_goes_on_after_a_refused_document() -> anyh
     })
     .await
 }
+
+/// Makes the database refuse every text with these words, until the trigger is dropped.
+async fn refuse_some(w: &World) -> anyhow::Result<()> {
+    sqlx::raw_sql(
+        "CREATE FUNCTION refuse_text() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           RAISE EXCEPTION 'refused by this test' USING ERRCODE='22021'; END $$; \
+         CREATE TRIGGER refuse_text BEFORE INSERT ON vocabulary_evidence FOR EACH ROW \
+           WHEN (NEW.excerpt LIKE '%Refuse this%') EXECUTE FUNCTION refuse_text();",
+    )
+    .execute(&w.state.pool)
+    .await?;
+    Ok(())
+}
+
+/// Whether the sweep has read the current knowledge to its end.
+async fn marked(w: &World) -> anyhow::Result<bool> {
+    let mark: Option<String> = sqlx::query_scalar(
+        "SELECT bootstrap->'record'->>'revision' FROM vocabulary_settings WHERE project_id=$1",
+    )
+    .bind(w.project)
+    .fetch_one(&w.state.pool)
+    .await?;
+    let head = knowledge_files::head(&w.state, w.project).await?;
+    Ok(mark.is_some() && mark == head.map(|head| head.to_string()))
+}
+
+/// When every new document is refused, the fault is hardly in their texts: the round fails and
+/// the documents stay unread, so the next round reads them once the fault is gone.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_round_fails_when_every_document_is_refused() -> anyhow::Result<()> {
+    isolated("vocabulary_all_refused", |w| async move {
+        sqlx::query("INSERT INTO vocabulary_settings(project_id,org_id,next_due_at,review_due_at) VALUES($1,$2,now(),now()) ON CONFLICT DO NOTHING").bind(w.project).bind(w.org).execute(&w.state.pool).await?;
+        refuse_some(&w).await?;
+        let sweep = || record::sweep(&w.state, w.org, w.project);
+        publish(&w, "one", note(Uuid::from_u128(1), "Refuse this first.")).await?;
+        publish(&w, "two", note(Uuid::from_u128(2), "Refuse this too.")).await?;
+        let failed = sweep().await;
+        assert!(matches!(failed, Err(AppError::Database(_))), "{failed:?}");
+        assert!(!marked(&w).await?);
+
+        sqlx::query("DROP TRIGGER refuse_text ON vocabulary_evidence")
+            .execute(&w.state.pool)
+            .await?;
+        assert_eq!(sweep().await?.documents, 2, "the fault is gone");
+        assert!(marked(&w).await?);
+        Ok(())
+    })
+    .await
+}
+
+/// Documents refused before with the same text never fail a round, whatever else changes: only
+/// new ones do. Otherwise two bad documents in a small workspace would fail every round.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops its own schema"]
+async fn postgres_s3_vocabulary_known_bad_documents_never_fail_a_round() -> anyhow::Result<()> {
+    isolated("vocabulary_known_bad", |w| async move {
+        refuse_some(&w).await?;
+        let sweep = || record::sweep(&w.state, w.org, w.project);
+        let retired = |id: u128, body: &str| {
+            let (id, path, _) = note(Uuid::from_u128(id), body);
+            let content = format!(
+                "---\ntype: note\ntitle: Note\nsupabuild:\n  status: retired\n---\n{body}\n"
+            );
+            (id, path, content)
+        };
+        for (id, body) in [(1, "Refuse this first."), (2, "Refuse this too."), (3, "A tug pulls ships.")] {
+            publish(&w, &format!("new-{id}"), note(Uuid::from_u128(id), body)).await?;
+        }
+        assert_eq!(sweep().await?.documents, 1);
+        assert!(marked(&w).await?);
+
+        // The sound one is retired: only the two bad ones are left to read.
+        publish(&w, "retire-sound", retired(3, "A tug pulls ships.")).await?;
+        assert!(!marked(&w).await?);
+        let swept = sweep().await?;
+        assert_eq!((swept.documents, swept.withdrawn), (0, 1));
+        assert!(marked(&w).await?);
+
+        // A day later both are tried again.
+        sqlx::query("UPDATE vocabulary_settings SET bootstrap=jsonb_set(bootstrap,'{record,retryAfter}','\"2026-01-01T00:00:00Z\"')")
+            .execute(&w.state.pool)
+            .await?;
+        assert_eq!(sweep().await?, record::Swept::default());
+
+        // One of the bad ones is retired.
+        publish(&w, "retire-bad", retired(1, "Refuse this first.")).await?;
+        assert_eq!(sweep().await?, record::Swept::default());
+        assert!(marked(&w).await?);
+
+        // Two new texts, both refused, do fail the round, and only once.
+        publish(&w, "revised", note(Uuid::from_u128(2), "Refuse this, revised.")).await?;
+        publish(&w, "four", note(Uuid::from_u128(4), "Refuse this as well.")).await?;
+        let failed = sweep().await;
+        assert!(matches!(failed, Err(AppError::Database(_))), "{failed:?}");
+        assert!(!marked(&w).await?);
+        assert_eq!(sweep().await?, record::Swept::default(), "five minutes later");
+        assert!(marked(&w).await?);
+        Ok(())
+    })
+    .await
+}

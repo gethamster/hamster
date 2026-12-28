@@ -1229,16 +1229,13 @@ async fn admit_external(
                 &status["sourceChanges"],
                 &status["knowledge"],
             );
-            let limit = 20;
-            let entries =
-                crate::thread_conversation::thread_entries(&mut conn, thread, None, limit).await?;
             // Older entries exist when the newest page came back full, as the conversation
             // path pages them (`thread_conversation::operations`).
-            status["earlier"] = json!(
-                (entries.len() as i64 == limit)
-                    .then(|| entries.first().map(|entry| entry["at"].clone()))
-                    .flatten()
-            );
+            let (entries, earlier) = crate::thread_conversation::readers::page(
+                state, &mut conn, grant, thread, None, 20,
+            )
+            .await?;
+            status["earlier"] = json!(earlier);
             let quiet = crate::thread_conversation::quiet::quieter(entries, &results);
             status["milestones"] = json!(crate::thread_conversation::quiet::milestones(
                 &quiet,
@@ -3212,9 +3209,9 @@ pub(crate) async fn delegate(
     {
         return Err(project_move::closed(state, thread));
     }
-    let member = delivery_gate::member_words(state, context).await;
-    let asked = member.as_ref().map(|(operation, _)| operation.clone());
-    // On a record thread, only a newer message from the member decides again. A retry or a
+    let said = delivery_gate::said(state, context).await;
+    let asked = said.asked.clone();
+    // On a record thread, only a newer message or answer of the member decides again. A retry or a
     // re-delivered event of the same message keeps the recorded hold, so a second model
     // sample cannot start work the first one held.
     // Without a typed message to compare (a chat whose words are not readable), every call
@@ -3272,13 +3269,16 @@ pub(crate) async fn delegate(
                     state,
                     context,
                     args,
-                    member.as_ref().map(|(_, text)| text.as_str()),
+                    &said,
                     held,
                     offered.as_deref(),
+                    renamed,
                 )
                 .await
             }),
-            Box::pin(project_routing::resolve_with(state, context, args, renamed)),
+            Box::pin(project_routing::resolve_with(
+                state, context, args, &said, renamed
+            )),
         )
     } else {
         (
@@ -3287,7 +3287,10 @@ pub(crate) async fn delegate(
             } else {
                 delivery_gate::Intent::Hold(Hold::Requested)
             },
-            Box::pin(project_routing::resolve(state, context, args)).await,
+            Box::pin(project_routing::resolve_with(
+                state, context, args, &said, false,
+            ))
+            .await,
         )
     };
     let mut deliver = intent.delivers(chief_delivers);
@@ -3297,7 +3300,17 @@ pub(crate) async fn delegate(
     // delivery; a record the member builds elsewhere then stays in the home project, with no
     // build offered from it.
     let (routed_state, routed_context, offer, alternates) = match routed {
-        Ok(project_routing::Resolution::Ready(state, context)) => {
+        Ok(project_routing::Resolution::Ready {
+            state,
+            context,
+            assumed,
+        }) => {
+            // Chief chose a record, and only the lack of another repository chose the project:
+            // the thread opens there and offers the build.
+            if deliver && assumed && !chief_delivers {
+                deliver = false;
+                hold = Some(Hold::Requested);
+            }
             (state, context, true, Vec::new())
         }
         Ok(project_routing::Resolution::Unsure {
@@ -4766,7 +4779,7 @@ pub(crate) async fn record_delivery(pool: &sqlx::PgPool, thread: Uuid) -> AppRes
 }
 
 /// What Chief tells the person about a record thread. It must never say work is underway.
-const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent. When they later ask to build it in the cloud, call this tool again with startDelivery true.";
+const RECORD_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link, and give the reason from delivery.reason in plain words. Call the product Hamster. For unconfirmed, say Hamster starts once they say to build it. For project_unsure, say Hamster opened it in its best guess of the project holding the code: they can name the right project, and Hamster moves it there and builds it, or ask you to build it where it is. When they name a project, call this tool again in this ask with that project's projectId; do not close this thread or open another, because this call moves the thread. When delivery.fix is present, give it in your reply unchanged, keeping its link. When delivery.offer is true, give exactly two numbered choices in this order: 1. build it in the cloud, 2. hand it to their local agent. When they later ask to build it in the cloud, call this tool again with startDelivery true.";
 /// What Chief tells the person when the decision model could not answer.
 const ASK_RISK_NOTE: &str = "No work started on this thread. Do not say work is underway, being investigated or being fixed. Tell the person it is saved in the project named here, with its link. Ask exactly: Does this work touch sign-in, billing, the database schema or infrastructure? Reply yes or no. Do not offer to build it in the cloud or hand it to a local agent until they answer. When they answer, call this tool again with startDelivery true, whichever answer it is.";
 /// What Chief tells a member who may not approve: the plan waits for an approver. The words
@@ -6467,6 +6480,8 @@ pub mod knowledge_fetches;
 mod merge_race_tests;
 pub mod minion;
 pub mod oauth_vault;
+#[cfg(test)]
+mod own_words_tests;
 #[cfg(test)]
 mod owner_lapse_tests;
 #[cfg(test)]

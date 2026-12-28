@@ -243,14 +243,59 @@ where
     loaded
 }
 
-/// The thread's last few messages, newest last, as context lines.
-pub(super) async fn events(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
+/// The thread's last few messages `actor` may read, newest last, as context lines. A message in
+/// a discussion or on a document, or one forwarded from another conversation, shows only to
+/// someone who may read that place, as on the thread's own page.
+pub(super) async fn events(
+    state: &AppState,
+    org: Uuid,
+    actor: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<Value>> {
+    let places: Vec<(Option<Uuid>, Option<String>)> = sqlx::query_as(
+        "SELECT DISTINCT context_id,provenance->>'sourceId' FROM workspace_messages
+          WHERE thread_id=$1 AND (context_id IS NOT NULL OR provenance->>'sourceId' IS NOT NULL)",
+    )
+    .bind(thread)
+    .fetch_all(&state.pool)
+    .await?;
+    let source = |raw: &str| Uuid::parse_str(raw).ok();
+    let mut ids: Vec<Uuid> = places
+        .iter()
+        .flat_map(|(context, from)| [*context, from.as_deref().and_then(source)])
+        .flatten()
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let mut open = std::collections::HashSet::new();
+    for chunk in ids.chunks(500) {
+        open.extend(
+            state
+                .authz
+                .filter_visible(actor, org, chunk.to_vec(), "read")
+                .await?,
+        );
+    }
+    let contexts: Vec<Uuid> = places
+        .iter()
+        .filter_map(|(context, _)| *context)
+        .filter(|context| open.contains(context))
+        .collect();
+    let closed_sources: Vec<String> = places
+        .into_iter()
+        .filter_map(|(_, from)| from)
+        .filter(|from| source(from).is_some_and(|id| !open.contains(&id)))
+        .collect();
     let rows: Vec<(String, String, DateTime<Utc>)> = sqlx::query_as(
         "SELECT * FROM (SELECT u.name, m.text, m.created_at FROM workspace_messages m JOIN users u ON u.id=m.author_id
-          WHERE m.thread_id=$1 ORDER BY m.created_at DESC, m.id DESC LIMIT $2) recent ORDER BY created_at",
+          WHERE m.thread_id=$1 AND (m.context_id IS NULL OR m.context_id=ANY($3))
+            AND NOT coalesce(m.provenance->>'sourceId','')=ANY($4)
+          ORDER BY m.created_at DESC, m.id DESC LIMIT $2) recent ORDER BY created_at",
     )
     .bind(thread)
     .bind(EVENTS)
+    .bind(&contexts)
+    .bind(&closed_sources)
     .fetch_all(&state.pool)
     .await?;
     let now = Utc::now();
@@ -379,7 +424,7 @@ async fn thread_review(
         blocks.push(json!({"type":"context","elements":[mrkdwn("*EVIDENCE*")]}));
         blocks.extend(pictures);
     }
-    let recent = events(state, thread).await?;
+    let recent = events(state, org, actor, thread).await?;
     if !recent.is_empty() {
         blocks.push(json!({"type":"context","elements":[mrkdwn("*LATEST ON THE THREAD*")]}));
         blocks.extend(recent);

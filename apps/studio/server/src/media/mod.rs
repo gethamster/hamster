@@ -102,6 +102,7 @@ pub(crate) mod layout;
 mod listing;
 mod member_link;
 mod read;
+mod sent;
 mod session;
 pub(crate) mod share_link;
 #[cfg(test)]
@@ -133,6 +134,7 @@ pub(crate) use read::{
     is_document_navigation, read, readable, slack_image_object, stream_original,
     stream_slack_image, stream_slack_image_object,
 };
+pub(crate) use sent::{Readers, withheld};
 pub(crate) use store::{
     Imported, NewMedia, copy_for_thread, create, create_with_id, finish, import, thread_copy_id,
 };

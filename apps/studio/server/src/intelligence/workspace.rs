@@ -171,7 +171,7 @@ pub(super) async fn projected_thread_checked(
     // Fail closed before any projection fetches linked private text. The owner
     // projection still controls versions, reviews, execution and release evidence.
     let descendants:Vec<Uuid>=sqlx::query_scalar("WITH RECURSIVE children AS (SELECT id FROM resources WHERE parent_id=$1 AND org_id=$2 UNION SELECT r.id FROM resources r JOIN children c ON r.parent_id=c.id WHERE r.org_id=$2) SELECT id FROM children").bind(thread).bind(context.organization_id).fetch_all(&state.pool).await?;
-    for source in descendants {
+    for source in descendants.iter().copied() {
         if state
             .authz
             .check(context.actor_id, context.organization_id, source, "read")
@@ -193,7 +193,72 @@ pub(super) async fn projected_thread_checked(
             audience_read_checked(state, context, source, require_org_wide).await?;
         }
     }
-    crate::workspace::project_thread(state, context.actor_id, thread).await
+    let projected = crate::workspace::project_thread(state, context.actor_id, thread).await?;
+    for_audience(state, context, projected, &descendants, require_org_wide).await
+}
+
+/// The thread's conversation for everyone Chief answers. What is on the thread (`checked`) was
+/// checked for the whole audience above; an entry can also name a document that is not.
+async fn for_audience(
+    state: &AppState,
+    context: &ExecutionContext,
+    mut projected: Value,
+    checked: &[Uuid],
+    require_org_wide: bool,
+) -> AppResult<Value> {
+    use crate::thread_conversation::readers;
+    let Value::Array(entries) = projected["conversation"].take() else {
+        return Ok(projected);
+    };
+    let named = readers::documents(&entries);
+    let mut allowed: std::collections::HashSet<Uuid> = named.iter().copied().collect();
+    let ids: Vec<Uuid> = named
+        .into_iter()
+        .filter(|id| !checked.contains(id))
+        .collect();
+    if !ids.is_empty() {
+        let project: Option<Uuid> =
+            serde_json::from_value(projected["projectId"].clone()).unwrap_or_default();
+        let asked: Vec<Uuid> = ids.iter().copied().chain(project).collect();
+        let audience: Vec<Uuid> = context
+            .audience
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let mut conn = state.pool.acquire().await?;
+        if !audience.is_empty() {
+            let open = sqlx::query_scalar::<_, Uuid>(
+                "SELECT r.id FROM unnest($3::uuid[]) AS actor(id) CROSS JOIN LATERAL authz_permitted_resources($1,actor.id,$2::uuid[],'read') AS r(id) GROUP BY r.id HAVING count(DISTINCT actor.id)=$4",
+            )
+            .bind(context.organization_id)
+            .bind(&asked)
+            .bind(&audience)
+            .bind(audience.len() as i64)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect();
+            let theirs = readers::settled(&mut conn, &ids, project, &open).await;
+            allowed.retain(|id| checked.contains(id) || theirs.contains(id));
+        }
+        if require_org_wide {
+            let open = super::projects::permitted_by_all_active_members(
+                &mut *conn,
+                context.organization_id,
+                &asked,
+                "read",
+            )
+            .await?
+            .into_iter()
+            .collect();
+            let theirs = readers::settled(&mut conn, &ids, project, &open).await;
+            allowed.retain(|id| checked.contains(id) || theirs.contains(id));
+        }
+    }
+    projected["conversation"] = json!(readers::keep(entries, &allowed));
+    Ok(projected)
 }
 
 /// How many threads the orientation lists.

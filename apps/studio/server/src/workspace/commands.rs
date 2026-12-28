@@ -373,7 +373,7 @@ async fn execute_tracked(
                     return Err(error);
                 }
             };
-            projection::record_backend_state(&state.pool, id, &patch).await?;
+            projection::record_backend_state(state, org, id, &patch).await?;
             let mut tx = state.pool.begin().await?;
             finish_operation(&mut tx, org, actor, &input.operation_id, &patch).await?;
             audit(
@@ -397,10 +397,12 @@ async fn execute_tracked(
             _ => mutate(state, &mut tx, actor, org, id, &input).await?,
         }
         if !matches!(input.action.as_str(), "pin" | "unpin") {
-            sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
-                .bind(id)
-                .execute(&mut *tx)
-                .await?;
+            if moves_thread(state, &mut tx, org, id, &input).await? {
+                sqlx::query("UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             audit(
                 &mut tx,
                 org,
@@ -497,6 +499,28 @@ fn permission(action: &str) -> AppResult<&'static str> {
         "release" => "release",
         _ => return Err(AppError::Invalid("This command is not supported.".into())),
     })
+}
+/// Whether a command moves the thread's version and time, which every reader of the thread
+/// sees. A discussion opened under a document or a discussion that some of them can't read
+/// doesn't: they would learn that something happened there.
+async fn moves_thread(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    thread: Uuid,
+    c: &Command,
+) -> AppResult<bool> {
+    if c.action != "create_discussion" || c.payload.get("parentId").is_none_or(Value::is_null) {
+        return Ok(true);
+    }
+    let parent = payload_id(&c.payload, "parentId")?;
+    if parent == thread {
+        return Ok(true);
+    }
+    state
+        .authz
+        .audience_is_subset_in_tx(tx, org, parent, thread)
+        .await
 }
 fn is_external(action: &str) -> bool {
     matches!(

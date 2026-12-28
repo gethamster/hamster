@@ -227,15 +227,33 @@ fn line(item: &Item, preview: bool) -> String {
     )
 }
 
-/// The thread's live media for its timeline, oldest first: each ready item with where and
-/// when it was attached and by whom. The caller has already checked `read` on the thread.
-pub(crate) async fn thread_media(state: &AppState, thread: Uuid) -> AppResult<Vec<Value>> {
-    target_media(state, &TargetRef::Thread(thread)).await
+/// The thread's live media for its timeline as `actor` sees it, oldest first: each ready item
+/// with where and when it was attached and by whom. The caller has already checked `read` on
+/// the thread. Items sent only where `actor` may not read are left out, with one more query
+/// when the thread has items from messages ([`super::withheld`]).
+pub(crate) async fn thread_media(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<Value>> {
+    let items = target_media(state, &TargetRef::Thread(thread)).await?;
+    let id = |item: &Value| item["id"].as_str().and_then(|id| id.parse::<Uuid>().ok());
+    let sent: Vec<Uuid> = items
+        .iter()
+        .filter(|item| item["source"] == "composer")
+        .filter_map(id)
+        .collect();
+    let withheld = super::withheld(state, org, &sent, super::Readers::Members(&[actor])).await?;
+    Ok(items
+        .into_iter()
+        .filter(|item| id(item).is_some_and(|id| !withheld.contains(&(id, thread))))
+        .collect())
 }
 
 /// `target`'s live media, oldest first, as [`thread_media`] lists a thread's; an item on a
 /// change also has the change's `headSha` when it was attached. The caller has already
-/// checked that the reader may read `target`.
+/// checked that the reader may read `target`; a thread's is read with [`thread_media`].
 pub(crate) async fn target_media(state: &AppState, target: &TargetRef) -> AppResult<Vec<Value>> {
     let rows = sqlx::query(
         "SELECT m.id,m.kind,m.media_type,m.caption,m.width,m.height,m.poster_id,a.id AS attachment_id,a.side,a.pair,a.source,a.generation,a.walkthrough_index,a.head_sha,a.attached_by,a.attached_at,u.name AS attached_by_name \

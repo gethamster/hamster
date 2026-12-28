@@ -1172,8 +1172,15 @@ Quartz decision content in Open project.
     .await?;
 
     // Alice's 1:1 web conversation sees both Open (open-repo) and RestrictedA (secret-repo).
-    let dir_web =
-        directory_for_conversation(&state, org, alice, Some(open), web_conv, None).await?;
+    let dir_web = directory_for_conversation(
+        &mut *state.pool.acquire().await?,
+        org,
+        alice,
+        Some(open),
+        web_conv,
+        None,
+    )
+    .await?;
     assert!(
         dir_web
             .iter()
@@ -1184,7 +1191,7 @@ Quartz decision content in Open project.
     // Alice's shared Slack channel conversation (audience = {Alice, Bob}) omits RestrictedA & secret-repo,
     // and includes Open + open-repo (since both Alice and Bob have git_read on Open).
     let dir_shared = directory_for_conversation(
-        &priv_fenced,
+        &mut *priv_fenced.pool.acquire().await?,
         org,
         alice,
         Some(restricted_ab),
@@ -1226,9 +1233,15 @@ Quartz decision content in Open project.
     .bind(vec![alice, carol])
     .execute(&pool)
     .await?;
-    let dir_carol =
-        directory_for_conversation(&state, org, alice, Some(open), carol_conv, Some(carol_conn))
-            .await?;
+    let dir_carol = directory_for_conversation(
+        &mut *state.pool.acquire().await?,
+        org,
+        alice,
+        Some(open),
+        carol_conv,
+        Some(carol_conn),
+    )
+    .await?;
     let open_for_carol = dir_carol
         .iter()
         .find(|e| e.id == open)
@@ -1274,7 +1287,7 @@ Quartz decision content in Open project.
     .await?;
 
     let dir_pub_fb2 = directory_for_conversation(
-        &state,
+        &mut *state.pool.acquire().await?,
         org,
         alice,
         Some(restricted_ab),

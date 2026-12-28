@@ -475,7 +475,9 @@ pub(in crate::chat::slack::views) async fn form(
                             .await
                             .is_ok() =>
                     {
-                        super::review::events(state, t).await.unwrap_or_default()
+                        super::review::events(state, grant.org_id, grant.actor_id, t)
+                            .await
+                            .unwrap_or_default()
                     }
                     _ => Vec::new(),
                 };
@@ -506,7 +508,19 @@ pub(in crate::chat::slack::views) async fn form(
                     .authz
                     .check(grant.actor_id, grant.org_id, thread, "read")
                     .await?;
-                let recent = super::review::events(state, thread)
+                {
+                    let mut conn = state.pool.acquire().await?;
+                    let (entry, _, _) =
+                        crate::thread_conversation::entry(&mut conn, grant.org_id, id)
+                            .await?
+                            .ok_or(AppError::NotFound)?;
+                    if !crate::thread_conversation::readers::shows(state, &mut conn, &grant, &entry)
+                        .await?
+                    {
+                        return Err(AppError::NotFound);
+                    }
+                }
+                let recent = super::review::events(state, grant.org_id, grant.actor_id, thread)
                     .await
                     .unwrap_or_default();
                 let url = links::thread(state.config.origin(), &thread.to_string());
