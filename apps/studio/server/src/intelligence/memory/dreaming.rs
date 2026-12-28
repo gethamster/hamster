@@ -9,11 +9,13 @@
 use super::{
     Caller, Channel, admit,
     document::{self, Attestation, Fact, Meta, Origin},
+    run_snapshot,
     store::{self, Change, Scope},
 };
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    evidence_support::readable,
     knowledge_files::Storage,
 };
 use chrono::{NaiveDate, Utc};
@@ -26,7 +28,7 @@ use uuid::Uuid;
 pub const LEASE_SECONDS: i32 = 600;
 /// Concurrent dreaming runs across the installation.
 pub const MAX_ACTIVE: i64 = 2;
-/// Evidence items one run considers.
+/// Most evidence items one run considers: fewer when their text is long ([`readable`]).
 pub const BATCH: i64 = 20;
 /// Failed or rejected runs before evidence is marked failed rather than retried.
 pub const MAX_ATTEMPTS: i64 = 3;
@@ -280,8 +282,9 @@ pub(crate) async fn claim(state: &AppState) -> AppResult<Option<Run>> {
     sqlx::query("UPDATE memory_evidence e SET state='revoked',excerpt=NULL WHERE e.org_id=$1 AND e.owner_id=$2 AND e.state='pending' AND NOT EXISTS(SELECT 1 FROM agent_conversations c WHERE c.id=e.conversation_id AND c.creator_id=e.owner_id AND c.org_id=e.org_id)")
         .bind(scope.org).bind(scope.owner).execute(&mut *tx).await?;
     let head = store::lock(&mut tx, scope).await?;
-    let evidence: Vec<Uuid> = sqlx::query_scalar(&format!("SELECT id FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
+    let waiting: Vec<(Uuid, String)> = sqlx::query_as(&format!("SELECT id,COALESCE(excerpt,'') FROM memory_evidence WHERE org_id=$1 AND owner_id=$2 AND {ready} ORDER BY captured_at,id LIMIT $3 FOR UPDATE SKIP LOCKED"))
         .bind(scope.org).bind(scope.owner).bind(BATCH).fetch_all(&mut *tx).await?;
+    let evidence = readable(waiting);
     if evidence.is_empty() {
         tx.commit().await?;
         return Ok(None);
@@ -522,6 +525,8 @@ struct Claimed {
     revision: Option<Uuid>,
     suppression_sequence: i64,
     evidence: Vec<Uuid>,
+    /// The run got its snapshot, and with it its texts.
+    given: bool,
     proposal: Option<String>,
     outcome: Option<Value>,
 }
@@ -532,7 +537,7 @@ async fn load_run(
     run: Uuid,
 ) -> AppResult<Claimed> {
     let scope = caller.scope();
-    let row = sqlx::query("SELECT state,lease_until>now() AS live,conversation_id,snapshot_revision,suppression_sequence,evidence_ids,proposal_sha256,outcome FROM memory_dream_runs WHERE id=$1 AND org_id=$2 AND owner_id=$3 FOR UPDATE")
+    let row = sqlx::query("SELECT state,lease_until>now() AS live,conversation_id,snapshot_revision,suppression_sequence,evidence_ids,snapshot_given_at IS NOT NULL AS given,proposal_sha256,outcome FROM memory_dream_runs WHERE id=$1 AND org_id=$2 AND owner_id=$3 FOR UPDATE")
         .bind(run).bind(scope.org).bind(scope.owner).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
     let claimed = Claimed {
         scope,
@@ -542,6 +547,7 @@ async fn load_run(
         revision: row.get("snapshot_revision"),
         suppression_sequence: row.get("suppression_sequence"),
         evidence: row.get("evidence_ids"),
+        given: row.get("given"),
         proposal: row.get("proposal_sha256"),
         outcome: row.get("outcome"),
     };
@@ -561,12 +567,15 @@ pub(crate) const DIRECT: &str = "memory.dream_direct";
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunRef {
     run_id: Uuid,
+    /// Titles of facts the snapshot named without their details.
+    #[serde(default)]
+    facts: Vec<String>,
 }
 
-struct Excerpt {
-    id: Uuid,
-    text: String,
-    captured: chrono::DateTime<Utc>,
+pub(super) struct Excerpt {
+    pub(super) id: Uuid,
+    pub(super) text: String,
+    pub(super) captured: chrono::DateTime<Utc>,
 }
 
 async fn excerpts(
@@ -612,23 +621,19 @@ pub(crate) async fn snapshot(
     tracing::info!(run = %input.run_id, "Private memory run taken by the agent");
     let objects: Vec<Value> = facts.iter().map(|f| f.object.clone()).collect();
     let facts = store::read_many(storage, &objects).await?;
-    Ok(json!({
-        "runId": input.run_id,
-        "revision": run.revision,
-        "today": Utc::now().date_naive(),
-        "facts": facts.iter().map(|f| json!({"factId":f.meta.fact,"version":f.meta.version,"origin":f.meta.origin.as_str(),
-            "protected":f.meta.protected,"title":f.title,"body":f.body,"validUntil":f.meta.valid_until})).collect::<Vec<_>>(),
-        "evidence": evidence.iter().map(|e| json!({"evidenceId":e.id,"kind":"human_message","capturedAt":e.captured,"text":e.text})).collect::<Vec<_>>(),
-        "limits": {"maxChanges":MAX_CHANGES,"maxLessons":MAX_LESSONS},
-        "proposalShape": {
-            "changes":[
-                {"action":"create","title":"short label","body":"one durable fact","evidence":["evidenceId"],"validUntil":"YYYY-MM-DD (optional)","supersedes":["factId retired in this proposal (optional)"]},
-                {"action":"update","factId":"…","expectedVersion":1,"title":"…","body":"…","evidence":["evidenceId"]},
-                {"action":"retire","factId":"…","expectedVersion":1,"reason":"…","evidence":["evidenceId"]}],
-            "lessons":[{"title":"…","body":"reusable practice","appliesTo":["the work it changes (required)"],"evidence":["evidenceId"]}],
-            "noChange":{"reason":"why nothing durable was found"}
-        },
-    }))
+    if !input.facts.is_empty() {
+        return Ok(run_snapshot::details(input.run_id, &input.facts, &facts));
+    }
+    let answer = run_snapshot::render(input.run_id, run.revision, &evidence, &facts).ok_or_else(|| {
+        AppError::Conflict("The run's texts are too large for one snapshot. Stop here; they are kept, and System schedules a later run.".into())
+    })?;
+    sqlx::query(
+        "UPDATE memory_dream_runs SET snapshot_given_at=now() WHERE id=$1 AND state='proposing'",
+    )
+    .bind(input.run_id)
+    .execute(&state.pool)
+    .await?;
+    Ok(answer)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -755,6 +760,13 @@ pub(crate) async fn propose(
         tracing::info!(run = %proposal.run_id, outcome = "stale", "Private memory run finished");
         return Ok(outcome);
     }
+    if !run.given {
+        // An answer settles the run's texts and deletes them, so it counts only once they were given.
+        return Err(AppError::Invalid(
+            "Nothing was recorded: this run did not get its texts yet. Call memory_dream_snapshot with this runId and without `facts`, read it, then answer."
+                .into(),
+        ));
+    }
     let evidence = excerpts(&mut tx, run.scope, proposal.run_id).await?;
     let verified = verify(&mut tx, storage, &run, &proposal, &evidence).await?;
     match verified {
@@ -784,7 +796,11 @@ pub(crate) async fn propose(
             )
             .await
         }
-        Ok(Verified::Apply(changes, lessons)) => {
+        Ok(Verified::Apply(changes, lessons, left_out)) => {
+            if !left_out.at.is_empty() {
+                // Which sentences and why, never their text.
+                tracing::info!(run = %proposal.run_id, left_out = left_out.at.len(), stored = changes.len() + lessons.len(), items = ?left_out.at, reason = UNSUPPORTED, "Memory learning stored the rest of a round and left these out");
+            }
             let summary: Vec<Value> = changes
                 .iter()
                 .map(|c| match c {
@@ -811,9 +827,15 @@ pub(crate) async fn propose(
             };
             let offers =
                 super::lessons::offer(&mut tx, run.scope, proposal.run_id, &lessons).await?;
+            let skipped: Vec<Value> = left_out
+                .at
+                .iter()
+                .map(|at| json!({"at":at,"reason":UNSUPPORTED}))
+                .collect();
             let outcome = json!({"runId":proposal.run_id,"outcome":"applied","revision":revision,
-                "changes":summary,"lessonOffers":offers,
-                "summary":{"outcome":"applied","changes":summary.len(),"lessonOffers":offers.len()}});
+                "changes":summary,"lessonOffers":offers,"leftOut":skipped,
+                "summary":{"outcome":"applied","changes":summary.len(),"lessonOffers":offers.len(),"leftOut":skipped.len()}});
+            wait_again(&mut tx, proposal.run_id, &left_out.waiting).await?;
             settle(tx, proposal.run_id, &fingerprint, "applied", outcome, true).await
         }
     }
@@ -842,12 +864,54 @@ async fn settle(
     Ok(outcome)
 }
 
-enum Verified {
-    NoChange(String),
-    Apply(Vec<Change>, Vec<Lesson>),
+/// Why a sentence is left out: it is worded too freely for the text it cites.
+const UNSUPPORTED: &str = "the cited evidence does not support this";
+
+/// Items worded too freely for the text they cite. Each costs only itself.
+#[derive(Default)]
+struct LeftOut {
+    /// Where they stood in the proposal.
+    at: Vec<String>,
+    /// The texts they cite. Once checked: those no stored item cites, which wait for a later run.
+    waiting: BTreeSet<Uuid>,
+    /// Facts they were to replace, which stay.
+    replaced: BTreeSet<Uuid>,
 }
 
-/// Deterministic verification of the whole batch. Any invalid item rejects all of it.
+impl LeftOut {
+    fn add(&mut self, at: String, evidence: &[Uuid], replaced: &[Uuid]) {
+        self.at.push(at);
+        self.waiting.extend(evidence);
+        self.replaced.extend(replaced);
+    }
+
+    fn reasons(&self) -> impl Iterator<Item = String> + '_ {
+        self.at.iter().map(|at| format!("{at}: {UNSUPPORTED}."))
+    }
+}
+
+/// The texts of left-out items wait for a later run, and this one counts as an attempt.
+async fn wait_again(
+    tx: &mut Transaction<'_, Postgres>,
+    run: Uuid,
+    texts: &BTreeSet<Uuid>,
+) -> AppResult<()> {
+    if texts.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = texts.iter().copied().collect();
+    sqlx::query("UPDATE memory_evidence SET attempts=attempts+1,run_id=NULL,state=CASE WHEN attempts+1>=$3 THEN 'failed' ELSE 'pending' END,excerpt=CASE WHEN attempts+1>=$3 THEN NULL ELSE excerpt END WHERE run_id=$1 AND state='claimed' AND id=ANY($2)")
+        .bind(run).bind(&ids).bind(MAX_ATTEMPTS).execute(&mut **tx).await?;
+    Ok(())
+}
+
+enum Verified {
+    NoChange(String),
+    Apply(Vec<Change>, Vec<Lesson>, LeftOut),
+}
+
+/// Deterministic verification of the whole batch. An item worded too freely for the text it cites
+/// is left out alone; any other invalid item rejects all of it.
 async fn verify(
     tx: &mut Transaction<'_, Postgres>,
     storage: &Storage,
@@ -901,6 +965,10 @@ async fn verify(
         |ids: &[Uuid]| -> Vec<String> { ids.iter().map(|id| format!("evidence:{id}")).collect() };
     let mut targets = BTreeSet::new();
     let mut changes = Vec::new();
+    let mut lessons = Vec::new();
+    let mut left_out = LeftOut::default();
+    // The texts that stored items cite.
+    let mut used: BTreeSet<Uuid> = BTreeSet::new();
     let mut digests: BTreeSet<String> = store::all(tx, run.scope)
         .await?
         .into_iter()
@@ -951,7 +1019,7 @@ async fn verify(
                 let Some(text) = cited(evidence, &mut reasons, &at) else {
                     continue;
                 };
-                if !check_wording(
+                match check_wording(
                     tx,
                     run.scope,
                     &title,
@@ -964,7 +1032,12 @@ async fn verify(
                 )
                 .await?
                 {
-                    continue;
+                    Wording::Sound => used.extend(evidence),
+                    Wording::Refused => continue,
+                    Wording::Unsupported => {
+                        left_out.add(at, evidence, supersedes);
+                        continue;
+                    }
                 }
                 for old in supersedes {
                     if !proposal
@@ -1033,7 +1106,7 @@ async fn verify(
                     continue;
                 };
                 digests.remove(&current.digest);
-                if !check_wording(
+                match check_wording(
                     tx,
                     run.scope,
                     &title,
@@ -1046,7 +1119,13 @@ async fn verify(
                 )
                 .await?
                 {
-                    continue;
+                    Wording::Sound => used.extend(evidence),
+                    Wording::Refused => continue,
+                    Wording::Unsupported => {
+                        digests.insert(current.digest.clone());
+                        left_out.add(at, evidence, &[]);
+                        continue;
+                    }
                 }
                 let mut fact = store::read(storage, &current.object).await?;
                 fact.meta.version += 1;
@@ -1082,16 +1161,28 @@ async fn verify(
         if document::instruction_like(&lesson.body) || document::instruction_like(&lesson.title) {
             reasons.push(format!("{at}: instruction-like content is refused."));
         } else if document::support(&lesson.body, &text) < document::SUPPORTED {
-            reasons.push(format!(
-                "{at}: the cited evidence does not support this lesson."
-            ));
+            left_out.add(at, &lesson.evidence, &[]);
+        } else {
+            used.extend(&lesson.evidence);
+            lessons.push(lesson.clone());
         }
     }
-    if reasons.is_empty() {
-        Ok(Ok(Verified::Apply(changes, proposal.lessons.clone())))
-    } else {
-        Ok(Err(reasons))
+    // A fact stays when what was to replace it is left out.
+    changes.retain_mut(|change| match change {
+        Change::Remove(id) => !left_out.replaced.contains(&*id),
+        Change::Put(fact) => {
+            fact.meta
+                .supersedes
+                .retain(|id| !left_out.replaced.contains(id));
+            true
+        }
+    });
+    if !reasons.is_empty() || (changes.is_empty() && lessons.is_empty()) {
+        reasons.extend(left_out.reasons());
+        return Ok(Err(reasons));
     }
+    left_out.waiting.retain(|id| !used.contains(id));
+    Ok(Ok(Verified::Apply(changes, lessons, left_out)))
 }
 
 fn wording(
@@ -1123,6 +1214,14 @@ fn wording(
     }
 }
 
+enum Wording {
+    Sound,
+    /// Its reason rejects the whole batch.
+    Refused,
+    /// Worded too freely for the text it cites: only this item is left out.
+    Unsupported,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn check_wording(
     tx: &mut Transaction<'_, Postgres>,
@@ -1134,14 +1233,10 @@ async fn check_wording(
     digests: &mut BTreeSet<String>,
     at: &str,
     reasons: &mut Vec<String>,
-) -> AppResult<bool> {
+) -> AppResult<Wording> {
     let before = reasons.len();
     if document::instruction_like(body) || document::instruction_like(title) {
         reasons.push(format!("{at}: instruction-like content is refused."));
-    } else if document::support(body, evidence_text) < document::SUPPORTED {
-        reasons.push(format!(
-            "{at}: the cited evidence does not support this fact."
-        ));
     }
     if store::suppressed(tx, scope, body, evidence_refs)
         .await?
@@ -1151,8 +1246,15 @@ async fn check_wording(
             "{at}: the person forgot this; it cannot be re-learned automatically."
         ));
     }
+    if reasons.len() == before && document::support(body, evidence_text) < document::SUPPORTED {
+        return Ok(Wording::Unsupported);
+    }
     if !digests.insert(document::digest(body)) {
         reasons.push(format!("{at}: this fact is already remembered."));
     }
-    Ok(reasons.len() == before)
+    Ok(if reasons.len() == before {
+        Wording::Sound
+    } else {
+        Wording::Refused
+    })
 }

@@ -206,6 +206,21 @@ pub fn instruction_like(text: &str) -> bool {
     .any(|pattern| text.contains(pattern))
 }
 
+/// What the model gets of a tool result: all of it up to 64 KiB, else the first half of that
+/// (`bounded` in apps/agent/src/redaction.rs).
+#[cfg(test)]
+pub fn as_the_model_gets_it(result: &Value) -> String {
+    let mut text = result.to_string();
+    if text.len() > 64 * 1024 {
+        let end = (0..=32 * 1024)
+            .rev()
+            .find(|at| text.is_char_boundary(*at))
+            .unwrap_or(0);
+        text.truncate(end);
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
