@@ -415,6 +415,12 @@ async fn model_refusals_answer_their_code_and_sentence() {
             true,
             "The check whether this agent may work here did not work. Send the message again.",
         ),
+        (
+            ThreadHasNoModel,
+            "thread_has_no_model",
+            false,
+            "This thread has no AI model to use. Check your keys in Settings → Personal → Inference → Connections, or ask an admin to change the Default model in Settings → Instance → Inference → Models.",
+        ),
     ];
     assert_eq!(
         pinned.iter().map(|row| row.0).collect::<Vec<_>>(),

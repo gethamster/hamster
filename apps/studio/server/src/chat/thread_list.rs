@@ -3249,8 +3249,19 @@ fn build_activity_reply_with_videos(
     let raw_fallback_line = transcript_line(&event["data"])?;
     let raw_inline_line = inline_transcript_line(&event["data"], &images)
         .unwrap_or_else(|| raw_fallback_line.clone());
-    let inline_line = fit_slack(&slack_safe(&raw_inline_line), SLACK_FIT);
-    let fallback_line = fit_slack(&slack_safe(&raw_fallback_line), SLACK_FIT);
+    // Why a delivery ended can name the Settings pages that repair it. `slack_safe` breaks every
+    // link, so ours are added after it.
+    let ended = event["data"]["change"] == "outcome";
+    let line = |raw: &str| {
+        let safe = fit_slack(&slack_safe(raw), SLACK_FIT);
+        if ended {
+            crate::system_mcp::links::linkify_settings(&safe, public)
+        } else {
+            safe
+        }
+    };
+    let inline_line = line(&raw_inline_line);
+    let fallback_line = line(&raw_fallback_line);
     // Inline images render as Slack image blocks with their caption in `image.title`
     // directly above the image preview (not repeated in the section body); `fallback_text`
     // keeps permanent links if Slack refuses the blocks or text is too long.
@@ -8853,6 +8864,53 @@ pub(crate) mod tests {
                 "This thread overlaps “Retry twice”: the people on both threads were told, so they can work together or drop one"
             )
         );
+    }
+
+    #[test]
+    fn a_thread_without_a_model_links_both_settings_pages_in_its_slack_thread() {
+        let reason = studio_core::error::ModelRefusal::ThreadHasNoModel.sentence();
+        let event = |change: &str| {
+            json!({
+                "eventId": "evt-outcome-1",
+                "name": "thread.activity",
+                "data": {
+                    "entryId": "entry-outcome-1",
+                    "threadId": Uuid::new_v4().to_string(),
+                    "change": change,
+                    "by": null,
+                    "about": null,
+                    "body": null,
+                    "data": {"state": "failed", "reason": reason},
+                    "line": format!("Delivery failed: {}", reason.trim_end_matches('.')),
+                    "media": [],
+                },
+            })
+        };
+        let linked = "Delivery failed: This thread has no AI model to use. Check your keys in \
+             [Settings → Personal → Inference → Connections](https://studio.example/#settings/personal-inference?tab=connections), \
+             or ask an admin to change the Default model in \
+             [Settings → Instance → Inference → Models](https://studio.example/#settings/instance-inference?tab=models)";
+        let reply = build_activity_reply(
+            &event("outcome"),
+            "https://studio.example",
+            None,
+            Vec::new(),
+            "",
+        )
+        .expect("an outcome builds a reply");
+        assert_eq!(reply.kind, ReplyKind::Standard);
+        assert_eq!(reply.text, linked);
+        assert_eq!(reply.fallback_text, linked);
+        // Only why the work ended is Hamster's own text; other lines stay as they are.
+        let other = build_activity_reply(
+            &event("shared"),
+            "https://studio.example",
+            None,
+            Vec::new(),
+            "",
+        )
+        .expect("another line builds a reply");
+        assert!(!other.text.contains("]("), "{}", other.text);
     }
 
     #[test]

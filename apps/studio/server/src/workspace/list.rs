@@ -76,10 +76,6 @@ pub async fn list_matching_page(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;
-    // The read check's estimated cost can pass `jit_above_cost` when the viewer holds thousands
-    // of owner grants, and compiling it took 1.3 s of a 16 ms query (2026-12-04). No statement
-    // here runs long enough for JIT to pay off.
-    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let mut result =
         list_thread_page_in_tx(state, &mut tx, actor, org, project, cursor, limit, words).await?;
     tx.commit().await?;
@@ -102,8 +98,6 @@ pub(crate) async fn thread_titles(
         Err(error) => return Err(error),
     };
     let mut tx = state.pool.begin().await?;
-    // As in `list_matching_page`: compiling the read check costs more than running it.
-    sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
     let page = page_in_tx(
         &mut tx,
         &scope,

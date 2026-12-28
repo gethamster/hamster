@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createServer } from 'vite';
+import { createServer, preview } from 'vite';
 
 /**
  * Where a person asked for screenshots: `--evidence-dir=<dir>` or `THREAD_ACTIVITY_EVIDENCE_DIR`.
@@ -107,7 +108,13 @@ export function threadSnapshot({ kind = 'active', reason = 'running', generation
   };
 }
 
-export async function createActivityFixture({ chief = false } = {}) {
+/**
+ * `built` serves the built page (`npm run build` first) and not the development one. Its
+ * StrictMode starts every effect twice, so only the built page asks as often as a person's does.
+ */
+export async function createActivityFixture({ chief = false, built = false } = {}) {
+  const root = process.env.STUDIO_WEB_ROOT || fileURLToPath(new URL('..', import.meta.url));
+  if (built) assert.ok(existsSync(resolve(root, 'dist', 'index.html')), 'Missing the built page. Run "npm --prefix apps/studio/web run build" first.');
   const sockets = new Set();
   const pending = new Set();
   const pendingList = new Map();
@@ -158,93 +165,96 @@ export async function createActivityFixture({ chief = false } = {}) {
       nextCursor: offset + limit < rows.length ? String(offset + limit) : null,
     } : summaries);
   }
-  const server = await createServer({
-    root: process.env.STUDIO_WEB_ROOT || fileURLToPath(new URL('..', import.meta.url)),
-    server: { host: '127.0.0.1', port: 0 },
-    plugins: [{
-      name: 'thread-activity-http-fixture',
-      configureServer(vite) {
-        vite.middlewares.use(async (request, response, next) => {
-          const path = new URL(request.url, 'http://fixture').pathname;
-          if (path === '/auth/session') return json(response, {
-            user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture',
-            organizations: [{ id: 'org', name: 'Fixture' }],
-            projects: [{ id: 'project', orgId: 'org', name: 'Studio' }],
-          });
-          if (!path.startsWith('/api/')) return next();
-          if (path === '/api/v1/intelligence/presentation') return json(response, {});
-          if (path.endsWith('/outbound-connections')) return json(response, { requests: [] });
-          if (chief && path === '/api/v1/conversations') {
-            chiefReads.list++;
-            return json(response, [chiefSnapshot]);
-          }
-          if (chief && path === '/api/v1/conversations/activity-chief') {
-            chiefReads.snapshot++;
-            return json(response, chiefSnapshot);
-          }
-          if (chief && path.endsWith('/stream')) {
-            streamReads.push(path);
-            response.setHeader('Content-Type', 'application/x-ndjson');
-            response.flushHeaders();
-            chiefStreams.add(response);
-            response.on('close', () => chiefStreams.delete(response));
-            return;
-          }
-          if (path === '/api/v1/threads') {
-            reads.list++;
-            const search = new URL(request.url, 'http://fixture').search;
-            if (!listHeld) return answerList(response, search);
-            pendingList.set(response, search);
-            response.on('close', () => pendingList.delete(response));
-            return;
-          }
-          if (path === '/api/v1/attachments' && request.method === 'POST') {
-            const name = new URL(request.url, 'http://fixture').searchParams.get('name');
-            let size = 0;
-            for await (const chunk of request) size += chunk.length;
-            const answerUpload = () => json(response, { id: `upload-${name}`, name, mediaType: request.headers['content-type'], size });
-            if (!uploadsHeld) return answerUpload();
-            pendingUploads.add(answerUpload);
-            response.on('close', () => pendingUploads.delete(answerUpload));
-            return;
-          }
-          if (path === `/api/v1/threads/${threadId}/commands`) {
-            reads.commands++;
-            let body = '';
-            for await (const chunk of request) body += chunk;
-            const received = JSON.parse(body);
-            commands.push(received);
-            assert.ok(commandSnapshot, 'A command response must be explicitly configured');
-            // A function builds the response from the command, as the server's includes the stored message.
-            const next = typeof commandSnapshot === 'function' ? commandSnapshot(received) : commandSnapshot;
-            const status = commandStatus;
-            const error = commandError;
-            commandSnapshot = null;
-            const answerCommand = () => {
-              if (response.destroyed) return;
-              if (status >= 400) return json(response, error ?? { error: 'The work could not be stopped. Refresh the page.' }, status);
-              snapshot = next;
-              json(response, snapshot);
-            };
-            if (!commandHeld) return answerCommand();
-            pendingCommands.add(answerCommand);
-            response.on('close', () => pendingCommands.delete(answerCommand));
-            return;
-          }
-          if (path === `/api/v1/threads/${threadId}`) {
-            reads.detail++;
-            if (!held) return answer(response);
-            pending.add(response);
-            response.on('close', () => pending.delete(response));
-            return;
-          }
-          return json(response, []);
+  const answers = {
+    name: 'thread-activity-http-fixture',
+    configureServer(vite) {
+      vite.middlewares.use(async (request, response, next) => {
+        const path = new URL(request.url, 'http://fixture').pathname;
+        if (path === '/auth/session') return json(response, {
+          user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture',
+          organizations: [{ id: 'org', name: 'Fixture' }],
+          projects: [{ id: 'project', orgId: 'org', name: 'Studio' }],
         });
-      },
-    }],
-  });
+        if (!path.startsWith('/api/')) return next();
+        if (path === '/api/v1/intelligence/presentation') return json(response, {});
+        if (path.endsWith('/outbound-connections')) return json(response, { requests: [] });
+        if (chief && path === '/api/v1/conversations') {
+          chiefReads.list++;
+          return json(response, [chiefSnapshot]);
+        }
+        if (chief && path === '/api/v1/conversations/activity-chief') {
+          chiefReads.snapshot++;
+          return json(response, chiefSnapshot);
+        }
+        if (chief && path.endsWith('/stream')) {
+          streamReads.push(path);
+          response.setHeader('Content-Type', 'application/x-ndjson');
+          response.flushHeaders();
+          chiefStreams.add(response);
+          response.on('close', () => chiefStreams.delete(response));
+          return;
+        }
+        if (path === '/api/v1/threads') {
+          reads.list++;
+          const search = new URL(request.url, 'http://fixture').search;
+          if (!listHeld) return answerList(response, search);
+          pendingList.set(response, search);
+          response.on('close', () => pendingList.delete(response));
+          return;
+        }
+        if (path === '/api/v1/attachments' && request.method === 'POST') {
+          const name = new URL(request.url, 'http://fixture').searchParams.get('name');
+          let size = 0;
+          for await (const chunk of request) size += chunk.length;
+          const answerUpload = () => json(response, { id: `upload-${name}`, name, mediaType: request.headers['content-type'], size });
+          if (!uploadsHeld) return answerUpload();
+          pendingUploads.add(answerUpload);
+          response.on('close', () => pendingUploads.delete(answerUpload));
+          return;
+        }
+        if (path === `/api/v1/threads/${threadId}/commands`) {
+          reads.commands++;
+          let body = '';
+          for await (const chunk of request) body += chunk;
+          const received = JSON.parse(body);
+          commands.push(received);
+          assert.ok(commandSnapshot, 'A command response must be explicitly configured');
+          // A function builds the response from the command, as the server's includes the stored message.
+          const next = typeof commandSnapshot === 'function' ? commandSnapshot(received) : commandSnapshot;
+          const status = commandStatus;
+          const error = commandError;
+          commandSnapshot = null;
+          const answerCommand = () => {
+            if (response.destroyed) return;
+            if (status >= 400) return json(response, error ?? { error: 'The work could not be stopped. Refresh the page.' }, status);
+            snapshot = next;
+            json(response, snapshot);
+          };
+          if (!commandHeld) return answerCommand();
+          pendingCommands.add(answerCommand);
+          response.on('close', () => pendingCommands.delete(answerCommand));
+          return;
+        }
+        if (path === `/api/v1/threads/${threadId}`) {
+          reads.detail++;
+          if (!held) return answer(response);
+          pending.add(response);
+          response.on('close', () => pending.delete(response));
+          return;
+        }
+        // Any other id names no thread, such as a discussion's before the list says whose it is.
+        if (/^\/api\/v1\/threads\/[^/]+$/.test(path)) return json(response, { error: 'Thread not found.' }, 404);
+        return json(response, []);
+      });
+    },
+  };
+  const address = { host: '127.0.0.1', port: 0 };
+  const server = built
+    ? await preview({ root, preview: { ...address, proxy: {} }, plugins: [{ name: answers.name, configurePreviewServer: answers.configureServer }] })
+    : await createServer({ root, server: address, plugins: [answers] });
   try {
-    await server.listen();
+    // A preview already listens.
+    await server.listen?.();
   } catch (error) {
     await server.close();
     throw error;

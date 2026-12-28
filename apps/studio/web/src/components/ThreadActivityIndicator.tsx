@@ -56,8 +56,8 @@ function StatusCardView({ card, animate, pullRequest, expanded, onToggle }: {
       <ChevronDown size={14} aria-hidden="true" className={cn("transition-transform", expanded && "rotate-180")} />
     </button>}
     {expanded && more && <div className="grid max-h-[40vh] basis-full gap-2 overflow-y-auto pt-1">
-      {fullTitle && <div className="thread-status-title min-w-0 font-medium text-foreground"><Suspense fallback={<span className="whitespace-pre-wrap">{card.title}</span>}><MarkdownView compact content={card.title} /></Suspense></div>}
-      {card.body && <Suspense fallback={<div className="whitespace-pre-wrap">{card.body}</div>}><MarkdownView compact content={card.body} /></Suspense>}
+      {fullTitle && <div className="thread-status-title min-w-0 font-medium text-foreground"><Suspense fallback={<span className="whitespace-pre-wrap">{card.title}</span>}><MarkdownView compact linkifySettings content={card.title} /></Suspense></div>}
+      {card.body && <Suspense fallback={<div className="whitespace-pre-wrap">{card.body}</div>}><MarkdownView compact linkifySettings content={card.body} /></Suspense>}
       {card.checks.length > 0 && <ul className={STATUS_LIST} aria-label="Checks">
         {card.checks.map(check => <li key={check.command}>
           <span className={cn("text-xs font-medium", check.passed ? "text-success" : "text-destructive")}>{check.passed ? "Passed" : "Failed"}</span>

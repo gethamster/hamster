@@ -463,7 +463,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 }
 
 /// Authenticate an additional viewer via `/auth/smoke` and grant them `Read only` on `org`.
-async fn seed_second_viewer(
+pub(super) async fn seed_second_viewer(
     auth_app: &axum::Router,
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -526,7 +526,7 @@ async fn seed_second_viewer(
     Ok((user_id, cookie))
 }
 
-async fn get_thread_http(
+pub(super) async fn get_thread_http(
     app: &axum::Router,
     thread: Uuid,
     cookie: &str,
@@ -1041,14 +1041,14 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
         let thread: Uuid = serde_json::from_value(created["id"].clone())?;
         let (actor_b, cookie_b) = seed_second_viewer(&auth_app, &pool, org, "fast304-reader").await?;
 
-        // 1. Initial GET returns 200 OK with fast-path stamp ETag (`W/"s1:..."`).
+        // 1. Initial GET returns 200 OK with fast-path stamp ETag (`W/"s2:..."`).
         let (st1, etag1, body1_bytes) = get_thread_http(&app, thread, &cookie_a, None).await?;
         assert_eq!(st1, StatusCode::OK);
         let etag1 = etag1.expect("ETag present");
         let body1_json: serde_json::Value = serde_json::from_slice(&body1_bytes)?;
         let body_etag1 = super::thread_etag(&body1_json)?;
         assert!(
-            etag1.starts_with("W/\"s1:"),
+            etag1.starts_with("W/\"s2:"),
             "eligible thread should emit fast-path stamp ETag, got {etag1}"
         );
 
@@ -1250,7 +1250,7 @@ async fn postgres_thread_304_fast_path_invalidation_and_dedup() -> anyhow::Resul
         assert_eq!(st_tw, StatusCode::OK, "active execution must invalidate fast-path 304");
         let etag_tw = etag_tw.expect("etag_tw");
         assert!(
-            !etag_tw.starts_with("W/\"s1:"),
+            !etag_tw.starts_with("W/\"s2:"),
             "active execution must bypass fast-path stamp ETag, got {etag_tw}"
         );
 

@@ -52,6 +52,15 @@ pub fn repair(path: &str, content: &str) -> Option<String> {
     okf::compose(&repaired, &body).ok()
 }
 
+/// `content` as every reader can store it. Postgres takes no U+0000 in text or `jsonb`, so a
+/// document that held one was refused wherever Studio copies its words; it becomes a space.
+pub fn storable(content: String) -> String {
+    match content.contains('\0') {
+        true => content.replace('\0', " "),
+        false => content,
+    }
+}
+
 /// `file` with its content repaired by [`repair`].
 pub fn file(file: File) -> File {
     match repair(&file.path, &file.content) {

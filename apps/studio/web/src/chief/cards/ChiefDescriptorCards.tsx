@@ -10,6 +10,7 @@ import {
   Scale,
 } from "lucide-react";
 import { DecisionBuildActions } from "../../components/DecisionBuildActions";
+import { SettingsText } from "../../components/SettingsText";
 import type { BuildRequest, BuildChoices, DocumentView } from "../../knowledge-types";
 import { ApiError, operationId, post, request } from "../../api";
 import { userMessage } from "../../api-errors.mjs";
@@ -608,7 +609,7 @@ export function ThreadCard({ card }: { card: Descriptor }) {
         {projectName && (
           <div className="text-xs font-medium text-muted-foreground">[{projectName}]</div>
         )}
-        {progress && <p className="text-xs leading-relaxed text-muted-foreground">{progress}</p>}
+        {progress && <p className="text-xs leading-relaxed text-muted-foreground"><SettingsText text={progress} /></p>}
         {phase && phase !== state && (
           <div className="text-xs text-muted-foreground">Stage: {phase}</div>
         )}

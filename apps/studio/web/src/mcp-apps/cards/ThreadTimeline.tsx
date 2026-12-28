@@ -15,19 +15,17 @@ import { inTimeOrder } from "../../timeline-order.mjs";
 import { timestampBefore } from "../../chat-timestamp.mjs";
 import { cardTimeline } from "../../thread-card-timeline.mjs";
 import type { TimelineEvent } from "../../thread-timeline.mjs";
-import { THREAD_WORDS, type ThreadCard } from "../../mcp-apps-cards.mjs";
+import { hostLink, THREAD_WORDS, type ThreadCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 
-/** Studio's links on the timeline are its own routes (`#thread=…`); a click opens them, or any outside link,
- * through the host from the thread's Studio origin, so nothing navigates the card. A plain `#fragment` (a
- * footnote) stays in place. */
-function openThroughHost(event: MouseEvent, origin: string) {
+/** A click on a link of the timeline or its status opens it through the host (`hostLink`), so nothing navigates the
+ * card. A plain `#fragment` stays in place. */
+export function openThroughHost(event: MouseEvent, origin: string) {
   const link = (event.target as Element).closest?.("a[href]");
-  const href = link?.getAttribute("href") ?? "";
-  if (!href || /^#[\w-]*$/.test(href)) return;
+  const url = hostLink(link?.getAttribute("href"), origin);
+  if (url === null) return;
   event.preventDefault();
-  if (href.startsWith("#")) { if (origin) void bridge.open(`${origin}/${href}`); return; }
-  void bridge.open(href);
+  if (url) void bridge.open(url);
 }
 
 /**
