@@ -213,8 +213,9 @@ fn initialize(catalog: &Catalog, state: &Path, name: &str) -> Result<()> {
             // failed one runs again until it succeeds or its patience runs out.
             ensure!(
                 Instant::now() + INITIALIZE_RETRY < deadline,
-                "native {} initialization failed; inspect private log",
-                init.service
+                "native {} initialization failed; inspect private log at {}",
+                init.service,
+                log_path.display()
             );
             thread::sleep(INITIALIZE_RETRY);
         }
@@ -358,6 +359,7 @@ fn launch_selected(
         } else {
             false
         };
+        let log_path = state.join(format!("{name}.log"));
         if !processes.get(name).is_some_and(alive) {
             // A recorded leader that died can leave its children holding the ports.
             if let Some(previous) = processes.get(name) {
@@ -372,7 +374,7 @@ fn launch_selected(
                 .create(true)
                 .append(true)
                 .mode(0o600)
-                .open(state.join(format!("{name}.log")))?;
+                .open(&log_path)?;
             command
                 .stdin(Stdio::null())
                 .stdout(log.try_clone()?)
@@ -415,7 +417,8 @@ fn launch_selected(
                 let identity = loop {
                     ensure!(
                         child.try_wait()?.is_none(),
-                        "native {name} exited during startup; inspect private log"
+                        "native {name} exited during startup; inspect private log at {}",
+                        log_path.display()
                     );
                     if (if execs {
                         executable(pid).as_deref() == Some(expected.as_path())
@@ -464,11 +467,13 @@ fn launch_selected(
         while !ready(name, catalog) {
             ensure!(
                 processes.get(name).is_some_and(alive),
-                "native {name} exited; inspect private log"
+                "native {name} exited; inspect private log at {}",
+                log_path.display()
             );
             ensure!(
                 Instant::now() < deadline,
-                "native {name} did not become ready; inspect private log"
+                "native {name} did not become ready; inspect private log at {}",
+                log_path.display()
             );
             thread::sleep(Duration::from_millis(200));
         }

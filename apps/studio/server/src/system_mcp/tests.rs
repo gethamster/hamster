@@ -1393,6 +1393,9 @@ fn mailing_identity_fixture() -> Router {
             if (method.as_str(), path.as_str()) == ("GET", "/v2/users/unknown-account") {
                 return StatusCode::NOT_FOUND.into_response();
             }
+            if settings["mail"] == "unsent" && path.ends_with("/invite_code") {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
             let local = settings["local"].clone();
             let users = &mut *users.lock().await;
             axum::Json(mailing_identity_answer(&method, &path, &body, users, local)).into_response()
@@ -1402,10 +1405,11 @@ fn mailing_identity_fixture() -> Router {
 
 /// `/admin/v1/email` as the identity service answers it: the active provider, its "no active
 /// provider" refusal (404 with `QUERY-fwofw`, as `SMTPConfigActive` returns), or an outage.
+/// `unsent` is an active provider whose sends fail.
 fn mail_provider_answer(mail: &Value) -> axum::response::Response {
     use axum::http::StatusCode;
     let (status, body) = match mail.as_str() {
-        Some("active") => (
+        Some("active" | "unsent") => (
             StatusCode::OK,
             json!({"config":{"state":"EMAIL_PROVIDER_ACTIVE","smtp":{}}}),
         ),
@@ -1732,6 +1736,13 @@ impl MailingTenant {
         Ok(response["result"].clone())
     }
 
+    fn people_url(&self) -> String {
+        format!(
+            "{}/#settings/people",
+            self.state.config.origin().trim_end_matches('/')
+        )
+    }
+
     async fn identity(&self, mail: &str, local: bool) -> anyhow::Result<()> {
         let settings = json!({"mail": mail, "local": local});
         let url = format!("{}/fixture/settings", self.api);
@@ -1941,6 +1952,100 @@ async fn postgres_agent_invites_to_chosen_projects_in_one_call() -> anyhow::Resu
         .fetch_one(&pool)
         .await?;
         assert_eq!(stored, (None, None), "a workspace Contributor is stored as the default");
+        Ok(())
+    })
+    .await
+}
+
+/// Several addresses in one call: one the database refuses says to check it in
+/// Settings > People, without the internal cause, and the next one is still invited.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_a_failed_address_in_a_list_does_not_stop_the_next() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_a_failed_address_in_a_list_does_not_stop_the_next";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_failed_invitation_in_a_list", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        for refuse in [
+            "CREATE FUNCTION refuse_first() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'fixture internal cause'; END $$",
+            "CREATE TRIGGER refuse_first BEFORE INSERT ON identity_invitations FOR EACH ROW \
+             WHEN (NEW.email='first@example.test') EXECUTE FUNCTION refuse_first()",
+        ] {
+            sqlx::query(refuse).execute(&pool).await?;
+        }
+        let bulk = json!({"path":"invitations?email=first@example.test,second@example.test"});
+        let reply = tenant.call("create", bulk).await?;
+        println!("{}", reply["structuredContent"]);
+        assert_eq!(reply["isError"], false, "{reply}");
+        let listed = &reply["structuredContent"]["invitations"];
+        assert_eq!(listed[1]["email"], "second@example.test", "{reply}");
+        assert_eq!(listed[1]["sent"], true, "{reply}");
+        assert_eq!(reply["structuredContent"]["invited"], 1, "{reply}");
+        let stored: Vec<String> = sqlx::query_scalar("SELECT email FROM identity_invitations")
+            .fetch_all(&pool)
+            .await?;
+        assert_eq!(stored, ["second@example.test"]);
+        assert_eq!(
+            listed[0],
+            json!({
+                "email": "first@example.test",
+                "sent": false,
+                "error": "We couldn't confirm the invitation. Check this address in Settings > People. If it isn't listed, invite it again.",
+                "peopleUrl": tenant.people_url(),
+            }),
+            "{reply}"
+        );
+        assert!(!reply.to_string().contains("fixture internal cause"), "{reply}");
+
+        // With no mail, the entry that sends an admin to People links to it too.
+        tenant.identity("none", true).await?;
+        let bulk = json!({"path":"invitations?email=third@example.test,fourth@example.test"});
+        let reply = tenant.call("create", bulk).await?;
+        let entry = &reply["structuredContent"]["invitations"][0];
+        assert!(entry["error"].as_str().unwrap().contains("with a private link"), "{reply}");
+        assert_eq!(entry["peopleUrl"], tenant.people_url(), "{reply}");
+        Ok(())
+    })
+    .await
+}
+
+/// Several addresses in one call whose invitations are saved but whose emails fail: each says
+/// to check it in Settings > People, where it is listed.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_a_saved_invitation_whose_email_failed_is_listed() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_a_saved_invitation_whose_email_failed_is_listed";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_unsent_invitation_in_a_list", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        tenant.identity("unsent", true).await?;
+        let bulk = json!({"path":"invitations?email=first@example.test,second@example.test"});
+        let reply = tenant.call("create", bulk).await?;
+        println!("{}", reply["structuredContent"]);
+        assert_eq!(reply["isError"], false, "{reply}");
+        assert_eq!(reply["structuredContent"]["invited"], 0, "{reply}");
+        let people = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = people["structuredContent"]["invitations"].to_string();
+        for (at, email) in ["first@example.test", "second@example.test"].iter().enumerate() {
+            assert_eq!(
+                reply["structuredContent"]["invitations"][at],
+                json!({
+                    "email": email,
+                    "sent": false,
+                    "error": "We couldn't confirm the invitation. Check this address in Settings > People. If it isn't listed, invite it again.",
+                    "peopleUrl": tenant.people_url(),
+                }),
+                "{reply}"
+            );
+            assert!(pending.contains(email), "{people}");
+        }
         Ok(())
     })
     .await

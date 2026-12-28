@@ -8,6 +8,7 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -737,6 +738,97 @@ esac
         self.assertNotIn("has no build for", result.stderr)
         self.assertNotIn("/releases/", self.log.read_text())
 
+    def test_a_second_install_replaces_the_program_while_it_runs(self):
+        prefix = self.root / "prefix"
+        (prefix / "bin").mkdir(parents=True)
+        program = prefix / "bin/system"
+        shutil.copy("/bin/sleep", program)
+        if sys.platform == "darwin":  # macOS kills a copy that keeps Apple's signature.
+            subprocess.run(["codesign", "--force", "--sign", "-", str(program)], check=True, capture_output=True)
+        running = subprocess.Popen([str(program), "30"])
+        self.addCleanup(running.wait)
+        self.addCleanup(running.kill)
+        before = program.stat().st_ino
+        result = self.run_install(SYSTEM_PREFIX=str(prefix), SYSTEM_SKIP_LANDLOCK_CHECK="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # A new file took the name; the running program keeps the one it started from.
+        self.assertNotEqual(program.stat().st_ino, before)
+        self.assertIsNone(running.poll())
+        self.assertTrue(program.read_bytes().startswith(b"#!/bin/sh"))
+        self.assertEqual(program.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(os.listdir(prefix / "bin"), ["system"])
+
+    def test_the_program_is_installed_whatever_was_there_before(self):
+        def nothing(folder):
+            folder.mkdir(parents=True)
+
+        def link(folder):
+            folder.mkdir(parents=True)
+            (self.root / "elsewhere").write_text("old")
+            (folder / "system").symlink_to(self.root / "elsewhere")
+
+        def closed_folder(folder):
+            folder.mkdir(parents=True)
+            (folder / "system").write_text("old")
+            folder.chmod(0o555)
+            self.addCleanup(folder.chmod, 0o755)
+
+        for before in (nothing, link, closed_folder):
+            with self.subTest(before=before.__name__):
+                prefix = self.root / before.__name__
+                before(prefix / "bin")
+                result = self.run_install(SYSTEM_PREFIX=str(prefix), SYSTEM_SKIP_LANDLOCK_CHECK="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                program = prefix / "bin/system"
+                self.assertFalse(program.is_symlink())
+                self.assertTrue(program.read_bytes().startswith(b"#!/bin/sh"))
+                self.assertEqual(program.stat().st_mode & 0o777, 0o755)
+                self.assertEqual(os.listdir(prefix / "bin"), ["system"])
+        self.assertEqual((self.root / "elsewhere").read_text(), "old")
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes to a closed folder")
+    def test_a_folder_that_takes_no_program_says_so(self):
+        folder = self.root / "prefix/bin"
+        folder.mkdir(parents=True)
+        folder.chmod(0o555)
+        self.addCleanup(folder.chmod, 0o755)
+        result = self.run_install(SYSTEM_PREFIX=str(folder.parent), SYSTEM_SKIP_LANDLOCK_CHECK="1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f"{folder}/system", result.stderr)
+        self.assertIn("Permission denied", result.stderr)
+        self.assertEqual(os.listdir(folder), [])
+
+    def test_a_folder_in_the_programs_place_stops_the_install(self):
+        for linked in (False, True):
+            with self.subTest(linked=linked):
+                prefix = self.root / f"prefix-{linked}"
+                program = prefix / "bin/system"
+                folder = self.root / "elsewhere" if linked else program
+                folder.mkdir(parents=True)
+                if linked:
+                    program.parent.mkdir(parents=True)
+                    program.symlink_to(folder)
+                result = self.run_install(SYSTEM_PREFIX=str(prefix), SYSTEM_SKIP_LANDLOCK_CHECK="1")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, f"install: {program} is a folder; move it away, "
+                                                "then run this installer again.\n")
+                self.assertEqual(os.listdir(prefix / "bin"), ["system"])
+                self.assertEqual(os.listdir(folder), [])
+
+    def test_a_copy_that_still_finds_the_program_busy_names_what_holds_it(self):
+        prefix = self.root / "prefix"
+        for error, told in (
+                ("Text file busy", f"install: {prefix}/bin/system is in use by a running system command "
+                 "(an install that has not finished, or an update check); wait for it to finish, "
+                 "then run this installer again.\n"),
+                ("No space left on device", "mv: No space left on device\n")):
+            with self.subTest(error=error):
+                self.command("mv", f"#!/bin/sh\necho 'mv: {error}' >&2\nexit 1\n")
+                result = self.run_install(SYSTEM_PREFIX=str(prefix), SYSTEM_SKIP_LANDLOCK_CHECK="1")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, told)
+                self.assertEqual(os.listdir(prefix / "bin"), [])
+
     def test_environment_selects_track_and_prefix_and_names_the_product(self):
         prefix = self.root / "prefix"
         result = self.run_install(SYSTEM_TRACK="early-release", SYSTEM_PREFIX=str(prefix))
@@ -902,6 +994,15 @@ esac
         self.assertNotIn("linux-arm64", result.stderr)
         self.assertFalse(self.log.exists(), "the refusal must fetch nothing")
 
+    def test_a_windows_shell_is_told_windows_is_not_supported(self):
+        for system in ("MINGW64_NT-10.0-26100", "MSYS_NT-10.0-26100", "CYGWIN_NT-10.0-26100"):
+            with self.subTest(system=system):
+                result = self.run_install(system=system, machine="x86_64")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stderr, "install: Windows is not supported; supported platforms are "
+                                                "darwin-arm64 and linux-amd64\n")
+                self.assertFalse(self.log.exists(), "the refusal must fetch nothing")
+
     def test_an_unsupported_platform_is_told_the_two_platforms_that_have_builds(self):
         result = self.run_install(system="Darwin", machine="x86_64")
         self.assertNotEqual(result.returncode, 0)
@@ -911,13 +1012,39 @@ esac
 
     def test_a_mac_without_command_line_tools_is_told_before_python3_runs(self):
         self.command("xcode-select", "#!/bin/sh\nexit 2\n")
+        self.command("git", "#!/bin/sh\nexit 0\n")
         self.mac_catalog(OSS + "v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390.tar.gz")
         with mock.patch.object(os, "defpath", "/usr/bin:/bin"):
             result = self.run_install(system="Darwin", machine="arm64")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("python3 on this Mac needs Apple's Command Line Tools", result.stderr)
+        self.assertIn("install: this Mac needs Apple's Command Line Tools", result.stderr)
         self.assertIn("run xcode-select --install", result.stderr)
+        self.assertIn("sudo softwareupdate -i", result.stderr)
         self.assertFalse(self.log.exists())
+
+    def test_a_mac_with_its_own_python3_is_told_when_git_needs_the_command_line_tools(self):
+        self.command("xcode-select", "#!/bin/sh\nexit 2\n")
+        self.command("python3", f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
+        self.mac_catalog(OSS + "v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390.tar.gz")
+        with mock.patch.object(os, "defpath", "/usr/bin:/bin"):
+            result = self.run_install(system="Darwin", machine="arm64", SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("install: this Mac needs Apple's Command Line Tools", result.stderr)
+            self.assertFalse(self.log.exists())
+            # Installing only the CLI never runs git.
+            result = self.run_install(system="Darwin", machine="arm64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "home/.local/bin/system").is_file())
+
+    def test_a_mac_with_its_own_git_and_python3_installs_without_command_line_tools(self):
+        self.command("xcode-select", "#!/bin/sh\nexit 2\n")
+        self.command("git", "#!/bin/sh\nexit 0\n")
+        self.command("python3", f"#!/bin/sh\nexec {sys.executable} \"$@\"\n")
+        self.mac_catalog(OSS + "v0.1.44-update-poll.1/system-native-local-darwin-arm64-system-helper-b390.tar.gz")
+        with mock.patch.object(os, "defpath", "/usr/bin:/bin"):
+            result = self.run_install(system="Darwin", machine="arm64", SYSTEM_SKIP_INSTALL="", SYSTEM_SKIP_DOCKER_CHECK="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "home/.local/bin/system.args").read_text(), "install\n")
 
     def mac_catalog(self, uri):
         value = json.loads(self.catalog.read_bytes())
