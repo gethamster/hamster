@@ -175,8 +175,16 @@ export function deriveWhereWereAt(thread, milestones = []) {
     };
   }
 
+  // The checks that stop a change, in the server's words, when nothing else on the thread waits.
+  if (attention?.waitingFor?.kind === 'change_checks' && !openQuestions && !pendingDecisions) {
+    return { tone: 'wait', sentence: attention.waitingFor.message };
+  }
+
+  const stoppedByChecks = changes.filter(change => change.checksWait).length;
+  const awaitingReview = Math.max(0, pendingChanges - stoppedByChecks);
   const remainingParts = [];
-  if (pendingChanges > 0) remainingParts.push(`${plural(pendingChanges, 'change')} awaiting review`);
+  if (awaitingReview > 0) remainingParts.push(`${plural(awaitingReview, 'change')} awaiting review`);
+  if (stoppedByChecks > 0) remainingParts.push(`${plural(stoppedByChecks, 'change')} waiting for checks to pass`);
   if (openQuestions > 0) remainingParts.push(`${plural(openQuestions, 'open question')}`);
   if (pendingDecisions > 0) remainingParts.push(`${plural(pendingDecisions, 'decision')} awaiting acceptance`);
 

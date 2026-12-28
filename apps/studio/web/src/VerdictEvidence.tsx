@@ -10,6 +10,7 @@ import { Button } from './components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './components/ui/popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from './components/ui/tooltip';
 import { knowledgeUrl } from './navigation.mjs';
+import { dateAndTime } from './reader-dates.mjs';
 import type { ReleaseChange, VerdictCheck as Check } from './release-changes';
 import { ChangeStatus } from './release-parts';
 import { latencyComparison } from './verdict-measurement.mjs';
@@ -35,7 +36,7 @@ function color(label: string) {
 export function VerdictFooter({ change, stale }: { change: ReleaseChange; stale: boolean }) {
   const { footer } = verdictDisplay(change, stale);
   if (footer === 'Passed') return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 align-middle @max-2xl/table:justify-end">
-    <ChangeStatus state={change.state} />
+    <ChangeStatus change={change} />
     <span className="text-xs text-muted-foreground">{change.checks.every(check => result(check) === 'Passed') ? 'Checks passed' : 'Verdict passed'}</span>
   </span>;
   const tone = ['Running', 'In progress', 'Out of date', 'Not run'].includes(footer) ? 'waiting' : 'attention';
@@ -59,7 +60,7 @@ function NextStep({ project, text, note }: { project: string; text: string; note
 function VerdictMode({ project, enforce }: { project: string; enforce: boolean }) {
   return <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
     {enforce ? 'The contract must pass before this change can merge.' : 'Verdict checks do not block a merge.'}
-    <a className={link} href={variables(project)}>Manage in Verdict settings</a>
+    <a className={link} href={variables(project)}>Open project variables</a>
   </p>;
 }
 
@@ -212,7 +213,7 @@ export function VerdictEvidence({ change, project, onOpen, screenshots, stale, b
         {(showTime || (guidance && label === 'Passed')) &&
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t pt-2.5 text-xs text-muted-foreground">
             {showTime &&
-              <p>{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} at {checkedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })}</p>}
+              <p>{label === 'Running' ? 'Checking' : 'Checked'} {change.headSha.slice(0, 7)} on {dateAndTime(checkedAt, undefined, undefined, { timeZoneName: 'short' })}</p>}
             {guidance && label === 'Passed' && <span className="font-medium text-foreground">{guidance}</span>}
           </div>}
       </div>

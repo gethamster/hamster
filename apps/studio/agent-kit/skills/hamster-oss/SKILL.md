@@ -108,7 +108,8 @@ On an instance without threads to join (see the fallback in step 1), the work fi
 records `claim:` and `claim-path:` instead of `thread:`, and close-out adds
 "Claim released or refreshed".
 
-Tick items as they finish. The session hooks write these lines themselves: `joined: yes`
+Tick items as they finish. The session hooks write these lines
+themselves (in Cursor, write them yourself, only after the call succeeds): `joined: yes`
 when a join succeeds, `last-shared: <time>` each time the session puts something on the
 thread, `proposed: <time>` when it publishes a decision proposal there or revises a
 document (`create knowledge/<documentId>/revisions`), and `media-before`, `media-after` and
@@ -143,9 +144,9 @@ when the reminder concerns an implementation detail or an already settled choice
 4. The instance root says when this sign-in ends (`connection.expiresAt`; a
    connection lasts 30 days and does not renew). When it warns that the end is near
    (`connection.detail`), tell the developer once and offer to reconnect. A refused
-   call with `unauthorized` or `forbidden` on a path that worked before means the
-   sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
-   continue.
+   call with `unauthorized` on a path that worked before means the sign-in no longer
+   works. Tell the developer, and help them reconnect ([setup](references/setup.md#reconnect))
+   only if they still expect access, never to get around a permission or a removal.
 5. When the session-start context asks for it, `read source` and save the repository
    list (see "When this skill is on"). During setup, omit Git, GitHub, credentials,
    helpers and skipped steps from progress and reports. Mention Git only when
@@ -682,7 +683,6 @@ read the thread, do not post.
      a merge until cleared. Close out again with no body when the rest is done.
    - **Zero-change record threads** (e.g. research or decision-only threads): call
      `update threads/<threadId>/completion?key=<key>` with no body to mark the thread Done;
-     otherwise it stays In progress and reads Idle after 24 quiet hours (its creator is told
-     once when it goes idle). When the instance refuses the path (an older instance), skip
+     otherwise it stays In progress and reads Idle after 24 quiet hours. When the instance refuses the path (an older instance), skip
      this step. Joining the thread again reopens it.
 10. Tick the close-out items. Give the developer the links.

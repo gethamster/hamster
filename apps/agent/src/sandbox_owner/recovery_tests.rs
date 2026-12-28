@@ -7545,6 +7545,9 @@ mod stopping_tests;
 #[path = "delivery/start_wait_tests.rs"]
 mod start_wait_tests;
 
+#[path = "delivery/preparation_tests.rs"]
+mod preparation_tests;
+
 #[path = "tunnel_port_tests.rs"]
 mod tunnel_port_tests;
 

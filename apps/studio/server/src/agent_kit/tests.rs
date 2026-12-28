@@ -180,6 +180,37 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
     assert!(served["minimumClient"].get("capy").is_none(), "{served}");
 }
 
+/// Codex skips a changed hook until the person approves it, so its update can't promise that the
+/// hooks stay approved.
+#[test]
+fn a_codex_update_says_when_the_hooks_need_approval() {
+    let kit = Kit::build(
+        "dev",
+        Instance::from_mcp_url("https://acme.tryhamster.dev/mcp"),
+    );
+    for (client, reload) in [
+        (
+            "codex",
+            "Ask the person to start a new Codex session. When the install result asked for the hooks to be approved, they approve them in /hooks there: Codex skips new or changed ones until then. Unchanged hooks keep any approval they already had.",
+        ),
+        (
+            "claude-code",
+            "Ask the person to start a new Claude Code session, so the plugin loads.",
+        ),
+    ] {
+        let steps = steps::result(&kit, Some(client));
+        let update = steps["steps"]["update"].as_array().unwrap();
+        let check = update
+            .iter()
+            .find(|step| step["step"] == "Check the install")
+            .unwrap();
+        assert_eq!(
+            check["detail"],
+            format!("Its kit version must be {}. {reload}", kit.version)
+        );
+    }
+}
+
 #[test]
 fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
     let kit = Kit::build(

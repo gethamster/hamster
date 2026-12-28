@@ -220,9 +220,9 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     } else {
         "Ask the person to start a new Claude Code session, so the plugin loads."
     };
-    // The hooks' command names the kit's `current` folder, so Codex keeps them approved.
+    // Codex keeps a hook approved until the hook itself changes; the install result says which.
     let reload = if flag == "codex" {
-        "Ask the person to start a new Codex session. The hooks stay approved: their command does not change."
+        "Ask the person to start a new Codex session. When the install result asked for the hooks to be approved, they approve them in /hooks there: Codex skips new or changed ones until then. Unchanged hooks keep any approval they already had."
     } else {
         restart
     };

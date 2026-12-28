@@ -50,7 +50,7 @@ const inferenceTimings = [
   ["inference.downstream_wait_ms", "Downstream wait"],
 ] as const;
 
-export function SignalTraceDetail({ base, traceId, window, selected, onSelect, onClose, onInvestigate, onCreateAlert }: {
+export function SignalTraceDetail({ base, traceId, window, selected, onSelect, onClose, onInvestigate, alertScope, onCreateAlert }: {
   base: string;
   traceId: string;
   window: SignalWindow;
@@ -58,6 +58,8 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
   onSelect: (span: TraceSpan) => void;
   onClose: () => void;
   onInvestigate?: (input: SignalInvestigation) => void;
+  /** The records this member's alerts count here; none when they cannot add one. */
+  alertScope?: string;
   onCreateAlert?: (span: TraceSpan) => void;
 }) {
   const spans = useSignalPages<TraceSpan>(signalQuery(`${base}/traces/${encodeURIComponent(traceId)}`, window), "spans");
@@ -158,7 +160,7 @@ export function SignalTraceDetail({ base, traceId, window, selected, onSelect, o
           {spanWindow.bottomPad > 0 && <li aria-hidden="true" style={{ height: spanWindow.bottomPad }} />}
         </ol>
         <SignalMore {...spans} />
-        {selectedSpan && <SpanDetails span={selectedSpan} onCreateAlert={onCreateAlert} />}
+        {selectedSpan && <SpanDetails span={selectedSpan} alertScope={alertScope} onCreateAlert={onCreateAlert} />}
       </>}
     </SignalResults>
   </section>;
@@ -228,10 +230,10 @@ function TraceErrorDetails({ read, failed, late, onRetry }: {
   </section>;
 }
 
-function SpanDetails({ span, onCreateAlert }: { span: TraceSpan; onCreateAlert?: (span: TraceSpan) => void }) {
+function SpanDetails({ span, alertScope, onCreateAlert }: { span: TraceSpan; alertScope?: string; onCreateAlert?: (span: TraceSpan) => void }) {
   const attributes = span.attributes ?? {};
   const status = Number(attributes["http.response.status_code"] ?? attributes["http.status_code"]);
-  const canCreateAlert = onCreateAlert && span.service && span.environment && ["product", "system"].includes(span.scope)
+  const canCreateAlert = onCreateAlert && span.service && span.environment && span.scope === alertScope
     && Number.isInteger(status) && status >= 100 && status <= 599;
   const timings = inferenceTimings.flatMap(([name, label]) => {
     const raw = attributes[name] ?? (name === "inference.first_token_ms" ? attributes["inference.waiting_first_token_ms"] : undefined);

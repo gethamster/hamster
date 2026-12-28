@@ -57,7 +57,7 @@ try {
   const off = await open({ on: false, canManage: true });
   await off.section.getByText('Off. Runs with your project access.', { exact: true }).waitFor();
   await off.section.getByText('Analyze new incidents', { exact: true }).waitFor();
-  await off.section.getByText('When Signals opens an incident, Chief records its analysis on the issue’s thread.', { exact: true }).waitFor();
+  await off.section.getByText('Chief’s analysis shows on the incident.', { exact: true }).waitFor();
   assert.equal(await off.section.getByText('Hand-off', { exact: true }).count(), 0, 'The row names the outcome instead of repeating the section title');
   assert.equal(await off.section.getByText('State', { exact: true }).count(), 0, 'No row names nothing but a state');
   await capture(off, 'analysis-off');

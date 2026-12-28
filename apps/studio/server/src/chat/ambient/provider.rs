@@ -158,11 +158,24 @@ const TEAM_KEY_HEADER: &str = "x-openrouter-key";
 /// forwards the body as sent, never passes it upstream.
 const ATTRIBUTION_HEADER: &str = "x-decision-attribution";
 
+/// Whether the broker itself refused, in a way that lasts until someone acts: it has no
+/// OpenRouter key, or the instance has no credit. A reply that names its upstream came from
+/// OpenRouter, not the broker. Passing faults (a timeout, `billing_unavailable`) are not here.
+fn lasting_refusal(status: reqwest::StatusCode, upstream: Option<&str>, body: &Value) -> bool {
+    upstream.is_none()
+        && matches!(
+            (status.as_u16(), body["error"].as_str()),
+            (503, Some("not_configured")) | (402, Some("payment_required"))
+        )
+}
+
 /// Asks the provider. `key` is the caller's credential. A broker route needs none; with one
 /// (the team's own OpenRouter key) the broker uses it instead of the platform key, and the call
 /// is not charged to the instance. A broker call also carries `attribution` (organization,
 /// project, channel, tier), which the broker puts on the instance's billing receipt and never
 /// sends upstream. Errors carry the status and the provider's message, never the key or the URL.
+/// An error that starts with `not_configured` means no decision model can answer here, so the
+/// caller works as it does without one; the broker's lasting refusals are such errors.
 pub async fn decide(
     provider: &dyn DecisionProvider,
     key: Option<&str>,
@@ -171,6 +184,7 @@ pub async fn decide(
     attribution: Value,
 ) -> Result<Decision, String> {
     let request = provider.request(state, questions)?;
+    let through_broker = matches!(request.route, Route::Broker { .. });
     let builder = match request.route {
         Route::Direct { url, auth } => {
             let key = key
@@ -215,10 +229,34 @@ pub async fn decide(
         .await
         .map_err(|e| format!("status {status}: body: {}", e.without_url()))?;
     if !status.is_success() {
-        return Err(format!("status {status}: {}", error_message(&body)));
+        let error = format!("status {status}: {}", error_message(&body));
+        if through_broker && lasting_refusal(status, upstream.as_deref(), &body) {
+            tracing::warn!(%error, "the model broker refuses decisions; work goes on without the decision model");
+            return Err(format!("not_configured: {error}"));
+        }
+        return Err(error);
     }
     let mut decision = provider.parse(&body, questions)?;
     decision.upstream = upstream;
     decision.billing_event = billing_event;
     Ok(decision)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_brokers_own_lasting_refusals_count_as_not_configured() {
+        let lasting = |status: u16, upstream, error: &str| {
+            let status = reqwest::StatusCode::from_u16(status).unwrap();
+            lasting_refusal(status, upstream, &serde_json::json!({ "error": error }))
+        };
+        assert!(lasting(503, None, "not_configured"));
+        assert!(lasting(402, None, "payment_required"));
+        // Passing faults keep holding the work, and OpenRouter's own refusal is not the broker's.
+        assert!(!lasting(503, None, "billing_unavailable"));
+        assert!(!lasting(429, None, "credit_held"));
+        assert!(!lasting(402, Some("openrouter"), "payment_required"));
+    }
 }

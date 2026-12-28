@@ -10,4 +10,5 @@ export function sameOriginSettingsHash(
   currentLocation?: { origin?: string; pathname?: string; href?: string } | null,
 ): string | null;
 export function linkifySettingsPaths(markdown: string): string;
+export function settingsParts(text: unknown): { text: string; href?: string }[];
 export function markdownLinkLabels(text: unknown): string;

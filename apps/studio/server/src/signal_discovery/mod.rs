@@ -258,7 +258,7 @@ pub(crate) async fn investigate(
         .get(&project)
         .copied()
         .ok_or_else(|| {
-            AppError::Conflict("Signals Discovery is not enabled for this project.".into())
+            AppError::Conflict("Investigate is off for this project. A member who manages this project’s access can turn on “Analyze new incidents” in Telemetry settings.".into())
         })?;
     let grant = agent_access::active_grant(state, grant_id, project).await?;
     if grant.org_id != org || grant.project_id != project {

@@ -52,7 +52,7 @@ test('only a thread closed as finished has the done mark, and its reason is said
     const row_ = threadListPresentation(row, {}, { ...owner, teamWork: { attention: { status: { key: 'closed', label, detail, waitingOn: null, action: null, closed } } } });
     return [row_.status, row_.detail, statusTone(row_.statusKey, row_.closed)];
   };
-  assert.deepEqual(read('finished', 'Finished', 'Finished'), ['Finished', '', 'done']);
+  assert.deepEqual(read('finished', 'Closed', 'Finished'), ['Closed', 'Finished', 'done']);
   assert.deepEqual(read('replaced', 'Replaced', 'Replaced by “Next”'), ['Replaced', 'Replaced by “Next”', 'ended']);
   assert.deepEqual(read('dropped', 'Dropped', 'Dropped: Parked'), ['Dropped', 'Dropped: Parked', 'ended']);
 });

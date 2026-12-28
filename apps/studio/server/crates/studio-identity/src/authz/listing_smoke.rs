@@ -175,7 +175,7 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    fn actors(&self) -> [(&'static str, Uuid); 10] {
+    pub(super) fn actors(&self) -> [(&'static str, Uuid); 10] {
         [
             ("owner", self.owner),
             ("member", self.member),

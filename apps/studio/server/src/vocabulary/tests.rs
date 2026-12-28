@@ -9,6 +9,8 @@ use anyhow::Context;
 use sqlx::PgPool;
 use std::sync::Arc;
 
+mod refused_text;
+
 struct World {
     state: AppState,
     org: Uuid,

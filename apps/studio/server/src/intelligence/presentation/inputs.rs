@@ -960,6 +960,10 @@ async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppR
     let context = input_context(state, actor, &conversation, conversation.steers).await?;
     let readable = conversations::load(state, actor, id, "read").await?;
     capture_native_inputs(state, &context, &readable).await?;
+    // The read may have found that the woken workspace no longer has the session.
+    if questions::closed(&state.pool, id, &input.input_request_id).await? {
+        return Err(AppError::AnswerSessionEnded);
+    }
     let receipt = reply_in(state, &context, &conversation, input).await?;
     // The question's Slack card shows the answer and who gave it, as after a click there.
     if let Err(error) = crate::chat::prompts::answered_outside_slack(state, id).await {
@@ -1312,13 +1316,9 @@ async fn end_refused_session(
     };
     let destination = resolve_destination(state, conversation).await?;
     transcripts::sync(state, &destination, conversation.session_actor(actor)).await?;
-    transcripts::end(
-        &state.pool,
-        conversation.id,
-        session,
-        transcripts::SESSION_ENDED,
-    )
-    .await
+    let ended = transcripts::SESSION_ENDED;
+    transcripts::end_refused(&state.pool, &destination, session, ended).await?;
+    Ok(())
 }
 
 /// The first try of an answer that goes at once: it is recorded only when its checks pass.
@@ -1825,6 +1825,10 @@ pub(crate) async fn channel_reply(
         .bind(request_id)
         .fetch_optional(&state.pool)
         .await?;
+        // As in `reply_as`: the read may have ended the session.
+        if questions::closed(&state.pool, id, request_id).await? {
+            return Err(AppError::AnswerSessionEnded);
+        }
     }
     let request = request.ok_or(AppError::NotFound)?;
     let question = request["kind"] == "question" && request["action"]["toolName"] == "ask_question";

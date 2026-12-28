@@ -1199,7 +1199,20 @@ pub(super) async fn complete_with_error(
     crate::telemetry_http::model_call(&row, outcome);
     let created: DateTime<Utc> = row.get("created_at");
     let duration = (Utc::now() - created).to_std().unwrap_or_default();
-    let (terminal, error_code) = match (outcome, error_code) {
+    let (terminal, error_code) = counted_as(outcome, error_code);
+    crate::platform_telemetry::record_operation(
+        "inference",
+        "model_call",
+        terminal,
+        error_code,
+        duration,
+    );
+    Ok(json!({"settled":true}))
+}
+
+/// How the platform metrics count one settled model call: its outcome and its cause.
+fn counted_as<'a>(outcome: &str, error_code: Option<&'a str>) -> (&'static str, &'a str) {
+    match (outcome, error_code) {
         ("completed", _) => ("success", ""),
         ("cancelled", Some("timeout")) => ("platform_error", "timeout"),
         ("cancelled", _) => ("cancelled", ""),
@@ -1210,22 +1223,19 @@ pub(super) async fn complete_with_error(
         ) => ("platform_error", code),
         (
             "failed",
-            Some(code @ ("authorization" | "billing_rejected" | "output_budget_exceeded")),
+            Some(
+                code @ ("authorization"
+                | "billing_rejected"
+                | "output_budget_exceeded"
+                | "provider_rate_limited"),
+            ),
         ) => ("rejected", code),
         (
             "unknown",
             Some(code @ ("incomplete_stream" | "invalid_stream" | "upstream_outcome_unknown")),
         ) => ("unknown", code),
         _ => ("unknown", ""),
-    };
-    crate::platform_telemetry::record_operation(
-        "inference",
-        "model_call",
-        terminal,
-        error_code,
-        duration,
-    );
-    Ok(json!({"settled":true}))
+    }
 }
 
 pub(super) async fn telemetry(
@@ -1396,5 +1406,28 @@ mod output_reservation_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod counted_as_tests {
+    use super::counted_as;
+
+    #[test]
+    fn a_rate_limited_call_is_counted_with_its_cause() {
+        for (code, counted) in [
+            (
+                "provider_rate_limited",
+                ("rejected", "provider_rate_limited"),
+            ),
+            ("provider_error", ("provider_error", "provider_error")),
+            ("something_new", ("unknown", "")),
+        ] {
+            assert_eq!(counted_as("failed", Some(code)), counted);
+        }
+        let limited = Some("provider_rate_limited");
+        assert_eq!(counted_as("cancelled", limited), ("cancelled", ""));
+        assert_eq!(counted_as("unknown", limited), ("unknown", ""));
+        assert_eq!(counted_as("completed", limited), ("success", ""));
     }
 }

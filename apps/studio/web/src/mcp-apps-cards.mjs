@@ -2,10 +2,10 @@
 // The server declares each result's kind and title in `_meta["supabuild/card"]` and sorts its lists.
 import { checkGuidance, wording } from "./verdict-intent.mjs";
 import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./knowledge.mjs";
-import { splitFrontmatter } from "./markdown.mjs";
+import { settingsParts, splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 import { shortDate } from "./reader-dates.mjs";
-import { changeLabels } from "./change-labels.mjs";
+import { changeLabel, changeLabels } from "./change-labels.mjs";
 import { repositoryLabel } from "./repository-label.mjs";
 import { walkthroughImage } from "./walkthrough-line.mjs";
 import surfaceWords from "./surface-words.mjs";
@@ -744,7 +744,7 @@ export function sourceChange(value, studioOrigin) {
     id: text(data.id),
     provider: text(data.provider),
     state,
-    label: changeLabels[state],
+    label: changeLabel({ state, checksWait: object(data.checksWait) }),
     title: text(data.title),
     canReview: data.canReview === true,
     canApprove: data.canApprove === true,
@@ -1537,22 +1537,37 @@ export function elapsed(since, now = Date.now()) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
 }
 
+/** What a card asks its host to open for a clicked link: Studio's own routes (`#thread=…`, or `/#settings/…` in
+ * Markdown) on the thread's Studio `origin`, any other link as it is. Null for a plain `#fragment` (a footnote), which
+ * stays in place, and "" for a route when the origin is not known. */
+export function hostLink(href, origin) {
+  const link = text(href);
+  if (!link || /^#[\w-]*$/.test(link)) return null;
+  const route = /^\/?(#.*)$/.exec(link)?.[1];
+  if (!route) return link;
+  return origin ? `${origin}/${route}` : "";
+}
+
 /** Only Studio's own pages open through the host's external-link path. */
 /** Text with its Markdown links to this Studio (`studioUrl`'s origin) as parts a card renders as links, such as the
- * Source settings link Studio adds to a delivery question. Any other link stays its text, as written. */
+ * Source settings link Studio adds to a delivery question, and each Settings page it names by its path as a link to
+ * that page. Any other link stays its text, as written. */
 export function proseParts(value, studioUrl) {
   const source = text(value);
   let origin = "";
   try { origin = new URL(text(studioUrl)).origin; } catch { origin = ""; }
   const parts = [];
+  const plain = words => parts.push(...(origin
+    ? settingsParts(words).map(part => part.href ? { ...part, href: `${origin}/${part.href}` } : part)
+    : [{ text: words }]));
   let last = 0;
   for (const match of source.matchAll(/\[([^\[\]\n]{1,200})\]\((https?:\/\/[^\s()<>]+)\)/g)) {
     if (!origin || !isStudioUrl(match[2], origin)) continue;
-    if (match.index > last) parts.push({ text: source.slice(last, match.index) });
+    if (match.index > last) plain(source.slice(last, match.index));
     parts.push({ text: match[1], href: match[2] });
     last = match.index + match[0].length;
   }
-  if (last < source.length) parts.push({ text: source.slice(last) });
+  if (last < source.length) plain(source.slice(last));
   return parts;
 }
 

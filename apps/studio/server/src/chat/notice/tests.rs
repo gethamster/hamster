@@ -58,15 +58,15 @@ fn work_ending_with_a_pending_change_keeps_one_review_in_either_event_order() {
 
 #[test]
 fn the_fallback_says_what_happened_without_a_link() {
-    let text = fallback("submitted", &event("submitted"));
+    let text = fallback("submitted", &event("submitted"), false);
     assert_eq!(text, "Stream CSV rows: a change is ready for review.");
-    let thread_only = fallback("failed", &json!({"title": "Login"}));
+    let thread_only = fallback("failed", &json!({"title": "Login"}), false);
     assert_eq!(thread_only, "Login: the delivery failed.");
     assert_eq!(
-        fallback("started", &json!({})),
+        fallback("started", &json!({}), false),
         "A delivery: work is in progress."
     );
-    let long = fallback("merged", &json!({"title": "x".repeat(500)}));
+    let long = fallback("merged", &json!({"title": "x".repeat(500)}), false);
     assert!(long.chars().count() <= 300 && !long.contains("http"));
 }
 
@@ -529,6 +529,7 @@ async fn origin_row(pool: &sqlx::PgPool) -> anyhow::Result<(Install, Origin)> {
         external: false,
         starter: Some("UANA".into()),
         respondents: Vec::new(),
+        muted: false,
         review: None,
         controls: None,
         sync_link: None,
@@ -729,6 +730,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             external: false,
             starter: Some("U01MEMBER".into()),
             respondents: Vec::new(),
+            muted: false,
             review: None,
             controls: None,
             sync_link: None,
@@ -741,6 +743,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
             external: false,
             starter: Some("U01MEMBER".into()),
             respondents: Vec::new(),
+            muted: false,
             review: None,
             controls: None,
             sync_link: None,
@@ -1190,6 +1193,128 @@ async fn postgres_question_is_its_own_message_naming_who_it_waits_on_and_closes_
         assert!(!review.contains("Write an answer") && !review.contains("Which account?") && !review.contains("UEYAL"));
         Ok(())
     }).await
+}
+
+/// A mute drops a reply typed under a question, so there the question doesn't ask for one. Its
+/// answer buttons still work and stay.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_question_in_a_muted_channel_does_not_ask_for_a_reply() -> anyhow::Result<()> {
+    let (url, calls, _) = stub_slack().await;
+    // SAFETY: the database smokes run serially with their own Slack endpoint.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("question_muted", |pool| async move {
+        use crate::chat::channels;
+        let (mut install, mut origin) = origin_row(&pool).await?;
+        let mut now = 0;
+        // A mute that ended, or one on another thread, covers nothing here.
+        let ended = chrono::Utc::now() - chrono::Duration::hours(1);
+        channels::mute(&pool, install.id, "C1", None, Some(ended), "U9").await?;
+        channels::mute(&pool, install.id, "C1", Some("2.2"), None, "U9").await?;
+        assert!(!muted(&pool, &origin).await);
+        // An app too old for answer buttons asks with the plain prompt.
+        for app_version in [install.app_version, 0] {
+            install.app_version = app_version;
+            for thread in [None, Some("1.1")] {
+                for mute in [false, true] {
+                    if mute {
+                        channels::mute(&pool, install.id, "C1", thread, None, "U9").await?;
+                    }
+                    origin.muted = muted(&pool, &origin).await;
+                    assert_eq!(origin.muted, mute);
+                    let data = json!({"title": "Add CSV export", "questions": [{"id": Uuid::new_v4(),
+                        "question": "Which account?\n\nAnswers: Connected · Built-in"}]});
+                    let key = crate::chat::worker::bridge_key("question", &data);
+                    now += 1000;
+                    calls.lock().unwrap().clear();
+                    assert!(handle(&pool, &install, &origin, "question", &key, &data, now).await?);
+                    let asked = calls
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|(method, _)| method == "chat.postMessage")
+                        .flat_map(|(_, body)| url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<Vec<_>>())
+                        .find(|(name, value)| name == "blocks" && value.contains("Which account?"))
+                        .expect("the question is posted")
+                        .1;
+                    assert_eq!(asked.contains("eply in this thread to answer."), !mute, "{asked}");
+                    assert_eq!(asked.contains("Write an answer"), app_version != 0, "{asked}");
+                    let invited = calls.lock().unwrap().iter()
+                        .flat_map(|(_, body)| url::form_urlencoded::parse(body.as_bytes()).into_owned().collect::<Vec<_>>())
+                        .any(|(name, value)| name == "text" && value.contains("Reply in this thread"));
+                    assert_eq!(invited, !mute, "the status message's plain text");
+                    if mute {
+                        channels::unmute(&pool, install.id, "C1", thread).await?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// A mute that can't be read never holds a question back. It keeps its answer buttons and asks
+/// for no typed reply, because the thread may be muted.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_question_whose_mute_cannot_be_read_does_not_ask_for_a_reply()
+-> anyhow::Result<()> {
+    let (url, calls, _) = stub_slack().await;
+    // SAFETY: the database smokes run serially with their own Slack endpoint.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+    studio_db::test_util::isolated("question_mute_unread", |pool| async move {
+        let (mut install, mut origin) = origin_row(&pool).await?;
+        origin.respondents = vec!["UANA".into()];
+        crate::chat::channels::mute(&pool, install.id, "C1", None, None, "U9").await?;
+        sqlx::query("ALTER TABLE chat_mutes RENAME TO chat_mutes_unread")
+            .execute(&pool)
+            .await?;
+        let mut now = 0;
+        // An app too old for answer buttons asks with the plain prompt.
+        for app_version in [install.app_version, 0] {
+            install.app_version = app_version;
+            origin.muted = muted(&pool, &origin).await;
+            let data = json!({"title": "Add CSV export", "questions": [{"id": Uuid::new_v4(),
+                "question": "Which account?\n\nAnswers: Connected · Built-in"}]});
+            let key = crate::chat::worker::bridge_key("question", &data);
+            now += 1000;
+            calls.lock().unwrap().clear();
+            assert!(handle(&pool, &install, &origin, "question", &key, &data, now).await?);
+            let sent: Vec<(String, String, String)> = calls
+                .lock()
+                .unwrap()
+                .iter()
+                .flat_map(|(method, body)| {
+                    url::form_urlencoded::parse(body.as_bytes())
+                        .map(|(name, value)| {
+                            (method.clone(), name.into_owned(), value.into_owned())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let asked = &sent
+                .iter()
+                .find(|(method, name, value)| {
+                    method == "chat.postMessage"
+                        && name == "blocks"
+                        && value.contains("Which account?")
+                })
+                .expect("the question is posted")
+                .2;
+            assert!(asked.contains("<@UANA>"), "{asked}");
+            assert_eq!(
+                asked.contains("Write an answer"),
+                app_version != 0,
+                "{asked}"
+            );
+            for (_, name, value) in &sent {
+                assert!(!value.contains("eply in this thread"), "{name}: {value}");
+            }
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[test]

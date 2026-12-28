@@ -447,7 +447,7 @@ async fn delivery_reach(
     members: &[Uuid],
     connection: Option<Uuid>,
 ) -> AppResult<Vec<Reach>> {
-    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND c.client_id NOT IN ($5,$6) AND ($4::uuid IS NULL OR c.id=$4)";
+    const LIVE: &str = "c.actor_id=m.id AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND EXISTS(SELECT 1 FROM projects home WHERE home.id=c.project_id AND home.archived_at IS NULL) AND c.client_id NOT IN ($5,$6) AND ($4::uuid IS NULL OR c.id=$4)";
     let delivers = crate::system_mcp::events::chat::DELIVERS.as_str();
     let rows = sqlx::query(&format!("SELECT m.id,u.name, \
         EXISTS(SELECT 1 FROM agent_connections c WHERE {LIVE}) AS connected, \

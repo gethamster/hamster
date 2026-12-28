@@ -119,6 +119,10 @@ pub(super) async fn submit_comment(
         ) => "Hamster couldn't post your comment to this thread.",
         Err(_) => return result.map(|_| false),
     };
+    // A comment answers a mention that Home lists, even when its confirmation can't be sent.
+    if result.is_ok() {
+        home_changed(state, grant.id).await;
+    }
     receipt(
         state,
         install,

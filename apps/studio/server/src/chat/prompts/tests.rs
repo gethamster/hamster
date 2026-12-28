@@ -3138,6 +3138,305 @@ fn unawaited_proposal_creates_no_item_or_notice_and_settlement_still_closes() {
     }
 }
 
+/// A stopped delivery's question leaves `/hamster pending`, and its card says it's no longer open.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_stopped_deliverys_question_leaves_pending() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_stopped_question", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let thread = Uuid::new_v4();
+        let update = |change: &str| {
+            json!({"eventId": format!("evt_{change}"), "name": "thread.updated", "data": {
+                "change": change, "threadId": thread, "questions": []}})
+        };
+        for (target, words) in [(thread, "Which file?"), (Uuid::new_v4(), "Which color?")] {
+            let asked = Item {
+                kind: "thread_question",
+                target,
+                request: "q".into(),
+                detail: json!({"text": words, "card": {"title": words}}),
+            };
+            insert(&pool, install, "U1", &asked).await?;
+        }
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,'U1','approval',$3,'change','{\"text\":\"Merge the fix\"}')")
+            .bind(Uuid::new_v4())
+            .bind(install)
+            .bind(thread)
+            .execute(&pool)
+            .await?;
+        let subscription = chat_subscription(&bob);
+        for change in ["blocked", "failed", "completed"] {
+            record(&state, &subscription, &update(change).to_string()).await?;
+            assert_eq!(waiting(&state, install, "U1", &bob).await?.total, 3, "{change}");
+        }
+
+        record(&state, &subscription, &update("stopped").to_string()).await?;
+        let left = waiting(&state, install, "U1", &bob).await?;
+        assert_eq!(left.total, 2, "{}", left.text);
+        for kept in ["Which color?", "Merge the fix"] {
+            assert!(left.text.contains(kept), "{}", left.text);
+        }
+        let detail: Value = sqlx::query_scalar(
+            "SELECT detail FROM chat_prompts WHERE target_id=$1 AND state='closed'",
+        )
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+        let (text, _) = super::super::slack::outcome_blocks("Which file?", &detail);
+        println!("stopped question card: {text}");
+        assert!(
+            text.contains("No longer open") && !text.contains("Answered"),
+            "{text}"
+        );
+        // Work picked up again on the thread asks anew.
+        let again = Item {
+            kind: "thread_question",
+            target: thread,
+            request: "q2".into(),
+            detail: json!({"text": "Which folder?"}),
+        };
+        insert(&pool, install, "U1", &again).await?;
+        assert_eq!(waiting(&state, install, "U1", &bob).await?.total, 3);
+        Ok(())
+    })
+    .await
+}
+
+/// Stopped while direct messages are off: the sweep settles the question, only the card already
+/// there is edited, and nothing comes back when messages are turned on again.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_question_stopped_with_messages_off_stays_gone() -> anyhow::Result<()> {
+    use crate::system_mcp::events::{chat as chat_events, sweep};
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_stopped_while_off", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install_id = app(&pool, &ana).await?;
+        let token =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "fixture").await?;
+        sqlx::query("UPDATE chat_installs SET app_version=$1,token_reference=$2")
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .bind(&token)
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        chat_events::ensure(&state).await?;
+        let made = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Webhook replay queue".into(),
+                operation_id: "start-stopped-thread".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?;
+        let thread: Uuid = made["id"].as_str().unwrap().parse()?;
+        let conversation = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$4,'conversation',$5)")
+            .bind(conversation).bind(ana.org_id).bind(ana.project_id).bind(thread).bind(ana.actor_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(conversation).bind(ana.org_id).bind(thread).bind(ana.project_id).bind(ana.actor_id).bind(thread.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','waiting')")
+            .bind(thread).bind(ana.org_id).bind(ana.project_id).bind(conversation).bind(ana.actor_id).bind(ana.id).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id) VALUES($1,$2,'ask-1','Which file?',$3)")
+            .bind(Uuid::new_v4()).bind(thread).bind(bob.actor_id).execute(&pool).await?;
+
+        let settle = || async {
+            sweep(&state, &crate::webhooks::Sender::loopback()).await?;
+            while post_next(&state).await? {}
+            while show_next(&state).await? {}
+            while summary_next(&state).await? {}
+            anyhow::Ok(())
+        };
+        let sent = |method: &'static str| {
+            let calls = calls.clone();
+            async move {
+                let calls = calls.lock().await;
+                calls.iter().filter(|(m, _)| m == method).count()
+            }
+        };
+        settle().await?;
+        assert_eq!(sent("chat.postMessage").await, 1, "the question");
+        // Another thread's question and a change to merge on this one, both already in the DM.
+        for (kind, target, words, ts) in [
+            ("thread_question", Uuid::new_v4(), "Which color?", "1.1"),
+            ("approval", thread, "Merge the fix", "1.2"),
+        ] {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB',$3,$4,'q',jsonb_build_object('text',$5::text),'DUBOB',$6)")
+                .bind(Uuid::new_v4()).bind(install_id).bind(kind).bind(target).bind(words).bind(ts).execute(&pool).await?;
+        }
+        assert_eq!(waiting(&state, install_id, "UBOB", &bob).await?.total, 3);
+
+        set_dm(&pool, install_id, "UBOB", false).await?;
+        let open = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT detail->>'text' FROM chat_prompts WHERE state='open' AND kind<>'overflow' ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+        };
+        let change = |change: &str, thread: Uuid| {
+            json!({"eventId": format!("evt_{change}"), "name": "thread.updated", "data": {
+                "change": change, "threadId": thread, "summary": "Work moved", "questions": []}})
+            .to_string()
+        };
+        for other in ["blocked", "failed", "merged"] {
+            assert!(!record(&state, &chat_subscription(&bob), &change(other, thread)).await?);
+            assert_eq!(open().await?.len(), 3, "off, {other} closes nothing");
+        }
+        let mut tx = pool.begin().await?;
+        crate::team_work::stop_for_close_in_tx(&mut tx, ana.actor_id, thread).await?;
+        tx.commit().await?;
+        settle().await?;
+        assert_eq!(open().await?, ["Merge the fix", "Which color?"]);
+        assert_eq!(sent("chat.postMessage").await, 1, "nothing new while off");
+        assert_eq!(sent("chat.update").await, 1, "the card already there");
+        let edits = calls.lock().await.clone();
+        let edit = edits.iter().find(|(m, _)| m == "chat.update").unwrap();
+        assert!(edit.1.contains("No+longer+open"), "{}", edit.1);
+
+        set_dm(&pool, install_id, "UBOB", true).await?;
+        settle().await?;
+        let left = waiting(&state, install_id, "UBOB", &bob).await?;
+        println!("pending after messages are on again: {}", left.text);
+        assert_eq!(left.total, 2, "{}", left.text);
+        assert!(!left.text.contains("Which file?"), "{}", left.text);
+        assert_eq!(sent("chat.postMessage").await, 1, "nothing comes back");
+
+        // All updates saved, only the switch off: the stop settles and sends no notice.
+        set_slack_profile(&pool, install_id, "UBOB", "all").await?;
+        sqlx::query("UPDATE chat_links SET dm_prompts=false").execute(&pool).await?;
+        let again = Item {
+            kind: "thread_question",
+            target: thread,
+            request: "q2".into(),
+            detail: json!({"text": "Which folder?"}),
+        };
+        insert(&pool, install_id, "UBOB", &again).await?;
+        assert!(!record(&state, &chat_subscription(&bob), &change("stopped", thread)).await?);
+        assert_eq!(open().await?, ["Merge the fix", "Which color?"]);
+        // An ended link settles nothing.
+        insert(&pool, install_id, "UBOB", &Item { request: "q3".into(), ..again }).await?;
+        sqlx::query("UPDATE chat_links SET revoked_at=now()").execute(&pool).await?;
+        assert!(!record(&state, &chat_subscription(&bob), &change("stopped", thread)).await?);
+        assert_eq!(open().await?.len(), 3);
+        Ok(())
+    })
+    .await
+}
+
+/// A mention leaves `/hamster pending` as it leaves Slack Home: once the member writes on the
+/// thread by hand after it, or their agent picks it up or replies to it. Another person's comment,
+/// an earlier one, or their agent's other comments leave it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_mention_answered_in_studio_leaves_pending() -> anyhow::Result<()> {
+    use crate::thread_conversation::{Entry, Subject, record as entry};
+    studio_db::test_util::isolated("chat_answered_mention", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let mut threads = Vec::new();
+        for title in ["Checkout", "Billing", "Search"] {
+            let made = crate::workspace::create_thread_as(
+                &state,
+                ana.actor_id,
+                crate::workspace::CreateThread {
+                    org_id: ana.org_id,
+                    project_id: Some(ana.project_id),
+                    idea: title.into(),
+                    operation_id: format!("start-{title}"),
+                    attachment_ids: Vec::new(),
+                },
+            )
+            .await?;
+            threads.push(made["id"].as_str().unwrap().parse::<Uuid>()?);
+        }
+        let write = |thread: Uuid, actor: Uuid, kind: &'static str, to: Vec<Uuid>, data: Value, about: Option<Uuid>| {
+            let pool = pool.clone();
+            let ana = ana.clone();
+            async move {
+                let mut conn = pool.acquire().await?;
+                entry(
+                    &mut conn,
+                    Entry {
+                        org: ana.org_id,
+                        project: Some(ana.project_id),
+                        thread: Some(thread),
+                        actor: Some(actor),
+                        kind,
+                        subject: about.map(Subject::Entry),
+                        addressed: to,
+                        body: (kind == "comment").then_some("Hello"),
+                        data,
+                        operation: Uuid::new_v4().to_string(),
+                    },
+                )
+                .await?;
+                anyhow::Ok(())
+            }
+        };
+        write(threads[2], bob.actor_id, "comment", vec![], json!({"via": "studio"}), None).await?;
+        for thread in &threads {
+            write(*thread, ana.actor_id, "comment", vec![bob.actor_id], json!({"via": "studio"}), None).await?;
+        }
+        let mentions: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT thread_id,id FROM thread_activity WHERE kind='comment' AND $1=ANY(addressed) ORDER BY created_at",
+        )
+        .bind(bob.actor_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(mentions.len(), 3);
+        for (thread, id) in &mentions {
+            let named = Item {
+                kind: "comment_mention",
+                target: *thread,
+                request: id.to_string(),
+                detail: json!({"text": "Ana mentioned you"}),
+            };
+            insert(&pool, install, "U1", &named).await?;
+        }
+        let total = || async { waiting(&state, install, "U1", &bob).await.map(|w| w.total) };
+        assert_eq!(total().await?, 3, "a comment from before the mention doesn't answer it");
+
+        write(threads[0], ana.actor_id, "comment", vec![], json!({"via": "studio"}), None).await?;
+        write(threads[0], bob.actor_id, "comment", vec![], json!({"agent": "Codex"}), None).await?;
+        assert_eq!(total().await?, 3, "neither is Bob's own answer");
+
+        write(threads[0], bob.actor_id, "comment", vec![], json!({"via": "studio"}), None).await?;
+        assert_eq!(total().await?, 2, "answered in Studio");
+
+        write(threads[1], bob.actor_id, "picked_up", vec![], json!({}), Some(mentions[1].1)).await?;
+        assert_eq!(total().await?, 1, "picked up by Bob's agent");
+
+        let reply = json!({"agent": "Codex", "replyTo": {"entryId": mentions[2].1}});
+        write(threads[2], bob.actor_id, "comment", vec![], reply, None).await?;
+        assert_eq!(waiting(&state, install, "U1", &bob).await?.text, CAUGHT_UP);
+        Ok(())
+    })
+    .await
+}
+
 fn direct_message(message: Uuid) -> Value {
     json!({"name": "message.updated", "eventId": "evt_msg", "data": {
         "change": "received", "messageId": message, "summary": "Hello",
@@ -3374,6 +3673,108 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
     .await
 }
 
+/// The off reply names Slack Home only when the app has it. A missing version, or one that cannot
+/// be read, leaves Home out, and the switch is still saved.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_dm_off_names_slack_home_only_where_the_app_has_it() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_dm_off_home", |pool| async move {
+        use super::super::{Provider, command::run, slack::MANIFEST_VERSION_HOME};
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let link = format!("<{}|{PRODUCT_NAME}>", state.config.origin().trim_end_matches('/'));
+        let with_home = format!("I won't DM you updates. See what needs you on my Home tab or in {link}. Run `/hamster dm on` to start again.");
+        let without = with_home.replace("on my Home tab or ", "");
+        for (version, expected) in [
+            (Some(MANIFEST_VERSION_HOME), &with_home),
+            (Some(MANIFEST_VERSION_HOME - 1), &without),
+            (None, &without),
+        ] {
+            sqlx::query("UPDATE chat_installs SET app_version=$2 WHERE id=$1")
+                .bind(install).bind(version).execute(&pool).await?;
+            let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
+            assert_eq!(&reply, expected, "{version:?}");
+        }
+        set_dm(&pool, install, "U1", true).await?;
+        sqlx::query("ALTER TABLE chat_installs RENAME COLUMN app_version TO unreadable")
+            .execute(&pool).await?;
+        let reply = run(&state, Provider::Slack, install, bob.org_id, "D1", "U1", "dm off").await?;
+        assert_eq!(reply, without, "the read failed");
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        Ok(())
+    })
+    .await
+}
+
+/// On Home only no prompt is recorded or settled, so `/hamster pending` counts teammate messages
+/// and names Home for the rest. It never says "All caught up", and drops what was recorded before.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_pending_on_home_only_names_home_for_what_it_cannot_count() -> anyhow::Result<()> {
+    // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    studio_db::test_util::isolated("chat_home_only_pending", |pool| async move {
+        use super::super::{Provider, command::run, slack::MANIFEST_VERSION_HOME};
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let version = |version: i64| {
+            sqlx::query("UPDATE chat_installs SET app_version=$1")
+                .bind(version)
+                .execute(&pool)
+        };
+        version(MANIFEST_VERSION_HOME).await?;
+        let pending = || run(&state, Provider::Slack, install, ana.org_id, "D1", "U1", "pending");
+        assert_eq!(pending().await?, CAUGHT_UP, "Balanced, nothing waits");
+
+        let mut waits = item(7);
+        waits.detail = json!({"text": "Which file?"});
+        insert(&pool, install, "U1", &waits).await?;
+        assert!(pending().await?.contains("1 question waits for you"));
+
+        set_dm(&pool, install, "U1", false).await?;
+        let hamster = format!("<{}|{PRODUCT_NAME}>", state.config.origin().trim_end_matches('/'));
+        let shown = pending().await?;
+        println!("pending on Home only: {shown}");
+        let home = format!("See what needs you on my Home tab or in {hamster}.");
+        assert_eq!(shown, home);
+        // Either switch alone is Home only too; All updates counts again.
+        let switch = |on: bool| {
+            sqlx::query("UPDATE chat_links SET dm_prompts=$1").bind(on).execute(&pool)
+        };
+        switch(true).await?;
+        assert_eq!(pending().await?, home, "Home only saved, messages on");
+        set_slack_profile(&pool, install, "U1", "all").await?;
+        let shown = pending().await?;
+        assert!(shown.contains("1 question waits for you") && shown.contains("dm off"), "{shown}");
+        switch(false).await?;
+        assert_eq!(pending().await?, home, "All updates saved, messages off");
+
+        crate::team_messages::execute(
+            &state,
+            &ana,
+            "messages.send",
+            &json!({"operationId": "hello-bob", "body": "Can you look today?", "memberId": bob.actor_id}),
+        )
+        .await?;
+        let shown = pending().await?;
+        println!("pending on Home only with a message: {shown}");
+        assert!(shown.contains("1 message waits for you"), "{shown}");
+        let rest = format!("See what else needs you on my Home tab or in {hamster}.");
+        assert!(shown.contains(&rest) && !shown.contains("dm off"), "{shown}");
+
+        version(MANIFEST_VERSION_HOME - 1).await?;
+        let shown = pending().await?;
+        assert!(shown.contains(&format!("See what else needs you in {hamster}.")), "{shown}");
+        Ok(())
+    })
+    .await
+}
+
 /// `/hamster dm off` and `dm on` submitted as a private DM with the app. The form is the one
 /// Slack posts for that conversation (`channel_name=directmessage`), including when `channel_id`
 /// is empty. That form used to be refused before the profile write. Mute there does not change it.
@@ -3382,7 +3783,7 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
 async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() -> anyhow::Result<()>
 {
     studio_db::test_util::isolated("chat_app_dm_slash", |pool| async move {
-        use super::super::command::run;
+        use super::super::command::{UPDATES_ON, run};
         use super::super::slack::command;
         use super::super::Provider;
         let state = events::state_for(pool.clone()).await?;
@@ -3391,11 +3792,14 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         link(&pool, install, "U1", &bob).await?;
         let off = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off")
             .expect("app DM dm off");
-        run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        let stopped = run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        let origin = state.config.origin().trim_end_matches('/');
+        assert_eq!(stopped, format!("I won't DM you updates. See what needs you in <{origin}|{PRODUCT_NAME}>. Run `/hamster dm on` to start again."));
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
         let on = command(b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
             .expect("app DM dm on");
-        run(&state, Provider::Slack, install, bob.org_id, &on.conversation, &on.user, &on.text).await?;
+        let started = run(&state, Provider::Slack, install, bob.org_id, &on.conversation, &on.user, &on.text).await?;
+        assert_eq!(started, UPDATES_ON);
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
         sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
             .bind(bob.actor_id).execute(&pool).await?;
@@ -3406,7 +3810,7 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
             .expect("app DM mute");
         let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
-        assert!(reply.starts_with("That command works in channels."), "{reply}");
+        assert!(reply.starts_with("That command doesn't work here."), "{reply}");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
         Ok(())
     })
@@ -3452,7 +3856,7 @@ async fn postgres_ambient_alone_in_a_direct_message_says_it_works_in_channels() 
         ] {
             assert_eq!(
                 say("D0123ABC", text).await?,
-                "That command works in channels. In a direct message I answer every message.",
+                "That command doesn't work here. Run it in a channel.",
                 "{text:?}"
             );
         }
@@ -4686,6 +5090,138 @@ fn participant_added_loop_in_aims_and_renders_targeted_dm_card_only() {
     plain["data"]["data"] = json!({"role": "member"});
     assert!(!aimed_at(&plain, Some(&target)));
     assert!(items_for(&plain, Some(&target)).is_empty());
+}
+
+#[test]
+fn a_nudge_gives_only_the_person_nudged_a_card() {
+    let thread = Uuid::new_v4();
+    let url = format!("https://foundry.tryhamster.com/threads/{thread}");
+    let nudge = |to: &str, body: Value| {
+        json!({"name": "thread.activity", "eventId": "evt_nudge", "data": {
+            "change": "nudge", "entryId": Uuid::new_v4(), "threadId": thread, "body": body,
+            "by": {"memberId": "ana", "name": "Ana"}, "to": [{"memberId": to}],
+            "studioUrl": url, "at": "2026-12-03T04:00:00Z"}})
+    };
+    let event = nudge("bob", json!("Could you look?"));
+    let cards = items_for(&event, Some("bob"));
+    assert_eq!(cards.len(), 1);
+    assert_eq!((cards[0].kind, cards[0].target), ("notice", thread));
+    assert_eq!(cards[0].detail["notice"], true);
+    assert_eq!(cards[0].detail["link"], url);
+    assert_eq!(cards[0].detail["card"]["context"], "Ana nudged you");
+    assert_eq!(cards[0].detail["card"]["quote"], "Could you look?");
+    let bare = items_for(&nudge("bob", json!("  ")), Some("bob"));
+    assert_eq!(bare[0].detail["card"]["quote"], Value::Null);
+
+    assert!(items_for(&event, Some("cara")).is_empty(), "a bystander");
+    assert!(items_for(&event, Some("ana")).is_empty(), "the sender");
+    assert!(
+        items_for(&nudge("ana", Value::Null), Some("ana")).is_empty(),
+        "to themselves"
+    );
+    let mut idle = event.clone();
+    idle["data"]["change"] = json!("idle");
+    idle["data"]["by"] = Value::Null;
+    assert!(items_for(&idle, Some("bob")).is_empty(), "a quiet thread");
+}
+
+/// Nudge in Studio says the person "also gets the thread's title and a link to it". A real nudge,
+/// swept and posted: one direct message on Balanced and on All updates, none on Home only.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_nudge_reaches_the_person_in_slack() -> anyhow::Result<()> {
+    use crate::system_mcp::events::{chat as chat_events, sweep};
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
+        std::env::set_var(
+            "STUDIO_SECRETS_KEYS",
+            "test:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        );
+    }
+    studio_db::test_util::isolated("chat_prompt_nudge", |pool| async move {
+        crate::variables::sealed::register(&pool);
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let quiet = roleplay_eval::teammate(&state, &ana, "Home Only").await?;
+        let every = roleplay_eval::teammate(&state, &ana, "All Updates").await?;
+        let install_id = app(&pool, &ana).await?;
+        let token =
+            crate::variables::secret_store::store(install_id, Uuid::new_v4(), "fixture").await?;
+        sqlx::query("UPDATE chat_installs SET app_version=$1,token_reference=$2")
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .bind(&token)
+            .execute(&pool)
+            .await?;
+        link(&pool, install_id, "UANA", &ana).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        link(&pool, install_id, "UQUIET", &quiet).await?;
+        link(&pool, install_id, "UEVERY", &every).await?;
+        set_slack_profile(&pool, install_id, "UQUIET", "none").await?;
+        set_slack_profile(&pool, install_id, "UEVERY", "all").await?;
+        chat_events::ensure(&state).await?;
+        let made = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Webhook replay queue".into(),
+                operation_id: "start-nudged-thread".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?;
+        let thread: Uuid = made["id"].as_str().unwrap().parse()?;
+        let note = "Hi Bob, this thread is waiting on you. Could you take a look?";
+        for person in [&bob, &quiet, &every] {
+            assert!(
+                crate::team_work::actions::send(
+                    &state,
+                    ana.actor_id,
+                    thread,
+                    person.actor_id,
+                    Some(note.into()),
+                )
+                .await?
+            );
+        }
+        sweep(&state, &crate::webhooks::Sender::loopback()).await?;
+        while post_next(&state).await? {}
+
+        let told: Vec<String> = sqlx::query_scalar(
+            "SELECT external_user_id FROM chat_prompts WHERE install_id=$1 AND message_ts IS NOT NULL ORDER BY 1",
+        )
+        .bind(install_id)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(told, ["UBOB", "UEVERY"], "once each, and not on Home only");
+        let calls = calls.lock().await;
+        let posts: Vec<_> = calls
+            .iter()
+            .filter(|(method, _)| method == "chat.postMessage")
+            .collect();
+        assert_eq!(posts.len(), 2, "{calls:?}");
+        let sent: std::collections::HashMap<String, String> =
+            url::form_urlencoded::parse(posts[0].1.as_bytes())
+                .into_owned()
+                .collect();
+        println!("nudge message: {} {}", sent["text"], sent["blocks"]);
+        for shown in [
+            "Ana nudged you",
+            "Webhook replay queue",
+            note,
+            concat!("Open in ", studio_core::product_name!()),
+            &format!("/threads/{thread}"),
+        ] {
+            assert!(sent["blocks"].contains(shown), "{shown}: {sent:?}");
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

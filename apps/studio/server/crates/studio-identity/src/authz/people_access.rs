@@ -43,20 +43,72 @@ pub fn listing_failure(error: AppError) -> AppError {
     error
 }
 
+/// The most resources asked of `authz_permitted_resources` at once. For each resource it reads
+/// the nearest tier grants of all of them (`tier_floor`), so its time grows with the square of
+/// this.
+const ASKED_AT_ONCE: i64 = 500;
+
+/// The resources of organization `$1` that carry a live grant and whose access `$2` manages.
+///
+/// Most of them are conversations and documents that differ in nothing the policy looks at, so
+/// `authz_permitted_resources` is asked for one of each such class (`lead`) and its answer holds
+/// for the class. What it looks at, for a resource other than the organization:
+///   * its parent, and with it all its ancestors, and whether it is private. Its kind matters
+///     only for other actions, and for guests, who manage nothing;
+///   * the reader's live grants on it, their own and their groups', whose role has a tier or
+///     holds `manage_access` (`held`). Other grants neither give this action, nor deny it, nor
+///     replace a farther tier. Of a grant it looks at the subject, role, effect, source and
+///     lineage; only its ID differs within a class.
+///
+/// The ID of a grant matters where a proof comes back to it: a grant does not vouch for itself.
+/// Proofs only visit the organization, the resources that some lineage names as authority, and
+/// their ancestors. Each of those (`visited`) is a class of its own.
+const MANAGED: &str = "WITH held AS MATERIALIZED (\
+   SELECT h.resource_id,array_agg(h.what ORDER BY h.what) AS grants FROM (\
+     SELECT g.resource_id,ROW(g.subject_type,g.subject_id,g.role_id,g.effect,g.source,l.org_id,l.issuer_id,l.authority_resource_id,l.required_actions,l.require_delegable,l.require_manage_access)::text COLLATE \"C\" AS what \
+     FROM authz_grants g \
+     JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id AND (r.tier IS NOT NULL OR 'manage_access'=ANY(r.actions)) \
+     LEFT JOIN authz_grant_lineage l ON l.grant_id=g.id \
+     WHERE g.org_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now()) \
+     AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND g.subject_id IN (SELECT gm.group_id FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2))\
+   ) h GROUP BY h.resource_id\
+ ), visited AS MATERIALIZED (\
+   SELECT $1::uuid AS id \
+   UNION SELECT parent_id FROM resources WHERE org_id=$1 AND parent_id IS NOT NULL \
+   UNION SELECT authority_resource_id FROM authz_grant_lineage WHERE org_id=$1\
+ ), classed AS MATERIALIZED (\
+   SELECT r.id,first_value(r.id) OVER (PARTITION BY r.parent_id,r.private,held.grants,visited.id ORDER BY r.id) AS lead \
+   FROM resources r LEFT JOIN held ON held.resource_id=r.id LEFT JOIN visited ON visited.id=r.id \
+   WHERE r.org_id=$1 AND r.id IN (SELECT resource_id FROM authz_grants WHERE org_id=$1 AND (expires_at IS NULL OR expires_at>now()))\
+ ), asked AS MATERIALIZED (\
+   SELECT array_agg(n.id) AS ids FROM (SELECT id,(row_number() OVER (ORDER BY id)-1)/$3 AS part FROM classed WHERE id=lead) n GROUP BY n.part\
+ ), allowed AS MATERIALIZED (\
+   SELECT p.id FROM asked CROSS JOIN LATERAL authz_permitted_resources($1,$2,asked.ids,'manage_access') p(id)\
+ ) SELECT c.id FROM classed c JOIN allowed a ON a.id=c.lead";
+
 /// The resources of organization `org` that carry a live grant and whose access `reader`
-/// manages, checked as one set (`authz_permitted_resources`) rather than once per grant.
+/// manages, checked as sets (`authz_permitted_resources`) rather than once per grant.
 pub async fn managed_resources(
     conn: &mut PgConnection,
     org: Uuid,
     reader: Uuid,
 ) -> AppResult<Vec<Uuid>> {
-    Ok(sqlx::query_scalar(
-        "SELECT id FROM authz_permitted_resources($1,$2,ARRAY(SELECT DISTINCT resource_id FROM authz_grants WHERE org_id=$1 AND (expires_at IS NULL OR expires_at>now())),'manage_access') id",
-    )
-    .bind(org)
-    .bind(reader)
-    .fetch_all(&mut *conn)
-    .await?)
+    managed_in_parts(conn, org, reader, ASKED_AT_ONCE).await
+}
+
+/// [`managed_resources`], asked `size` classes at a time.
+pub(super) async fn managed_in_parts(
+    conn: &mut PgConnection,
+    org: Uuid,
+    reader: Uuid,
+    size: i64,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(MANAGED)
+        .bind(org)
+        .bind(reader)
+        .bind(size)
+        .fetch_all(&mut *conn)
+        .await?)
 }
 
 /// Live grants of organization `$1` on the resources in `$2`, each as `read members` lists it.

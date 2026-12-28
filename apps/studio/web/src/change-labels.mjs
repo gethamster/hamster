@@ -10,3 +10,8 @@ export const changeTones = {
   available: 'waiting', pending: 'waiting', approved: 'waiting', merging: 'waiting', draft: 'waiting',
   held: 'attention', merged: 'done', rejected: 'ended', closed: 'ended',
 };
+
+// A change its checks alone stop says so in the server's words (`source/changes/checks_wait.rs`): "Checks failed", or
+// "Waiting for" the check still running.
+export const changeLabel = change => change.checksWait?.label || changeLabels[change.state] || change.state;
+export const changeTone = change => change.checksWait?.state === 'failed' ? 'attention' : changeTones[change.state] ?? null;

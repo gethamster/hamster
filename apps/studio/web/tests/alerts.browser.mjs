@@ -67,6 +67,15 @@ try {
   await page.getByRole('button', { name: 'Add alert', exact: true }).click();
   const form = page.getByRole('form', { name: 'New alert' });
   await form.getByLabel('Name', { exact: true }).fill('Stuck locks');
+  for (const field of ['Environment', 'Service']) {
+    const input = form.getByLabel(field, { exact: true });
+    const before = await input.inputValue();
+    for (const [value, works] of [['Checkout API', false], ['checkout-api', true]]) {
+      await input.fill(value);
+      assert.equal(await input.evaluate(element => element.checkValidity()), works, `${field} ${value}`);
+    }
+    await input.fill(before);
+  }
   await form.getByLabel('Service', { exact: true }).fill('tenant-manager');
   await form.getByLabel('Exact message', { exact: true }).fill('mutation lock retained');
   await form.getByLabel('Lookback (minutes)', { exact: true }).fill('60');
@@ -92,6 +101,22 @@ try {
   assert.equal(requests.at(-1).windowSeconds, 3600);
   await page.getByText('Send to Operations bot', { exact: true }).waitFor();
   await page.getByText('Delivery pending', { exact: true }).waitFor();
+  data = { ...data, items: [{ ...data.items[0], lastDeliveryError: 'The webhook answered with a client error status.' }] };
+  await page.reload();
+  await page.getByText('Delivery pending · last problem: The webhook answered with a client error status.', { exact: true }).waitFor();
+  await capture('alert-delivery-failing');
+  const waiting = data.items[0];
+  for (const [state, says] of [
+    [{ deliveryPending: false }, 'The webhook answered with a client error status.'],
+    [{ deliveryPending: false, lastDeliveryError: null }, 'No notifications yet'],
+  ]) {
+    data = { ...data, items: [{ ...waiting, ...state }] };
+    await page.reload();
+    await page.getByText(says, { exact: true }).waitFor();
+    assert.equal(await page.getByText('Delivery pending', { exact: false }).count(), 0, says);
+  }
+  data = { ...data, items: [waiting] };
+  await page.reload();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await page.getByRole('button', { name: 'Enable', exact: true }).waitFor();
   assert.equal(data.items[0].enabled, false);

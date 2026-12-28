@@ -13,9 +13,10 @@
 use super::{evidence, verify::phrase_in};
 use crate::{
     AppState,
-    error::AppResult,
+    error::{AppError, AppResult},
     knowledge_files::{self, okf::Status},
 };
+use chrono::{DateTime, Duration, Utc};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,6 +36,11 @@ const OVERLAP_SECONDS: i32 = 120;
 const MARKS: &str = "record";
 /// Watermark of the knowledge revision fully swept.
 const SWEPT_REVISION: &str = "revision";
+/// When a swept revision is read again for the documents the database refused; empty for none.
+const RETRY_AFTER: &str = "retryAfter";
+/// How long a refused document waits for that while knowledge does not change. Any change reads
+/// it again at once.
+const RETRY_HOURS: i64 = 24;
 
 /// What one project's sweep recorded.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -106,6 +112,19 @@ async fn set_mark(state: &AppState, project: Uuid, kind: &str, value: &str) -> A
     Ok(())
 }
 
+/// Whether the database refused the text itself (a data exception, or a check on the row), so
+/// the same text is refused again while others are taken. Anything else is not about one text.
+fn refuses_text(error: &AppError) -> bool {
+    matches!(error, AppError::Database(sqlx::Error::Database(error))
+        if error.code().is_some_and(|code| code.starts_with("22") || code == "23514"))
+}
+
+/// Whether the time in a `RETRY_AFTER` mark has come.
+fn retry_due(mark: Option<&str>, now: DateTime<Utc>) -> bool {
+    mark.and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+        .is_some_and(|at| at <= now)
+}
+
 /// Records one sweep item unless the same text is already evidence in the project (for
 /// example a message the hook captured): one item per text, so it counts once.
 async fn record_once(
@@ -117,7 +136,7 @@ async fn record_once(
     author: Option<Uuid>,
     text: &str,
 ) -> AppResult<bool> {
-    let excerpt: String = text.chars().take(evidence::EXCERPT).collect();
+    let excerpt = evidence::excerpt(text);
     let known: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM vocabulary_evidence WHERE project_id=$1 AND (digest=$2 OR reference=$3))",
     )
@@ -382,6 +401,8 @@ async fn acceptors(state: &AppState, project: Uuid) -> AppResult<BTreeMap<Uuid, 
 
 /// Published documents, read only when knowledge moved since the last full sweep. A document
 /// that left the current knowledge (retired, rejected, removed) has its evidence withdrawn.
+/// One whose text the database refuses is logged and left out, and the others are read: it is
+/// tried again when knowledge moves, and once every `RETRY_HOURS` while it does not.
 async fn documents(
     state: &AppState,
     org: Uuid,
@@ -391,9 +412,17 @@ async fn documents(
 ) -> AppResult<(usize, u64)> {
     let head = knowledge_files::head(state, project).await?;
     let swept = mark(state, project, SWEPT_REVISION).await?;
-    let Some(head) = head.filter(|h| swept.as_deref() != Some(h.to_string().as_str())) else {
+    let Some(head) = head else {
         return Ok((0, 0));
     };
+    if swept.as_deref() == Some(head.to_string().as_str())
+        && !retry_due(
+            mark(state, project, RETRY_AFTER).await?.as_deref(),
+            Utc::now(),
+        )
+    {
+        return Ok((0, 0));
+    }
     let graph = knowledge_files::system_graph(state, project).await?;
     let current = current_documents(&graph);
     let accepted = acceptors(state, project).await?;
@@ -411,17 +440,18 @@ async fn documents(
         .iter()
         .filter(|d| !known.contains(&d.reference))
         .collect();
-    let mut recorded = 0;
-    for document in fresh.iter().take(usize::try_from(limit).unwrap_or(0)) {
+    let limit = usize::try_from(limit).unwrap_or(0);
+    let (mut recorded, mut refused) = (0, 0);
+    for document in &fresh {
+        if recorded == limit {
+            break;
+        }
         let author = graph
             .status(document.id)
             .filter(|s| *s == Status::Accepted)
             .and_then(|_| accepted.get(&document.id).copied());
-        if author.is_some() {
-            people.push(document.text.clone());
-        }
         // The same text already captured counts as read, so the revision can be marked done.
-        record_once(
+        let read = record_once(
             state,
             org,
             project,
@@ -430,8 +460,19 @@ async fn documents(
             author,
             &document.text,
         )
-        .await?;
-        recorded += 1;
+        .await;
+        match read {
+            Ok(_) => recorded += 1,
+            Err(error) if refuses_text(&error) => {
+                tracing::warn!(%project, document = %document.id, %error, "Vocabulary cannot read a document; the others are read");
+                refused += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        }
+        if author.is_some() {
+            people.push(document.text.clone());
+        }
     }
     let live: Vec<String> = current
         .iter()
@@ -446,7 +487,12 @@ async fn documents(
     .execute(&state.pool)
     .await?
     .rows_affected();
-    if recorded == fresh.len() {
+    if recorded + refused == fresh.len() {
+        let retry = match refused {
+            0 => String::new(),
+            _ => (Utc::now() + Duration::hours(RETRY_HOURS)).to_rfc3339(),
+        };
+        set_mark(state, project, RETRY_AFTER, &retry).await?;
         set_mark(state, project, SWEPT_REVISION, &head.to_string()).await?;
     }
     Ok((recorded, withdrawn))
@@ -501,6 +547,18 @@ mod tests {
         assert_eq!(budget(350), evidence::PENDING_LIMIT - HEADROOM - 350);
         assert_eq!(budget(evidence::PENDING_LIMIT - HEADROOM), 0);
         assert_eq!(budget(evidence::PENDING_LIMIT), 0);
+    }
+
+    #[test]
+    fn a_refused_document_is_read_again_only_when_its_time_has_come() {
+        let now = Utc::now();
+        let at = |hours: i64| (now + Duration::hours(hours)).to_rfc3339();
+        assert!(retry_due(Some(&at(-1)), now));
+        assert!(!retry_due(Some(&at(1)), now));
+        assert!(!retry_due(Some(""), now) && !retry_due(None, now));
+        assert!(!refuses_text(&AppError::Database(
+            sqlx::Error::PoolTimedOut
+        )));
     }
 
     #[test]

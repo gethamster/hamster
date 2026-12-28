@@ -278,9 +278,10 @@ fn best_guess(
     Some((guess, alternates))
 }
 
-/// Chief may follow its own delivery in the project selected at admission. Other
-/// cross-project thread operations still require an explicitly scoped conversation.
-pub(super) async fn for_thread(
+/// Chief may follow a thread its conversation opened, in the project selected at admission:
+/// everyone in the conversation must read the thread, and a connection must cover its project.
+/// Other cross-project thread operations still require an explicitly scoped conversation.
+pub(crate) async fn for_thread(
     state: &AppState,
     context: &ExecutionContext,
     thread: Uuid,

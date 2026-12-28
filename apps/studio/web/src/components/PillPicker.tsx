@@ -16,6 +16,8 @@ export type PillPickerProps = {
   /** `description` is a one-line explanation under the option's name in the open list; the trigger shows only the name. */
   options: { value: string; label: string; description?: string; disabled?: boolean; icon?: ReactNode; group?: string }[];
   ariaLabel: string;
+  /** The setting's name, shown before a chosen value on the trigger ("Status: OK"). */
+  label?: string;
   disabled?: boolean;
   autoFocus?: boolean;
   name?: string;
@@ -23,7 +25,8 @@ export type PillPickerProps = {
   id?: string;
   required?: boolean;
   placeholder?: string;
-  variant?: "compact" | "field" | "ghost";
+  /** `filter` narrows a list: outlined while its value is empty, filled once it is set. */
+  variant?: "compact" | "field" | "ghost" | "filter";
   searchable?: boolean;
   compactIcon?: ReactNode;
   portalContainer?: HTMLElement | RefObject<HTMLElement | null> | null;
@@ -34,11 +37,13 @@ export type PillPickerProps = {
 
 const FOOTER_ACTION_VALUE = "__pill_picker_footer_action__";
 
-export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, disabled = false, autoFocus, portalContainer, triggerRef,
+export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, label, disabled = false, autoFocus, portalContainer, triggerRef,
   name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon, footerAction }: PillPickerProps) {
   const field = variant === "field";
   const glyphs = options.some(option => option.icon);
   const describedBy = useId();
+  const chosen = options.find(option => option.value === value)?.label;
+  const named = label && value && chosen ? `${label}: ${chosen}` : undefined;
   // The description is announced as the option's description, so its name stays the label.
   const optionRow = (option: PillPickerProps['options'][number]) => <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option"
     aria-labelledby={option.description ? `${describedBy}-${option.value}-label` : undefined}
@@ -62,16 +67,16 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
         }
         onChange?.(next);
       }}>
-      <Select.Trigger ref={triggerRef} className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : options.find(option => option.value === value)?.label} autoFocus={autoFocus}
-        render={<Button size="sm" variant={field ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
+      <Select.Trigger ref={triggerRef} className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : named ?? chosen} autoFocus={autoFocus}
+        render={<Button size="sm" variant={field || (variant === "filter" && !value) ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
         <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : glyphs ? "pill-picker-glyph-value" : "pill-picker-value"}>
-          {glyphs || grouped ? (selected: string | null) => { const option = options.find(item => item.value === selected); return <>{option?.icon}<span className="pill-picker-value">{option?.group ? `${option.group} · ${option.label}` : option?.label ?? placeholder}</span></>; } : undefined}
+          {named ? named : glyphs || grouped ? (selected: string | null) => { const option = options.find(item => item.value === selected); return <>{option?.icon}<span className="pill-picker-value">{option?.group ? `${option.group} · ${option.label}` : option?.label ?? placeholder}</span></>; } : undefined}
         </Select.Value>
         <Select.Icon className="pill-picker-icon">{compactIcon || <ChevronDown size={14} />}</Select.Icon>
       </Select.Trigger>
       <Select.Portal container={portalContainer}>
         <Select.Positioner alignItemWithTrigger={false} align="start" {...overlayPositioning} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
-          <Select.Popup className={`overlay-surface pill-picker-popup${field ? " pill-picker-field-popup" : ""}`} aria-label={ariaLabel}>
+          <Select.Popup className={`overlay-surface pill-picker-popup${field ? " pill-picker-field-popup" : variant === "filter" ? " pill-picker-filter-popup" : ""}`} aria-label={ariaLabel}>
             <Select.List className="pill-picker-list">
               {groups.map(group => group ? <Select.Group key={group}>
                 <Select.GroupLabel className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">{group}</Select.GroupLabel>

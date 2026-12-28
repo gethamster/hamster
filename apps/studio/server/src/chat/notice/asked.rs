@@ -45,12 +45,14 @@ pub(super) fn waiting_on(provider: Provider, respondents: &[String], card: &mut 
 }
 
 /// The question as its own message: the people it waits on, the title and question, its
-/// answers as buttons (or a private form), and that a reply in the thread answers too. `None`
-/// when this app cannot show answer controls; the plain prompt is asked instead.
+/// answers as buttons (or a private form), and that a reply in the thread answers too, unless
+/// the thread is `muted`. `None` when this app cannot show answer controls; the plain prompt is
+/// asked instead.
 pub(super) fn message(
     install: &Install,
     data: &Value,
     respondents: &[String],
+    muted: bool,
 ) -> Option<(CardElement, String)> {
     let provider = install.provider;
     let mut card = CardElement {
@@ -69,10 +71,12 @@ pub(super) fn message(
         _ => String::new(),
     };
     address(provider, respondents, &mut card);
-    card.children.push(CardChild::Text {
-        content: REPLY.to_owned(),
-        style: TextStyle::Muted,
-    });
+    if !muted {
+        card.children.push(CardChild::Text {
+            content: REPLY.to_owned(),
+            style: TextStyle::Muted,
+        });
+    }
     Some((card, text))
 }
 

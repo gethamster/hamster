@@ -280,6 +280,14 @@ model_refusals! {
         "This agent is not allowed to work here.";
     OutsideAgentCheckFailed: "outside_agent_check_failed", true,
         "The check whether this agent may work here did not work. Send the message again.";
+    /// Studio's answer to a thread's model choice (`provider_models::native`) on an installation
+    /// without a model of its own: no chosen model fits a key the thread's sandbox holds, and
+    /// neither does the model the agent was packaged with. The agent sends it as its sentence.
+    /// It names each page by its Settings path, which every reader draws as a link
+    /// (`system_mcp::links`, `web/src/markdown.mjs`), and it fits the 220 characters a thread's
+    /// card keeps. Only an administrator can change the Default model.
+    ThreadHasNoModel: "thread_has_no_model", false,
+        "This thread has no AI model to use. Check your keys in Settings → Personal → Inference → Connections, or ask an admin to change the Default model in Settings → Instance → Inference → Models.";
 }
 
 impl std::fmt::Display for ModelRefusal {

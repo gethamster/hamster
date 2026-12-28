@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::Duration;
 use system_service_lifecycle::wait::{Backoff, Wait, proxy_unreached};
+use transcripts::CarryOver;
 use uuid::Uuid;
 
 pub(super) mod admission;
@@ -1046,8 +1047,8 @@ pub(crate) async fn continue_team_session(
         // message does; the caller queues the work's continuation for a new session.
         Err(AppError::AgentSessionEnded) => {
             transcripts::sync(state, &conversation, actor).await?;
-            transcripts::end(&state.pool, conversation.id, session, transcripts::SESSION_ENDED)
-                .await?;
+            let ended = transcripts::SESSION_ENDED;
+            transcripts::end_refused(&state.pool, &conversation, session, ended).await?;
             return Ok(Continuation::SessionEnded(session.to_owned()));
         }
         other => other?,
@@ -1246,10 +1247,11 @@ async fn send_scoped(
 /// Result of one delivery attempt to the harness.
 enum Upstream {
     Sent(Value),
-    /// The runtime session cannot accept another turn; the conversation stays durable.
+    /// The runtime session cannot accept another turn; the conversation stays durable. `ended`:
+    /// this attempt ended its generation, still under the send lock, so no other message reached
+    /// it in between. Not when a reader ended it first or confirmed it on another binding.
     SessionUnavailable {
-        session: String,
-        reason: &'static str,
+        ended: bool,
     },
     /// The route did not verify Studio's signature; nothing was delivered.
     Unverified,
@@ -1297,7 +1299,7 @@ async fn send_upstream(
 ) -> AppResult<Value> {
     let Sending { dispatch, wait } = sending;
     let mut conversation = conversation.clone();
-    let (mut restored, mut rerouted) = (false, false);
+    let (mut restored, mut overtaken, mut rerouted) = (false, false, false);
     let mut backoff = wait.map(Backoff::start);
     loop {
         // A participant's turn goes only to an agent that acts on it as them (`speaker`),
@@ -1338,11 +1340,12 @@ async fn send_upstream(
         );
         match attempt.await? {
             Upstream::Sent(receipt) => return Ok(receipt),
-            Upstream::SessionUnavailable { session, reason } if !restored => {
-                // The transcript is already Studio's; end the old generation and continue
-                // the conversation on a new session seeded with its recent turns.
-                transcripts::end(&state.pool, conversation.id, &session, reason).await?;
-                restored = true;
+            Upstream::SessionUnavailable { ended } if !restored => {
+                // The transcript is already Studio's and the old generation has ended: continue
+                // the conversation on a new session seeded with its recent turns. When a reader
+                // was faster, look once more at what the conversation has now.
+                restored = ended || overtaken;
+                overtaken = true;
             }
             Upstream::SessionUnavailable { .. } => {
                 return Err(AppError::Unavailable(
@@ -1585,17 +1588,19 @@ async fn send_upstream_once(
     let session = match existing {
         Some(session) => {
             transcripts::bind(&state.pool, conversation.id, &session, route).await?;
-            // The sandbox holding this session was replaced: start the next generation.
-            if transcripts::active(&state.pool, conversation.id)
-                .await?
-                .is_some_and(|generation| generation.replaced(route))
-            {
-                return Ok(Upstream::SessionUnavailable {
-                    session,
-                    reason: transcripts::SANDBOX_REPLACED,
-                });
+            // A machine that slept or moved is asked for the session. One that lost it gets
+            // the next generation.
+            match transcripts::carry_over(state, conversation, actor, operation).await? {
+                CarryOver::Same => Some(session),
+                CarryOver::Lost(bound) => {
+                    let (pool, reason) = (&state.pool, transcripts::SANDBOX_REPLACED);
+                    let ended =
+                        transcripts::end_at(pool, conversation.id, &session, bound, reason).await?;
+                    return Ok(Upstream::SessionUnavailable { ended });
+                }
+                CarryOver::Unverified => return Ok(Upstream::Unverified),
+                CarryOver::Unreached => return Ok(Upstream::Unreached),
             }
-            Some(session)
         }
         None if legacy_reservation => None,
         None => {
@@ -1761,19 +1766,19 @@ async fn send_upstream_once(
         .json(&body);
     let receipt = match deliver(request).await {
         Err(AppError::NotFound) if has_session => {
-            return Ok(Upstream::SessionUnavailable {
-                session: session.unwrap_or_default(),
-                reason: transcripts::SESSION_MISSING,
-            });
+            let (session, reason) = (session.unwrap_or_default(), transcripts::SESSION_MISSING);
+            let ended =
+                transcripts::end_refused(&state.pool, conversation, &session, reason).await?;
+            return Ok(Upstream::SessionUnavailable { ended });
         }
         Err(AppError::AgentSessionEnded) if has_session => {
             // This rejection guarantees no delivery. Preserve the final transcript
             // before continuing the durable conversation with a fresh session.
             transcripts::sync(state, conversation, actor).await?;
-            return Ok(Upstream::SessionUnavailable {
-                session: session.unwrap_or_default(),
-                reason: transcripts::SESSION_ENDED,
-            });
+            let (session, reason) = (session.unwrap_or_default(), transcripts::SESSION_ENDED);
+            let ended =
+                transcripts::end_refused(&state.pool, conversation, &session, reason).await?;
+            return Ok(Upstream::SessionUnavailable { ended });
         }
         other => match other? {
             Delivery::Receipt(receipt) => receipt,

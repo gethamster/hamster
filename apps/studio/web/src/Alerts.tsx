@@ -21,7 +21,7 @@ import { SettingsStatus, SettingsActions, SettingsRow } from './components/Setti
 import { failedReadOutcome, isTransientError, userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { AlertDestinations } from './AlertDestinations';
-import { loadAlerts, saveAlert, removeAlert, type AlertInput, type AlertRule, type AlertSettings } from './alert-settings';
+import { loadAlerts, saveAlert, removeAlert, signalName, type AlertInput, type AlertRule, type AlertSettings } from './alert-settings';
 
 function inputFor(rule: AlertRule): AlertInput {
   const { name, projectId, agentId, destinationId, environment, service, kind, message, statusCode, threshold, windowSeconds, durationSeconds, enabled } = rule;
@@ -37,7 +37,7 @@ function condition(rule: AlertRule) {
   return `${source} above ${rule.threshold} in ${minutes(rule.windowSeconds)}${duration}`;
 }
 function delivery(rule: AlertRule) {
-  if (rule.deliveryPending) return 'Delivery pending';
+  if (rule.deliveryPending) return `Delivery pending${rule.lastDeliveryError ? ` · last problem: ${rule.lastDeliveryError}` : ''}`;
   if (rule.lastDeliveryError) return rule.lastDeliveryError;
   if (rule.lastDeliveryAt) return <>Last delivered <SignalTime value={rule.lastDeliveryAt} /></>;
   return 'No notifications yet';
@@ -247,8 +247,8 @@ function AlertForm({ initial, contextual = false, data, busy, error, onSave, onO
       <Choice label="Project" value={input.projectId} disabled={busy} items={data.projects} onValueChange={projectId => update({ ...input, projectId,
         agentId: data.agents.find(agent => agent.projectIds.includes(projectId))?.id ?? null, destinationId: null,
       })} />
-      <Field label="Environment"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={input.environment} disabled={busy} onChange={event => update({ ...input, environment: event.target.value })} /></Field>
-      <Field label="Service"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={input.service} disabled={busy} onChange={event => update({ ...input, service: event.target.value })} /></Field>
+      <Field label="Environment"><Input required {...signalName} value={input.environment} disabled={busy} onChange={event => update({ ...input, environment: event.target.value })} /></Field>
+      <Field label="Service"><Input required {...signalName} value={input.service} disabled={busy} onChange={event => update({ ...input, service: event.target.value })} /></Field>
       <div className="grid gap-1">
         <Choice label="Condition" value={input.kind} disabled={busy} items={[{ id: 'log_count', name: 'Log message count' }, { id: 'http_status_count', name: 'HTTP status count' }]}
           onValueChange={kind => update({ ...input, kind: kind as AlertInput['kind'], message: kind === 'log_count' ? '' : undefined, statusCode: kind === 'http_status_count' ? 500 : undefined })} />

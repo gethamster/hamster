@@ -117,8 +117,12 @@ fn heading(data: &Value) -> &str {
 }
 
 /// The plain text a notification and a client without cards show: what happened, no link.
-pub(crate) fn fallback(change: &str, data: &Value) -> String {
-    let (_, _, line) = stage(change, data);
+pub(crate) fn fallback(change: &str, data: &Value, muted: bool) -> String {
+    let line = match stage(change, data).2 {
+        // A reply typed under a mute is dropped, so it isn't asked for.
+        _ if muted && change == "question" => "the delivery has a question for you.",
+        line => line,
+    };
     cut(&format!("{}: {line}", heading(data)), 300)
 }
 
@@ -433,6 +437,49 @@ fn notice_change(data: &Value) -> &str {
     change
 }
 
+/// Where a completed delivery stands by its stored pull request links: `submitted` while one is
+/// open, else `merged`, else `completed`; and when that last moved. `None` without a completed
+/// delivery or a link. The links say this for every reader; only an admin's event carries the
+/// pull request itself.
+async fn linked_stage(
+    pool: &sqlx::PgPool,
+    thread: Uuid,
+) -> AppResult<Option<(String, chrono::DateTime<chrono::Utc>)>> {
+    Ok(sqlx::query_as(
+        "SELECT CASE WHEN bool_or(x.merged_at IS NULL AND x.closed_at IS NULL) THEN 'submitted' \
+           WHEN bool_or(x.merged_at IS NOT NULL) THEN 'merged' ELSE 'completed' END, max(x.updated_at) \
+         FROM thread_external_changes x JOIN team_work w ON w.thread_id=x.thread_id AND w.state='completed' \
+         WHERE x.thread_id=$1 HAVING count(*)>0",
+    )
+    .bind(thread)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Moves the cards of a completed delivery to where its stored pull request links stand, when no
+/// `thread.updated` says it to their reader. It shows the thread's title only, never the pull
+/// request: whoever this event was read for may see more than the conversation may.
+pub(super) async fn settle(state: &AppState, delivery: Uuid) -> AppResult<()> {
+    let Some((change, at)) = linked_stage(&state.pool, delivery).await? else {
+        return Ok(());
+    };
+    let title: Option<String> =
+        sqlx::query_scalar("SELECT title FROM workspace_threads WHERE id=$1")
+            .bind(delivery)
+            .fetch_optional(&state.pool)
+            .await?;
+    let data = serde_json::json!({"threadId": delivery, "title": title, "change": change});
+    // Only a card that already shows another end of the same work moves: never a closed or
+    // reopened one, and never one that already says this, with more detail.
+    let now = stage(&change, &data).0;
+    let from: Vec<&str> = ["Done", "In review", "Merged"]
+        .into_iter()
+        .filter(|name| *name != now)
+        .collect();
+    let key = format!("{change}:settled:{}", at.timestamp_micros());
+    show_in_origins(state, delivery, &change, &key, &data, Some(&from)).await
+}
+
 /// Show a thread update once per origin, even when several subscriptions report it.
 pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -450,12 +497,37 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
     else {
         return Ok(());
     };
-    let key = super::worker::bridge_key(change, data);
-    for mut origin in origins(&state.pool, delivery, &key).await? {
+    let mut change = change.to_owned();
+    let mut data = data.clone();
+    if matches!(change.as_str(), "completed" | "merged")
+        && let Some((linked, _)) = linked_stage(&state.pool, delivery).await?
+        && linked != change
+        && linked != "completed"
+    {
+        // The event did not say this about its own change, so the card names no pull request.
+        data["sourceChange"] = Value::Null;
+        change = linked;
+    }
+    let key = super::worker::bridge_key(&change, &data);
+    show_in_origins(state, delivery, &change, &key, &data, None).await
+}
+
+/// Shows one notice in each conversation that started `delivery`; with `from`, only on a card
+/// whose latest stage is one of those.
+async fn show_in_origins(
+    state: &AppState,
+    delivery: Uuid,
+    change: &str,
+    key: &str,
+    data: &Value,
+    from: Option<&[&str]>,
+) -> AppResult<()> {
+    for mut origin in origins(&state.pool, delivery, key, from).await? {
         let Some(install) = super::install(state, origin.install).await? else {
             continue;
         };
         if change == "question" {
+            origin.muted = muted(&state.pool, &origin).await;
             // A name that cannot be read never holds the question back: it is asked unnamed.
             origin.respondents = respondents(&state.pool, origin.install, data)
                 .await
@@ -508,7 +580,7 @@ pub async fn deliver(state: &AppState, body: &str) -> AppResult<()> {
             data
         };
         let now = chrono::Utc::now().timestamp();
-        if !handle(&state.pool, &install, &origin, change, &key, data, now).await? {
+        if !handle(&state.pool, &install, &origin, change, key, data, now).await? {
             continue;
         }
         if change == "question"
@@ -556,12 +628,18 @@ async fn handle(
 }
 
 /// The chat threads that started `delivery`, with the chat user who started each.
-async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Vec<Origin>> {
+async fn origins(
+    pool: &sqlx::PgPool,
+    delivery: Uuid,
+    key: &str,
+    from: Option<&[&str]>,
+) -> AppResult<Vec<Origin>> {
     let rows = sqlx::query(
-        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, t.external, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false)",
+        "SELECT t.connection_id, t.thread_key, t.origin_channel, t.origin_thread, t.external, (SELECT l.external_user_id FROM chat_links l WHERE l.install_id=t.connection_id AND l.actor_id=t.initiating_actor_id AND l.revoked_at IS NULL ORDER BY l.created_at DESC LIMIT 1) AS starter FROM intelligence_channel_threads t WHERE t.resource_id=$1 AND t.origin_channel IS NOT NULL AND t.origin_thread IS NOT NULL AND NOT coalesce((t.notice_card->'seen') ? $2,false) AND ($3::text[] IS NULL OR t.notice_card->'timeline'->-1->>0 = ANY($3))",
     )
     .bind(delivery)
     .bind(key)
+    .bind(from)
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -574,11 +652,23 @@ async fn origins(pool: &sqlx::PgPool, delivery: Uuid, key: &str) -> AppResult<Ve
             external: row.get("external"),
             starter: row.get("starter"),
             respondents: Vec::new(),
+            muted: false,
             review: None,
             controls: None,
             sync_link: None,
         })
         .collect())
+}
+
+/// Whether a mute covers this thread, or may: one that can't be read counts as a mute, so the
+/// question still goes out but asks for no typed reply.
+async fn muted(pool: &sqlx::PgPool, origin: &Origin) -> bool {
+    super::channels::muted(pool, origin.install, &origin.conversation, &origin.thread)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "question posted without knowing whether its thread is muted");
+            true
+        })
 }
 
 /// One chat thread that started a delivery.
@@ -592,6 +682,9 @@ struct Origin {
     /// The chat users the delivery's questions wait on, for the members who linked this app:
     /// the question names them, so it reaches them in the conversation it is asked in.
     respondents: Vec<String>,
+    /// The channel or thread is muted, or its mute can't be read: a reply typed there could be
+    /// dropped and never answer.
+    muted: bool,
     review: Option<review::Review>,
     controls: Option<review::Controls>,
     sync_link: Option<super::thread_list::SyncThreadLink>,
@@ -770,7 +863,7 @@ async fn show(
         content.push_str(" — ");
         content.push_str(&review_ask::waiting_line(provider, user));
     }
-    let text = fallback(change, data);
+    let text = fallback(change, data, origin.muted);
     card.review = origin.review.as_ref().map(|review| {
         if reviewer.is_none() {
             review.render(&mut live, install);
@@ -840,7 +933,7 @@ async fn show(
     if change == "question" {
         let respondents = &origin.respondents;
         let notification = asked::notification(provider, data, respondents);
-        match asked::message(install, data, respondents) {
+        match asked::message(install, data, respondents, origin.muted) {
             Some((message, closed)) => {
                 // A new message alerts the people it names; an edit would be silent.
                 let ts = provider
@@ -860,6 +953,10 @@ async fn show(
             }
             None => {
                 let mut prompt = question_prompt(provider, data);
+                if origin.muted {
+                    // Only the question: a reply here could be dropped.
+                    prompt.children.truncate(1);
+                }
                 address(provider, respondents, &mut prompt);
                 provider
                     .post_card(

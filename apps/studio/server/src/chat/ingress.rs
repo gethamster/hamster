@@ -127,7 +127,7 @@ async fn save_action(
             && let Some(address) = super::slack::api::ask_note_address(body)
         {
             tokio::spawn(async move {
-                if let Err(error) = provider.late_reply(&address, "Request received.").await {
+                if let Err(error) = provider.late_reply(&address, "Got it.").await {
                     tracing::warn!(%install, %error, "chat ask note not replaced");
                 }
             });
@@ -1244,7 +1244,7 @@ mod tests {
             let replaced = vec![(
                 "/note".to_owned(),
                 serde_json::json!({"replace_original": true, "response_type": "ephemeral",
-                    "text": "Request received."}),
+                    "text": "Got it."}),
             )];
             assert_eq!(*calls.lock().unwrap(), replaced);
             // The same click again replaces nothing.

@@ -341,6 +341,10 @@ function WorkspaceApp() {
   };
   const threadListActive=threadsActive&&!selected;
   const summariesActive=threadListActive||(chiefActive&&chiefThreadScope===pageContext);
+  // With nothing else reading the list, an uncertain pin gets one read of its own, so its line does not outlast the doubt. It is
+  // the newest line's `after`: a line that replaces another one during its read gets the next read.
+  const pinsAfter=summariesActive?[]:uncertain.lines.flatMap(line=>line.scope.kind==="pins"&&line.after!==null?[line.after]:[]);
+  const settlePins=pinsAfter.length?Math.max(...pinsAfter):null;
   const pageRoutes = useRef({ context: pageContext, Knowledge: hashUrl("#knowledge"), Signals: hashUrl("#signals"), Releases: hashUrl("#releases") });
   if (pageRoutes.current.context !== pageContext) {
     pageRoutes.current = { context: pageContext, Knowledge: hashUrl("#knowledge"), Signals: hashUrl("#signals"), Releases: hashUrl("#releases") };
@@ -406,7 +410,7 @@ function WorkspaceApp() {
   },[listAttempt]);
   useEffect(()=>{
     // Chief consumes live summaries only while structured child references are visible.
-    if(!orgId||(!summariesActive&&loadedRef.current))return;
+    if(!orgId||(!summariesActive&&settlePins===null&&loadedRef.current))return;
     return pollActivity({
       live:summariesActive,
       generation:signal=>{
@@ -450,7 +454,7 @@ function WorkspaceApp() {
       // Inactive summaries still populate the list once, even from a hidden tab.
       begin:refresh=>{if(!summariesActive||!document.hidden)void refresh();},
     });
-  },[orgId,projectId,summariesActive,listAttempt]);
+  },[orgId,projectId,summariesActive,settlePins,listAttempt]);
   /** A failed read of the list, by the house rule: a refusal replaces the rows (and the tab's cached copy) with its reason; with
    * nothing listed, the reason shows in their place; otherwise a read the person did not start says nothing (its activity reads
    * as out of date) and one they started toasts. Resolves whether it toasted. */
@@ -784,11 +788,12 @@ function WorkspaceApp() {
       return;
     }
     const name=action.recipientName||"them";
-    setCompose({heading:`Nudge ${name}`,summary:`${name} also gets the thread's title and a link to it.`,sendLabel:"Send nudge",
+    setCompose({heading:`Nudge ${name}`,summary:"Your message goes on the thread, and to them in Slack if they get updates there.",sendLabel:"Send nudge",
       fields:[{key:"note",label:"Message",value:`Hi ${name.split(" ")[0]}, this thread is waiting on you${row.detail?`: ${row.detail}`:""}. Could you take a look when you can?`,maxLength:500,multiline:true}],
       send:async values=>{
-        await request(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId,note:values.note})});
-        // Sent now, or already sent today: either way this row's Nudge is done.
+        const {alreadySent}=await request<{alreadySent:boolean}>(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId,note:values.note})});
+        // Not sent: the dialog stays open with the message, and the row isn't marked as nudged.
+        if(alreadySent)throw new Error("You nudged them in the last 24 hours, so this wasn’t sent.");
         setNudged(current=>new Set(current).add(row.id));
       }});
   }

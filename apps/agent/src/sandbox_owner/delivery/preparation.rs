@@ -91,11 +91,14 @@ impl Owner {
         let Some(base) = listing["base_image"].as_str() else {
             return Ok(());
         };
+        ensure!(
+            transfer_size(&listing, base)? <= TRANSFER_ALLOWANCE,
+            "preparation artifacts exceed transfer allowance"
+        );
         let root = files.path("dependencies");
         tokio::fs::create_dir_all(&root).await?;
         tokio::fs::write(root.join("base-image"), base).await?;
         let mut restored = Vec::new();
-        let mut total = 0u64;
         for entry in listing["preparations"].as_array().into_iter().flatten() {
             if entry["preparation"]["base_image"] != base {
                 continue;
@@ -117,11 +120,6 @@ impl Owner {
                 let sha = artifact["sha256"].as_str().context("artifact digest")?;
                 let size = artifact["size"].as_u64().context("artifact size")?;
                 ensure!(digest(sha), "invalid preparation artifact digest");
-                total = total.checked_add(size).context("artifact size overflow")?;
-                ensure!(
-                    total <= 2 * 1024 * 1024 * 1024,
-                    "preparation artifacts exceed transfer allowance"
-                );
                 let mut response = self
                     .http
                     .get(format!("{url}/artifacts/{build}/{sha}"))
@@ -189,6 +187,22 @@ impl Owner {
     }
 }
 
+/// The most one start transfers. A larger listing is not fetched in part: nothing is used
+/// until all of it arrived.
+const TRANSFER_ALLOWANCE: u64 = 2 * 1024 * 1024 * 1024;
+
+/// What the listing's artifacts for `base` weigh together, known before the first download.
+fn transfer_size(listing: &Value, base: &str) -> Result<u64> {
+    let entries = listing["preparations"].as_array().into_iter().flatten();
+    entries
+        .filter(|entry| entry["preparation"]["base_image"] == base)
+        .flat_map(|entry| entry["artifacts"].as_array().into_iter().flatten())
+        .try_fold(0u64, |total, artifact| {
+            let size = artifact["size"].as_u64().context("artifact size")?;
+            total.checked_add(size).context("artifact size overflow")
+        })
+}
+
 /// What the owner's transfer, the commit marker and the sandbox's restore may take together.
 const STARTUP_ALLOWANCE: Duration = Duration::from_secs(30);
 
@@ -218,8 +232,27 @@ fn digest(value: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{MARKER_ALLOWANCE, STARTUP_ALLOWANCE, commit_budget};
+    use super::{MARKER_ALLOWANCE, STARTUP_ALLOWANCE, commit_budget, transfer_size};
+    use serde_json::json;
     use std::time::Duration;
+
+    #[test]
+    fn a_transfer_counts_every_artifact_for_its_image() {
+        let build = |image: &str, sizes: [u64; 2]| {
+            json!({"preparation": {"base_image": image},
+                "artifacts": sizes.map(|size| json!({"size": size}))})
+        };
+        let listing = json!({"preparations": [
+            build("one", [1, 20]), build("other", [u64::MAX, 7]), build("one", [300, 4000]),
+        ]});
+        assert_eq!(transfer_size(&listing, "one").unwrap(), 4321);
+        assert_eq!(transfer_size(&json!({}), "one").unwrap(), 0);
+        let endless = json!({"preparations": [build("one", [u64::MAX, 1])]});
+        assert!(transfer_size(&endless, "one").is_err());
+        let unknown = json!({"preparations": [{"preparation": {"base_image": "one"},
+            "artifacts": [{"name": "manifest.json"}]}]});
+        assert!(transfer_size(&unknown, "one").is_err());
+    }
 
     #[test]
     fn the_marker_gets_its_allowance_and_the_restore_gets_the_rest() {

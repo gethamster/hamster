@@ -23,7 +23,9 @@ fn member_words(prompt: &str) -> String {
 /// in the brief is risky (for a chat with no readable member words). The work needs oss-system unless the
 /// brief says "[unsure]", and the project check fails when it says "[down]". With `overlap`, the first two gate calls wait for each other, then the
 /// first is held and the second delivers.
-async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
+pub(super) async fn broker(
+    overlap: bool,
+) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
     use axum::{Json, Router, routing::post};
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let url = format!("http://{}", listener.local_addr()?);
@@ -99,7 +101,11 @@ async fn broker(overlap: bool) -> anyhow::Result<(Arc<AtomicUsize>, tokio::task:
 }
 
 /// A new Chief conversation of the same member.
-async fn chat(state: &AppState, chief: &Member, key: &str) -> anyhow::Result<ExecutionContext> {
+pub(super) async fn chat(
+    state: &AppState,
+    chief: &Member,
+    key: &str,
+) -> anyhow::Result<ExecutionContext> {
     let mut context = chief.context.clone();
     context.conversation_id = Some(
         conversations::ensure_isolated(
@@ -116,7 +122,7 @@ async fn chat(state: &AppState, chief: &Member, key: &str) -> anyhow::Result<Exe
 }
 
 /// The member types `text` in that conversation, `age` seconds ago (as its last change).
-async fn says(
+pub(super) async fn says(
     pool: &PgPool,
     context: &ExecutionContext,
     text: &str,
@@ -134,7 +140,7 @@ async fn says(
     Ok(())
 }
 
-fn thread_of(receipt: &Value) -> Uuid {
+pub(super) fn thread_of(receipt: &Value) -> Uuid {
     receipt["threadId"]
         .as_str()
         .expect("thread id")

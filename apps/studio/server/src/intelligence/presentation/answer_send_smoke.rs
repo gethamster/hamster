@@ -1114,3 +1114,5 @@ async fn saved_withdrawn(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[path = "answer_refused_smoke.rs"]
 mod answer_refused_smoke;
+#[path = "kept_session_smoke.rs"]
+mod kept_session_smoke;

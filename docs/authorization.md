@@ -156,7 +156,8 @@ session ready for a message), with no message queued, and as long after its last
 message, completion, preview use and change of checkpointed code. A thread still
 running waits 70 minutes after its last message, completion and preview use, or 60
 minutes into a preview's hold, and in either case only 70 minutes after its
-generation's last change of checkpointed code. A running coding session takes a checkpoint about once a
+generation's last change of checkpointed code or end of a coding turn, whichever is
+later. A running coding session takes a checkpoint about once a
 minute, but a re-commit of unchanged code is not a change. Coding progress holds it
 too, and each Cursor report counts as progress, so a live Cursor session keeps its
 thread's slot until it exits, a member stops the thread, or the thread is archived.
@@ -209,9 +210,9 @@ Studio also asks the lifecycle owner to stop, keeping its disk, any thread that 
 not stopped and that its runtime left running (`idle_one`): once 70 minutes have
 passed since its last completion, preview use, delivery and activation, or once a
 hold reaches 60 minutes, which Studio starts itself for such a thread in use without
-one; never within 70 minutes of its generation's last code change, and never while
-its coding may still be writing. It names the draft checkpoint the thread holds and
-never invents one: a thread with none is stopped without one, and the stop revokes
+one; never within 70 minutes of its generation's last code change or end of a coding
+turn, and never while its coding may still be writing. It names the draft checkpoint
+the thread holds and never invents one: a thread with none is stopped without one, and the stop revokes
 its binding as an idle-disk suspension.
 A member's `team.retry` of failed work asks for the same stop at once when the
 thread's environment is active, unless its coding may still be writing

@@ -54,6 +54,12 @@ fn choice(raw: &Value) -> &str {
         .unwrap_or("")
 }
 
+/// Whether a row's View has a form to open. A question has none: it is answered in Hamster.
+pub(super) fn has_form(key: &str) -> bool {
+    let forms = ["d:", "c:", "t:", "s:", "i:", "m:"];
+    forms.iter().any(|kind| key.starts_with(kind))
+}
+
 /// Whether a Home click opens a form instead of redrawing Home.
 pub(in crate::chat::slack::views) fn opens_form(action: &str, raw: &Value) -> bool {
     action == REPLY
@@ -127,6 +133,18 @@ pub(super) async fn act(
     Ok(false)
 }
 
+/// The head is the one Home showed, even when `detail` has a newer one.
+fn review_form(project: Uuid, change: &str, head: &str, approve: bool, detail: &Value) -> Request {
+    let base = word(&detail["baseSha"]).filter(|_| approve);
+    Request::ReviewChange {
+        project,
+        change: change.to_owned(),
+        head: head.to_owned(),
+        base: base.map(str::to_owned),
+        approve,
+    }
+}
+
 /// The menu's Approve & merge or Request changes: what it acts on, and nothing until submit.
 pub(super) fn review_modal(form: Form, approve: bool, title: &str, url: &str) -> AppResult<Value> {
     let (heading, submit, said) = if approve {
@@ -157,31 +175,69 @@ pub(super) fn review_outcome(
     url: &str,
 ) -> Option<(String, bool)> {
     let verb = if approve { "merge" } else { "reject" };
+    let refused = |reason: &str| {
+        let said =
+            format!("Hamster couldn't {verb} this change: {reason} Open it to see why: {url}");
+        (said, false)
+    };
     Some(match result {
         Ok(change) => {
             let (said, done) = match (approve, change["state"].as_str()) {
+                (true, Some("rejected")) => return Some(refused("It was rejected.")),
+                (true, Some("closed")) => return Some(refused("It was closed.")),
+                (true, Some("pending")) => {
+                    return Some(refused("It's waiting for approval again."));
+                }
                 (false, _) => ("Rejected", true),
                 (true, Some("merged")) => ("Approved and merged", true),
                 (true, Some("approved")) => ("Approved, not merged yet", true),
                 (true, Some("held")) => ("Merge blocked", false),
-                (true, _) => ("Check change status", false),
+                (true, _) => (crate::chat::notice::review::MERGE_UNCONFIRMED, false),
             };
             (format!("{said}: {url}"), done)
         }
-        Err(AppError::Conflict(reason) | AppError::Invalid(reason)) => (
-            format!("Hamster couldn't {verb} this change: {reason} Open it to see why: {url}"),
-            false,
-        ),
-        Err(AppError::ConflictWithRecovery { message, .. }) => (
-            format!("Hamster couldn't {verb} this change: {message} Open it to see why: {url}"),
-            false,
-        ),
+        Err(
+            AppError::Conflict(reason)
+            | AppError::Invalid(reason)
+            | AppError::ConflictWithRecovery {
+                message: reason, ..
+            },
+        ) => refused(&crate::chat::media::escape(reason)),
         Err(AppError::Forbidden | AppError::NotFound) => (
             format!("Hamster couldn't {verb} this change. Check your access: {url}"),
             false,
         ),
         Err(_) => return None,
     })
+}
+
+fn review_args(change: &str, head: &str, base: Option<&str>, event_id: &str) -> Value {
+    let mut args = json!({"changeId": change, "headSha": head,
+        "operationId": format!("slack-home-review-{event_id}")});
+    if let Some(base) = base {
+        args["baseSha"] = json!(base);
+    }
+    args
+}
+
+/// A refused approval names the checks when only they stop the change the member saw. A GitHub
+/// change whose base moved, or a form without one, keeps the refusal: waiting for checks can't
+/// make that form valid. It never lets an approval through.
+fn named_refusal(
+    refused: AppResult<Value>,
+    head: &str,
+    base: Option<&str>,
+    detail: &Value,
+) -> AppResult<Value> {
+    let wait = &detail["checksWait"];
+    let same_base =
+        detail["provider"] != "github" || base.is_some_and(|base| detail["baseSha"] == base);
+    match word(&wait["message"]) {
+        Some(named) if detail["headSha"] == head && same_base && wait["canApprove"] == true => {
+            Err(AppError::Conflict(named.into()))
+        }
+        _ => refused,
+    }
 }
 
 /// Approves or sends back the change at the head Home showed, then tells the member.
@@ -194,6 +250,7 @@ pub(in crate::chat::slack::views) async fn review_submit(
     user: &str,
     change: &str,
     head: &str,
+    base: Option<String>,
     approve: bool,
 ) -> AppResult<bool> {
     let capability = if approve {
@@ -201,10 +258,16 @@ pub(in crate::chat::slack::views) async fn review_submit(
     } else {
         "changes.reject"
     };
-    let args = json!({"changeId": change, "headSha": head,
-        "operationId": format!("slack-home-review-{event_id}")});
+    let args = review_args(change, head, base.as_deref(), event_id);
     let result = worker::run(state, grant, capability, args).await;
     let url = links::change(state.config.origin(), grant.project_id, change);
+    let result = match result {
+        Err(AppError::Conflict(_)) if approve => {
+            let detail = crate::source::change_as_member(state, grant, change).await;
+            named_refusal(result, head, base.as_deref(), &detail.unwrap_or_default())
+        }
+        result => result,
+    };
     let Some((said, done)) = review_outcome(&result, approve, &url) else {
         return result.map(|_| false);
     };
@@ -356,12 +419,7 @@ pub(in crate::chat::slack::views) async fn form(
         let form = Form {
             user: user.to_owned(),
             connection: person.connection,
-            request: Request::ReviewChange {
-                project,
-                change: change.to_owned(),
-                head: head.to_owned(),
-                approve,
-            },
+            request: review_form(project, change, head, approve, &detail),
         };
         return review_modal(form, approve, title, &url);
     }
@@ -374,6 +432,7 @@ pub(in crate::chat::slack::views) async fn form(
     let mut click = raw.clone();
     click["actions"][0]["value"] = json!(key);
     match kind {
+        _ if !has_form(key) => Ok(notice("Open this item in Hamster to see all of it.")),
         "d" => {
             click["actions"][0]["value"] = json!(format!("{project}:{rest}"));
             super::super::decision::form(
@@ -468,7 +527,7 @@ pub(in crate::chat::slack::views) async fn form(
                 )
             }
         }
-        _ => Ok(notice("Open this item in Hamster to see all of it.")),
+        _ => Err(AppError::Forbidden),
     }
 }
 
@@ -577,6 +636,7 @@ mod tests {
                 project: Uuid::nil(),
                 change: "submission:1".into(),
                 head: "abc".into(),
+                base: None,
                 approve: true,
             },
         };
@@ -599,12 +659,107 @@ mod tests {
                 && said.ends_with("https://h/c/1"),
             "{said}"
         );
+        let (said, _) = review_outcome(
+            &Err(AppError::Conflict("[Run](https://evil)".into())),
+            true,
+            "https://h/c/1",
+        )
+        .unwrap();
+        assert!(!said.contains("]("), "GitHub's words make no link: {said}");
+        let stale = || Err(AppError::Conflict("Source changed.".into()));
+        let waits = |can: bool| {
+            json!({"provider":"github","headSha":"abc","baseSha":"123","checksWait":
+                {"message":"Waiting for build. The change can merge after all checks pass.","canApprove":can}})
+        };
+        let refusal = |head: &str, base: Option<&str>, detail: &Value| match named_refusal(
+            stale(),
+            head,
+            base,
+            detail,
+        ) {
+            Err(AppError::Conflict(reason)) => reason,
+            other => panic!("still refused: {other:?}"),
+        };
+        let reason = |head: &str, detail: Value| refusal(head, Some("123"), &detail);
+        assert!(reason("abc", waits(true)).starts_with("Waiting for build."));
+        // The base moved while the form was open, or the form never had one.
+        for base in [Some("456"), None] {
+            assert_eq!(refusal("abc", base, &waits(true)), "Source changed.");
+        }
+        let mut no_base = waits(true);
+        no_base["baseSha"] = Value::Null;
+        for base in [Some("123"), None] {
+            assert_eq!(refusal("abc", base, &no_base), "Source changed.");
+        }
+        // A change in Our Git is approved by its head alone.
+        let mut ours = waits(true);
+        ours["provider"] = json!("our_git");
+        for base in [Some("456"), None] {
+            assert!(refusal("abc", base, &ours).starts_with("Waiting for build."));
+        }
+        for (head, detail) in [
+            ("def", waits(true)),
+            ("abc", waits(false)),
+            ("abc", json!({"headSha":"abc","checksWait":null})),
+            ("abc", Value::Null),
+        ] {
+            assert_eq!(reason(head, detail), "Source changed.");
+        }
         let (said, done) = review_outcome(&Ok(json!({})), false, "https://h/c/1").unwrap();
         assert!(done && said.starts_with("Rejected"));
         assert!(
             review_outcome(&Err(AppError::from(anyhow::anyhow!("db"))), true, "u").is_none(),
             "retried, not reported"
         );
+    }
+
+    #[test]
+    fn an_approval_sends_the_head_home_showed_and_the_base_the_form_opened_with() {
+        // Home showed "abc"; the change has a newer head by the time the form opens.
+        let detail = json!({"title": "T", "headSha": "def", "baseSha": "123"});
+        let saved = |approve: bool, detail: &Value| -> Value {
+            let form = Form {
+                user: "U1".into(),
+                connection: Uuid::nil(),
+                request: review_form(Uuid::nil(), "github:1", "abc", approve, detail),
+            };
+            let view = review_modal(form, approve, "T", "https://h/c/1").unwrap();
+            serde_json::from_str(view["private_metadata"].as_str().unwrap()).unwrap()
+        };
+        let sent = |saved: Value| -> Value {
+            let form: Form = serde_json::from_value(saved).unwrap();
+            let Request::ReviewChange {
+                change, head, base, ..
+            } = form.request
+            else {
+                panic!("not a review form");
+            };
+            review_args(&change, &head, base.as_deref(), "ev1")
+        };
+        let without_base = json!({"changeId": "github:1", "headSha": "abc",
+            "operationId": "slack-home-review-ev1"});
+
+        let approval = saved(true, &detail);
+        assert_eq!(
+            approval["request"]["ReviewChange"],
+            json!({"project": Uuid::nil(), "change": "github:1", "head": "abc",
+                "base": "123", "approve": true})
+        );
+        assert_eq!(
+            sent(approval),
+            json!({"changeId": "github:1", "headSha": "abc", "baseSha": "123",
+                "operationId": "slack-home-review-ev1"})
+        );
+
+        // A form saved before forms carried a base, and a change that has none.
+        let old = json!({"user": "U1", "connection": Uuid::nil(), "request": {"ReviewChange":
+            {"project": Uuid::nil(), "change": "github:1", "head": "abc", "approve": true}}});
+        assert_eq!(saved(true, &json!({"headSha": "def"})), old);
+        assert_eq!(sent(old), without_base);
+
+        let send_back = saved(false, &detail);
+        assert!(send_back["request"]["ReviewChange"].get("base").is_none());
+        assert_eq!(sent(send_back), without_base);
     }
 
     #[test]
@@ -616,8 +771,26 @@ mod tests {
             (json!("merged"), "Approved and merged", true),
             (json!("approved"), "Approved, not merged yet", true),
             (json!("held"), "Merge blocked", false),
-            (json!("pending"), "Check change status", false),
-            (json!(null), "Check change status", false),
+            (
+                json!("rejected"),
+                "Hamster couldn't merge this change: It was rejected. Open it to see why",
+                false,
+            ),
+            (
+                json!("closed"),
+                "Hamster couldn't merge this change: It was closed. Open it to see why",
+                false,
+            ),
+            (
+                json!("pending"),
+                "Hamster couldn't merge this change: It's waiting for approval again. Open it to see why",
+                false,
+            ),
+            (
+                json!(null),
+                "Hamster couldn't confirm the merge. Check the change",
+                false,
+            ),
         ] {
             assert_eq!(
                 said(json!({"changeId": "submission:1", "state": state}), true),
@@ -626,7 +799,7 @@ mod tests {
         }
         assert_eq!(
             said(json!({}), true).0,
-            "Check change status: https://h/c/1"
+            "Hamster couldn't confirm the merge. Check the change: https://h/c/1"
         );
         assert_eq!(
             said(json!({"state": "rejected"}), false),
@@ -643,6 +816,7 @@ mod tests {
                 project: Uuid::nil(),
                 change: "submission:1".into(),
                 head: "abc".into(),
+                base: None,
                 approve: false,
             },
         };

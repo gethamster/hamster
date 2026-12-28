@@ -4,9 +4,8 @@
 //! This task finds, every ten minutes, the threads that
 //! crossed it since their last activity and have not been told about for this stretch, and keeps
 //! one `thread_idle_notices` row for each. New activity makes the row older than the thread's last
-//! activity, so the next quiet stretch is told again. The notice is stored and shown on the thread
-//! (its status line says its creator was told), and is an `idle` entry on its conversation addressed
-//! to the creator, delivered by the existing flow.
+//! activity, so the next quiet stretch is told again. The notice is an `idle` entry on the thread's
+//! conversation, addressed to the creator. Their connected agents hear it; it isn't sent to Slack.
 use super::*;
 
 const EVERY: std::time::Duration = std::time::Duration::from_secs(600);
@@ -42,7 +41,7 @@ fn idle_attention(attention: Option<&Value>) -> bool {
 /// Tells the creators of the newly idle threads, once for each. Returns how many.
 ///
 /// The notice is an `idle` entry on the thread's conversation, addressed to the creator, so it
-/// reaches them as every other entry does (`thread.activity`, or Slack when they chose it). The
+/// reaches them as every other entry does (`thread.activity`, to their connected agents). The
 /// entry and the `thread_idle_notices` row are written together: a failure writes neither, and the
 /// next run tries again.
 pub(crate) async fn notify(state: &AppState) -> AppResult<usize> {

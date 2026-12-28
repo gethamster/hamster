@@ -2442,7 +2442,7 @@ impl ServerHandler for SystemMcp {
             Resource::new(tools::ONTOLOGY_URI, "ontology")
                 .with_title(concat!(studio_core::product_name!(), " ontology"))
                 .with_description(
-                    "Every path the create, read, update, delete, search and message tools take, what each verb does on it, and the rules.",
+                    "Every path the create, read, update, search and message tools take, what each verb does on it, and the rules.",
                 )
                 .with_mime_type("text/markdown"),
         ];

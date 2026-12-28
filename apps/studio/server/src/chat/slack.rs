@@ -457,7 +457,7 @@ const MANIFEST_VERSION_CLASSIC_MESSAGES: i64 = 17;
 /// The only manifest with Slack's agent split pane (`features.assistant_view`). An app still on it
 /// keeps its split-pane calls and events until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ASSISTANT: i64 = 16;
-const MANIFEST_VERSION_HOME: i64 = 15;
+pub(crate) const MANIFEST_VERSION_HOME: i64 = 15;
 /// The first app subscribed to the native Stop button.
 pub(crate) const MANIFEST_VERSION_STREAMS: i64 = 14;
 /// The first manifest that registers Slack Work Object rich preview types (`features.rich_previews`)

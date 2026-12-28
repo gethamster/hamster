@@ -217,7 +217,7 @@ def _codex_install(active, home):
     # Codex keeps a hook approved while its command stays the same; ours names `current`.
     same = before.get("hooks") == written["hooks"]
     return {"skill": str(skill), "hooks": str(path),
-            "next": "Ask the person to start a new Codex session; the hooks stay approved." if same
+            "next": "Ask the person to start a new Codex session; the hook definitions didn't change." if same
             else "Ask the person to approve the four Hamster OSS hooks in /hooks in Codex."}
 
 

@@ -904,6 +904,7 @@ async fn sync_pull_request(state: &AppState, event: &VerifiedEvent) -> AppResult
                 cache::invalidate_project(project);
                 if recorded {
                     crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+                    crate::chat::thread_list::refresh_soon(state, thread_id);
                 }
             }
             "reopened" => {
@@ -920,6 +921,7 @@ async fn sync_pull_request(state: &AppState, event: &VerifiedEvent) -> AppResult
                 cache::invalidate_project(project);
                 if recorded {
                     crate::chat::unfurl::mark_dirty(&state.pool, "thread", thread_id).await;
+                    crate::chat::thread_list::refresh_soon(state, thread_id);
                 }
             }
             "synchronize" => {

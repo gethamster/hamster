@@ -312,10 +312,10 @@ async fn print_costs(
         ("restricted-thread owner", v.restricted),
     ] {
         let mut tx = state.pool.begin().await?;
-        // As `list_matching_page` runs it.
         sqlx::query("SET LOCAL track_functions='all'")
             .execute(&mut *tx)
             .await?;
+        // As on the connections of Studio's own pools.
         sqlx::query("SET LOCAL jit = off").execute(&mut *tx).await?;
         let plan: Value = sqlx::query_scalar(&format!(
             "EXPLAIN (ANALYZE, FORMAT JSON) {}",

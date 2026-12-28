@@ -238,6 +238,8 @@ export async function createActivityFixture({ chief = false } = {}) {
             response.on('close', () => pending.delete(response));
             return;
           }
+          // Any other id names no thread, such as a discussion's before the list says whose it is.
+          if (/^\/api\/v1\/threads\/[^/]+$/.test(path)) return json(response, { error: 'Thread not found.' }, 404);
           return json(response, []);
         });
       },

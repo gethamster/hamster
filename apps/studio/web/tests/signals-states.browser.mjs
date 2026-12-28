@@ -143,7 +143,7 @@ async function emptyPage(width, view, lastPage, outcome = "empty") {
     const more = page.getByRole("button", { name: "Load more", exact: true });
     const emptyMessage = view === "errors"
       ? "No matching errors. For app failures, check Traces or Incidents."
-      : `No matching ${view}.`;
+      : `No ${view} in this time range.`;
     const empty = page.getByText(emptyMessage, { exact: true });
     if (outcome === "failure") {
       const retry = page.getByRole("button", { name: "Retry", exact: true });
@@ -182,7 +182,7 @@ async function emptyErrorsLinks(width) {
   try {
     await page.goto(`${origin}#signals&view=errors`);
     const empty = page.locator('.signals-results [data-slot="empty-description"]');
-    const sentence = page.getByText("No matching errors. For app failures, check Traces or Incidents.", { exact: true });
+    const sentence = page.getByText("No errors in this time range. For app failures, check Traces or Incidents.", { exact: true });
     for (const name of ["Traces", "Incidents"]) {
       await sentence.waitFor();
       await empty.getByRole("link", { name, exact: true }).click();
@@ -190,6 +190,50 @@ async function emptyErrorsLinks(width) {
       await page.goBack();
       await page.getByRole("tab", { name: "Errors", exact: true, selected: true }).waitFor();
     }
+  } finally { await page.close(); }
+}
+
+async function filteredPage(width) {
+  const reads = [];
+  const page = await fixture(width, { list(route, path, params) { reads.push(Object.fromEntries(params)); return body(route, { items: [] }); } });
+  await page.goto(`${origin}#signals&view=traces`);
+  const timeRange = page.getByRole("combobox", { name: "Time range", exact: true });
+  return { page, reads, timeRange,
+    says: text => page.locator('.signals-results [data-slot="empty-description"]').getByText(text, { exact: true }).waitFor(),
+    range: async name => { await timeRange.click(); await page.getByRole("option", { name, exact: true }).click(); },
+    filters: page.getByRole("button", { name: "Filters", exact: true }),
+    search: page.getByRole("textbox", { name: "Search traces", exact: true }),
+    service: page.getByRole("textbox", { name: "Service", exact: true }),
+    status: page.getByRole("group", { name: "Status", exact: true }) };
+}
+
+async function emptyWords(width) {
+  const { page, reads, says, filters, search, service, status } = await filteredPage(width);
+  try {
+    await says("No traces in this time range.");
+    await search.fill("queue");
+    await says("No matching traces.");
+    await search.fill("");
+    await filters.click();
+    assert.equal(await service.getAttribute("placeholder"), "Full service name");
+    await service.fill("   ");
+    await page.waitForTimeout(400);
+    await says("No traces in this time range.");
+    await service.fill("stud");
+    await says("No matching traces. Service matches full names only.");
+    await status.getByRole("button", { name: "No status", exact: true }).click();
+    await says("No matching traces.");
+    assert.deepEqual([reads.at(-1).service, reads.at(-1).status], ["stud", "unset"]);
+    await page.keyboard.press("Escape");
+    await page.getByRole("tab", { name: "Incidents", exact: true }).click();
+    await filters.click();
+    assert.equal(await service.getAttribute("placeholder"), null, "Incidents match part of a service name");
+    await says("No matching incidents.");
+    const applied = page.locator(".list-panel-toolbar").getByRole("combobox", { name: "Service", exact: true });
+    await service.fill("zebra");
+    assert.equal(await applied.innerText(), "Service: zebra", "Incidents filter as the service is typed, and the set filter keeps up");
+    await service.fill("");
+    assert.equal(await applied.count(), 0, "Emptying the service takes its set filter away at once");
   } finally { await page.close(); }
 }
 
@@ -444,12 +488,13 @@ async function incidentClose(width, manager, status) {
 async function investigateOff(width, view) {
   const signal = view === "traces" ? traceId : JSON.stringify([entries.metrics.name, entries.metrics.type, entries.metrics.unit]);
   let handoff = { on: false, canManage: false };
+  let unreadable = false;
   const page = await fixture(width, { manager: true, list: (route, path) => body(route, path === "metrics/series"
     ? { step_seconds: 60, attributes: [], series: [{ label: "queue", points: [{ timestamp, value: 35 }] }] } : { items: [] }) });
   await page.route(`**${base}/handoff`, route => {
     if (route.request().method() === "PUT") handoff = { on: true, operator: false, canManage: true, active: true, stopped: null,
       startWork: false, canStartWork: true, repository: true, turnedOnBy: { id: "viewer", name: "Viewer", at: timestamp } };
-    return body(route, handoff);
+    return unreadable ? body(route, { error: "Signals is unavailable." }, 503) : body(route, handoff);
   });
   try {
     await page.goto(`${origin}#${new URLSearchParams({ signals: "", view, signal })}`);
@@ -465,6 +510,49 @@ async function investigateOff(width, view) {
     await page.getByText("Running as you.", { exact: true }).waitFor();
     await page.goBack();
     await investigate.click({ trial: true });
+    const stopped = { on: true, operator: false, active: false, startWork: false, canStartWork: false, repository: true, turnedOnBy: { id: "other", name: "Other", at: timestamp } };
+    for (const [state, says] of [
+      [{ ...stopped, canManage: true, stopped: "connection" }, "If you can create work and run agents here, press Restart beside “Analyze new incidents” in Telemetry settings."],
+      [{ ...stopped, canManage: false, stopped: "access" }, "A member who can manage access, create work and run agents here can press Restart beside “Analyze new incidents” in Telemetry settings."],
+      [{ on: true, operator: true, canManage: false, active: false, stopped: "connection" }, "See why in Telemetry settings."],
+    ]) {
+      handoff = state;
+      await page.reload();
+      await detail.getByText(`Investigate has stopped for this project. ${says}`, { exact: true }).waitFor();
+      if (state.canManage) await capture(page, `investigate-stopped-${view}`);
+      assert.equal(await investigate.count(), 0, "Investigate is not offered while its hand-off waits for a person");
+    }
+    for (const recovers of ["signals", "cursor"]) {
+      handoff = { ...stopped, canManage: true, stopped: recovers };
+      await page.reload();
+      await investigate.click({ trial: true });
+    }
+    unreadable = true;
+    await page.reload();
+    await investigate.click({ trial: true });
+  } finally { await page.close(); }
+}
+
+// Create alert shows only on a record this member's alerts count.
+async function createAlert(width, view, { scope, platform, listed = true, refused = false, shown }) {
+  const span = { ...entries.traces, scope, attributes: { "http.response.status_code": "503" } };
+  const page = await fixture(width, { manager: listed, spans: [span],
+    list: (route, path) => body(route, { items: [path === "traces" ? span : { ...entries.errors, scope, environment: "qa" }] }) });
+  await page.route("**/api/v1/alerts", route => refused ? body(route, { error: "Alerts are unavailable." }, 503) : body(route, {
+    projects: listed ? [{ id: project, orgId: "org-1", name: "Studio", platform }] : [], agents: [], destinations: [], items: [],
+  }));
+  try {
+    const signal = view === "traces" ? traceId : "error-1";
+    const settings = page.waitForResponse("**/api/v1/alerts", { timeout: 2000 }).catch(() => {});
+    await page.goto(`${origin}#${new URLSearchParams({ signals: "", view, signal })}`);
+    await settings;
+    const detail = page.locator('[data-panel-id="detail"]');
+    await detail.getByText(view === "traces" ? "Span ID" : "Error code", { exact: true }).waitFor();
+    const create = detail.getByRole("button", { name: "Create alert", exact: true });
+    if (shown) await create.waitFor();
+    else await page.waitForTimeout(200);
+    await capture(page, `create-alert-${view}-${scope}-${platform ? "platform" : "ordinary"}-${listed ? "manager" : "member"}`);
+    assert.equal(await create.count(), shown ? 1 : 0);
   } finally { await page.close(); }
 }
 
@@ -497,6 +585,8 @@ async function errorMute(width, manager = true) {
       return;
     }
     await mute.click();
+    await page.getByText("Failing routes can still open incidents.", { exact: true }).waitFor();
+    await capture(page, "error-mute");
     assert.equal(await page.getByRole("button", { name: "7 days", exact: true }).getAttribute("aria-pressed"), "true");
     await page.getByLabel("Reason", { exact: true }).fill("Known issue");
     await page.getByRole("button", { name: "Mute", exact: true }).click();
@@ -524,6 +614,7 @@ try {
         [`empty page ${view}: cap`, () => emptyPage(width, view, 5)],
       ]),
       ["empty page errors: links", () => emptyErrorsLinks(width)],
+      ["empty words", () => emptyWords(width)],
       ["empty page: stops on a match", () => emptyPage(width, "traces", 3, "match")],
       ["empty page: retries a failed page", () => emptyPage(width, "traces", 2, "failure")],
       ["error detail retry", () => errorRetry(width)],
@@ -533,6 +624,14 @@ try {
       ...(width === 1280 ? [["search with error open", () => searchWithErrorOpen(width)]] : []),
       ["trace errors", () => traceErrors(width)],
       ...["traces", "metrics"].map(view => [`investigate off ${view}`, () => investigateOff(width, view)]),
+      ...["traces", "errors"].flatMap(view => [
+        { scope: "product", platform: false, shown: true },
+        { scope: "system", platform: false, shown: false },
+        { scope: "system", platform: true, shown: true },
+        { scope: "product", platform: true, shown: false },
+        { scope: "product", platform: false, listed: false, shown: false },
+        { scope: "product", platform: false, refused: true, shown: false },
+      ].map(options => [`create alert ${view} ${options.scope} ${options.platform ? "platform" : "ordinary"} ${options.listed ?? true}${options.refused ? " refused" : ""}`, () => createAlert(width, view, options)])),
       ["member open incident", () => incidentClose(width, false, "open")],
       ["manager open incident", () => incidentClose(width, true, "open")],
       ["manager recovered incident", () => incidentClose(width, true, "recovered")],

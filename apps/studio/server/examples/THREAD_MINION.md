@@ -39,7 +39,8 @@ then withdraws it. System also asks for a generation a preview woke with no mess
 to run, and requests suspension of any thread whose runtime never asks, including
 failed or blocked threads that saved no draft, 70 minutes after its last message,
 completion and preview use or 60 minutes into a preview's hold. It also waits
-70 minutes after the generation's last change of checkpointed code. A live coding
+70 minutes after the generation's last change of checkpointed code or end of a coding
+turn, whichever is later. A live coding
 process reports about once a minute through the existing supervisor watcher,
 independently of checkpoint capture. Each report gives the size of the session's
 output, except for Cursor, which prints only at the end of its turn; each Cursor

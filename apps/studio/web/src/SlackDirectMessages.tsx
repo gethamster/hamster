@@ -3,7 +3,7 @@ import { SettingsRow } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { StatusRegion } from './components/StatusRegion';
 import { chooseSlackDirectMessages, loadSlackDirectMessages, type SlackDirectMessages as State } from './chat';
-import { directMessagesHelp, HOME_ONLY, slackNotificationLevels } from './slack-direct-messages.mjs';
+import { HOME_ONLY, SLACK_NOT_LINKED, slackNotificationLevels } from './slack-direct-messages.mjs';
 import { levelMeaning, NotificationLevel, type NotificationLevelInfo, type NotificationProfile } from './NotificationLevel';
 import { userMessage } from './api-errors.mjs';
 
@@ -38,7 +38,7 @@ export function SlackDirectMessages({ orgId, levels, onChanged }: { orgId: strin
   if (!state?.installed) return null;
   const profile = state.profile ?? 'balanced';
   const slackLevels = slackNotificationLevels(levels);
-  const meaning = state.linked ? levelMeaning(slackLevels, profile) : directMessagesHelp(state);
+  const meaning = state.linked ? levelMeaning(slackLevels, profile) : SLACK_NOT_LINKED;
   const description = <>
     {meaning && <span className="block">{meaning}</span>}
   </>;

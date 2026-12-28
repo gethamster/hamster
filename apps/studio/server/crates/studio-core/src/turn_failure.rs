@@ -690,6 +690,24 @@ mod tests {
         }
     }
 
+    /// A thread with no model it can use fails with that sentence as the `message`: it says which
+    /// pages to check, and that sending again changes nothing.
+    #[test]
+    fn a_thread_without_a_model_reads_where_to_choose_one() {
+        let refused = ModelRefusal::ThreadHasNoModel;
+        let failure = TurnFailure::from_event(&turn_failed(json!({
+            "code": "MODEL_SELECTION_FAILED",
+            "message": refused.sentence(),
+            "failure": {"success": false, "code": "model_choice_failed",
+                "reason": "The model for this conversation could not be chosen.",
+                "effect": "none", "retryable": true, "next": "Send a message to continue."}
+        })))
+        .unwrap();
+        assert_eq!(failure.code, refused.code());
+        assert_eq!(failure.sentence(), refused.sentence());
+        assert!(!failure.retryable);
+    }
+
     /// The agent could not settle its model, or could not write its own files, before a model
     /// call. The turn may already have done work, so the reader continues and does not resend.
     #[test]

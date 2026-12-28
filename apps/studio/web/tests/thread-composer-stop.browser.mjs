@@ -32,15 +32,22 @@ try {
   page.setDefaultTimeout(12000);
   page.on('pageerror', error => errors.push(error.message));
   const form = page.locator('.detail-pane form.chat-composer');
-  const input = page.getByRole('combobox', { name: 'Message the thread' });
+  // The thread's own field posts comments; a discussion's or a document's sends to Chief.
+  const input = page.getByRole('combobox', { name: 'Comment on the thread' });
+  const chiefInput = page.getByRole('combobox', { name: 'Message the thread' });
   const stop = form.getByRole('button', { name: 'Stop work', exact: true });
-  const send = form.getByRole('button', { name: 'Send message', exact: true });
+  const send = form.getByRole('button', { name: 'Post comment', exact: true });
+  const posting = form.getByRole('button', { name: 'Posting…', exact: true });
+  const chiefSend = form.getByRole('button', { name: 'Send message', exact: true });
   const confirmation = page.getByRole('dialog', { name: 'Stop work', exact: true });
   const cancel = confirmation.getByRole('button', { name: 'Cancel', exact: true });
-  // Blocked or ended work still takes a message: it goes to Chief, not the delivery agent, so the composer names Chief; other work keeps its own text.
+  // The thread's own field: a comment guides a running or queued build of a member who may steer it.
+  const toBuild = { placeholder: 'Comment to guide the build', description: 'Comments guide the running build. Mention a teammate to speak to them only.' };
+  const toTeam = { placeholder: 'Leave a comment', description: '' };
+  // A discussion's field: it names Chief while the work is blocked or ended; other work keeps the field's own text.
   const toChief = { placeholder: 'Message Chief…', description: THREAD_WORDS.askHelp };
   const toThread = { placeholder: 'Message the thread…', description: '' };
-  const composerGuide = () => input.evaluate(field => ({
+  const composerGuide = (composer = input) => composer.evaluate(field => ({
     placeholder: field.placeholder,
     description: (field.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean)
       .map(id => document.getElementById(id)?.textContent.trim()).join(' '),
@@ -102,7 +109,7 @@ try {
   assert.equal(await stop.count(), 1, 'Composer exposes Stop work on running work');
   assert.equal(await page.getByRole('button', { name: 'Stop work…', exact: true }).count(), 0, 'Summary has no separate Stop work… pill');
   await expectStop();
-  assert.deepEqual(await composerGuide(), toThread, "Running work: the composer keeps the thread's own text");
+  assert.deepEqual(await composerGuide(), toBuild, 'Running work: a comment guides the build');
   assert.equal(await page.locator('.detail-pane [data-thread-activity]').count(), 1, 'The work status line is shown once');
   assert.equal(await page.locator('.detail-pane .conversation-composer > [data-thread-activity="conversation"]').count(), 1, 'The status line sits above the composer');
   assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'The artifacts list does not repeat the status line');
@@ -139,21 +146,21 @@ try {
     const before = fixture.commands.length;
     await input.fill(text);
     await send.waitFor();
-    assert.equal(await stop.count(), 0, `${message}: a typed draft shows Send`);
+    assert.equal(await stop.count(), 0, `${message}: a typed draft shows Post`);
     await input.press('Enter');
-    await until(() => fixture.commands.length === before + 1, `${message}: Enter with text sends`);
-    assert.equal(fixture.commands.at(-1).action, 'message', `${message}: the message takes the composer's message path`);
-    assert.deepEqual(fixture.commands.at(-1).payload, { text });
+    await until(() => fixture.commands.length === before + 1, `${message}: Enter with text posts`);
+    assert.equal(fixture.commands.at(-1).action, 'comment', `${message}: the thread's own field posts a comment`);
+    assert.deepEqual(fixture.commands.at(-1).payload, { text, mediaIds: [] });
     await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
   };
 
-  // Moving with a typed draft: the same button is Send, and the message is sent as a thread message command.
+  // Moving with a typed draft: the same button is Post, and the text is posted as a comment.
   const barHeight = () => form.locator('.chat-composer-bar').evaluate(bar => bar.getBoundingClientRect().height);
   const emptyHeight = await barHeight();
   await input.fill('Steer the agent');
   await send.waitFor();
-  assert.equal(await stop.count(), 0, 'Moving work with a typed draft shows Send');
-  assert.equal(await originalButton.evaluate(button => button === document.querySelector('.detail-pane form.chat-composer button[aria-label="Send message"]')), true, 'The same button turns into Send');
+  assert.equal(await stop.count(), 0, 'Moving work with a typed draft shows Post');
+  assert.equal(await originalButton.evaluate(button => button === document.querySelector('.detail-pane form.chat-composer button[aria-label="Post comment"]')), true, 'The same button turns into Post');
   assert.equal(await barHeight(), emptyHeight, 'An empty composer is as tall as one with one line of text');
   await capture('moving-draft');
   await input.fill('');
@@ -196,13 +203,13 @@ try {
     await expectFocusReturned('Escape returns focus to the stop button');
     await stop.click();
     await confirmation.waitFor();
-    await page.locator('.detail-pane .messages').click({ position: { x: 4, y: 4 } });
+    await page.locator('.detail-pane .messages').click({ position: { x: 40, y: 4 } });
     await expectConfirmationClosed('An outside click closes the confirmation');
   });
   assert.equal(await input.inputValue(), '', 'Escape and outside click preserve draft');
 
-  // A person's edit closes an open confirmation: from the first typed character the button is Send,
-  // focus stays in the draft, and nothing is sent or stopped by the closing. Enter then sends once.
+  // A person's edit closes an open confirmation: from the first typed character the button is Post,
+  // focus stays in the draft, and nothing is posted or stopped by the closing. Enter then posts once.
   async function intoDraftFromConfirmation() {
     await stop.click();
     await expectConfirmationAboveComposer();
@@ -213,7 +220,7 @@ try {
   await noCommandsDuring(() => page.keyboard.type('K'));
   await confirmation.waitFor({ state: 'detached' }); // The first typed character closes the confirmation
   await send.waitFor();
-  assert.equal(await stop.count(), 0, 'With the confirmation closed by typing, the button is Send');
+  assert.equal(await stop.count(), 0, 'With the confirmation closed by typing, the button is Post');
   assert.equal(await input.evaluate(field => field === document.activeElement), true, 'Focus stays in the draft');
   await capture('confirmation-closed-by-typing');
   await page.keyboard.type('eep this draft');
@@ -221,11 +228,11 @@ try {
   fixture.command(snapshot());
   const beforeTypedSend = fixture.commands.length;
   await input.press('Enter');
-  await until(() => fixture.commands.length === beforeTypedSend + 1, 'Enter sends the typed draft');
-  assert.equal(fixture.commands.at(-1).action, 'message');
-  assert.deepEqual(fixture.commands.at(-1).payload, { text: 'Keep this draft' });
+  await until(() => fixture.commands.length === beforeTypedSend + 1, 'Enter posts the typed draft');
+  assert.equal(fixture.commands.at(-1).action, 'comment');
+  assert.deepEqual(fixture.commands.at(-1).payload, { text: 'Keep this draft', mediaIds: [] });
   await settle();
-  assert.equal(fixture.commands.length, beforeTypedSend + 1, 'The text is sent once');
+  assert.equal(fixture.commands.length, beforeTypedSend + 1, 'The text is posted once');
   assert.equal(fixture.commands.filter(command => command.action === 'stop').length, 0, 'No stop was sent');
   await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
   await expectStop();
@@ -238,26 +245,33 @@ try {
   await expectStop();
   assert.equal(await confirmation.count(), 0, 'Emptying the draft does not reopen the confirmation');
 
-  // With a message already in flight: typing closes the confirmation and the button reads
-  // Sending…; Enter does nothing until the message is answered, then sends.
+  // With a comment already in flight: its text stays in the field and the button reads Posting…,
+  // not Stop. Once the person empties the field Stop is offered; typing closes its confirmation,
+  // the button reads Posting… again, and Enter does nothing until the comment is answered.
   fixture.command(snapshot(), { hold: true });
+  const beforeHeld = fixture.commands.length;
   await input.fill('Already on its way');
   await input.press('Enter');
-  const inFlight = fixture.commands.length;
+  await until(() => fixture.commands.length === beforeHeld + 1, 'The comment is on its way');
+  await posting.waitFor();
+  assert.equal(await posting.isDisabled(), true, 'The button waits while the comment is on its way');
+  assert.equal(await stop.count(), 0, 'No Stop while the field holds the comment');
+  assert.equal(await input.inputValue(), 'Already on its way', 'The text stays until the answer');
+  await noCommandsDuring(() => input.press('Enter'));
+  await input.fill('');
   await expectStop();
   await intoDraftFromConfirmation();
   await page.keyboard.type('A second thought');
-  await confirmation.waitFor({ state: 'detached' }); // Typing closes the confirmation while a message is in flight
-  await form.getByRole('button', { name: 'Sending…', exact: true }).waitFor();
+  await confirmation.waitFor({ state: 'detached' }); // Typing closes the confirmation while a comment is in flight
+  await posting.waitFor();
   await noCommandsDuring(() => input.press('Enter'));
-  assert.equal(await input.inputValue(), 'A second thought', 'Enter waits while the message is on its way');
+  assert.equal(await input.inputValue(), 'A second thought', 'Enter waits while the comment is on its way');
   fixture.releaseCommands();
-  await send.waitFor();
-  fixture.command(snapshot());
-  await input.press('Enter');
-  await until(() => fixture.commands.length === inFlight + 1, 'Once answered, Enter sends the second message');
+  await posting.waitFor({ state: 'detached' });
+  await input.fill('');
+  await expectStop();
+  await sendPath('A second comment', 'Once the first is answered');
   assert.equal(fixture.commands.filter(command => command.action === 'stop').length, 0, 'No stop was sent');
-  await page.waitForFunction(() => document.querySelector('.detail-pane form.chat-composer textarea')?.value === '');
 
   // The confirmation closes between pointer down and pointer up: a press that began on Stop sends
   // nothing, and the closing itself stops nothing.
@@ -274,7 +288,7 @@ try {
   await input.fill('');
   await expectStop();
 
-  // Stale activity is not moving: Send returns, and the still-stoppable work keeps its stop in the header menu.
+  // Stale activity is not moving: Post returns, and the still-stoppable work keeps its stop in the header menu.
   fixture.fail(503);
   await page.getByText(new RegExp(staleSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))).first().waitFor();
   await send.waitFor();
@@ -284,23 +298,33 @@ try {
   await expectStop();
   assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu: its stop is the composer button');
 
-  // An attachment is a message too: it shows Send; removing it brings Stop back. No file is offered
-  // while the work takes the message, so it is attached before the work moves and stays when it does.
+  // An image is a comment too: it shows Post; removing it brings Stop back.
   let uploadRoute;
-  await page.route('**/api/v1/attachments?**', route => { uploadRoute = route; });
+  await page.route('**/api/v1/media', route => { uploadRoute = route; });
   await input.fill('');
-  await refresh({ delegated: false });
-  await form.locator('input[type="file"]').setInputFiles({ name: 'pending.md', mimeType: 'text/markdown', buffer: Buffer.from('pending upload') });
-  await until(() => Boolean(uploadRoute), 'The real attachment upload is held');
+  await form.locator('input[type="file"]').setInputFiles({ name: 'pending.png', mimeType: 'image/png', buffer: Buffer.from('pending upload') });
+  await until(() => Boolean(uploadRoute), 'The real image upload is held');
   await page.locator('.composer-attachment[data-status="uploading"]').waitFor();
-  await refresh();
   await send.waitFor();
-  assert.equal(await stop.count(), 0, 'An uploading attachment shows Send');
+  assert.equal(await stop.count(), 0, 'An uploading image shows Post');
+  assert.equal(await send.isDisabled(), true, 'Post waits for the upload');
   await uploadRoute.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture upload rejected' }) });
   await page.locator('.composer-attachment[data-status="error"]').waitFor();
-  await form.getByRole('button', { name: /Remove pending.md/ }).click();
+  await form.getByRole('button', { name: /Remove pending.png/ }).click();
   await expectStop();
-  await page.unroute('**/api/v1/attachments?**');
+  await page.unroute('**/api/v1/media');
+
+  // Another kind of file (dropped or pasted, past the picker's types) is not posted: the field says why and keeps it.
+  await form.locator('input[type="file"]').setInputFiles({ name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('notes') });
+  await page.locator('.composer-attachment[data-status="ready"]').filter({ hasText: 'notes.md' }).waitFor();
+  await input.fill('See the notes');
+  await noCommandsDuring(() => input.press('Enter'));
+  await form.locator('p.chat-composer-error[role="alert"]').filter({ hasText: 'A comment shows images and short videos. Remove the other files.' }).waitFor();
+  assert.equal(await input.inputValue(), 'See the notes', 'The text stays in the field');
+  await form.getByRole('button', { name: /Remove notes.md/ }).click();
+  await sendPath('See the notes', 'Without the file');
+  assert.equal(await form.locator('p.chat-composer-error').count(), 0, 'The posted comment clears the reason');
+  await expectStop();
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await stop.hover();
@@ -330,7 +354,7 @@ try {
   await send.waitFor();
   await confirmation.waitFor({ state: 'detached' });
   assert.equal(await menuTrigger.count(), 0, 'Stopped work has no header menu');
-  assert.deepEqual(await composerGuide(), toChief, 'Stopped work: the composer says the message goes to Chief');
+  assert.deepEqual(await composerGuide(), toTeam, 'Stopped work: a comment guides no build');
   assert.deepEqual(await send.evaluate(button => {
     const style = getComputedStyle(button);
     return [style.transitionProperty.split(',')[0].trim(), style.transitionDuration.split(',')[0].trim()];
@@ -350,7 +374,7 @@ try {
   await capture('stopped');
   await sendPath('Message after stop', 'Stopped work');
 
-  // Only moving work offers the composer stop; failed, waiting and queued work send (a retry, an answer)
+  // Only moving work offers the composer stop; failed, waiting and queued work take a comment
   // and keep their stop in the header menu. A new execution: the stopped one stays terminal whatever a later response says.
   const cases = [
     ['running', 'active'], ['queued', 'queued'], ['waiting', 'waiting'], ['failed', 'terminal'],
@@ -361,19 +385,19 @@ try {
     if (state === 'running') {
       await expectStop();
       assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu');
-      assert.deepEqual(await composerGuide(), toThread, "Running work again: the composer keeps the thread's own text");
+      assert.deepEqual(await composerGuide(), toBuild, 'Running work again: a comment guides the build');
       continue;
     }
     await send.waitFor();
     assert.equal(await stop.count(), 0, `${state || 'empty'} work has no composer stop`);
     assert.equal(await send.isEnabled(), false, 'Empty send draft remains disabled');
-    assert.deepEqual(await composerGuide(), ['failed', 'completed', 'stopped'].includes(state) ? toChief : toThread, `${state || 'empty'} work: the composer names who gets the message`);
+    assert.deepEqual(await composerGuide(), state === 'queued' ? toBuild : toTeam, `${state || 'empty'} work: the field says whether a comment guides a build`);
     const stoppable = ['queued', 'waiting', 'failed'].includes(state);
     assert.equal(await menuTrigger.count(), stoppable ? 1 : 0, `${state || 'empty'}: header menu only for stoppable work that is not moving`);
     if (state === 'completed') await capture('idle');
     if (state === 'waiting' || state === 'failed') {
       await capture(state);
-      await sendPath(`Message to ${state} work`, `${state} work`, { generation: 2, state, kind, reason: state });
+      await sendPath(`Comment on ${state} work`, `${state} work`, { generation: 2, state, kind, reason: state });
     }
     if (!stoppable) continue;
     await menuTrigger.click();
@@ -405,7 +429,7 @@ try {
       await confirmation.waitFor({ state: 'detached' });
       await triggerFocused();
       await openHeaderStop();
-      await page.locator('.detail-pane .messages').click({ position: { x: 4, y: 4 } });
+      await page.locator('.detail-pane .messages').click({ position: { x: 40, y: 4 } });
       await confirmation.waitFor({ state: 'detached' });
       await triggerFocused();
       continue;
@@ -455,14 +479,8 @@ try {
     // After a confirmed stop the trigger is gone, so focus falls back to the page.
     await page.waitForFunction(() => document.activeElement === document.body, null, { timeout: 2000 });
   }
-  // Blocked work sends to Chief too; an open question keeps the composer's own text.
   await refresh({ generation: 3, state: 'blocked', kind: 'waiting', reason: 'blocked' });
-  assert.deepEqual(await composerGuide(), toChief, 'Blocked work: the composer says the message goes to Chief');
-  const asked = snapshot({ generation: 3, state: 'blocked', kind: 'waiting', reason: 'blocked' });
-  asked.teamWork.questions = [{ id: 'open-question', question: 'Which branch?', respondentId: 'owner', answer: null, answeredBy: null, answeredAt: null }];
-  fixture.set(asked);
-  await page.locator('.detail-pane').getByText(asked.messages.at(-1).text, { exact: true }).waitFor();
-  assert.deepEqual(await composerGuide(), toThread, "An open question keeps the composer's own text");
+  assert.deepEqual(await composerGuide(), toTeam, 'Blocked work: a comment guides no build');
 
   const indicator = page.locator('.detail-pane [data-thread-activity="conversation"]');
   const wakeWindow = () => page.evaluate(() => {
@@ -536,8 +554,8 @@ try {
     await send.waitFor();
     assert.equal(await stop.count(), 0, `${message}: no composer stop`);
     assert.equal(await menuTrigger.count(), 0, `${message}: no header menu`);
-    await input.fill('A message');
-    assert.equal(await send.isEnabled(), true, `${message}: Send sends`);
+    await input.fill('A comment');
+    assert.equal(await send.isEnabled(), true, `${message}: Post posts`);
     await input.fill('');
   };
 
@@ -556,10 +574,11 @@ try {
   assert.equal(await page.getByText('Status may be out of date').count(), 0, 'Restricted viewer is never told it is out of date');
   await noStopAnywhere('Restricted viewer');
 
-  // A comment-only member watching moving work keeps Send: stopping needs execute.
+  // A comment-only member watching moving work keeps Post: stopping and guiding the build need execute.
   await mount({ permissions: { comment: true } });
   await indicator.locator('[data-thread-activity-mark]').waitFor();
   await noStopAnywhere('Comment-only member');
+  assert.deepEqual(await composerGuide(), toTeam, 'Comment-only member: a comment guides no build');
   await capture('no-execute');
   for (const state of ['failed', 'waiting']) {
     await refresh({ state, kind: state === 'failed' ? 'terminal' : 'waiting', reason: state, permissions: { comment: true } });
@@ -574,13 +593,30 @@ try {
   await page.goto(`${fixture.base}#thread=${discussion.id}`);
   await page.locator('.detail-pane form.chat-composer').waitFor();
   await indicator.locator('[data-thread-activity-mark]').waitFor();
-  await send.waitFor();
+  await chiefSend.waitFor();
   assert.equal(await stop.count(), 0, 'A discussion composer never turns into Stop');
+  assert.deepEqual(await composerGuide(chiefInput), toThread, "Running work: a discussion keeps the field's own text");
   await capture('discussion-moving');
   await openHeaderStop();
   assert.ok((await confirmation.textContent()).includes(warning), 'The header menu stops work from a discussion');
   await noCommandsDuring(() => cancel.click());
   await confirmation.waitFor({ state: 'detached' });
+
+  // Blocked or ended work: the discussion's field names Chief. An open question keeps the field's own text.
+  async function refreshDiscussion(options, questions = []) {
+    const next = snapshot(options);
+    next.teamWork.questions = questions;
+    next.discussions = [{ ...discussion, messages: [next.messages.at(-1)] }];
+    fixture.set(next);
+    await page.locator('.detail-pane').getByText(next.messages.at(-1).text, { exact: true }).waitFor();
+  }
+  for (const [state, kind] of [['blocked', 'waiting'], ['failed', 'terminal'], ['completed', 'terminal'], ['stopped', 'terminal']]) {
+    await refreshDiscussion({ state, kind, reason: state });
+    assert.deepEqual(await composerGuide(chiefInput), toChief, `${state} work: a discussion says the message goes to Chief`);
+  }
+  await refreshDiscussion({ state: 'blocked', kind: 'waiting', reason: 'blocked' },
+    [{ id: 'open-question', question: 'Which branch?', respondentId: 'owner', answer: null, answeredBy: null, answeredAt: null }]);
+  assert.deepEqual(await composerGuide(chiefInput), toThread, "An open question keeps the field's own text");
 
   // A document's conversation also sends to Chief: Send stays, and the header menu stops the work.
   const artifactSummary = { id: 'activity-document', documentId: 'activity-document-file', threadId, kind: 'spec', title: 'Spec document', path: null, status: 'draft', reviews: [], pinned: false, revision: 1, version: 1 };
@@ -593,11 +629,17 @@ try {
     return reconcileConversations([], [summary]).find(node => node.object?.kind === 'artifact')?.id;
   }, { ...withDocument, records: { ...withDocument.records, artifacts: [artifactSummary] } });
   assert.ok(documentNode, 'The document has its own conversation');
+  // The document itself opens beside its conversation, from the project's knowledge.
+  await page.route('**/api/v1/projects/*/knowledge/documents/*', route => route.fulfill({ json: {
+    revision: 'k1', head: 'k1', canDecide: false, canEdit: false, thread: { id: threadId, title: withDocument.title },
+    document: { id: artifact.documentId, path: 'specs/spec-document.md', revision: 'k1', title: artifact.title, type: artifact.kind, standing: 'reference', content: '# Spec document\n\nSpec body' },
+    history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [],
+  } }));
   await page.goto('about:blank');
   await page.goto(`${fixture.base}#thread=${encodeURIComponent(documentNode)}`);
   await page.locator('.detail-pane form.chat-composer').waitFor();
   await indicator.locator('[data-thread-activity-mark]').waitFor();
-  await send.waitFor();
+  await chiefSend.waitFor();
   assert.equal(await stop.count(), 0, 'A document composer never turns into Stop');
   await capture('document-moving');
   await openHeaderStop();

@@ -135,7 +135,7 @@ works, not only at close-out. They speak only when the work file names a thread 
   commit and each screenshot of a working state as media. The change is raised once, when
   the work is done.
 - **After a shell command or an instance write** (`hooks.py post`, from `PostToolUse` in both
-  clients with the matcher `^(Bash|mcp__.+__(create|update|message))$`; both clients name
+  clients with the matcher `^(Bash|mcp__.+__(read|create|update|message))$`; both clients name
   their shell tool `Bash` and an MCP tool `mcp__<server>__<tool>`). The hook command first
   reads its input in POSIX `sh` and starts Python only when it holds `git commit`,
   `git push`, an image or video file name (`.png .jpg .jpeg .webp .gif .mp4 .webm .mov`) or
@@ -314,10 +314,10 @@ sign-in:
 The bundle is what `build_kit.py` writes for the instance's public MCP address. The version
 is `<Studio source revision, 12 characters>+<first 8 hex of the hash over the source
 files>`; `kit.json` holds the clients and minimum versions both read. System MCP
-`read agent-kit[?client=claude-code|codex]` returns the manifest with the `install`,
+`read agent-kit[?client=claude-code|codex|cursor|antigravity|capy|omp|grok-bot]` returns the manifest with the `install`,
 `update`, `uninstall` and `doctor` steps, and the `agent-kit` MCP prompt runs them. The
-session-start hook checks the manifest at most once a day and offers an update once per new
-version; a new Studio release with the same kit files is not an update.
+session-start hook checks the manifest at most once a day and tells the agent to update, without
+asking, once per new version; a new Studio release with the same kit files is not an update.
 
 ## Test
 

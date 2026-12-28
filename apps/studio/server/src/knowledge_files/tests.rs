@@ -514,6 +514,30 @@ fn an_agent_proposal_cannot_plant_a_decision() {
     );
 }
 
+#[test]
+fn a_zero_character_is_taken_out_at_publishing_but_not_from_an_unchanged_file() {
+    let written = File {
+        id: Uuid::new_v4(),
+        path: "notes/port.md".into(),
+        content: "---\ntype: note\ntitle: Port\n---\nA harbour\0master runs it.\n".into(),
+    };
+    assert_eq!(
+        strip_decision(&[], written.clone()).unwrap().content,
+        "---\ntype: note\ntitle: Port\n---\nA harbour master runs it.\n"
+    );
+    // One published before keeps its exact bytes: a decided record may not change on the way.
+    let base = vec![(
+        written.id,
+        written.path.clone(),
+        written.content.clone(),
+        object(),
+    )];
+    assert_eq!(
+        strip_decision(&base, written.clone()).unwrap().content,
+        written.content
+    );
+}
+
 fn chain_graph(length: usize) -> (Vec<Uuid>, graph::Graph) {
     let ids: Vec<Uuid> = (0..=length).map(|_| Uuid::new_v4()).collect();
     let files = ids

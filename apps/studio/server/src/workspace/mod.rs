@@ -50,7 +50,7 @@ use axum::{
 pub(crate) use list::summaries_in_tx;
 pub(crate) use list::thread_titles;
 pub use list::{MAX_PAGE, list_matching_page, list_thread_page, list_threads};
-pub(crate) use projection::{OPEN, open_questions, thread_attention, thread_origin};
+pub(crate) use projection::{OPEN, open_questions, state_key, thread_attention, thread_origin};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
 use serde_json::{Value, json};

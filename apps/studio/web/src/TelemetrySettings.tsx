@@ -20,6 +20,7 @@ import { StatusRegion } from './components/StatusRegion';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
+import { signalName } from './alert-settings';
 import { GitHubIntake } from './GitHubIntake';
 import { SignalsHandoff } from './SignalsHandoff';
 import { TelemetryKeys } from './TelemetryKeys';
@@ -204,8 +205,8 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
         </div>
       </EvidenceDisclosure>}
     {data && adding && <form className={formClass} aria-describedby={formError ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(async () => { if (await create(operation.current, name, environment)) await reload(); }); }}>
-        <Field label="Application name"><Input required autoFocus disabled={busy} maxLength={128} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
-        <Field label="Environment"><Input required disabled={busy} maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /><p className="text-xs text-muted-foreground">Use <code>production</code> for live apps. Their incidents notify people.</p></Field>
+        <Field label="Application name"><Input required autoFocus disabled={busy} {...signalName} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
+        <Field label="Environment"><Input required disabled={busy} {...signalName} value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /><p className="text-xs text-muted-foreground">Use <code>production</code> for live apps. Their incidents notify people.</p></Field>
         {formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>}
         <SettingsActions busy={busy} submitLabel="Create credential" busyLabel="Creating…" onCancel={() => { setAdding(false); setFormError(''); setUncertain(''); }} />
     </form>}
