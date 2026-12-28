@@ -287,16 +287,25 @@ function findAutolinkEnd(text, start) {
   return -1;
 }
 
+/** Plain `text` in parts: each canonical `Settings → ...` path it names with the `href` of its
+ * page, and the words around them. For a line that is shown as written, not as Markdown. */
+export function settingsParts(text) {
+  const plain = String(text ?? "");
+  const parts = [];
+  let last = 0;
+  for (const match of plain.matchAll(SETTINGS_PATH_RE)) {
+    const route = SETTINGS_LINK_ROUTES.find((_, index) => match[index + 1] !== undefined);
+    if (!route) continue;
+    if (match.index > last) parts.push({ text: plain.slice(last, match.index) });
+    parts.push({ text: match[0], href: route[1] });
+    last = match.index + match[0].length;
+  }
+  if (last < plain.length) parts.push({ text: plain.slice(last) });
+  return parts;
+}
+
 function linkifyPlainSettings(plain) {
-  SETTINGS_PATH_RE.lastIndex = 0;
-  return plain.replace(SETTINGS_PATH_RE, (full, ...args) => {
-    for (let i = 0; i < SETTINGS_LINK_ROUTES.length; i += 1) {
-      if (args[i] !== undefined) {
-        return `[${full}](/${SETTINGS_LINK_ROUTES[i][1]})`;
-      }
-    }
-    return full;
-  });
+  return settingsParts(plain).map((part) => part.href ? `[${part.text}](/${part.href})` : part.text).join("");
 }
 
 function linkifyInlineMarkdown(chunk) {

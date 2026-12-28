@@ -32,8 +32,12 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     studio_identity::authz::ensure_request_cache(project_thread_inner(state, actor, id)).await
 }
 
-/// Computes a lightweight per-viewer stamp ETag (`W/"s1:<sha256>"`) for `GET /api/v1/threads/:id`
+/// Computes a lightweight per-viewer stamp ETag (`W/"s2:<sha256>"`) for `GET /api/v1/threads/:id`
 /// in one read-only SQL query before running the full 15+-query + S3/RPC projection.
+///
+/// The digest covers the thread's rows, not the form of the answer. Raise the number when the
+/// same rows give a different answer, or a browser keeps the old one: `s1` pages could lack the
+/// conversation of a sleeping workspace.
 ///
 /// Returns `Ok(None)` (forcing the full projection + body-hash ETag) whenever a thread has
 /// live remote state or delegated work (`backend_runs`, provisioned Signals backend,
@@ -239,7 +243,7 @@ pub(super) async fn thread_fast_stamp(
     hasher.update(b":");
     hasher.update(stamp.as_bytes());
     let digest = hasher.finalize();
-    Ok(Some((org, format!("W/\"s1:{digest:x}\""))))
+    Ok(Some((org, format!("W/\"s2:{digest:x}\""))))
 }
 
 async fn project_thread_inner(state: &AppState, actor: Uuid, id: Uuid) -> AppResult<Value> {

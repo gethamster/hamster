@@ -136,10 +136,31 @@ pub(super) struct Holder {
     pub held_secs: f64,
     pub in_transaction: bool,
     pub state: String,
+    /// How long it has been in that state.
+    pub state_secs: f64,
     pub wait: String,
     /// The statement it runs, or ran last, without its values.
     pub statement: String,
     pub blocked_by: Option<String>,
+}
+
+impl Holder {
+    /// What it does and for how long, without its statement.
+    pub(super) fn doing(&self) -> String {
+        format!(
+            "pid {}: {} for {:.0} s, waits for {}, taken {:.0} s ago by {}",
+            self.pid,
+            self.state,
+            self.state_secs,
+            if self.wait.is_empty() {
+                "nothing"
+            } else {
+                &self.wait
+            },
+            self.held_secs,
+            self.part.as_deref().unwrap_or("unknown"),
+        )
+    }
 }
 
 /// A session another one waits behind.
@@ -206,6 +227,7 @@ pub(super) async fn read(
             part: hold.map(|hold| hold.part),
             in_transaction: backend.transaction_secs.is_some(),
             state: backend.state.unwrap_or_default(),
+            state_secs: backend.state_secs.unwrap_or(0.0),
             wait: backend.wait.unwrap_or_default(),
             statement: without_values(&backend.query),
             blocked_by: blockers(conn, &backend.blocking).await?,
@@ -266,6 +288,7 @@ pub(super) fn log(pool: &sqlx::PgPool, holders: &[Holder]) {
             held_secs = holder.held_secs,
             in_transaction = holder.in_transaction,
             state = holder.state,
+            state_secs = holder.state_secs,
             wait = holder.wait,
             statement = holder.statement,
             blocked_by = holder.blocked_by.as_deref().unwrap_or(""),

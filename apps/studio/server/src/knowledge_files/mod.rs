@@ -423,7 +423,10 @@ fn strip_decision(base: &[(Uuid, String, String, ObjectRef)], file: File) -> App
     if base.iter().any(|b| b.0 == file.id && b.2 == file.content) {
         return Ok(file);
     }
-    let mut file = normalize::file(file);
+    let mut file = normalize::file(File {
+        content: normalize::storable(file.content),
+        ..file
+    });
     // `validate` still reports content whose frontmatter is not YAML.
     let Ok((mut metadata, body)) = okf::split(&file.content) else {
         return Ok(file);
@@ -1969,6 +1972,10 @@ async fn stage_on(
 ) -> AppResult<Staged> {
     crate::integrations::operations::validate_operation(operation)?;
     let fingerprint = upserts_fingerprint(&upserts)?;
+    let upserts: Vec<(Uuid, String, String)> = upserts
+        .into_iter()
+        .map(|(id, path, content)| (id, path, normalize::storable(content)))
+        .collect();
     let mut all: Vec<File> = current
         .iter()
         .filter(|f| !upserts.iter().any(|u| u.0 == f.0))

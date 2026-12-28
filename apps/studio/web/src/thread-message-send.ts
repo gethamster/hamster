@@ -1,6 +1,7 @@
-import { ApiError, post } from "./api";
+import { ApiError, apiSession, post } from "./api";
 import { clearOperation, pendingOperation, reserveOperation } from "./agent-intelligence";
 import { commandBody, createMessageOutbox, messageValue, reservationName, type MessageValue, type SendAnswer } from "./message-outbox.mjs";
+import { sendWhileStarting } from "./starting-send.mjs";
 import { answeredThrough, lastIssued } from "./thread-requests.mjs";
 import type { ConversationMessage, ThreadDetail } from "./thread-shapes";
 
@@ -42,15 +43,28 @@ export function observeThreadRead(threadId: string, conversationId: string, mess
   threadMessages.forgetShown(name, messages, authorId, ticket => answeredThrough(threadId, ticket));
 }
 
+/** Sends the reserved message, and sends it again by itself while the workspace it woke starts. */
 async function deliver(threadId: string, name: string): Promise<ThreadDetail> {
   const reserved = threadMessages.snapshot(name).reserved!;
+  const sender = apiSession()?.user.id;
+  // Signing out forgets the reservation while a send may still be on its way.
+  const kept = () => threadMessages.snapshot(name).reserved?.operationId === reserved.operationId;
+  let stored = false;
+  const send = () => post<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}/commands`, commandBody(reserved))
+    .catch(error => {
+      stored ||= error instanceof ApiError && error.stored;
+      throw error;
+    });
   threadMessages.begin(name);
   try {
-    const detail = await post<ThreadDetail>(`/api/v1/threads/${encodeURIComponent(threadId)}/commands`, commandBody(reserved));
-    threadMessages.finish(name);
+    const detail = await sendWhileStarting(send, { wanted: () => kept() && apiSession()?.user.id === sender });
+    if (kept()) threadMessages.finish(name);
     return detail;
-  } catch (error) {
-    threadMessages.finish(name, answerOf(error));
+  } catch (cause) {
+    // Once an answer said that the message is in the thread, no later failure takes that back.
+    const error = stored && cause instanceof ApiError && !cause.stored
+      ? new ApiError(cause.message, cause.status, cause.code, true) : cause;
+    if (kept()) threadMessages.finish(name, answerOf(error));
     throw error;
   }
 }

@@ -30,6 +30,8 @@ type ChatComposerProps = {
   submitLabel?: string;
   disabled?: boolean;
   submitDisabled?: boolean;
+  /** The person begins to write: at the field's first focus, or its first edit, once per draft. */
+  onWriting?: () => void;
   /**
    * Turns the send button into a stop button. With `confirmation`, it opens a popover above the
    * composer (callers typically offer confirmation for an empty draft, and a person's edit closes
@@ -93,6 +95,7 @@ export function ChatComposer({
   submitLabel = "Send message",
   disabled = false,
   submitDisabled = false,
+  onWriting,
   stopAction,
   textareaRef,
   textareaProps,
@@ -114,6 +117,14 @@ export function ChatComposer({
   const [dragging, setDragging] = useState(false);
   const ready = canSubmitEmpty || !!value.trim();
   const input = useRef<HTMLTextAreaElement>(null);
+  // `resting`: the field keeps the focus without being written in (after a send, or when the
+  // window comes back), so the next edit begins the writing and the focus alone does not.
+  const writing = useRef<"no" | "yes" | "resting">("no");
+  const beginWriting = () => {
+    if (writing.current === "yes") return;
+    writing.current = "yes";
+    onWriting?.();
+  };
   const focusAfterSubmit = useRef(false);
   const focusFrame = useRef<number | undefined>(undefined);
   const submitButton = useRef<HTMLButtonElement>(null);
@@ -237,6 +248,7 @@ export function ChatComposer({
           focusAfterSubmit.current = true;
           if (focusFrame.current !== undefined) cancelAnimationFrame(focusFrame.current);
           focusFrame.current = requestAnimationFrame(restoreInputFocus);
+          writing.current = "resting";
           onSubmit();
         }
       }}
@@ -297,7 +309,17 @@ export function ChatComposer({
           value={value}
           aria-label={label}
           aria-describedby={fieldError.describedBy(textareaProps?.["aria-describedby"], hint ? hintId : null)}
+          onFocus={(event) => {
+            if (writing.current === "no") beginWriting();
+            textareaProps?.onFocus?.(event);
+          }}
+          onBlur={(event) => {
+            // A window that goes to the back leaves the field the page's active element.
+            writing.current = document.activeElement === event.currentTarget ? "resting" : "no";
+            textareaProps?.onBlur?.(event);
+          }}
           onChange={(event) => {
+            beginWriting();
             edited();
             textareaProps?.onChange?.(event);
           }}

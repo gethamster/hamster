@@ -36,6 +36,10 @@ pub const CLASS_BUSY: &str = "busy";
 pub const CLASS_PROVIDER: &str = "provider";
 pub const CLASS_MODEL_NOT_FOUND: &str = "model_not_found";
 pub const CLASS_OTHER: &str = "other";
+/// What the broker adds on `error.code` when the request is longer than the model's context. Its
+/// `class` stays [`CLASS_OTHER`], so an old client handles the answer as before. The value is
+/// OpenAI's own code, which Adam reads on a direct connection too.
+pub const CODE_OVER_CONTEXT: &str = "context_length_exceeded";
 /// The broker's own billing refusal, never a provider class.
 pub const CLASS_BILLING: &str = "billing";
 /// The broker's own refusal, a 403, because billing has ended for the instance: adding credit

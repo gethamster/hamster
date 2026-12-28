@@ -23,6 +23,7 @@ import { starterLabel } from "./chief-search.mjs";
 import { spokenBy,unrecorded } from "./chief-speaker.mjs";
 type Said={text:string;speaker?:string|null;own?:boolean};
 import { ChatComposer } from "./components/ChatComposer";
+import { wakeForProject } from "./chief-wake";
 import { MessageBubble } from "./components/MessageBubble";
 import { MediaCard } from "./MediaCard";
 import type { ChiefMedia } from "./agent-events";
@@ -81,6 +82,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
   // Chief opens as a new, empty chat on bare #system; #system&conversation=<id> opens that conversation.
   const queryClient=useQueryClient();
   const userId=apiSession()?.user.id||"";
+  const beginsToWrite=projectId?()=>wakeForProject(projectId):undefined;
   const [conversationId,setConversationId]=useState<string|null>(()=>routeConversationId??null);
   const conversationIdRef=useRef<string|null>(conversationId);
   conversationIdRef.current=conversationId;
@@ -879,7 +881,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {empty&&!showLoading&&!accessError&&(loadError||catalogError)&&<p role="alert">{loadError||catalogError}</p>}
           {showGuide && <FirstRunGuide key={`${session.user.id}:${orgId}:${projectId}`} userId={session.user.id} orgId={orgId} projectId={projectId} status={firstRun!} defaultExpanded={guideReopened} onHide={hideGuide} connectGuideUrl={connectData?.connectGuideUrl} onSourceSaved={onSourceSaved} onBrowserOnly={onBrowserOnly} busy={browserOnlyBusy} />}
           {start&&!showGuide&&<ChiefStart notice={modelNotice} waiting={waitingCount} onShowWaiting={onOpenSearch} onReopenSetup={showReopenGuide?reopenGuide:undefined} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
-            composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
+            composer={<ChatComposer label="Message Chief" onWriting={beginsToWrite} value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
           {chiefMedia(orphanMediaAnchors.get(null))}
           {placedCard("after",null)}
@@ -917,7 +919,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
           {cardView?.slot==="early"&&<div ref={adoptCard}/>}
           {/* The card's one place in the React tree for the conversation's life; its anchor above shows it. A new `revision` reads again in place. */}
           {cardView&&createPortal(<InlineCard key={cardView.card.kind} orgId={orgId} projectId={projectId} card={cardView.card} revision={cardView.revision} onSaved={pending||responding||sessionEnded||requestTooLarge||hasPendingSend?undefined:repos=>{if(repos.length)void send(`Connected ${repos.join(", ")}. Please continue.`);}}/>,cardHost)}
-          <FailedTurn message={turnError||deliveryError} model={turnError?undefined:failedModel}/>
+          <FailedTurn message={turnError||deliveryError} model={turnError?undefined:failedModel} conversationId={conversationId}/>
           <ModelFallbackAsk conversationId={conversationId} reason={failedReason} reasonSentence={turnError||deliveryError} onRetry={receipt=>followRetry(conversationId,receipt)}/>
           {accessError&&<div className="flex flex-col items-start gap-3 py-4"><p role="alert" className="m-0 text-sm text-foreground">{accessError}</p><Button type="button" variant="secondary" size="sm" onClick={()=>startNew()}>Start new conversation</Button></div>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">{PRODUCT_NAME} stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
@@ -934,6 +936,7 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
               setDismissedQuestionSets(prev=>{const next={...prev};delete next[key];return next;});
               setSelectedQuestionSetKey(key);
             }:undefined}
+            onWriting={beginsToWrite}
             onReplied={()=>{intelligence.refresh();chief.invalidate();}}
           />
           {endedQuestions.items.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
@@ -958,8 +961,8 @@ export function SystemConversation({firstRun,connectData,onSourceSaved,onBrowser
               }}
             /></>
           : unifiedAnswerInput
-          ? <>{canStopAsk&&<div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div>}<ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} liftToasts={!empty} onReplied={()=>{intelligence.refresh();chief.invalidate();}}/></>
-          : modelNotice||<>{postsToSlack&&<p role="note" className="m-0 mb-2 text-xs text-muted-foreground">Answers also post in the Slack thread this conversation came from.</p>}<ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending}
+          ? <>{canStopAsk&&<div className="mb-2 flex justify-end"><Button type="button" variant="ghost" size="sm" disabled={stopping} onClick={()=>void stopAsk()}><Square aria-hidden="true"/>Stop Chief</Button></div>}<ChiefAnswerComposer key={unifiedAnswerInput.inputRequestId} conversationId={conversationId!} input={unifiedAnswerInput} onWriting={beginsToWrite} liftToasts={!empty} onReplied={()=>{intelligence.refresh();chief.invalidate();}}/></>
+          : modelNotice||<>{postsToSlack&&<p role="note" className="m-0 mb-2 text-xs text-muted-foreground">Answers also post in the Slack thread this conversation came from.</p>}<ChatComposer label="Message Chief" onWriting={beginsToWrite} liftToasts={!empty} value={draft} error={error} disabled={pending}
             stopAction={askRunning&&canStopAsk?{disabled:stopping,onStop:()=>void stopAsk()}:undefined} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":hasPendingSend?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:hasPendingSend,onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} retryActions={!pending&&!responding&&hasPendingSend?{onRetry:()=>void send(),onDiscard:discardPendingSend}:undefined} onSubmit={()=>void send()}/></>
         }</PageContent>}
       </section>

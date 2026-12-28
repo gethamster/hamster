@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { HtmlFrame } from "./HtmlFrame";
 import { ImageLightbox, useStudioTheme } from "./ImageLightbox";
 import { PreviewVideo } from "./PreviewVideo";
+import { SettingsText } from "./SettingsText";
 import { AboutPill } from "./MessageAbout";
 import { milestoneDotClass } from "./MilestoneBadge";
 import { MarkdownView } from "../MarkdownView";
@@ -1086,7 +1087,7 @@ export function ThreadOverview({
             aria-hidden="true"
           />
           <p data-overview-status className="m-0 text-sm leading-snug font-medium text-foreground">
-            {whereWereAt.sentence}
+            <SettingsText text={whereWereAt.sentence} />
           </p>
         </div>
 

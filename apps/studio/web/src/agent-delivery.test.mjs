@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, askAdministrator, failureParts, latestTurnFailure, namedModel, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
 import turnFailures from "./turn-failures.json" with { type: "json" };
 
@@ -47,9 +47,10 @@ test("a model call that did not start says Studio failed, that sending again wil
   assert.doesNotMatch(agentFailureReason(failure), /broker|selected model/);
 });
 
-// Studio did not admit an outside agent's message: the turn fails with the sentence as its message.
-test("an outside agent that was not admitted reads why and whether to try again", () => {
-  for (const [code, retryable] of [["outside_agent_not_allowed", false], ["outside_agent_check_failed", true]]) {
+// Studio did not admit an outside agent's message, or has no model for the thread: the turn fails
+// with the sentence as its message.
+test("a refusal before the model choice reads why and whether to try again", () => {
+  for (const [code, retryable] of [["outside_agent_not_allowed", false], ["outside_agent_check_failed", true], ["thread_has_no_model", false]]) {
     const message = refusals.sentences[code];
     const failure = { type: "turn.failed", data: { code: "MODEL_SELECTION_FAILED", message,
       failure: { success: false, code: "model_choice_failed", reason: "The model could not be chosen.", effect: "none", retryable: true, next: "Send a message to continue." } } };
@@ -71,6 +72,40 @@ test("a step that could not be prepared says what failed and that the work befor
     assert.equal(agentFailureReason(failure), `${reason} The work before it stands. Send a message to continue.`);
     assert.equal(turnFailure(failure).retryable, true);
   }
+});
+
+// The model refused nothing: the conversation, or what Hamster sends with every message, does not
+// fit its context. The reader learns whether a new conversation helps, or only another model does.
+test("a conversation that does not fit says what helps", () => {
+  for (const [code, sentence] of [
+    ["conversation_too_long", "This conversation does not fit in the model's context. Start a new conversation with a short message, or choose a model with a larger context in Settings."],
+    ["model_context_too_small", "This model's context is too small for Hamster. Choose a model with a larger context in Settings."],
+    ["model_request_refused", "The model refused this request. Start a new conversation, or select another model."],
+  ]) {
+    const failure = { type: "turn.failed", data: { code: "COMPACTION_FAILED", message: UPSTREAM,
+      failure: { success: false, code, reason: "The agent's sentence.", effect: "none", retryable: false, next: "The agent's next step." } } };
+    assert.equal(agentFailureReason(failure), sentence);
+    assert.equal(turnFailure(failure).retryable, false);
+  }
+});
+
+test("a conversation that does not fit links to the model choice, or names an administrator", () => {
+  for (const [code, link, asks] of [
+    ["conversation_too_long", "choose a model with a larger context in Settings",
+      "This conversation does not fit in the model's context. Start a new conversation with a short message, or ask an administrator to choose a model with a larger context."],
+    ["model_context_too_small", "Choose a model with a larger context in Settings",
+      "This model's context is too small for Hamster. Ask an administrator to choose a model with a larger context."],
+  ]) {
+    const sentence = line(turnFailures.failures[code]);
+    const parts = failureParts(sentence, "#settings/instance-inference?tab=models");
+    assert.deepEqual(parts.filter(part => part.href), [{ text: link, href: "#settings/instance-inference?tab=models" }]);
+    assert.equal(parts.map(part => part.text).join(""), sentence);
+    assert.equal(askAdministrator(sentence), asks);
+    assert.deepEqual(failureParts(asks), [{ text: asks }]);
+  }
+  // A rate limit's own choice always serves the person, so its sentence never changes.
+  const limited = refusals.sentences.model_provider_rate_limited;
+  assert.equal(askAdministrator(limited), limited);
 });
 
 // Foundry, 17 December 2026 (error 20384375-…): OpenRouter rate limited particle-1 until the
@@ -137,8 +172,21 @@ test("a rate limit's Settings step is a link to the model choice; other sentence
   assert.deepEqual(parts.map(part => part.href), [undefined, "#settings/personal-inference?tab=models", undefined]);
   assert.equal(parts.map(part => part.text).join(""), sentence);
   assert.equal(parts[1].text, "choose another model in Settings");
-  for (const other of Object.entries(refusals.sentences).filter(([code]) => code !== "model_provider_rate_limited"))
+  for (const other of Object.entries(refusals.sentences).filter(([code]) => !["model_provider_rate_limited", "thread_has_no_model"].includes(code)))
     assert.equal(failureParts(other[1]).length, 1, other[0]);
+});
+
+test("a thread without a model links both Settings pages and sends a member to an admin", () => {
+  const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: refusals.sentences.thread_has_no_model } };
+  const sentence = agentFailureReason(failure);
+  assert.equal(sentence, refusals.sentences.thread_has_no_model);
+  assert.deepEqual(failureParts(sentence), [
+    { text: "This thread has no AI model to use. Check your keys in " },
+    { text: "Settings → Personal → Inference → Connections", href: "#settings/personal-inference?tab=connections" },
+    { text: ", or ask an admin to change the Default model in " },
+    { text: "Settings → Instance → Inference → Models", href: "#settings/instance-inference?tab=models" },
+    { text: "." },
+  ]);
 });
 
 test("a code Studio does not know yet reads with the envelope's own fixed sentences", () => {

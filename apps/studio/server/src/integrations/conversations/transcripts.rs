@@ -1330,6 +1330,15 @@ pub(crate) async fn events(
     })
 }
 
+/// The newest stored event, as an [`events`] cursor: how far a page read now goes.
+pub(super) async fn stored_through(pool: &PgPool, conversation: Uuid) -> AppResult<Option<String>> {
+    let newest: Option<(i64, i64)> = sqlx::query_as("SELECT generation,harness_index FROM conversation_events WHERE conversation_id=$1 ORDER BY generation DESC,harness_index DESC LIMIT 1")
+        .bind(conversation)
+        .fetch_optional(pool)
+        .await?;
+    Ok(newest.map(|(generation, index)| format!("{generation}.{index}")))
+}
+
 /// An older page (`events` with a cursor) put before the events read after it, as one page.
 pub(crate) fn joined(older: Vec<Value>, newer: Vec<Value>) -> Vec<Value> {
     distinct(older.into_iter().chain(newer).collect())

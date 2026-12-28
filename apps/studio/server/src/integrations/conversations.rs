@@ -31,6 +31,7 @@ mod admission_tests;
 mod delivery_lock_smoke;
 #[cfg(test)]
 pub(crate) mod fake_harness;
+mod followed;
 pub(crate) mod host_context;
 pub(crate) mod questions;
 pub(crate) mod reader_tool;
@@ -216,6 +217,11 @@ impl Conversation {
         }
     }
 
+    /// Whether a thread's page shows it, and not Chief's own page.
+    fn on_thread(&self) -> bool {
+        self.thread.is_some_and(|thread| thread != self.org)
+    }
+
     fn projection(&self) -> Value {
         let scope = match self.thread {
             None => Some("personal"),
@@ -251,6 +257,73 @@ pub(crate) async fn load_without_activity(
     conversation.minion = route(state, id, false, false).await?;
     transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
     Ok(conversation)
+}
+/// [`load`] for the read that an open page repeats, with what the page may follow now
+/// ([`thread_agent`]; `None` on Chief's own page). A thread names its conversation also while
+/// the agent sleeps, so on a thread this read neither wakes a workspace nor counts as its use:
+/// an open tab would keep it on. Without an agent to follow the conversation has no route, and
+/// the caller answers from Studio's records. Chief's own page asks for Chief, as [`load`] does.
+pub(crate) async fn load_for_page(
+    state: &AppState,
+    actor: Uuid,
+    id: Uuid,
+) -> AppResult<(Conversation, Option<PageAgent>)> {
+    let mut conversation = authorized(state, actor, id, "read").await?;
+    let agent = if conversation.on_thread() {
+        let (agent, route) = thread_agent(state, id).await?;
+        conversation.minion = route;
+        if !agent.live {
+            return Ok((conversation, Some(agent)));
+        }
+        Some(agent)
+    } else {
+        conversation.minion = route(state, id, false, true).await?;
+        None
+    };
+    transcripts::recover_workspace_session(state, &mut conversation, actor).await?;
+    Ok((conversation, agent))
+}
+
+/// Whether an open thread page can follow the conversation's agent now. While it cannot, only
+/// Studio's copy can change, and `stored_through` says how far that goes: a page that has read
+/// so far has nothing to ask for.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PageAgent {
+    /// The page may show several conversations; this one is meant.
+    id: Uuid,
+    pub(crate) live: bool,
+    stored_through: Option<String>,
+}
+
+/// Finds the agent of a thread's conversation without waking it. The caller has authorized
+/// the reader.
+async fn thread_agent(
+    state: &AppState,
+    id: Uuid,
+) -> AppResult<(PageAgent, Option<crate::team_work::minion::Route>)> {
+    let found = match route(state, id, false, false).await {
+        Ok(route) => Some(route),
+        // Asleep, starting, lost, unable to start, or in an archived project.
+        Err(AppError::Unavailable(_) | AppError::WorkspaceStartFailed(_) | AppError::Forbidden) => {
+            None
+        }
+        Err(error) => return Err(error),
+    };
+    let live = found.is_some();
+    let stored_through = if live {
+        None
+    } else {
+        transcripts::stored_through(&state.pool, id).await?
+    };
+    Ok((
+        PageAgent {
+            id,
+            live,
+            stored_through,
+        },
+        found.flatten(),
+    ))
 }
 /// The sandbox route of a minion-placed conversation: its thread minion, else its
 /// project's team workspace. The binding and key are those of the current generation.
@@ -1938,16 +2011,26 @@ async fn history(
     Path(id): Path<Uuid>,
     Query(query): Query<HistoryQuery>,
 ) -> AppResult<Json<Value>> {
-    Ok(Json(
-        history_with(
-            &state,
-            user.user_id,
-            id,
-            Freshness::BestEffort,
-            query.before.as_deref(),
-        )
-        .await?,
-    ))
+    let before = query.before.as_deref();
+    let conversation = authorized(&state, user.user_id, id, "read").await?;
+    // Before the events, so that words stored meanwhile only cost the page one more read.
+    let agent = if before.is_none() && conversation.on_thread() {
+        Some(thread_agent(&state, id).await?.0)
+    } else {
+        None
+    };
+    let mut page = history_from(
+        &state,
+        user.user_id,
+        &conversation,
+        Freshness::BestEffort,
+        before,
+    )
+    .await?;
+    if let Some(agent) = agent {
+        page["agent"] = json!(agent);
+    }
+    Ok(Json(page))
 }
 
 /// How current a history read must be.
@@ -2089,8 +2172,12 @@ async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResu
     let Some(binding) = binding else {
         return Ok(true);
     };
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_delivery_bindings b JOIN team_delivery_environments e ON e.thread_id=b.thread_id AND e.generation=b.generation WHERE b.id=$1 AND b.state='active' AND e.phase IN ('starting','active','suspend_requested','quiesced')) OR EXISTS(SELECT 1 FROM team_workspace_bindings b JOIN team_workspaces w ON w.project_id=b.project_id AND w.generation=b.generation WHERE b.id=$1 AND b.state='active' AND w.phase='active')")
-        .bind(binding).fetch_one(&state.pool).await?)
+    Ok(
+        sqlx::query_scalar(&format!("SELECT {}", followed::BINDING_SERVES))
+            .bind(binding)
+            .fetch_one(&state.pool)
+            .await?,
+    )
 }
 
 /// How often an open conversation stream re-validates session liveness, route
@@ -2098,6 +2185,34 @@ async fn active_stream_route(state: &AppState, binding: Option<Uuid>) -> AppResu
 /// any bytes are sent; mid-stream checks are bounded to this interval so token
 /// bursts do not multiply into per-chunk DB and authz round-trips.
 const STREAM_REAUTHZ_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Ends `chunks` once nothing arrived for `interval` and `reachable` says that nothing more
+/// can. A workspace that stops ends none of its streams, and the checks of
+/// [`throttle_stream_reauthz`] wait for a chunk.
+fn end_when_unreachable<S, F, Fut>(
+    chunks: S,
+    interval: Duration,
+    reachable: F,
+) -> impl futures::Stream<Item = S::Item>
+where
+    S: futures::Stream + Send + 'static,
+    F: Fn() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = bool> + Send,
+{
+    futures::stream::unfold(
+        (Box::pin(chunks), reachable),
+        move |(mut chunks, reachable)| async move {
+            loop {
+                if let Ok(chunk) = tokio::time::timeout(interval, chunks.next()).await {
+                    return Some((chunk?, (chunks, reachable)));
+                }
+                if !reachable().await {
+                    return None;
+                }
+            }
+        },
+    )
+}
 
 fn throttle_stream_reauthz<S, E, F, Fut>(
     chunks: S,
@@ -2197,10 +2312,37 @@ async fn stream(
         ));
     }
     let route_binding = conversation.minion.as_ref().map(|route| route.binding);
+    // An open thread page asks for nothing else while it has a stream, so it must learn that the
+    // workspace stopped, or that the conversation goes on in a newer session. Chief's own page
+    // wakes Chief when its stream ends: there it stays open.
+    let followed = conversation
+        .on_thread()
+        .then(|| followed::Followed::new(route_binding, conversation.id, session));
+    let (quiet, lines) = (state.clone(), followed.clone());
+    let reachable = move || {
+        let (state, followed) = (quiet.clone(), followed.clone());
+        async move {
+            match followed {
+                // A check that could not be made ends nothing; the next one may.
+                Some(followed) => followed.goes_on(&state).await.unwrap_or(true),
+                None => true,
+            }
+        }
+    };
+    let chunks = response
+        .bytes_stream()
+        .ready_chunks(16)
+        .inspect(move |batch| {
+            if let Some(followed) = &lines {
+                for bytes in batch.iter().flatten() {
+                    followed.read(bytes);
+                }
+            }
+        });
     // Reauthorize open streams at most once per STREAM_REAUTHZ_INTERVAL without
     // resolving or touching the workspace route again.
     let stream = throttle_stream_reauthz(
-        response.bytes_stream().ready_chunks(16),
+        end_when_unreachable(chunks, STREAM_REAUTHZ_INTERVAL, reachable),
         STREAM_REAUTHZ_INTERVAL,
         verified_at,
         move || {
@@ -2514,7 +2656,7 @@ mod dream_run_tests {
 
 #[cfg(test)]
 mod stream_reauthz_tests {
-    use super::{STREAM_REAUTHZ_INTERVAL, throttle_stream_reauthz};
+    use super::{STREAM_REAUTHZ_INTERVAL, end_when_unreachable, throttle_stream_reauthz};
     use axum::body::Bytes;
     use futures::StreamExt;
     use std::sync::{
@@ -2616,6 +2758,44 @@ mod stream_reauthz_tests {
 
         // Once revoked, the stream terminates and never yields subsequent chunks.
         assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_stream_ends_when_its_workspace_has_stopped() {
+        // The sender stays: a workspace that stops does not end its stream.
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
+        let incoming = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        let serving = Arc::new(AtomicBool::new(true));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let (serving_clone, checks_clone) = (serving.clone(), checks.clone());
+        let mut stream = Box::pin(end_when_unreachable(
+            incoming,
+            STREAM_REAUTHZ_INTERVAL,
+            move || {
+                checks_clone.fetch_add(1, Ordering::SeqCst);
+                let serving = serving_clone.load(Ordering::SeqCst);
+                async move { serving }
+            },
+        ));
+
+        tx.send("first").unwrap();
+        assert_eq!(stream.next().await, Some("first"));
+        assert_eq!(checks.load(Ordering::SeqCst), 0, "a chunk needs no check");
+
+        // Quiet, with a workspace that is up: it stays open, checked once per interval.
+        let quiet = STREAM_REAUTHZ_INTERVAL * 3 + Duration::from_secs(1);
+        assert!(tokio::time::timeout(quiet, stream.next()).await.is_err());
+        assert_eq!(checks.load(Ordering::SeqCst), 3);
+        tx.send("second").unwrap();
+        assert_eq!(stream.next().await, Some("second"), "and loses nothing");
+
+        serving.store(false, Ordering::SeqCst);
+        let slept = tokio::time::Instant::now();
+        assert_eq!(stream.next().await, None);
+        assert!(slept.elapsed() < STREAM_REAUTHZ_INTERVAL * 2);
+        drop(tx);
     }
 }
 

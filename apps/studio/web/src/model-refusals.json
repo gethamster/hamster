@@ -23,7 +23,8 @@
     "personal_model_key_invalid": "I can't run this right now: the key for the personal model provider used for this no longer works.",
     "personal_model_not_offered": "I can't run this right now: the model chosen in personal settings is no longer offered.",
     "outside_agent_not_allowed": "This agent is not allowed to work here.",
-    "outside_agent_check_failed": "The check whether this agent may work here did not work. Send the message again."
+    "outside_agent_check_failed": "The check whether this agent may work here did not work. Send the message again.",
+    "thread_has_no_model": "This thread has no AI model to use. Check your keys in Settings → Personal → Inference → Connections, or ask an admin to change the Default model in Settings → Instance → Inference → Models."
   },
   "earlierSentences": [
     "The hosted model budget is exhausted.",
@@ -64,6 +65,7 @@
     "personal_model_key_invalid": false,
     "personal_model_not_offered": false,
     "outside_agent_not_allowed": false,
-    "outside_agent_check_failed": true
+    "outside_agent_check_failed": true,
+    "thread_has_no_model": false
   }
 }

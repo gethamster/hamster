@@ -62,6 +62,10 @@ impl axum::response::IntoResponse for CommandFailure {
         let (status, mut body) = self.error.answer();
         if self.stored {
             body["stored"] = json!(true);
+            // The sender's page sends the same message again until the workspace takes it.
+            if crate::team_work::workspace::is_starting(&self.error) {
+                body["code"] = json!("workspace_starting");
+            }
         }
         (status, Json(body)).into_response()
     }

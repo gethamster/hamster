@@ -455,31 +455,37 @@ fn find_autolink_end(text: &str, start: usize) -> Option<usize> {
     }
 }
 
-fn linkify_plain_settings(plain: &str, origin: &str, out: &mut String) {
-    let mut last = 0;
-    for caps in SETTINGS_PATH_RE.captures_iter(plain) {
-        let Some(full) = caps.get(0) else {
-            continue;
-        };
-        let Some(hash) = caps
+/// Every Settings path `plain` names, in order, with the route of its page.
+fn settings_paths(plain: &str) -> impl Iterator<Item = (regex::Match<'_>, &'static str)> {
+    SETTINGS_PATH_RE.captures_iter(plain).filter_map(|caps| {
+        let hash = caps
             .iter()
             .enumerate()
             .skip(1)
-            .find_map(|(idx, m)| m.map(|_| SETTINGS_LINK_ROUTES[idx - 1].1))
-        else {
-            continue;
-        };
-        out.push_str(&plain[last..full.start()]);
-        out.push('[');
-        out.push_str(full.as_str());
-        out.push_str("](");
-        out.push_str(origin);
-        out.push('/');
-        out.push_str(hash);
-        out.push(')');
-        last = full.end();
+            .find_map(|(idx, m)| m.map(|_| SETTINGS_LINK_ROUTES[idx - 1].1))?;
+        Some((caps.get(0)?, hash))
+    })
+}
+
+fn linkify_plain_settings(plain: &str, origin: &str, out: &mut String) {
+    let mut last = 0;
+    for (path, hash) in settings_paths(plain) {
+        out.push_str(&plain[last..path.start()]);
+        out.push_str(&format!("[{}]({origin}/{hash})", path.as_str()));
+        last = path.end();
     }
     out.push_str(&plain[last..]);
+}
+
+/// The Settings pages `text` names, in order, as a failed ask's `failure.settings` names its
+/// page: `label` is the page's words in the text and `url` its address on `origin`.
+fn settings_links(text: &str, origin: &str) -> Vec<Value> {
+    let Some(origin) = validated_origin(origin) else {
+        return Vec::new();
+    };
+    settings_paths(text)
+        .map(|(path, hash)| json!({"label": path.as_str(), "url": format!("{origin}/{hash}")}))
+        .collect()
 }
 
 fn linkify_inline_markdown(chunk: &str, plain: &dyn Fn(&str, &mut String), out: &mut String) {
@@ -824,6 +830,14 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 return;
             };
             result["studioUrl"] = json!(thread(origin, &id));
+            // What the thread waits for can name Settings pages, as a thread without a model
+            // does. The message stays as written, and its pages are links beside it.
+            if let Some(waiting) = result.pointer_mut("/attention/waitingFor") {
+                let pages = settings_links(waiting["message"].as_str().unwrap_or_default(), origin);
+                if !pages.is_empty() {
+                    waiting["settings"] = json!(pages);
+                }
+            }
             for item in result["knowledge"].as_array_mut().into_iter().flatten() {
                 if let Some(document_id) = uuid(&item["documentId"]) {
                     item["studioUrl"] = json!(document(origin, project, &document_id));
@@ -1014,6 +1028,40 @@ mod tests {
         let mut untouched = json!({"id":doc});
         annotate("chief.get", &mut untouched, ORIGIN, project);
         assert!(untouched.get("studioUrl").is_none());
+    }
+
+    /// An agent reads why a thread waits as it is written, with each Settings page it names as a
+    /// link beside it, in the form a failed ask's `failure.settings` has.
+    #[test]
+    fn a_thread_without_a_model_hands_an_agent_both_settings_pages() {
+        let project = Uuid::new_v4();
+        let message = format!(
+            "Delivery execution failed: {} An authorized teammate can retry it.",
+            studio_core::error::ModelRefusal::ThreadHasNoModel.sentence()
+        );
+        let mut status = json!({"threadId": Uuid::new_v4(),
+            "attention": {"waitingFor": {"kind": "failed", "message": message}}});
+        annotate("team.get", &mut status, ORIGIN, project);
+        let waiting = &status["attention"]["waitingFor"];
+        assert_eq!(waiting["message"], message);
+        assert_eq!(
+            waiting["settings"],
+            json!([
+                {"label": "Settings → Personal → Inference → Connections",
+                    "url": "https://studio.example/#settings/personal-inference?tab=connections"},
+                {"label": "Settings → Instance → Inference → Models",
+                    "url": "https://studio.example/#settings/instance-inference?tab=models"},
+            ])
+        );
+        for waiting in [
+            json!(null),
+            json!({"kind": "failed", "message": "It failed."}),
+        ] {
+            let mut status =
+                json!({"threadId": Uuid::new_v4(), "attention": {"waitingFor": waiting}});
+            annotate("team.get", &mut status, ORIGIN, project);
+            assert_eq!(status["attention"]["waitingFor"], waiting);
+        }
     }
 
     /// A thread's change links to its review in Releases; nothing else in the status

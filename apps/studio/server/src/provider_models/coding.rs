@@ -92,7 +92,7 @@ async fn choice(conn: &mut sqlx::PgConnection, context: &ExecutionContext) -> Ap
     if let Some(reason) = hosted_provider_unusable_reason(&library)? {
         return Ok(unusable(reason.message()));
     }
-    if !hosted_transport()? && !sandbox_holds(conn, context, &row, &library).await? {
+    if !hosted_transport()? && !sandbox_holds(conn, context, &row).await? {
         return Ok(Choice::Unusable(REPLACED.into()));
     }
     match from_row(&row) {
@@ -108,27 +108,17 @@ async fn choice(conn: &mut sqlx::PgConnection, context: &ExecutionContext) -> Ap
     }
 }
 
-/// Without the hosted transport a thread's sandbox holds one key per provider, and a member's
-/// own takes the place of the team's. The same provider still serves the team's model; an
-/// endpoint of the member's own does not.
+/// Whether the key this thread's sandbox holds serves the team's Default, by the rule a thread's
+/// own model follows (`selection::sandbox_serves`).
 async fn sandbox_holds(
     conn: &mut sqlx::PgConnection,
     context: &ExecutionContext,
     row: &PgRow,
-    library: &str,
 ) -> AppResult<bool> {
     let held =
         crate::providers::selected_on(&mut *conn, context.organization_id, Some(context.actor_id))
             .await?;
-    let Some(name) = held.get(&row.get::<String, _>("slot")) else {
-        return Ok(false);
-    };
-    if *name == row.get::<String, _>("provider_name") {
-        return Ok(true);
-    }
-    Ok(library != "openai-compatible"
-        && sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM provider_connections WHERE tenant_id=$1 AND provider_name=$2 AND library_id=$3)")
-            .bind(tenant()?).bind(name).bind(library).fetch_one(&mut *conn).await?)
+    selection::sandbox_serves(conn, &held, row).await
 }
 
 /// The current choice when it can be used, for an admission check that names one already.

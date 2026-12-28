@@ -6,7 +6,7 @@ import { cardModel, changeRows, changesSaidMerged, changeStep, decideOutcome, fe
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Remainder, Rows, Section, StudioButton, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
-import { ThreadTimeline } from "./ThreadTimeline";
+import { openThroughHost, ThreadTimeline } from "./ThreadTimeline";
 import { Verdict } from "./Verdict";
 import { ThreadActivityIndicator } from "@/components/ThreadActivityIndicator";
 import { cardStatus } from "../../thread-card-timeline.mjs";
@@ -183,11 +183,13 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
           trailing={card.studioUrl && <StudioButton url={card.studioUrl} label={THREAD_WORDS.openInStudio} />} />
         {line && <p className="mcp-apps-muted">{line}</p>}
       </div>
-      {waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
+      {waiting && <Prose text={card.waiting} studioUrl={card.studioUrl} />}
       {card.verdict && <Verdict verdict={card.verdict} full />}
       <ThreadTimeline card={card} />
       {/* Studio's status above its composer, as a box of its own: the card has no composer under it. */}
-      <ThreadActivityIndicator {...status} surface="conversation" work={card.read} className="rounded-lg border-b" />
+      <div className="contents" onClickCapture={event => openThroughHost(event, card.studioOrigin)}>
+        <ThreadActivityIndicator {...status} surface="conversation" work={card.read} className="rounded-lg border-b" />
+      </div>
     </div>
     <div className="mcp-apps-footer">
       {note && note !== card.waiting && <p className="mcp-apps-muted">{note}</p>}
@@ -198,7 +200,8 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
   </div>;
 }
 
-/** A question's text, with Studio's own links (such as the project's Source settings) as links that open in Studio. */
+/** A question's text or what the thread waits for, with Studio's own links (such as the project's Source settings) and
+ * the Settings pages it names as links that open in Studio. */
 function Prose({ text, studioUrl }: { text: string; studioUrl: string }) {
   return <p className="mcp-apps-prose" dir="auto">{proseParts(text, studioUrl).map((part, index) => part.href
     ? <a key={index} href={part.href} className="mcp-apps-title-link" onClick={event => { event.preventDefault(); void bridge.open(part.href!); }}>{part.text}</a>
@@ -218,13 +221,13 @@ function Compact({ card }: { card: ThreadCard }) {
   const overflow = actions.filter(Boolean).length < 2 && changes.action;
   if (card.verdict) return <CardFrame full={false}>
     <Verdict verdict={card.verdict} full={false} review={actions.find((action): action is Action => !!action && (action.id === "submit" || action.id === "approve"))} />
-    {card.waiting && card.actionRequired && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
+    {card.waiting && card.actionRequired && <Prose text={card.waiting} studioUrl={card.studioUrl} />}
     {first && first.question !== card.waiting && <Prose text={first.question} studioUrl={card.studioUrl} />}
     {notice}
   </CardFrame>;
   return <CardFrame full={false}>
     <Heading title={card.title} pill={card.change?.label ?? card.state} href={delivered ? card.studioUrl || undefined : undefined} trailing={<ExpandButton />} />
-    {card.waiting && <p className="mcp-apps-prose" dir="auto">{card.waiting}</p>}
+    {card.waiting && <Prose text={card.waiting} studioUrl={card.studioUrl} />}
     {first && first.question !== card.waiting && <Prose text={first.question} studioUrl={card.studioUrl} />}
     {line && <p className="mcp-apps-muted">{line}</p>}
     <Strip card={card} />

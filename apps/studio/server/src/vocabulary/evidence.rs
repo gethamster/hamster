@@ -147,6 +147,16 @@ async fn try_capture_message(
     record(state, org, project, source, &reference, Some(author), text).await
 }
 
+/// What is kept of a text: its first `EXCERPT` characters. A document or a heading in the code
+/// can hold U+0000, which Postgres refuses in text, so it becomes a space: the words around it
+/// stay apart and the rest is kept.
+pub(super) fn excerpt(text: &str) -> String {
+    text.chars()
+        .take(EXCERPT)
+        .map(|c| if c == '\0' { ' ' } else { c })
+        .collect()
+}
+
 /// Records one evidence item for a project unless learning is paused or capture is off.
 pub async fn record(
     state: &AppState,
@@ -181,7 +191,7 @@ pub async fn record_tx(
     if !settings::ensure(tx, org, project).await?.capture {
         return Ok(());
     }
-    let excerpt: String = text.chars().take(EXCERPT).collect();
+    let excerpt = excerpt(text);
     sqlx::query("INSERT INTO vocabulary_evidence(id,org_id,project_id,source,reference,private,author_id,excerpt,digest,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+make_interval(days=>$10)) ON CONFLICT(project_id,reference) DO NOTHING")
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(source.as_str()).bind(reference)
         .bind(source.private()).bind(author).bind(&excerpt).bind(support::digest(&excerpt))
@@ -246,4 +256,20 @@ pub async fn withdraw(state: &AppState, author: Uuid, references: &[String]) -> 
         .execute(&state.pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_excerpt_keeps_all_but_the_character_postgres_refuses() {
+        assert_eq!(
+            excerpt("A harbour\0master\nruns it."),
+            "A harbour master\nruns it."
+        );
+        assert_eq!(excerpt("Größe 🚢\t\u{1}"), "Größe 🚢\t\u{1}");
+        let long = "\0".repeat(EXCERPT + 1);
+        assert_eq!(excerpt(&long), " ".repeat(EXCERPT));
+    }
 }

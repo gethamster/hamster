@@ -36,7 +36,8 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 const OPENROUTER_KEY_ENV: &str = "MODEL_BROKER_OPENROUTER_API_KEY";
 /// An install's own key (Standalone, local dev): the operator pays OpenRouter, so a call has
 /// no credit check and no receipt, like a team key. Used only on a broker with no platform key
-/// and no billing authority; otherwise the route answers `not_configured`.
+/// and no billing authority; otherwise the route answers `not_configured`, and a tenant with an
+/// `openrouter` connection is left out.
 const INSTALL_KEY_ENV: &str = "MODEL_BROKER_INSTALL_OPENROUTER_API_KEY";
 /// A long-lived broker secret, generated once and never rotated with any OpenRouter key, that
 /// keys each tenant's anonymous OpenRouter app id. Without it (or shorter than 32 visible
@@ -78,20 +79,29 @@ fn own_key(
         (None, None) => None,
         _ => {
             tracing::warn!(
-                "{INSTALL_KEY_ENV} is set beside a platform key or a billing authority; decision calls answer not_configured"
+                "{INSTALL_KEY_ENV} is set beside a platform key or a billing authority; no OpenRouter call uses either key"
             );
             None
         }
     }
 }
 
-pub(crate) fn platform_key() -> anyhow::Result<crate::contract::ProviderCredential> {
-    let key = std::env::var(OPENROUTER_KEY_ENV)?;
-    anyhow::ensure!(
-        std::env::var_os(INSTALL_KEY_ENV).is_none() && usable(&key),
-        "invalid platform OpenRouter configuration"
-    );
-    Ok(crate::contract::ProviderCredential(key))
+/// [`own_key`] from the broker's environment.
+fn configured_key() -> Option<(String, bool)> {
+    own_key(
+        std::env::var(OPENROUTER_KEY_ENV).ok(),
+        std::env::var(INSTALL_KEY_ENV).ok(),
+        std::env::var_os("MODEL_SESSION_BILLING_URL").is_some(),
+    )
+}
+
+/// The key of an `openrouter` connection's model calls, and whether they are billed: the
+/// same rule as for a decision call.
+pub(crate) fn model_key() -> anyhow::Result<(crate::contract::ProviderCredential, bool)> {
+    let (key, billed) = configured_key()
+        .filter(|(key, _)| usable(key))
+        .ok_or_else(|| anyhow::anyhow!("invalid OpenRouter key configuration"))?;
+    Ok((crate::contract::ProviderCredential(key), billed))
 }
 fn usable(key: &str) -> bool {
     (16..=512).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
@@ -104,11 +114,7 @@ pub(crate) async fn decide(
     headers: HeaderMap,
     bytes: Bytes,
 ) -> Response {
-    let own = own_key(
-        std::env::var(OPENROUTER_KEY_ENV).ok(),
-        std::env::var(INSTALL_KEY_ENV).ok(),
-        std::env::var_os("MODEL_SESSION_BILLING_URL").is_some(),
-    );
+    let own = configured_key();
     let upstream = own.as_ref().map(|(key, billed)| Upstream {
         endpoint: OPENROUTER,
         key,
