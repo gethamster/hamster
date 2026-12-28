@@ -4,6 +4,7 @@ use super::super::{cut, plain};
 use super::blocks::{Item, LINE, MORE, REVIEW, ROW, Room, escape, layouts, line};
 use super::charts::Kind;
 use super::model::{Group, Primary, Row, age};
+use crate::chat::status::Status;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -135,7 +136,12 @@ fn meta(row: &Row, now: chrono::DateTime<chrono::Utc>) -> String {
     if let Some(at) = row.at {
         words.push(age(at, now));
     }
-    words.join("  ·  ")
+    let byline = words.join("  ·  ");
+    if row.kind == Kind::Message && !is_access(row) {
+        byline
+    } else {
+        row.status.unwrap_or(Status::Waiting).label(&byline)
+    }
 }
 
 fn item(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Item {
@@ -154,7 +160,12 @@ fn item(row: &Row, now: chrono::DateTime<chrono::Utc>, project: Uuid) -> Item {
 /// The top line: how many wait, and Mark all seen while any teammate message waits.
 fn top(waiting: usize, messages: usize, default: bool) -> Value {
     let scope = if default { "  ·  your DM project" } else { "" };
-    let text = mrkdwn(&format!("{waiting} waiting on you{scope}"));
+    let label = format!("{waiting} waiting on you{scope}");
+    let text = if waiting > 0 {
+        mrkdwn(&Status::Waiting.label(&label))
+    } else {
+        mrkdwn(&label)
+    };
     if messages == 0 {
         return json!({"type":"section","text":text});
     }
@@ -271,7 +282,7 @@ mod tests {
         let mut review = at(Kind::Change, "c:submission:1", 5, Primary::Review);
         review.head = Some("abc".into());
         review.can_reject = true;
-        review.facts = vec!["+212 −40".into(), "checks ✅ 3/3".into()];
+        review.facts = vec!["+212 −40".into(), "checks ✓ 3/3".into()];
         review.evidence = 2;
         let mut on_thread = at(Kind::Message, "i:a", 1, Primary::Reply);
         on_thread.title = "Can you re-check the install?".into();
@@ -314,7 +325,7 @@ mod tests {
             "between groups only"
         );
         let top = drawn(&blocks[..1]);
-        assert_eq!(top[0]["text"]["text"], "4 waiting on you");
+        assert_eq!(top[0]["text"]["text"], "💬 4 waiting on you");
         assert_eq!(top[1]["elements"][0]["action_id"], SEEN);
         assert!(top[1]["elements"][0]["confirm"].is_object());
         let labels: Vec<&str> = drawn(&blocks)

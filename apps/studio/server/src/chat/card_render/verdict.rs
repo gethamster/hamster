@@ -1,6 +1,7 @@
 //! One Verdict status for Slack replies, live delivery notices and private reviews.
 //! Only display fields from Studio's projection reach Slack. Checks can contain raw output.
 use super::{CardLink, mrkdwn_inline, non_empty_str, safe_open_button};
+use crate::chat::status::Status;
 use crate::system_mcp::links;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -11,17 +12,25 @@ pub(in crate::chat) struct Message {
 }
 
 // Order counts and outstanding obligations together. Passed obligations only need a count.
-const GROUPS: [(&str, &str, &str); 6] = [
-    ("fixing", "Fixing", ":x:"),
-    ("failed", "Failed", ":x:"),
-    ("needs_evidence", "Needs evidence", ":warning:"),
-    ("running", "Running", ":large_blue_circle:"),
-    ("not_run", "Not run", ":white_circle:"),
-    ("passed", "Passed", ":white_check_mark:"),
+const GROUPS: [(&str, &str, Option<Status>); 6] = [
+    ("fixing", "Fixing", Some(Status::InProgress)),
+    ("failed", "Failed", Some(Status::Attention)),
+    ("needs_evidence", "Needs evidence", Some(Status::Waiting)),
+    ("running", "Running", Some(Status::InProgress)),
+    ("not_run", "Not run", None),
+    ("passed", "Passed", Some(Status::Done)),
 ];
 
 fn mrkdwn(text: &str) -> Value {
     json!({"type":"mrkdwn", "text": text, "verbatim":true})
+}
+
+fn verdict_line(status: Option<Status>, label: &str, detail: &str) -> String {
+    let line = format!("*{label}*  {detail}");
+    match status {
+        Some(status) => status.label(&line),
+        None => line,
+    }
 }
 
 fn heading(status: &Value) -> Option<(&'static str, String)> {
@@ -33,12 +42,12 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
     let (icon, label) = match state {
         "passed" => {
             summary.clear();
-            (":white_check_mark:", "Passed")
+            (Some(Status::Done), "Passed")
         }
         "running" => {
             summary = summary.replace("Running: ", "Checking now: ");
             (
-                ":large_blue_circle:",
+                Some(Status::InProgress),
                 if enforce {
                     "Contract running"
                 } else {
@@ -46,10 +55,10 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
                 },
             )
         }
-        "not_run" => (":white_circle:", "Not run"),
-        "no_contract" => (":white_circle:", "No contract"),
-        "unavailable" => (":white_circle:", "Unavailable"),
-        "error" => (":warning:", "Error"),
+        "not_run" => (None, "Not run"),
+        "no_contract" => (None, "No contract"),
+        "unavailable" => (None, "Unavailable"),
+        "error" => (Some(Status::Attention), "Error"),
         "out_of_date" => {
             let run = &status["run"];
             if let (Some(old), Some(new)) = (
@@ -64,9 +73,9 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
                 let short = |sha: &str| sha.chars().take(7).collect::<String>();
                 summary = format!("Result is for {}. Latest is {}.", short(old), short(new));
             }
-            (":large_yellow_circle:", "Out of date")
+            (Some(Status::Attention), "Out of date")
         }
-        "merged_with_failures" => (":large_purple_circle:", "Merged"),
+        "merged_with_failures" => (Some(Status::Done), "Merged"),
         "failed" if fixing > 0 => {
             let suffix = if fixing == 1 { "" } else { "s" };
             summary = format!("Chief is fixing {fixing} obligation{suffix}");
@@ -74,10 +83,10 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
                 summary.push_str(&format!(" and waiting on evidence for {needs}"));
             }
             summary.push('.');
-            (":large_blue_circle:", "In progress")
+            (Some(Status::InProgress), "In progress")
         }
-        "failed" => (":x:", "Failed"),
-        "needs_evidence" => (":warning:", "Needs evidence"),
+        "failed" => (Some(Status::Attention), "Failed"),
+        "needs_evidence" => (Some(Status::Waiting), "Needs evidence"),
         _ => return None,
     };
     if enforce && status["merge"]["allowed"] == false {
@@ -88,7 +97,7 @@ fn heading(status: &Value) -> Option<(&'static str, String)> {
             _ => " Merge waits for the contract to pass.",
         });
     }
-    let text = format!("{icon} *{label}*  {summary}");
+    let text = verdict_line(icon, label, &summary);
     Some((label, text.trim_end().to_owned()))
 }
 
@@ -147,7 +156,7 @@ fn body(
                 .filter(|item| item["status"] == key)
                 .filter_map(|item| non_empty_str(&item["name"]));
             for name in names.take(3 - rows.len()) {
-                rows.push(format!("{icon} *{label}*  {}", mrkdwn_inline(name, 150)));
+                rows.push(verdict_line(icon, label, &mrkdwn_inline(name, 150)));
             }
         }
     }
@@ -294,14 +303,14 @@ mod tests {
         assert_eq!(b.len(), 6);
         assert_eq!(
             b[0]["text"]["text"],
-            ":large_blue_circle: *In progress*  Chief is fixing 2 obligations and waiting on evidence for 1."
+            "● *In progress*  Chief is fixing 2 obligations and waiting on evidence for 1."
         );
         assert_eq!(b[0]["fields"][0]["text"], "*Fixing*\n2");
         assert_eq!(b[0]["fields"][1]["text"], "*Needs evidence*\n1");
         assert_eq!(b[0]["fields"][2]["text"], "*Passed*\n1");
         let rows = b[2]["text"]["text"].as_str().unwrap();
         assert_eq!(rows.lines().count(), 3);
-        assert!(rows.ends_with(":warning: *Needs evidence*  waiting"));
+        assert!(rows.ends_with("💬 *Needs evidence*  waiting"));
         assert!(!rows.contains("<@U123>") && !rows.contains("@here"));
         assert_eq!(b[3]["alt_text"], "Review after");
         assert_eq!(b[4]["elements"][1]["text"], "2 fixes still running");
@@ -374,7 +383,7 @@ mod tests {
         let b = render(&detail);
         assert_eq!(
             b[0]["text"]["text"],
-            ":large_yellow_circle: *Out of date*  Result is for ce11234. Latest is affe009. Merge waits for a fresh verdict."
+            "⚠️ *Out of date*  Result is for ce11234. Latest is affe009. Merge waits for a fresh verdict."
         );
         let retry = &b.last().unwrap()["elements"][0];
         assert_eq!(retry["text"]["text"], "Try again");

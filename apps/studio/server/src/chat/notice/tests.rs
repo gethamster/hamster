@@ -98,7 +98,7 @@ fn review_has_one_change_link_and_no_duplicate_actions() {
     );
     let json = serde_json::to_string(&card).unwrap();
     assert!(
-        json.contains("*Stream CSV rows*\\n🔵 *In review*"),
+        json.contains("*Stream CSV rows*\\n💬 *In review*"),
         "{json}"
     );
     assert!(json.contains("4e19a60") && !json.contains("4e19a603c"));
@@ -168,7 +168,7 @@ fn live_progress_collapses_whitespace_escapes_and_strips_raw_urls() {
     ))
     .unwrap();
     assert!(
-        json.contains("⚪ *Working* — Checking for &lt;bright-piano&gt; &amp; loader"),
+        json.contains("● *Working* — Checking for &lt;bright-piano&gt; &amp; loader"),
         "{json}"
     );
     assert!(!json.contains("internal.example"), "{json}");
@@ -185,7 +185,7 @@ fn live_progress_collapses_whitespace_escapes_and_strips_raw_urls() {
     ))
     .unwrap();
     assert!(
-        started_empty.contains("⚪ *Working* — Starting delivery…"),
+        started_empty.contains("● *Working* — Starting delivery…"),
         "{started_empty}"
     );
 
@@ -199,7 +199,7 @@ fn live_progress_collapses_whitespace_escapes_and_strips_raw_urls() {
     ))
     .unwrap();
     assert!(
-        progress_empty.contains("*T*\\n⚪ *Working*\""),
+        progress_empty.contains("*T*\\n● *Working*\""),
         "{progress_empty}"
     );
 }
@@ -276,7 +276,7 @@ fn a_merged_card_names_the_merge_commit_and_a_question_its_question() {
         false,
     ))
     .unwrap();
-    assert!(live_question.contains("🔵 *Question* — Waiting for an answer."));
+    assert!(live_question.contains("💬 *Question* — Waiting for an answer."));
     assert!(!live_question.contains("Keep the old export?"));
     let asked =
         serde_json::to_string(&question_prompt(Provider::Slack, &event("question"))).unwrap();
@@ -303,7 +303,7 @@ fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
     assert_eq!(live.children.len(), 3, "compact 3-block live card");
     let live_json = serde_json::to_string(&live).unwrap();
     assert!(
-        live_json.contains("*Stream CSV rows*\\n🔵 *Question* — Waiting for an answer."),
+        live_json.contains("*Stream CSV rows*\\n💬 *Question* — Waiting for an answer."),
         "{live_json}"
     );
     assert!(
@@ -336,7 +336,7 @@ fn question_splits_compact_live_card_from_lightweight_thread_prompt() {
         "{short_json}"
     );
     assert!(!short_json.contains("Stream CSV rows"), "{short_json}");
-    assert!(!short_json.contains("🔵 *Question*"), "{short_json}");
+    assert!(!short_json.contains("💬 *Question*"), "{short_json}");
     assert!(
         !short_json.contains(concat!("Open in ", studio_core::product_name!())),
         "{short_json}"
@@ -935,7 +935,7 @@ async fn postgres_dm_and_shared_channel_delivery_cards_match_compact_layout() ->
         assert_eq!(param(5, "thread_ts"), shared_origin.thread);
         let ask: Vec<Value> = serde_json::from_str(&param(5, "blocks"))?;
         let ask_json = serde_json::to_string(&ask)?;
-        assert!(ask[0]["text"]["text"].as_str().unwrap().starts_with("<@U01MEMBER> *Load the soundfont first* is ready for your review.\nLoad the soundfont"), "{ask_json}");
+        assert!(ask[0]["text"]["text"].as_str().unwrap().starts_with("💬 <@U01MEMBER> *Load the soundfont first* is ready for your review.\nLoad the soundfont"), "{ask_json}");
         assert!(ask_json.contains("Evidence attached. 2 files, +12 −3."), "{ask_json}");
         assert!(ask_json.contains("Approve and merge") && ask_json.contains("Request changes"), "{ask_json}");
         assert!(ask_json.contains("Open change in Hamster") && ask_json.contains("https://example.test/change"), "{ask_json}");
@@ -1068,20 +1068,20 @@ async fn postgres_question_posts_lightweight_prompt_and_transitions_cleanly_to_d
         assert!(!prompt_blocks.contains("> Keep the legacy JSON export alongside CSV?"));
         assert!(prompt_blocks.contains("Reply in this thread to answer."));
         assert!(!prompt_blocks.contains("Add CSV export"));
-        assert!(!prompt_blocks.contains("🔵 *Question*"));
+        assert!(!prompt_blocks.contains("💬 *Question*"));
         assert!(!prompt_blocks.contains("Open in Hamster"));
 
         let live_question_blocks = serde_json::to_string(&captured[1]["payload"]["blocks"])?;
         assert!(
             live_question_blocks
-                .contains("*Add CSV export*\\n🔵 *Question* — Waiting for an answer.")
+                .contains("*Add CSV export*\\n💬 *Question* — Waiting for an answer.")
         );
         assert!(live_question_blocks.contains("|View thread>"));
         assert!(!live_question_blocks.contains("Keep the legacy JSON export alongside CSV?"));
 
         let live_done_blocks = serde_json::to_string(&captured[4]["payload"]["blocks"])?;
-        assert!(live_done_blocks.contains("*Add CSV export*\\n🟢 *Done* — The work is finished."));
-        assert!(!live_done_blocks.contains("🔵 *Question*"));
+        assert!(live_done_blocks.contains("*Add CSV export*\\n✓ *Done* — The work is finished."));
+        assert!(!live_done_blocks.contains("💬 *Question*"));
 
         Ok(())
     })
@@ -1138,7 +1138,7 @@ async fn postgres_question_is_its_own_message_naming_who_it_waits_on_and_closes_
         // The status card only says it waits; it carries no question and no answers.
         assert_eq!(method(1),"chat.update");
         let live=blocks(1);
-        assert!(live.contains("🔵 *Question* — Waiting for an answer.")&&!live.contains("Which account?")&&!live.contains("Write an answer"),"{live}");
+        assert!(live.contains("💬 *Question* — Waiting for an answer.")&&!live.contains("Which account?")&&!live.contains("Write an answer"),"{live}");
         // The question is a new message in the thread, with its answers and the reply hint.
         assert_eq!((method(2).as_str(),param(2,"thread_ts").as_str()),("chat.postMessage","1.1"));
         let asked=blocks(2);
@@ -1159,11 +1159,11 @@ async fn postgres_question_is_its_own_message_naming_who_it_waits_on_and_closes_
         assert_eq!(method(6),"chat.postMessage");
         let first:Value=serde_json::from_str::<Vec<Value>>(&blocks(6))?.remove(0);
         assert_eq!((first["type"].as_str(),first["text"]["type"].as_str()),(Some("section"),Some("mrkdwn")),"{first}");
-        assert!(first["text"]["text"].as_str().unwrap().starts_with("<@UEYAL> *Add CSV export*\nWhich account?"),"{first}");
+        assert!(first["text"]["text"].as_str().unwrap().starts_with("💬 <@UEYAL> *Add CSV export*\nWhich account?"),"{first}");
         assert!(param(6,"text").starts_with("<@UEYAL> "),"{}",param(6,"text"));
         // Waiting for a reply after its turn names who it waits on, and the open question closes.
         assert!(send("ready",data.clone(),90,copy(&origin,None)).await?);
-        assert!(blocks(7).contains("🔵 *Waiting* — Waiting for a reply from <@UANA> in this thread."),"{}",blocks(7));
+        assert!(blocks(7).contains("💬 *Waiting* — Waiting for a reply from <@UANA> in this thread."),"{}",blocks(7));
         assert!(blocks(8).contains("No longer open.")&&!blocks(8).contains("Write an answer"));
         // A card Slack lost is posted again, and the question still comes as its own message.
         *mode.lock().unwrap()="message_not_found";
@@ -1479,7 +1479,7 @@ fn a_stopped_card_names_who_stopped_it_and_why() {
         panic!("status text")
     };
     assert!(
-        content.ends_with("⚪ *Stopped* — Stopped by <@UMAX>, taking over locally."),
+        content.ends_with("■ *Stopped* — Stopped by <@UMAX>, taking over locally."),
         "{content}"
     );
     let plain = card_with_sync(

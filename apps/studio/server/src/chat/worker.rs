@@ -7,6 +7,7 @@ mod streaming;
 pub(super) use streaming::prewarm;
 
 use super::{Install, Message, channels, install};
+use crate::chat::status::Status;
 use crate::{
     AppState, agent_access,
     agent_access::Grant,
@@ -1467,7 +1468,7 @@ fn retryable(error: &AppError) -> bool {
     }
 }
 
-/// Replaces the transient `:hourglass_flowing_sand: Asking Hamster…` note with an error status
+/// Replaces the transient `Asking Hamster…` note with an error status
 /// and tells the member when an "Ask Hamster" button click fails permanently.
 async fn fail_ask_click(
     state: &AppState,
@@ -4622,7 +4623,7 @@ async fn ask_click(
                 conversation,
                 ts,
                 "Did you mean to ask me?",
-                &format!(":hourglass_flowing_sand: Asking {PRODUCT_NAME}…"),
+                &format!("{} Asking {PRODUCT_NAME}…", Status::InProgress.icon()),
             )
             .await
     {
@@ -4664,26 +4665,23 @@ pub(super) async fn run(
 /// failure (`TurnFailure`), the step (a reply when one can help), and the error id an operator
 /// can find.
 /// `offered` says the recovery copy follows, so the text does not also say what will not help.
-fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
+fn failed_ask(error: &Value, offered: bool) -> String {
     let failure = &error["failure"];
     let sentence = |field: &str| failure[field].as_str().filter(|text| !text.is_empty());
     let Some(reason) = sentence("reason") else {
         let reason = error["message"].as_str().unwrap_or("It stopped.");
         let mut text = format!("{PRODUCT_NAME} could not finish this ask. {reason}");
-        if !streamed {
-            // An answer to a session that ended carries on as a message by itself, so the step
-            // must not ask for another reply.
-            text.push_str(if error["reason"] == "session_ended" {
-                " A message in this thread carries it on."
-            } else {
-                " Reply in this thread to continue it."
-            });
-        }
+        // An answer to a session that ended carries on as a message by itself, so the step
+        // must not ask for another reply.
+        text.push_str(if error["reason"] == "session_ended" {
+            " A message in this thread carries it on."
+        } else {
+            " Reply in this thread to continue it."
+        });
         return text;
     };
     // A reply in the thread is the next message, so it is the step when one can help.
     let next = match sentence("next") {
-        _ if streamed && failure["retryable"] == true => "",
         _ if failure["code"] == "workflow_execution_failed" && failure["retryable"] == true => {
             "Reply in this thread to continue from the saved conversation."
         }
@@ -4710,7 +4708,6 @@ fn failed_ask(error: &Value, streamed: bool, offered: bool) -> String {
 fn failed_reply(
     error: &Value,
     attached: Option<&str>,
-    streamed: bool,
     offer: Option<&crate::provider_models::fallback::Offer>,
 ) -> String {
     let mut error = error.clone();
@@ -4722,7 +4719,7 @@ fn failed_reply(
             .to_owned();
         error["message"] = json!(message);
     }
-    let text = failed_ask(&error, streamed, offer.is_some());
+    let text = failed_ask(&error, offer.is_some());
     match offer {
         Some(offer) => format!(
             "{text}\n{}",
@@ -4878,11 +4875,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
         return Ok(true);
     };
     if row.get::<bool, _>("expired") {
-        let text = if streamed {
-            format!(
-                "**Answer incomplete**\nI stopped following this ask after {ASK_LIMIT_HOURS} hours."
-            )
-        } else if ask.state == "waiting" {
+        let text = if ask.state == "waiting" {
             format!(
                 "I stopped following this ask after {ASK_LIMIT_HOURS} hours. {}",
                 answer_in_studio(state, Some(invocation))
@@ -5208,7 +5201,6 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
             let text = failed_reply(
                 &result["error"],
                 result["modelFallback"]["text"].as_str(),
-                streamed,
                 offer.as_ref(),
             );
             let posted = ask
@@ -5247,10 +5239,10 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                 state,
                 &install,
                 ask.state,
-                "failed",
+                "cancelled",
                 if streamed {
                     concat!(
-                        "**Answer cancelled**\nSaved work and any threads ",
+                        "Saved work and any threads ",
                         studio_core::product_name!(),
                         " started are still available."
                     )
@@ -5274,7 +5266,7 @@ async fn process_answer(state: &AppState, row: sqlx::postgres::PgRow) -> AppResu
                     &ask.conversation,
                     &ask.thread,
                     &ts,
-                    "Waiting for your reply",
+                    &Status::Waiting.label("Waiting for your reply"),
                     "complete",
                 )
                 .await;
@@ -7120,6 +7112,7 @@ async fn post_ask(
     share_prototypes: &[super::media::SharePrototypeButton],
 ) -> AppResult<()> {
     let mut fallback = ask_reply_fallback(text, action, project_cue);
+    let mut use_fallback = false;
     let block_action = buttons(install).then_some(action).flatten();
     let block_feedback = buttons(install).then_some(feedback).flatten();
     let block_shares = if buttons(install) {
@@ -7147,8 +7140,12 @@ async fn post_ask(
         }
         // Chief's steps stay above the answer that replaces the streamed text.
         let mut steps = streaming::cards(install, conversation, thread, edit.ts).await;
-        if let Some(title) = edit.finished {
-            streaming::close_cards(&mut steps, title);
+        if let Some((status, title)) = edit.outcome {
+            streaming::summarize(&mut steps, status, title);
+            if status != Status::Done {
+                fallback = format!("{title}\n{fallback}");
+                use_fallback = true;
+            }
         }
         blocks.splice(0..0, steps);
         if let Some(url) = &edit.conversation_url {
@@ -7167,7 +7164,11 @@ async fn post_ask(
             fallback.push_str(&format!("\n\n[Full conversation]({url})"));
         }
     }
-    let body = if blocks.is_empty() { &fallback } else { text };
+    let body = if blocks.is_empty() || use_fallback {
+        &fallback
+    } else {
+        text
+    };
     if let Some(streaming::Edit { ts, .. }) = stream {
         // The final projection owns links, images, project cues and actions, even when
         // the model revised its draft or Slack stopped accepting live updates.
@@ -7320,13 +7321,29 @@ impl Ask {
             "UPDATE chat_asks SET state='posting',updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4 AND last_event_id=$5 RETURNING slack_stream_ts,invocation_id"
         ).bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(&self.event_id).fetch_optional(&state.pool).await?;
         if let Some((stream, invocation)) = owned {
+            // A deliberate stop and an incomplete answer share the existing ended ask state.
+            let (to, outcome, label) = match to {
+                "answered" => (to, Status::Done, "Answer ready"),
+                "waiting" => (to, Status::Waiting, "Waiting for your reply"),
+                "cancelled" => ("failed", Status::Ended, "Stopped by you"),
+                _ => (to, Status::Attention, "Answer incomplete"),
+            };
+            let title = outcome.label(label);
             if let Some(ts) = &stream {
-                let (title, status) = if to == "answered" {
-                    ("Answer ready", "complete")
+                let status = if outcome == Status::Attention {
+                    "error"
                 } else {
-                    (concat!(studio_core::product_name!(), " stopped"), "error")
+                    "complete"
                 };
-                streaming::stop(install, &self.conversation, &self.thread, ts, title, status).await;
+                streaming::stop(
+                    install,
+                    &self.conversation,
+                    &self.thread,
+                    ts,
+                    &title,
+                    status,
+                )
+                .await;
             }
             // A post the provider refused leaves the ask as it was, to post at the next check.
             let origin = state.config.origin();
@@ -7364,7 +7381,10 @@ impl Ask {
                     first
                 }
             } else {
-                let body = format!("{}{}", text, media.map_or("", |m| &m.text));
+                let mut body = format!("{}{}", text, media.map_or("", |m| &m.text));
+                if outcome != Status::Done {
+                    body = format!("{title}\n{body}");
+                }
                 if to == "answered" {
                     bounded_answer(&body, origin, invocation)
                 } else {
@@ -7376,7 +7396,7 @@ impl Ask {
                 install,
                 stream.as_deref().map(|ts| streaming::Edit {
                     ts,
-                    finished: (to == "answered").then_some("Answer ready"),
+                    outcome: Some((outcome, &title)),
                     conversation_url: (!overflow.is_empty()
                         || continuation_media.is_some_and(|m| {
                             !m.text.is_empty()
@@ -7868,11 +7888,7 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(
-            &serde_json::json!({"failure":failure.to_json()}),
-            false,
-            false,
-        );
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
         println!("Slack unconfirmed effect replay: {text}");
         assert_eq!(
             text,
@@ -7891,7 +7907,7 @@ pub(in crate::chat) mod tests {
             "next":"","retryable":true,"errorId":"e1",
             "settings":{"label":"choose another model in Settings",
                 "url":"https://studio.example/#settings/personal-inference?tab=models"}}});
-        let text = super::failed_ask(&error, false, false);
+        let text = super::failed_ask(&error, false);
         println!("Slack rate limit reply: {text}");
         assert_eq!(
             text,
@@ -7899,11 +7915,11 @@ pub(in crate::chat) mod tests {
         );
         let mut odd = error.clone();
         odd["failure"]["settings"]["url"] = serde_json::json!("javascript:x");
-        assert!(!super::failed_ask(&odd, false, false).contains("<"));
+        assert!(!super::failed_ask(&odd, false).contains("<"));
         let team = serde_json::json!({"failure":{"code":"team_model_calls_full",
             "reason":"The team is making too many model calls at once, so the model was not asked. Try again in a few minutes.",
             "next":"","retryable":true}});
-        assert!(!super::failed_ask(&team, false, false).contains("<"));
+        assert!(!super::failed_ask(&team, false).contains("<"));
     }
 
     #[test]
@@ -7916,11 +7932,7 @@ pub(in crate::chat) mod tests {
             }
         }))
         .unwrap();
-        let text = super::failed_ask(
-            &serde_json::json!({"failure":failure.to_json()}),
-            false,
-            false,
-        );
+        let text = super::failed_ask(&serde_json::json!({"failure":failure.to_json()}), false);
         println!("Slack restart failure replay: {text}");
         assert_eq!(
             text,
@@ -7961,13 +7973,13 @@ pub(in crate::chat) mod tests {
                 true,
                 crate::provider_models::rate_limit_hint::link_text(&failure).unwrap(),
             );
-            let text = super::failed_ask(&error, false, false);
+            let text = super::failed_ask(&error, false);
             println!("Slack does not fit: {text}");
             assert_eq!(text, linked);
 
             failure.ask_administrator();
             let error = serde_json::json!({"failure":failure.to_json()});
-            let text = super::failed_ask(&error, false, false);
+            let text = super::failed_ask(&error, false);
             println!("Slack does not fit, member: {text}");
             assert_eq!(text, asks);
         }
@@ -7983,24 +7995,24 @@ pub(in crate::chat) mod tests {
             "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
-            super::failed_ask(&not_started, false, false),
+            super::failed_ask(&not_started, false),
             "Hamster could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
             "retryable":true,"errorId":null}});
         assert_eq!(
-            super::failed_ask(&empty, false, false),
+            super::failed_ask(&empty, false),
             "Hamster could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
         );
         let liveness = serde_json::json!({"message":"Chief stopped responding."});
         assert_eq!(
-            super::failed_ask(&liveness, false, false),
+            super::failed_ask(&liveness, false),
             "Hamster could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
         );
         let ended = serde_json::json!({"reason":"session_ended","message":"Chief's session ended before it answered."});
         assert_eq!(
-            super::failed_ask(&ended, false, false),
+            super::failed_ask(&ended, false),
             "Hamster could not finish this ask. Chief's session ended before it answered. A message in this thread carries it on."
         );
     }
@@ -8016,7 +8028,7 @@ pub(in crate::chat) mod tests {
                 .into(),
             admin: false,
         };
-        let text = super::failed_reply(&error, Some(attached), false, Some(&member));
+        let text = super::failed_reply(&error, Some(attached), Some(&member));
         assert!(!text.contains("#settings"), "{text}");
         assert!(!text.contains("Choose another provider"), "{text}");
         assert_eq!(text.matches(&member.text).count(), 1, "{text}");
@@ -8024,13 +8036,13 @@ pub(in crate::chat) mod tests {
             "reason":"I can't run this right now: the team's model key no longer works.",
             "next":"","retryable":false}});
         assert_eq!(
-            super::failed_reply(&down, None, false, Some(&member)),
+            super::failed_reply(&down, None, Some(&member)),
             format!(
                 "Hamster could not finish this ask. I can't run this right now: the team's model key no longer works.\n{}",
                 member.text
             )
         );
-        assert!(super::failed_reply(&down, None, false, None).contains("will not help"));
+        assert!(super::failed_reply(&down, None, None).contains("will not help"));
         let (label, blocks) = super::fallback_buttons(uuid::Uuid::new_v4());
         assert_eq!(label, "Try again");
         assert_eq!(blocks[0]["elements"][0]["text"]["text"], "Try again");

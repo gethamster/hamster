@@ -3,6 +3,7 @@
 //! came after the change had merged. Now the status card is the only status, and the person
 //! who must act gets one message naming them, with what changed, its evidence and size, and
 //! the actions themselves. Once they decide, or the review ends, it shrinks to one line.
+use crate::chat::status::Status;
 use adam_channel_slack::card::{
     ActionsChild, ButtonElement, ButtonStyle, CardChild, CardElement, LinkButtonElement, TextStyle,
 };
@@ -73,7 +74,7 @@ pub(super) fn message(install: &Install, review: &Review, user: &str) -> (CardEl
     }
     let mut children = vec![
         CardChild::Text {
-            content: lead,
+            content: Status::Waiting.label(&lead),
             style: TextStyle::Plain,
         },
         CardChild::Text {
@@ -137,8 +138,14 @@ pub(super) fn decided(provider: Provider, asked: &Asked, approve: bool, user: &s
     } else {
         "Changes requested"
     };
+    let status = if approve {
+        Status::Done
+    } else {
+        Status::Waiting
+    };
     one_line(&format!(
-        "{} · {verb} by {}.",
+        "{} {} · {verb} by {}.",
+        status.icon(),
         asked.text,
         provider.mention(user)
     ))

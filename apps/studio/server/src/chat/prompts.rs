@@ -16,6 +16,7 @@
 //!   sends nothing: the work shows on the app's Home. The organization's direct-message switch
 //!   is not a gate. An unlinked chat user gets nothing.
 use super::{Install, Message, install, worker};
+use crate::chat::status::Status;
 
 mod ended;
 mod settled;
@@ -3683,7 +3684,9 @@ const SUMMARY_REFRESH_MINUTES: i32 = 5;
 const SUMMARY_LINES: usize = 5;
 /// A summary line quotes this much of the newest message, or three lines, cut at a word.
 const SUMMARY_QUOTE_CHARS: usize = 280;
-pub(crate) const CAUGHT_UP: &str = "All caught up ✓";
+pub(crate) fn caught_up() -> String {
+    format!("All caught up {}", Status::Done.icon())
+}
 
 /// The words a member types in the DM to see what waits. Anything else goes to the agent.
 const PENDING_WORDS: [&str; 10] = [
@@ -4249,7 +4252,7 @@ impl PreparedWaiting {
                     text: match see {
                         Some(home) => in_supabuild(&format!("See what needs you{home}"), origin),
                         None if visible.incomplete => REVIEWS_UNAVAILABLE.into(),
-                        None => CAUGHT_UP.into(),
+                        None => caught_up(),
                     },
                     total: 0,
                     messages,
@@ -4281,7 +4284,11 @@ impl PreparedWaiting {
         .flatten()
         .collect();
         let verb = if total == 1 { "waits" } else { "wait" };
-        let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
+        let mut lines = vec![format!(
+            "{} **{} {verb} for you**",
+            Status::Waiting.icon(),
+            counts.join(" · ")
+        )];
         for (kind, detail) in rows.iter().take(SUMMARY_LINES - sender_slots) {
             let what = match kind.as_str() {
                 "notice" => "Production incident",

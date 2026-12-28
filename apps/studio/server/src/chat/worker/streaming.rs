@@ -91,13 +91,13 @@ fn task(title: &str, status: &str) -> Value {
     json!({"type":"task_update","id":TURN_STEP,"title":title,"status":status})
 }
 
-/// The block that holds this app's own Stop button; the closing chunk reuses it to replace it.
+/// The block that holds this app's own Stop menu; the closing chunk reuses it to replace it.
 const CONTROLS: &str = "chief_live_controls";
 
-/// Streams that carry this app's own Stop button, so `stop` replaces it, oldest first.
+/// Streams that carry this app's own Stop menu, so `stop` replaces it, oldest first.
 static STOP_BUTTONS: LazyLock<Mutex<VecDeque<String>>> = LazyLock::new(Default::default);
 
-/// Records that `ts` carries a Stop button. At the limit the oldest entry goes, so replies still
+/// Records that `ts` carries a Stop menu. At the limit the oldest entry goes, so replies still
 /// in progress keep theirs.
 fn remember_button(ts: &str) {
     let mut buttons = STOP_BUTTONS
@@ -116,7 +116,7 @@ fn remember_bounded(buttons: &mut VecDeque<String>, ts: &str, limit: usize) {
     buttons.push_back(ts.to_owned());
 }
 
-/// Whether `ts` carried a Stop button; forgets it.
+/// Whether `ts` carried a Stop menu; forgets it.
 fn take_button(ts: &str) -> bool {
     let mut buttons = STOP_BUTTONS
         .lock()
@@ -127,18 +127,25 @@ fn take_button(ts: &str) -> bool {
     }
 }
 
-fn stop_button(thread: &str) -> Value {
-    json!({"type":"blocks","blocks":[{
-        "type":"actions","block_id":CONTROLS,"elements":[{
-            "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
-            "text":{"type":"plain_text","text":"Stop"},"value":thread
-        }]
-    }]})
+fn stop_menu(thread: &str) -> Value {
+    use crate::chat::slack;
+    use adam_channel_slack::card::{CardChild, CardElement};
+    let menu = slack::stop_menu(slack::STOP_ANSWER_ACTION_ID, "Stop answer", thread);
+    let card = CardElement {
+        title: None,
+        subtitle: None,
+        children: vec![CardChild::Actions {
+            children: vec![menu],
+        }],
+    };
+    let mut blocks = slack::card_blocks(&card, slack::MANIFEST_VERSION_ACTIONS);
+    blocks[0]["block_id"] = json!(CONTROLS);
+    json!({"type":"blocks","blocks":blocks})
 }
 
 /// Slack shows its own Stop control while an agent session is processing, in channels and DMs
 /// alike. Only an app declared as an agent has sessions: manifest 17 turned Agents & AI Apps off,
-/// so Slack refuses the call there (`not_authorized`) and the reply carries a Stop button
+/// so Slack refuses the call there (`not_authorized`) and the reply carries a Stop menu
 /// instead, which the same cancel path handles. Called once this turn has a durable owner, so
 /// even an immediate click can be honored. The live reply queues it
 /// (`feed::Status::Processing`).
@@ -146,10 +153,10 @@ async fn controls(install: &Install, channel: &str, thread: &str, ts: &str) {
     if session(install, channel, thread, "processing").await {
         return;
     }
-    let body = json!({"channel":channel,"ts":ts,"chunks":[stop_button(thread)]});
+    let body = json!({"channel":channel,"ts":ts,"chunks":[stop_menu(thread)]});
     match api::post_stream_once(&install.token, "chat.appendStream", body).await {
         Ok(_) => remember_button(ts),
-        Err(error) => tracing::warn!(%error, "Slack could not add the Stop button"),
+        Err(error) => tracing::warn!(%error, "Slack could not add the Stop menu"),
     }
 }
 
@@ -306,8 +313,8 @@ pub(super) async fn stop(
 /// gets a small link below the actions in case Slack refuses a following message.
 pub(super) struct Edit<'a> {
     pub ts: &'a str,
-    /// The heading of a turn that finished, whose steps settle with it.
-    pub finished: Option<&'a str>,
+    /// The turn summary survives the edit that replaces the draft.
+    pub outcome: Option<(Status, &'a str)>,
     pub conversation_url: Option<String>,
 }
 
@@ -355,6 +362,23 @@ pub(super) fn close_cards(cards: &mut [Value], title: &str) {
     }
 }
 
+/// Keep the native plan and its step history. A timeline has no plan title of its own.
+pub(super) fn summarize(cards: &mut Vec<Value>, status: Status, title: &str) {
+    if matches!(status, Status::Done | Status::Waiting) {
+        close_cards(cards, title);
+    }
+    if let Some(plan) = cards.iter_mut().find(|card| card["type"] == "plan") {
+        plan["title"] = json!(title);
+    } else if (!cards.is_empty() || matches!(status, Status::Ended | Status::Attention))
+        && !cards.iter().any(|card| card["title"] == title)
+    {
+        cards.insert(
+            0,
+            json!({"type":"context","elements":[{"type":"plain_text","text":title}]}),
+        );
+    }
+}
+
 fn card_blocks(response: &Value, ts: &str) -> Vec<Value> {
     response["messages"]
         .as_array()
@@ -373,15 +397,15 @@ fn card_blocks(response: &Value, ts: &str) -> Vec<Value> {
 /// Chief stopped to ask something. The questions post next with their own preface, so the
 /// stream keeps only its cards; with none, the stream message goes.
 pub(super) async fn settle_for_questions(install: &Install, channel: &str, thread: &str, ts: &str) {
-    let title = "Waiting for your reply";
+    let title = Status::Waiting.label("Waiting for your reply");
     let mut kept = cards(install, channel, thread, ts).await;
-    close_cards(&mut kept, title);
+    summarize(&mut kept, Status::Waiting, &title);
     let outcome = if kept.is_empty() {
         api::delete_message(&install.token, channel, ts)
             .await
             .map(drop)
     } else {
-        api::update_blocks(&install.token, channel, ts, title, kept)
+        api::update_blocks(&install.token, channel, ts, &title, kept)
             .await
             .map(drop)
     };
@@ -1189,12 +1213,13 @@ impl Draft {
             .filter(|step| step.status != "in_progress")
             .count();
         let count = |n: usize| format!("{n} {}", if n == 1 { "step" } else { "steps" });
+        let mark = Status::InProgress.icon();
         if self.answering {
-            format!("Writing the answer · {}", count(self.steps.len()))
+            format!("{mark} Writing the answer · {}", count(self.steps.len()))
         } else if done == 0 {
-            "Chief is working".to_owned()
+            format!("{mark} Chief is working")
         } else {
-            format!("Chief is working · {} done", count(done))
+            format!("{mark} Chief is working · {} done", count(done))
         }
     }
 
@@ -1625,13 +1650,15 @@ mod tests {
     use axum::{Json, Router};
     use std::sync::{Mutex, atomic::Ordering};
 
-    // Replies carry this button when Slack has no agent session for the app (manifest 17).
+    // Replies carry this menu when Slack has no agent session for the app (manifest 17).
     #[test]
     fn channel_stop_uses_slacks_clicker_and_stream_timestamp() {
-        let button = json!({
-            "type":"button","action_id":crate::chat::slack::STOP_ANSWER_ACTION_ID,
-            "text":{"type":"plain_text","text":"Stop"},"value":"1700.1","action_ts":"1700.3"
-        });
+        let mut button = stop_menu("1700.1")["blocks"][0]["elements"][0].clone();
+        assert_eq!(button["type"], "static_select");
+        assert_eq!(button["placeholder"]["text"], "More actions");
+        assert_eq!(button["options"][0]["text"]["text"], "Stop answer");
+        button["selected_option"] = button["options"][0].clone();
+        button["action_ts"] = json!("1700.3");
         let click = json!({
             "type":"block_actions","user":{"id":"U_MEMBER"},"team":{"id":"T_TEST"},
             "channel":{"id":"C_TEST"},"message":{"ts":"1700.2"},"actions":[button]
@@ -1685,7 +1712,7 @@ mod tests {
     }
 
     /// Manifest 17 turned Agents & AI Apps off, so Slack refuses agent sessions and draws no
-    /// Stop. The reply carries the app's own Stop button, and closing replaces it.
+    /// Stop. The reply carries the app's own Stop menu, and closing replaces it.
     #[test]
     fn a_full_stop_button_list_drops_only_the_oldest() {
         let mut buttons = VecDeque::new();
@@ -1979,7 +2006,7 @@ mod tests {
         let opened = draft.chunks();
         assert_eq!(
             opened[0],
-            json!({"type":"plan_update","title":"Chief is working · 1 step done"})
+            json!({"type":"plan_update","title":"● Chief is working · 1 step done"})
         );
         assert_eq!(
             opened[1],
@@ -2012,7 +2039,7 @@ mod tests {
             "the status clears once the answer streams"
         );
         let answered = draft.chunks();
-        assert_eq!(answered[0]["title"], "Writing the answer · 2 steps");
+        assert_eq!(answered[0]["title"], "● Writing the answer · 2 steps");
         assert_eq!(answered[1]["title"], "Read your project's code");
         assert!(answered[1].get("output").is_none());
         let text: String = answered.iter().filter_map(|c| c["text"].as_str()).collect();
@@ -2067,9 +2094,9 @@ mod tests {
         let (failed, retried, writing) = run(Mode::Plan);
         assert_eq!(failed[0]["type"], "plan_update");
         assert_eq!(failed[1..], [step("complete")]);
-        assert_eq!(retried[0]["title"], "Chief is working · 2 steps done");
+        assert_eq!(retried[0]["title"], "● Chief is working · 2 steps done");
         assert_eq!(&retried[1..], std::slice::from_ref(&retry));
-        assert_eq!(writing[0]["title"], "Writing the answer · 2 steps");
+        assert_eq!(writing[0]["title"], "● Writing the answer · 2 steps");
         assert!(writing.iter().all(|c| c["type"] != "task_update"));
         let (failed, retried, _) = run(Mode::Timeline);
         assert_eq!(failed, [step("error")]);
@@ -2294,7 +2321,7 @@ mod tests {
             .await;
             let edit = Edit {
                 ts: "1820.1",
-                finished: None,
+                outcome: None,
                 conversation_url: None,
             };
             let text = "**Answer cancelled**";
@@ -2438,7 +2465,7 @@ mod tests {
         );
         assert_eq!(
             sent("/chat.update", "blocks"),
-            json!([{"type":"plan","title":"Waiting for your reply","tasks":[
+            json!([{"type":"plan","title":"💬 Waiting for your reply","tasks":[
                 {"task_id":"c1","title":"Searched","status":"complete"},
                 {"task_id":"c2","title":"Searching","status":"complete"}]}])
         );
@@ -2474,7 +2501,7 @@ mod tests {
         .await;
         assert_eq!(
             *edits.lock().unwrap(),
-            [plan("Waiting for your reply", "complete")]
+            [plan("💬 Waiting for your reply", "complete")]
         );
     }
 
@@ -2855,7 +2882,8 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|(method, fields)| method == "/chat.update"
-                    && fields.values().any(|v| v.contains("cancelled")))
+                    && fields["blocks"].contains("■ Stopped by you")
+                    && !fields["blocks"].contains("Answer incomplete"))
         );
         assert_eq!(
             event(&state, &install, &stop).await?,
@@ -2865,7 +2893,8 @@ mod tests {
             let mut log = calls.lock().unwrap();
             assert!(log.iter().any(|(m, f)| m == "/chat.stopStream"
                 && f["session_status"] == "active"
-                && f["chunks"].contains("error")));
+                && f["chunks"].contains("■ Stopped by you")
+                && !f["chunks"].contains("error")));
             log.clear();
         }
         check_stale_stop_after_restart(&state, &install, &calls).await?;
@@ -2963,7 +2992,7 @@ mod tests {
                     install,
                     "working",
                     "failed",
-                    &failed_ask(&json!({"message":"The connection ended."}), true, false),
+                    &failed_ask(&json!({"message":"The connection ended."}), false),
                 )
                 .await?;
             }
@@ -2979,7 +3008,8 @@ mod tests {
             assert!(log.iter().any(|(m, f)| m == "/chat.update"
                 && f["ts"] == "1700.2"
                 && f["blocks"].contains(expected)
-                && !f["blocks"].contains("Reply in this thread")));
+                && f["blocks"].contains("⚠️ Answer incomplete")
+                && f["blocks"].contains("Reply in this thread")));
             log.clear();
         }
         sqlx::query(

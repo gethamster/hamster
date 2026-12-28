@@ -1183,7 +1183,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
         .to_owned();
     assert!(
         line.starts_with(concat!(
-            ":white_check_mark: Answered in <https://s/#doc|",
+            "✓ Answered in <https://s/#doc|",
             studio_core::product_name!(),
             ">"
         )),
@@ -1458,7 +1458,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
 
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
-        assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
+        assert!(text.starts_with("💬 **3 messages wait for you**\n"), "{text}");
         // A message on no thread opens nowhere in particular, so its time carries no link.
         assert!(text.contains("• Ana · 3 messages, newest just now: “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
@@ -1469,12 +1469,12 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
             detail: json!({"card": {"title": "Use Postgres for carts"}}) }).await?;
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 5);
-        assert!(text.starts_with("**3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
+        assert!(text.starts_with("💬 **3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
         assert!(text.contains("• Decision: “Use Postgres for carts”"), "{text}");
         // Bob answers one message: it leaves the summary.
         worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[2]})).await?;
         let Waiting { text, .. } = waiting(&state, install, "UBOB", &bob).await?;
-        assert!(text.starts_with("**2 messages · "), "{text}");
+        assert!(text.starts_with("💬 **2 messages · "), "{text}");
         assert!(!text.contains("missing"), "{text}");
         // Carol, with nothing asked of her in this DM, sees her own message only.
         let Waiting { text, total, .. } = waiting(&state, install, "UCAROL", &carol).await?;
@@ -1486,7 +1486,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         assert!(note.starts_with("Open a message to answer it in "), "{note}");
         // Nobody waits on Ana.
         let caught_up = waiting(&state, install, "UANA", &ana).await?;
-        assert_eq!((caught_up.text, caught_up.total), (CAUGHT_UP.to_owned(), 0));
+        assert_eq!((caught_up.text, caught_up.total), ("All caught up ✓".to_owned(), 0));
         Ok(())
     })
     .await
@@ -1818,7 +1818,7 @@ fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
     );
     assert_eq!(
         context_line(&blocks[1]),
-        "*DECISION* For you · proposed by Max"
+        "💬 *DECISION* For you · proposed by Max"
     );
     let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
     assert!(
@@ -2045,7 +2045,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     let ctx = &context_line(&pending_blocks[1]);
     assert!(
         ctx.starts_with(&format!(
-            "*DECISION* For you · proposed by Max · on <{thread_url}|"
+            "💬 *DECISION* For you · proposed by Max · on <{thread_url}|"
         )),
         "expected clickable thread link in context: {ctx}"
     );
@@ -2089,7 +2089,11 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
     let (_, resolved_blocks) = outcome_blocks(&lead(&detail), &detail);
     let resolved_ctx = &context_line(&resolved_blocks[1]);
-    assert_eq!(resolved_ctx, ctx, "resolved card must keep thread link");
+    assert_eq!(
+        resolved_ctx,
+        ctx.trim_start_matches("💬 "),
+        "resolved card must keep thread link"
+    );
     let outcome_line = resolved_blocks
         .last()
         .and_then(|b| b["elements"][0]["text"].as_str())
@@ -2130,7 +2134,7 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
     );
     assert_eq!(
         context_line(&fallback_blocks[1]),
-        "*DECISION* For you · proposed by Max"
+        "💬 *DECISION* For you · proposed by Max"
     );
     let fallback_els = fallback_blocks
         .iter()
@@ -2372,8 +2376,8 @@ fn an_older_app_gets_the_summary_link_as_text() {
         )
     );
     assert_eq!(
-        summary_link(CAUGHT_UP.into(), origin, 0, false),
-        (CAUGHT_UP.into(), false)
+        summary_link(super::caught_up(), origin, 0, false),
+        ("All caught up ✓".to_owned(), false)
     );
     assert_eq!(
         summary_link("2 wait".into(), "", 2, true),
@@ -2956,7 +2960,7 @@ fn a_closed_message_card_links_to_supabuild() {
             {"type": "divider"},
             {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
             {"type": "context", "elements": [{"type": "mrkdwn", "text":
-                concat!(":white_check_mark: Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
+                concat!("✓ Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
         ])
     );
     assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
@@ -3431,7 +3435,7 @@ async fn postgres_a_mention_answered_in_studio_leaves_pending() -> anyhow::Resul
 
         let reply = json!({"agent": "Codex", "replyTo": {"entryId": mentions[2].1}});
         write(threads[2], bob.actor_id, "comment", vec![], reply, None).await?;
-        assert_eq!(waiting(&state, install, "U1", &bob).await?.text, CAUGHT_UP);
+        assert_eq!(waiting(&state, install, "U1", &bob).await?.text, crate::chat::prompts::caught_up());
         Ok(())
     })
     .await
@@ -3729,7 +3733,7 @@ async fn postgres_pending_on_home_only_names_home_for_what_it_cannot_count() -> 
         };
         version(MANIFEST_VERSION_HOME).await?;
         let pending = || run(&state, Provider::Slack, install, ana.org_id, "D1", "U1", "pending");
-        assert_eq!(pending().await?, CAUGHT_UP, "Balanced, nothing waits");
+        assert_eq!(pending().await?, crate::chat::prompts::caught_up(), "Balanced, nothing waits");
 
         let mut waits = item(7);
         waits.detail = json!({"text": "Which file?"});
@@ -4002,18 +4006,12 @@ fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_acti
     assert!(ov_status.contains("Loading waiting items…"), "{ov_status}");
 
     // 4. Ask Hamster note removes the action button and shows Asking Hamster….
-    let ask_blocks = note_progress_blocks(
-        "Did you mean to ask me?",
-        ":hourglass_flowing_sand: Asking Hamster…",
-    );
+    let ask_blocks = note_progress_blocks("Did you mean to ask me?", "● Asking Hamster…");
     assert!(
         ask_blocks.iter().all(|b| b["type"] != "actions"),
         "{ask_blocks:?}"
     );
-    assert_eq!(
-        ask_blocks[1]["elements"][0]["text"],
-        ":hourglass_flowing_sand: Asking Hamster…"
-    );
+    assert_eq!(ask_blocks[1]["elements"][0]["text"], "● Asking Hamster…");
 }
 
 async fn mock_slack_server() -> (
@@ -4587,9 +4585,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     assert!(
         all.contains("Max Tuzzolino replied to your message")
             && all.contains("on “Slack DM cards”")
-            && all.contains(
-                ":white_check_mark: Answered in <https://s/threads/t-1?message=msg-1|Hamster>"
-            ),
+            && all.contains("✓ Answered in <https://s/threads/t-1?message=msg-1|Hamster>"),
         "{all}"
     );
     assert!(
@@ -4671,7 +4667,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     assert!(
         q_all.contains("Question for you · on “Sandbox reuse”")
             && q_all.contains(long_question)
-            && q_all.contains(":white_check_mark: Answered in"),
+            && q_all.contains("✓ Answered in"),
         "{q_all}"
     );
     assert_eq!(
@@ -4739,7 +4735,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
     assert!(
         studio_all.contains("Input needed")
             && studio_all.contains(long_prompt)
-            && studio_all.contains(":white_check_mark: Answered in <https://s/#chief|Hamster>"),
+            && studio_all.contains("✓ Answered in <https://s/#chief|Hamster>"),
         "{studio_all}"
     );
 
@@ -4758,7 +4754,7 @@ fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
             && app_all.contains("<!date^")
             && app_all.contains(long_change_title)
             && app_all.contains("2 files, +81 −3")
-            && app_all.contains(":white_check_mark: *Approved · merged*"),
+            && app_all.contains("✓ *Approved · merged*"),
         "{app_all}"
     );
     assert!(app_text.contains(long_change_title), "{app_text}");
@@ -9230,7 +9226,7 @@ fn discovery_input_card_renders_project_thread_link_without_internal_context() {
         "{settled_json}"
     );
     assert!(
-        settled_json.contains(":white_check_mark: Answered: *Keep new thread*")
+        settled_json.contains("✓ Answered: *Keep new thread*")
             && settled_json.contains(&format!("<{thread_url}|Open thread>")),
         "{settled_json}"
     );
