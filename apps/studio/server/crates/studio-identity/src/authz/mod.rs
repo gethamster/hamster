@@ -1656,6 +1656,8 @@ pub(crate) async fn tier_role(
 }
 
 #[cfg(test)]
+mod audience_smoke;
+#[cfg(test)]
 mod listing_smoke;
 #[cfg(test)]
 mod managed_smoke;
