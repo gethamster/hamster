@@ -325,9 +325,11 @@ async fn the_end_of_a_thread_keeps_the_entry_of_another_sandbox() {
         .unwrap();
     let old = ("old-sandbox".to_owned(), Phase::Deleting);
     let provider = h.placement.clone();
-    let mut sandboxes = provider.sandboxes.lock().unwrap();
-    sandboxes.insert("tm-thread1-old".into(), old);
-    drop(sandboxes);
+    provider
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tm-thread1-old".into(), old);
     let retire = desired("retire", "suspended");
     assert!(
         h.owner.converge(&retire).await.is_err(),
@@ -497,9 +499,11 @@ async fn only_a_few_deletions_run_at_once() {
 async fn a_failed_pause_is_repeated_and_keeps_the_sandbox() {
     let mocks = ["acknowledge", "stopped"].map(|action| lifecycle(action, 200));
     let mut h = Harness::thread(Some(Phase::Ready), mocks.into()).await;
-    let mut failing = h.placement.stop_unavailable_once.lock().unwrap();
-    failing.insert(NAME.into());
-    drop(failing);
+    h.placement
+        .stop_unavailable_once
+        .lock()
+        .unwrap()
+        .insert(NAME.into());
     let pause = desired("stop", "quiesced");
     assert!(h.owner.converge(&pause).await.is_err(), "not paused");
     assert!(h.sent("stopped").await.is_empty());
