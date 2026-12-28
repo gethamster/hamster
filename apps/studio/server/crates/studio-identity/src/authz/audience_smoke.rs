@@ -74,6 +74,8 @@ impl Fixture {
         );
 
         for (name, parent, kind, private) in [
+            ("unit", "organization", "business_unit", false),
+            ("unit file", "unit", "document", false),
             ("thread", "project", "thread", false),
             ("private thread", "project", "thread", true),
             ("other thread", "other project", "thread", false),
@@ -86,6 +88,8 @@ impl Fixture {
             ("group refused", "thread", "document", false),
             ("no longer refused", "thread", "document", false),
             ("own right", "thread", "conversation", false),
+            ("levels", "thread", "conversation", false),
+            ("lapsed", "thread", "conversation", false),
             ("in private thread", "private thread", "conversation", false),
             ("project file", "project", "document", false),
             ("refused project file", "project", "document", false),
@@ -112,14 +116,93 @@ impl Fixture {
         ] {
             give(tx, org, f.place(place), subject, effect, expired).await?;
         }
-        // Deeper than a check walks: nobody reads the last one.
+        f.guests_above(tx).await?;
+        f.levels(authz, tx).await?;
+        f.lapsed(tx, member).await?;
+        // A check walks 128 steps up. From 126 below the thread that is just the organization;
+        // from any deeper nobody reads. At 127 and 128 the walk still meets the thread, at 130
+        // no longer.
         let mut deep = f.place("thread");
-        for _ in 0..130 {
+        for step in 1..=130 {
             deep = add(tx, org, deep, "conversation", owner, false).await?;
+            let name = match step {
+                126 => "at the limit",
+                127 => "one too deep",
+                128 => "two too deep",
+                130 => "too deep",
+                _ => continue,
+            };
+            f.places.push((name, deep));
         }
-        f.places.push(("too deep", deep));
         f.places.push(("missing", Uuid::new_v4()));
         Ok(f)
+    }
+
+    /// Guests with a right on a project, a unit or the organization read what is in it, and
+    /// never the place itself.
+    async fn guests_above(&self, tx: &mut PgConnection) -> anyhow::Result<()> {
+        for above in ["project", "unit", "organization"] {
+            let guest = join(tx, self.org, "guest").await?;
+            for place in [above, "private to all"] {
+                let on = self.place(place);
+                give(tx, self.org, on, ("user", guest), "allow", false).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The three built-in levels, the nearer one in place of the one further up. The last
+    /// person has only the nearer one.
+    async fn levels(&self, authz: &Authorization, tx: &mut PgConnection) -> anyhow::Result<()> {
+        for (further, nearer) in [
+            (
+                Some(("organization", CONTRIBUTOR_TIER)),
+                ("levels", READ_ONLY_TIER),
+            ),
+            (Some(("project", ADMIN_TIER)), ("levels", CONTRIBUTOR_TIER)),
+            (
+                Some(("organization", READ_ONLY_TIER)),
+                ("thread", ADMIN_TIER),
+            ),
+            (None, ("levels", READ_ONLY_TIER)),
+        ] {
+            let who = join(tx, self.org, "member").await?;
+            for (place, tier) in further.into_iter().chain([nearer]) {
+                authz
+                    .internal_tier_grant(tx, self.org, self.place(place), who, tier, "role", false)
+                    .await?;
+            }
+            if further.is_some() {
+                let on = self.place("private to all");
+                give(tx, self.org, on, ("user", who), "allow", false).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Someone lets one person into a discussion and shuts `member` out of it, then loses
+    /// their own right: neither counts any more.
+    async fn lapsed(&self, tx: &mut PgConnection, member: Uuid) -> anyhow::Result<()> {
+        let (thread, lapsed) = (self.place("thread"), self.place("lapsed"));
+        let giver = join(tx, self.org, "member").await?;
+        let own = give(tx, self.org, thread, ("user", giver), "allow", false).await?;
+        let let_in = join(tx, self.org, "member").await?;
+        for (who, effect) in [(let_in, "allow"), (member, "deny")] {
+            let given = give(tx, self.org, lapsed, ("user", who), effect, false).await?;
+            sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions,require_delegable,require_manage_access) VALUES($1,$2,$3,$4,ARRAY['read'],false,false)")
+                .bind(given).bind(self.org).bind(giver).bind(thread)
+                .execute(&mut *tx).await?;
+        }
+        let before = readers(tx, self.org, lapsed).await?;
+        anyhow::ensure!(
+            before.contains(&let_in) && !before.contains(&member),
+            "both rights count while their giver has one"
+        );
+        sqlx::query("DELETE FROM authz_grants WHERE id=$1")
+            .bind(own)
+            .execute(&mut *tx)
+            .await?;
+        Ok(())
     }
 }
 
@@ -166,24 +249,19 @@ async fn give(
     (subject, id): (&str, Uuid),
     effect: &str,
     expired: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Uuid> {
+    let grant = Uuid::new_v4();
     let done = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,expires_at) SELECT $1,$2,$3,$4,$5,id,$6,CASE WHEN $7 THEN now()-interval '1 day' END FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
-        .bind(Uuid::new_v4()).bind(org).bind(resource).bind(subject).bind(id).bind(effect).bind(expired)
+        .bind(grant).bind(org).bind(resource).bind(subject).bind(id).bind(effect).bind(expired)
         .execute(&mut *tx).await?;
     anyhow::ensure!(done.rows_affected() == 1, "no Viewer role");
-    Ok(())
+    Ok(grant)
 }
 
-/// The members who may read `destination` and not `source`, each asked alone: the answer
-/// before only those who can differ were asked.
-async fn each_member(
-    tx: &mut PgConnection,
-    org: Uuid,
-    source: Uuid,
-    destination: Uuid,
-) -> anyhow::Result<Vec<Uuid>> {
-    Ok(sqlx::query_scalar("SELECT m.user_id FROM memberships m WHERE m.org_id=$1 AND m.active AND authz_permission_valid($1,m.user_id,$3,'read',false,ARRAY[]::uuid[]) AND NOT authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]) ORDER BY m.user_id")
-        .bind(org).bind(source).bind(destination).fetch_all(&mut *tx).await?)
+/// The members who may read `place`, each asked alone.
+async fn readers(tx: &mut PgConnection, org: Uuid, place: Uuid) -> anyhow::Result<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT m.user_id FROM memberships m WHERE m.org_id=$1 AND m.active AND authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]) ORDER BY m.user_id")
+        .bind(org).bind(place).fetch_all(&mut *tx).await?)
 }
 
 /// Every pair of places, both ways: the comparison answers as the checks of all members do.
@@ -194,11 +272,20 @@ async fn postgres_an_audience_is_compared_as_each_member_is_checked() -> anyhow:
     let authz = Authorization::new(pool.clone()).await?;
     let mut tx = pool.begin().await?;
     let f = Fixture::seed(&authz, &mut tx).await?;
+    let mut read_by = std::collections::HashMap::new();
+    for (name, id) in &f.places {
+        read_by.insert(*name, readers(&mut tx, f.org, *id).await?);
+    }
     let mut differing = Vec::new();
     let mut held = std::collections::HashMap::new();
     for (source, source_id) in &f.places {
         for (destination, destination_id) in &f.places {
-            let expected = each_member(&mut tx, f.org, *source_id, *destination_id).await?;
+            // Who may read the destination and not the source, from the check of each member.
+            let expected: Vec<Uuid> = read_by[destination]
+                .iter()
+                .filter(|who| !read_by[source].contains(who))
+                .copied()
+                .collect();
             let subset = authz
                 .audience_is_subset_in_tx(&mut tx, f.org, *source_id, *destination_id)
                 .await?;
@@ -232,6 +319,11 @@ async fn postgres_an_audience_is_compared_as_each_member_is_checked() -> anyhow:
         ("under private", false),
         ("in private thread", false),
         ("project file", false),
+        ("levels", true),
+        ("lapsed", true),
+        ("at the limit", true),
+        ("one too deep", false),
+        ("two too deep", false),
         ("too deep", false),
         ("missing", false),
     ] {
@@ -243,6 +335,13 @@ async fn postgres_an_audience_is_compared_as_each_member_is_checked() -> anyhow:
     }
     assert!(held[&("in private thread", "private thread")]);
     assert!(held[&("project file", "other thread")]);
+    // Someone has a right on this discussion alone; the one let in by the lapsed right has none.
+    assert!(!held[&("thread", "levels")]);
+    assert!(held[&("thread", "lapsed")]);
+    // Only a guest reads the file and not what it is in.
+    for (above, file) in [("project", "project file"), ("unit", "unit file")] {
+        assert!(!held[&(above, file)], "{above} for the readers of {file}");
+    }
     tx.rollback().await?;
     Ok(())
 }
