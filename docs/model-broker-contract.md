@@ -21,6 +21,12 @@ provider publication; this expansion leaves current consumer levels unchanged.
 Direct installations retain existing Chat Completions connections; the new
 Responses choice is hidden until the same operator switch is enabled.
 
+Studio refuses a compatible connection to a host that the shipped sandbox policies name
+(OpenRouter, Tuara, Anthropic, ChatGPT, Cursor and the global Vertex AI address), because
+OpenShell starts no sandbox when two rules for one host differ. It refuses one to Bedrock or
+a regional Vertex AI address only beside a connection that uses the same host, in either
+order. Connections that are already stored are not changed.
+
 Studio's model-selection expansion accepts `endpointCapable` and returns optional
 `transport`. An agent without that capability cannot receive hosted endpoints or
 Responses selections. The broker's claim expansion accepts `endpoint_capable`;

@@ -17,6 +17,51 @@ pub const FIXED_MODEL_HOSTS: &[&str] = &[
     "cursor",
 ];
 
+/// Model hosts that the shipped sandbox policies name themselves, each with the built-in
+/// library that connects to it. OpenShell starts no sandbox when two rules for one address
+/// disagree about the addresses the host may resolve to. A policy names these hosts without
+/// such a list and an entered endpoint always has one, so an OpenAI-compatible connection to
+/// one of them stops every new thread, and for the hosts of the team policy Chief as well.
+pub const POLICY_MODEL_HOSTS: &[(&str, &str)] = &[
+    ("openrouter.ai", "openrouter"),
+    ("tuara.com", "tuara"),
+    ("aiplatform.googleapis.com", "gcp"),
+    ("api.anthropic.com", "anthropic"),
+    ("chatgpt.com", "codex"),
+    ("api2.cursor.sh", "cursor"),
+];
+
+/// The host and the built-in library to connect it with, for an OpenAI-compatible recipe that
+/// no sandbox policy can hold ([`POLICY_MODEL_HOSTS`]).
+pub fn built_in_host(profile: &Value) -> Option<(&'static str, &'static str)> {
+    if profile["annotations"]["system.library"] != "openai-compatible" {
+        return None;
+    }
+    POLICY_MODEL_HOSTS.iter().copied().find(|(host, _)| {
+        profile["endpoints"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|endpoint| endpoint["host"] == *host && endpoint["port"] == 443)
+    })
+}
+
+/// The host for which two recipes have different rules, so that no sandbox can hold both.
+pub fn conflicting_host<'a>(left: &'a Value, right: &Value) -> Option<&'a str> {
+    let others = right["endpoints"].as_array()?;
+    left["endpoints"]
+        .as_array()?
+        .iter()
+        .find(|endpoint| {
+            others.iter().any(|other| {
+                endpoint["host"] == other["host"]
+                    && endpoint["port"] == other["port"]
+                    && *endpoint != other
+            })
+        })
+        .and_then(|endpoint| endpoint["host"].as_str())
+}
+
 pub struct Resolved {
     pub execution_scope: ExecutionScope,
     pub profile: Value,
@@ -359,3 +404,7 @@ pub fn resolve_for_reach(
         refresh,
     })
 }
+
+#[cfg(test)]
+#[path = "profiles_tests.rs"]
+mod tests;
