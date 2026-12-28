@@ -44,8 +44,8 @@ const FETCH_LIMIT: Duration = Duration::from_secs(8);
 const COULD_NOT_READ: &str = "Studio could not read the connected repository.";
 /// Stands for the remote refusing a fetch until `execute` names the provider.
 const REFUSED: &str = "The remote refused to send the connected repository.";
-const TOO_LARGE: &str = "This repository's files do not fit in Studio's temporary disk, so Studio cannot search them by content. Search with mode paths to find files by name, then read them.";
-const DISK_FULL: &str = "Studio's temporary disk is full with other repositories' files right now. Try again in a few minutes, or search with mode paths and read files.";
+const TOO_LARGE: &str = "This repository's files do not fit in the space Studio keeps for repository files, so Studio cannot search them by content. Search with mode paths to find files by name, then read them.";
+const NO_ROOM: &str = "Other repositories' files fill the space Studio keeps for repository files right now. Try again in a few minutes, or search with mode paths and read files.";
 const DOWNLOAD_FAILED: &str = "Studio could not download this repository's files to search them. Try again in a minute. Search with mode paths and reading files work now.";
 const STILL_DOWNLOADING: &str = "Studio is still downloading this repository's files to search them. Try again in a minute. Search with mode paths and reading files work now.";
 /// How long a fetched branch answers reads before it is fetched again. An agent reads a
@@ -632,7 +632,7 @@ enum Phase {
     Downloading,
     /// The copy holds every file of this commit.
     Ready(String),
-    /// This commit's files alone do not fit in `DISK_LIMIT`.
+    /// This commit's files do not fit in `DISK_LIMIT`, alone or beside the folder lists.
     TooLarge(String),
     /// Other copies in use left no room; the next search tries again.
     Full,
@@ -653,6 +653,23 @@ struct Contents {
 
 static CONTENTS_SET: LazyLock<std::sync::Mutex<Vec<std::sync::Weak<Contents>>>> =
     LazyLock::new(Default::default);
+
+/// What the copies share: the folder they live in, the most bytes it may hold and their list.
+struct Room<'a> {
+    root: &'a Path,
+    limit: u64,
+    set: &'a std::sync::Mutex<Vec<std::sync::Weak<Contents>>>,
+}
+
+impl Room<'static> {
+    fn shared() -> Self {
+        Self {
+            root: &MIRROR_ROOT,
+            limit: DISK_LIMIT,
+            set: &CONTENTS_SET,
+        }
+    }
+}
 
 impl Contents {
     fn create(remote: &str, branch: &str) -> Arc<Self> {
@@ -755,7 +772,7 @@ impl Contents {
                 fetched?;
                 None
             }
-            stop = self.watch(&directory, disk_limit) => Some(stop),
+            stop = self.watch(&directory, disk_limit, Room::shared()) => Some(stop),
         };
         let phase = match stop {
             // A download can finish between two looks of `watch`.
@@ -775,9 +792,9 @@ impl Contents {
         Ok(phase)
     }
 
-    /// Resolves when the download must stop: this copy alone passes `disk_limit`, the mirrors
-    /// together pass it and no other copy is idle to evict, or the copy stops growing.
-    async fn watch(&self, directory: &Path, disk_limit: u64) -> Stop {
+    /// Resolves when the download must stop: this copy alone passes `disk_limit`, everything in
+    /// `room` passes its limit and no other copy is idle to evict, or the copy stops growing.
+    async fn watch(&self, directory: &Path, disk_limit: u64, room: Room<'_>) -> Stop {
         let (mut size, mut grew) = (0, Instant::now());
         loop {
             tokio::time::sleep(Duration::from_millis(250)).await;
@@ -785,8 +802,15 @@ impl Contents {
             if own > disk_limit {
                 return Stop::TooLarge;
             }
-            if dir_size(&MIRROR_ROOT) > disk_limit && !self.evict_another() {
-                return Stop::Full;
+            // Asked before the sizes are read too: files that another download removes
+            // meanwhile may be in the sum, and then a later search can find room.
+            let others = self.others_hold_files(&room);
+            if dir_size(room.root) > room.limit && !self.evict_another(&room) {
+                return if others || self.others_hold_files(&room) {
+                    Stop::Full
+                } else {
+                    Stop::TooLarge
+                };
             }
             if own > size {
                 (size, grew) = (own, Instant::now());
@@ -796,18 +820,31 @@ impl Contents {
         }
     }
 
-    /// Remove the least recently used downloaded copy of another branch that nobody searched
-    /// within `IN_USE`.
-    fn evict_another(&self) -> bool {
-        let idle = CONTENTS_SET
+    fn others(&self, room: &Room<'_>) -> Vec<Arc<Self>> {
+        room.set
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .filter_map(std::sync::Weak::upgrade)
+            .filter(|other| !std::ptr::eq(other.as_ref(), self))
+            .collect()
+    }
+
+    /// Whether another branch's files are downloaded or downloading, so room can come free.
+    fn others_hold_files(&self, room: &Room<'_>) -> bool {
+        self.others(room)
+            .iter()
+            .any(|other| matches!(other.phase(), Phase::Ready(_) | Phase::Downloading))
+    }
+
+    /// Remove the least recently used downloaded copy of another branch that nobody searched
+    /// within `IN_USE`.
+    fn evict_another(&self, room: &Room<'_>) -> bool {
+        let idle = self
+            .others(room)
+            .into_iter()
             .filter(|other| {
-                !std::ptr::eq(other.as_ref(), self)
-                    && matches!(other.phase(), Phase::Ready(_))
-                    && other.used().elapsed() >= IN_USE
+                matches!(other.phase(), Phase::Ready(_)) && other.used().elapsed() >= IN_USE
             })
             .min_by_key(|other| other.used());
         let Some(idle) = idle else {
@@ -880,7 +917,7 @@ async fn search_contents(
     }
     match contents.phase() {
         Phase::TooLarge(_) => return Err(AppError::Unavailable(TOO_LARGE.into())),
-        Phase::Full => return Err(AppError::Unavailable(DISK_FULL.into())),
+        Phase::Full => return Err(AppError::Unavailable(NO_ROOM.into())),
         _ => {}
     }
     // A copy of an earlier commit answers while the commits since download.
@@ -2256,11 +2293,77 @@ mod tests {
         let idle = ready(Duration::from_secs(3600)).await?;
         let recent = ready(Duration::ZERO).await?;
         let downloading = Contents::create("https://example.invalid/new.git", "main");
-        assert!(downloading.evict_another());
+        assert!(downloading.evict_another(&Room::shared()));
         assert_eq!(idle.phase(), Phase::Missing);
         assert!(idle.copy.read().await.is_none());
         assert_eq!(recent.phase(), Phase::Ready("abc".into()));
         assert!(recent.copy.read().await.is_some());
+        Ok(())
+    }
+
+    /// A folder `name` in `root` that holds one file of `len` bytes.
+    fn copy_of(root: &Path, name: &str, len: usize) -> std::io::Result<std::path::PathBuf> {
+        let directory = root.join(name);
+        std::fs::create_dir(&directory)?;
+        std::fs::write(directory.join("pack"), vec![0; len])?;
+        Ok(directory)
+    }
+
+    /// The limit of one repository counts its own files only. Compared with the files of every
+    /// repository, a small limit stopped a download because of its neighbours.
+    #[tokio::test]
+    async fn the_limit_of_one_repository_does_not_count_the_others() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        copy_of(root.path(), "other", 2 * 1024 * 1024)?;
+        let own = copy_of(root.path(), "own", 0)?;
+        let other = Contents::create("https://example.invalid/other.git", "main");
+        other.phase.send_replace(Phase::Downloading);
+        let contents = Contents::create("https://example.invalid/own.git", "main");
+        let set = std::sync::Mutex::new(vec![Arc::downgrade(&other), Arc::downgrade(&contents)]);
+        let room = Room {
+            root: root.path(),
+            limit: DISK_LIMIT,
+            set: &set,
+        };
+        let watch = contents.watch(&own, 1024 * 1024, room);
+        let stopped = tokio::time::timeout(Duration::from_secs(1), watch).await;
+        assert!(stopped.is_err(), "the download goes on");
+        Ok(())
+    }
+
+    /// A search is told to try again only while another repository's files take the room. With
+    /// nothing but folder lists beside it, a repository gets the answer that it does not fit.
+    #[tokio::test]
+    async fn a_repository_without_room_waits_only_for_other_files() -> anyhow::Result<()> {
+        const LIMIT: u64 = 100_000;
+        let root = tempfile::tempdir()?;
+        copy_of(root.path(), "folders", 60_000)?;
+        let own = copy_of(root.path(), "own", 60_000)?;
+        let other = Contents::create("https://example.invalid/other.git", "main");
+        let contents = Contents::create("https://example.invalid/own.git", "main");
+        let set = std::sync::Mutex::new(vec![Arc::downgrade(&other), Arc::downgrade(&contents)]);
+        for (phase, waits) in [
+            (Phase::Missing, false),
+            (Phase::Failed, false),
+            (Phase::TooLarge("abc".into()), false),
+            // Being fetched at that moment, and searched a moment ago.
+            (Phase::Downloading, true),
+            (Phase::Ready("abc".into()), true),
+        ] {
+            other.phase.send_replace(phase.clone());
+            let room = Room {
+                root: root.path(),
+                limit: LIMIT,
+                set: &set,
+            };
+            let watch = contents.watch(&own, LIMIT, room);
+            let stop = tokio::time::timeout(Duration::from_secs(20), watch).await?;
+            match stop {
+                Stop::Full => assert!(waits, "{phase:?}"),
+                Stop::TooLarge => assert!(!waits, "{phase:?}"),
+                Stop::Stalled => anyhow::bail!("stalled with {phase:?}"),
+            }
+        }
         Ok(())
     }
 
