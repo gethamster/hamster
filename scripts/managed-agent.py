@@ -24,12 +24,45 @@ def git(root, *args):
     return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
 
 
-def prepare(inputs, identity, destination):
+def listed(source, recipe):
+    """The paths RECIPE lists in `source_paths` at the source's own commit.
+
+    Releases queues a build only when one of them changes, and a release takes two commits
+    with the same content of them for the same agent. A file the build reads and the recipe
+    does not list would therefore ship stale or untested, so a build sees no other file."""
+    paths = json.loads(git(source, 'show', 'HEAD:' + recipe)).get('source_paths')
+    require(isinstance(paths, list) and paths and all(isinstance(path, str) and re.fullmatch(r'[A-Za-z0-9_.@/-]+', path)
+                                                    and not path.startswith('/') and '..' not in path.split('/') for path in paths),
+            f'{recipe} must list the files of the build in source_paths')
+    held = set(git(source, 'ls-tree', '-r', '-t', '--name-only', 'HEAD').splitlines())
+    absent = [path for path in paths if path.rstrip('/') not in held]
+    require(not absent, f'{recipe} lists what the source does not have: {", ".join(absent)}')
+    return paths
+
+
+def recipe(system, target=None):
+    """The recipe whose list a build of this script follows; None on a Mac, which builds from the whole source."""
+    if system != 'Linux':
+        return None
+    return '.dagger/sandbox-agent-darwin.json' if target else '.dagger/agent.json'  # Their lists are the same.
+
+
+def unlisted(recipe):
+    return (f'This build sees only the files that {recipe} lists in source_paths. If the error above names a file of '
+            'this repository that is missing, add its path to that list.')
+
+
+def prepare(inputs, identity, destination, recipe=None):
     require(re.fullmatch('[a-f0-9]{40}', identity.get('commit_sha', ''))
             and re.fullmatch('[a-f0-9]{40}', identity.get('tree_sha', '')), 'Exact source identity required')
     source = destination / 'source'
     sdk = destination / 'sdk.git'
-    subprocess.run(['git', 'clone', '--quiet', str(inputs / 'source.bundle'), str(source)], check=True)
+    subprocess.run(['git', 'clone', '--quiet', '--no-checkout', str(inputs / 'source.bundle'), str(source)], check=True)
+    if recipe:
+        # The commit stays whole and Git still calls the tree clean; the other files are never written.
+        subprocess.run(['git', '-C', str(source), 'sparse-checkout', 'set', '--no-cone', '--stdin'], check=True, text=True,
+                       input=''.join('/' + path + '\n' for path in listed(source, recipe)))
+    subprocess.run(['git', '-C', str(source), 'checkout', '--quiet'], check=True)
     require(git(source, 'rev-parse', 'HEAD') == identity['commit_sha']
             and git(source, 'rev-parse', 'HEAD^{tree}') == identity['tree_sha']
             and not git(source, 'status', '--porcelain'), 'System bundle identity differs')
@@ -41,6 +74,11 @@ def prepare(inputs, identity, destination):
         spec.loader.exec_module(package)
     finally:
         sys.dont_write_bytecode = before
+    if recipe:
+        try:  # The packager's own command hides what it misses, so ask here, before anything compiles.
+            package.source_files(source / 'apps/agent')
+        except (OSError, ValueError) as error:
+            raise ValueError(f'{error}\n{unlisted(recipe)}') from error
     revision = package.sdk_identity(source / 'apps/agent')['gitRevision']
     subprocess.run(['git', 'clone', '--quiet', '--mirror', str(inputs / 'sdk.bundle'), str(sdk)], check=True)
     supplied = git(sdk, 'rev-parse', 'HEAD')
@@ -104,7 +142,7 @@ def settings():
     return values
 
 
-def build(inputs, identity, output, cache, artifacts=None, target=None):
+def build(inputs, identity, output, cache, artifacts=None, target=None, recipe=None):
     values = settings()
     delivered = verdict(artifacts, target)
     compiler = subprocess.check_output(['rustc', '-vV'], text=True)
@@ -133,7 +171,7 @@ def build(inputs, identity, output, cache, artifacts=None, target=None):
         if not completed.exists():
             with tempfile.TemporaryDirectory(prefix='build-', dir=root) as temporary:
                 attempt = Path(temporary)
-                source, sdk = prepare(inputs, identity, attempt)
+                source, sdk = prepare(inputs, identity, attempt, recipe)
                 home = attempt / 'home'
                 home.mkdir()
                 subprocess.run(['git', 'config', '--file', str(home / '.gitconfig'),
@@ -187,8 +225,14 @@ def main():
                         help='verified artifact inputs; an oss-verdict input is delivered in the sandbox agent')
     args = parser.parse_args()
     require(args.inputs is not None and args.identity is not None and args.cache is not None, 'Verified source inputs and cache are required')
-    build(args.inputs.resolve(), json.loads(args.identity), args.output.resolve(), args.cache.resolve(),
-          args.artifact_inputs.resolve() if args.artifact_inputs is not None else None, args.target)
+    follows = recipe(platform.system(), args.target)
+    try:
+        build(args.inputs.resolve(), json.loads(args.identity), args.output.resolve(), args.cache.resolve(),
+              args.artifact_inputs.resolve() if args.artifact_inputs is not None else None, args.target, follows)
+    except (OSError, subprocess.CalledProcessError) as error:
+        if not follows:
+            raise
+        raise SystemExit(f'{error}\n{unlisted(follows)}') from error
 
 
 if __name__ == '__main__':

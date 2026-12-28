@@ -216,6 +216,10 @@ content instead of reusing the earlier one.
   the root workspace when `cargo fetch` runs at the checkout root. The root
   `Cargo.lock` and `.cargo` are not inputs: the package compiles in a staged copy
   of `apps/agent` with its own lock, outside the root configuration.
+  On Linux, `managed-agent.py` writes only the listed files of its clone, for this
+  recipe and for `sandbox-agent-darwin.json`, so a file missing from the list fails
+  the build and the error names the list. The Mac agent package
+  (`agent-native.json`) still builds from the whole checkout.
   It also declares `artifact_inputs_argument`. An `oss-verdict` artifact input is
   an ordinary successful Releases application build of oss-verdict, with its
   `release.json`, `required_checks: ["test"]` and the Agent project's platform,
